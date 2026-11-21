@@ -58,6 +58,17 @@ public:
                                       uint32_t seq);
 
     /**
+     * @brief Pose JSON plus the scan-matching result of this frame
+     * @param status CORRECTED / SKIP_FITNESS / NOT_CONVERGED / NONE (a non-CORRECTED pose is the UKF prediction only)
+     * @param fitness NDT fitness score of this frame
+     */
+    static nlohmann::json poseToJson(const Eigen::Matrix4f& pose,
+                                      double timestamp,
+                                      uint32_t seq,
+                                      const std::string& status,
+                                      double fitness);
+
+    /**
      * @brief Convert pose matrix to JSON with velocity
      * @param pose 4x4 transformation matrix
      * @param linear_vel Linear velocity

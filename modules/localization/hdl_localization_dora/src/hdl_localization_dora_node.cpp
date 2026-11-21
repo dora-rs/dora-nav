@@ -546,7 +546,9 @@ private:
         // 计算base_link在地图坐标系下的位姿
         Eigen::Matrix4f base_link_pose = pose * lidar_to_base;
 
-        nlohmann::json json_data = JsonSerializer::poseToJson(base_link_pose, timestamp, pose_seq_++);
+        nlohmann::json json_data = JsonSerializer::poseToJson(base_link_pose, timestamp, pose_seq_++,
+                                                               statusStr(pose_estimator_->last_status()),
+                                                               pose_estimator_->last_fitness());
         std::string json_str = json_data.dump();
 
         std::string topic = config_.getPoseTopic();

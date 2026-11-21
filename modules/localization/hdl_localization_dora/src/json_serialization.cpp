@@ -124,6 +124,17 @@ nlohmann::json JsonSerializer::poseToJson(const Eigen::Matrix4f& pose,
 }
 
 nlohmann::json JsonSerializer::poseToJson(const Eigen::Matrix4f& pose,
+                                           double timestamp,
+                                           uint32_t seq,
+                                           const std::string& status,
+                                           double fitness) {
+    nlohmann::json json_data = poseToJson(pose, timestamp, seq);
+    json_data["status"] = status;
+    json_data["fitness"] = fitness;
+    return json_data;
+}
+
+nlohmann::json JsonSerializer::poseToJson(const Eigen::Matrix4f& pose,
                                            const Eigen::Vector3f& linear_vel,
                                            const Eigen::Vector3f& angular_vel,
                                            double timestamp,
