@@ -1,3 +1,5 @@
+#include <utility>
+#include <optional>
 #include <iostream>
 #include <string>
 #include <deque>
@@ -90,6 +92,8 @@ public:
         scan_min_range_ = config_.getScanMatchingMinRange();
         scan_max_range_ = config_.getScanMatchingMaxRange();
         scan_time_offset_ = config_.getScanMatchingTimeOffset();
+        wait_for_initialpose_ = config_.waitForInitialPose();
+        std::cout << "Wait for initialpose: " << (wait_for_initialpose_ ? "yes" : "no") << std::endl;
         std::cout << "Scan time offset: " << scan_time_offset_ << " s" << std::endl;
         std::cout << "Scan range crop: [" << scan_min_range_ << ", "
                   << (scan_max_range_ > 0.0 ? std::to_string(scan_max_range_) : std::string("inf"))
@@ -141,6 +145,8 @@ public:
                     handlePointCloudInput(data, data_len);
                 } else if (topic_id == "imu") {
                     handleImuInput(data, data_len);
+                } else if (topic_id == "initialpose") {
+                    handleInitialPose(data, data_len);
                 }
             }
             else if (event_type == DoraEventType_Stop) {
@@ -298,6 +304,11 @@ private:
                 }
                 task = std::move(cloud_queue_.front());
                 cloud_queue_.pop();
+            }
+            applyPendingInitialPose();
+            if (wait_for_initialpose_ && !have_initialpose_) {   // boot without an initial pose: no matching yet
+                if (waiting_logged_++ % 100 == 0) std::cout << "[HDL] waiting for an initialpose input" << std::endl;
+                continue;
             }
             processPointCloud(task.cloud, task.timestamp);
         }
@@ -529,6 +540,57 @@ private:
         }
     }
 
+    // lidar -> base_link transform from the config (translation + roll/pitch/yaw)
+    Eigen::Matrix4f lidarToBase() const {
+        Eigen::Matrix4f lidar_to_base = Eigen::Matrix4f::Identity();
+        const Eigen::Vector3f translation = config_.getLidarToBaseLinkTranslation();
+        lidar_to_base(0, 3) = translation.x(); lidar_to_base(1, 3) = translation.y(); lidar_to_base(2, 3) = translation.z();
+        const Eigen::Vector3f rotation = config_.getLidarToBaseLinkRotation();
+        lidar_to_base.block<3, 3>(0, 0) = (Eigen::AngleAxisf(rotation.z(), Eigen::Vector3f::UnitZ()) *
+                                           Eigen::AngleAxisf(rotation.y(), Eigen::Vector3f::UnitY()) *
+                                           Eigen::AngleAxisf(rotation.x(), Eigen::Vector3f::UnitX())).toRotationMatrix();
+        return lidar_to_base;
+    }
+
+    // "initialpose" input (base_footprint in the map, e.g. from loc_refine_dora): handed to the worker thread, which
+    // rebuilds the pose estimator at the lidar pose before its next scan (no locking against scan matching)
+    void handleInitialPose(const char* data, size_t len) {
+        double t = 0.0; Eigen::Matrix4f map_base;
+        try {
+            if (!JsonSerializer::initialPoseFromJson(nlohmann::json::parse(std::string(data, len)), t, map_base)) {
+                std::cerr << "[HDL] bad initialpose JSON (" << len << " bytes), ignored" << std::endl;
+                return;
+            }
+        } catch (const std::exception&) {
+            std::cerr << "[HDL] initialpose is not JSON (" << len << " bytes), ignored" << std::endl;
+            return;
+        }
+        const Eigen::Matrix4f lidar = JsonSerializer::baseToLidarPose(map_base, lidarToBase());
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        pending_initialpose_ = std::make_pair(t, lidar);
+    }
+
+    // worker thread: apply a pending initial pose (rebuild the estimator, drop IMU from before it)
+    void applyPendingInitialPose() {
+        std::optional<std::pair<double, Eigen::Matrix4f>> p;
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            p.swap(pending_initialpose_);
+        }
+        if (!p) return;
+        const Eigen::Vector3f pos = p->second.block<3, 1>(0, 3);
+        const Eigen::Quaternionf quat(Eigen::Matrix3f(p->second.block<3, 3>(0, 0)));
+        pose_estimator_.reset(new PoseEstimator(registration_, pos, quat.normalized(), config_.getCoolTimeDuration()));
+        {
+            std::lock_guard<std::mutex> lock(imu_mutex_);
+            while (!imu_buffer_.empty() && imu_buffer_.front().timestamp < p->first) imu_buffer_.pop_front();
+        }
+        last_pointcloud_time_ = p->first;
+        have_initialpose_ = true;
+        std::cout << "[HDL] initial pose applied @" << std::fixed << p->first << ": lidar (" << pos.x() << ", " << pos.y()
+                  << ", " << pos.z() << ")" << std::endl;
+    }
+
     void publishPose(const Eigen::Matrix4f& pose, double timestamp) {
         // 将雷达坐标系的pose转换到base_link坐标系
         // base_link在地图坐标系下的位姿 = 雷达在地图坐标系下的位姿 * 雷达到base_link的变换
@@ -551,9 +613,14 @@ private:
         // 计算base_link在地图坐标系下的位姿
         Eigen::Matrix4f base_link_pose = pose * lidar_to_base;
 
+        // UKF standard deviations (state: pos 0-2, vel 3-5, quat w,x,y,z 6-9): position and yaw
+        const Eigen::MatrixXf P = pose_estimator_->cov();
+        const Eigen::Quaternionf q = pose_estimator_->quat();
+        const double std_xy = std::sqrt(std::max(0.0f, std::max(P(0, 0), P(1, 1))));
+        const double std_yaw_deg = JsonSerializer::yawStdFromQuatCov(q.w(), q.z(), P(6, 6), P(9, 9), P(6, 9)) * 180.0 / M_PI;
         nlohmann::json json_data = JsonSerializer::poseToJson(base_link_pose, timestamp, pose_seq_++,
                                                                statusStr(pose_estimator_->last_status()),
-                                                               pose_estimator_->last_fitness());
+                                                               pose_estimator_->last_fitness(), std_xy, std_yaw_deg);
         std::string json_str = json_data.dump();
 
         std::string topic = config_.getPoseTopic();
@@ -625,6 +692,10 @@ private:
     double scan_min_range_;
     double scan_max_range_;
     double scan_time_offset_ = 0.0;
+    bool wait_for_initialpose_ = false;
+    bool have_initialpose_ = false;              // worker thread only
+    size_t waiting_logged_ = 0;
+    std::optional<std::pair<double, Eigen::Matrix4f>> pending_initialpose_;   // guarded by queue_mutex_
 
     bool initialized_;
 

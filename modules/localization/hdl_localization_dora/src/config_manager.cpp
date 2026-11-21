@@ -201,4 +201,8 @@ Eigen::Vector3f ConfigManager::getLidarToBaseLinkRotation() const {
     );
 }
 
+bool ConfigManager::waitForInitialPose() const {
+    return config_.value("wait_for_initialpose", false);
+}
+
 } // namespace hdl_localization

@@ -75,6 +75,8 @@ public:
 
     // Output configuration
     bool shouldPublishAlignedPoints() const;
+    // true: no scan matching / pose output until the first "initialpose" input (boot without an initial pose)
+    bool waitForInitialPose() const;
     std::string getPoseTopic() const;
     std::string getAlignedPointsTopic() const;
 

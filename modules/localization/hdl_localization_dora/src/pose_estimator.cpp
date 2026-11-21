@@ -298,6 +298,8 @@ double PoseEstimator::last_correction_time() const {
   return last_correction_stamp;
 }
 
+Eigen::MatrixXf PoseEstimator::cov() const { return ukf->cov; }
+
 Eigen::Vector3f PoseEstimator::pos() const {
   return Eigen::Vector3f(ukf->mean[0], ukf->mean[1], ukf->mean[2]);
 }

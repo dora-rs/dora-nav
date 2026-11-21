@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include "json_serialization.h"
 #include <iostream>
 #include <boost/make_shared.hpp>
@@ -130,8 +132,42 @@ nlohmann::json JsonSerializer::poseToJson(const Eigen::Matrix4f& pose,
                                            double fitness) {
     nlohmann::json json_data = poseToJson(pose, timestamp, seq);
     json_data["status"] = status;
-    json_data["fitness"] = fitness;
+    if (std::isfinite(fitness)) json_data["fitness"] = fitness;   // NOT_CONVERGED: inf -> omitted (null broke consumers)
     return json_data;
+}
+
+nlohmann::json JsonSerializer::poseToJson(const Eigen::Matrix4f& pose, double timestamp, uint32_t seq,
+                                          const std::string& status, double fitness, double std_xy,
+                                          double std_yaw_deg) {
+    nlohmann::json json_data = poseToJson(pose, timestamp, seq, status, fitness);
+    json_data["std_xy"] = std_xy;
+    json_data["std_yaw_deg"] = std_yaw_deg;
+    return json_data;
+}
+
+bool JsonSerializer::initialPoseFromJson(const nlohmann::json& j, double& timestamp, Eigen::Matrix4f& map_base) {
+    try {
+        timestamp = j.at("header").at("timestamp").get<double>();
+        const auto& p = j.at("pose").at("position");
+        const auto& o = j.at("pose").at("orientation");
+        Eigen::Quaternionf q(o.at("w").get<float>(), o.at("x").get<float>(), o.at("y").get<float>(), o.at("z").get<float>());
+        if (q.norm() < 1e-6f) return false;
+        map_base = Eigen::Matrix4f::Identity();
+        map_base.block<3, 3>(0, 0) = q.normalized().toRotationMatrix();
+        map_base(0, 3) = p.at("x").get<float>(); map_base(1, 3) = p.at("y").get<float>(); map_base(2, 3) = p.at("z").get<float>();
+        return std::isfinite(timestamp) && map_base.allFinite();
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+Eigen::Matrix4f JsonSerializer::baseToLidarPose(const Eigen::Matrix4f& map_base, const Eigen::Matrix4f& lidar_to_base) {
+    return map_base * lidar_to_base.inverse();
+}
+
+double JsonSerializer::yawStdFromQuatCov(float qw, float qz, float Pww, float Pzz, float Pwz) {
+    const double v = static_cast<double>(qz) * qz * Pww + static_cast<double>(qw) * qw * Pzz - 2.0 * qw * qz * Pwz;
+    return 2.0 * std::sqrt(std::max(v, 0.0));
 }
 
 nlohmann::json JsonSerializer::poseToJson(const Eigen::Matrix4f& pose,

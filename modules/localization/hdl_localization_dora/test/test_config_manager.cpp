@@ -28,3 +28,15 @@ TEST(ConfigManager, ScanTimeOffsetRead) {
   ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"scan_matching": {"time_offset": 0.05}})")));
   EXPECT_DOUBLE_EQ(c.getScanMatchingTimeOffset(), 0.05);
 }
+
+TEST(ConfigManager, WaitForInitialPoseDefaultsFalse) {
+  auto& c = hdl_localization::ConfigManager::getInstance();
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"scan_matching": {}})")));
+  EXPECT_FALSE(c.waitForInitialPose());
+}
+
+TEST(ConfigManager, WaitForInitialPoseRead) {
+  auto& c = hdl_localization::ConfigManager::getInstance();
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"wait_for_initialpose": true})")));
+  EXPECT_TRUE(c.waitForInitialPose());
+}

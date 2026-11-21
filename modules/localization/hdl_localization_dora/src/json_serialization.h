@@ -68,6 +68,19 @@ public:
                                       const std::string& status,
                                       double fitness);
 
+    /** @brief ... plus the UKF standard deviations: "std_xy" (m, max of x / y) and "std_yaw_deg" */
+    static nlohmann::json poseToJson(const Eigen::Matrix4f& pose, double timestamp, uint32_t seq,
+                                      const std::string& status, double fitness, double std_xy, double std_yaw_deg);
+
+    /** @brief "initialpose" input: base_footprint pose in the map; header.timestamp and pose are required */
+    static bool initialPoseFromJson(const nlohmann::json& j, double& timestamp, Eigen::Matrix4f& map_base);
+
+    /** @brief lidar pose for a base pose: map_lidar = map_base * lidar_to_base^-1 */
+    static Eigen::Matrix4f baseToLidarPose(const Eigen::Matrix4f& map_base, const Eigen::Matrix4f& lidar_to_base);
+
+    /** @brief std of yaw = 2 atan2(qz, qw) from the (qw, qz) covariance block (first-order propagation, radians) */
+    static double yawStdFromQuatCov(float qw, float qz, float Pww, float Pzz, float Pwz);
+
     /**
      * @brief Convert pose matrix to JSON with velocity
      * @param pose 4x4 transformation matrix

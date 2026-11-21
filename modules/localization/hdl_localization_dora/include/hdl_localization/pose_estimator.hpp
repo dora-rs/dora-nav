@@ -84,6 +84,8 @@ public:
   Eigen::Vector3f vel() const;
   Eigen::Quaternionf quat() const;
   Eigen::Matrix4f matrix() const;
+  // UKF state covariance (pos 0-2, vel 3-5, quat w,x,y,z 6-9, biases 10-15); Plan 7 M3 pose std
+  Eigen::MatrixXf cov() const;
 
   Eigen::Vector3f odom_pos() const;
   Eigen::Quaternionf odom_quat() const;
