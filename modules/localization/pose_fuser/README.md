@@ -11,12 +11,14 @@
 | `map_odom` | 输出 | 每次重算时的 `map→odom`（`frame_id` = `map`，`child_frame_id` = `odom`） |
 | `map_base` | 输出 | 每条 odom 一条：Odometry JSON，`map→base_footprint` = `map→odom ∘ odom→base_footprint`，`twist` 原样照搬 odom（机体系） |
 
+
+**注意（hdl 的 `max_fitness_score`）：** `status` 过滤只拦得住 hdl 自己判为没配准上的帧。Tracer 配置的 `ndt.max_fitness_score` 是 5.0，而车库包上 fitness 中位 0.0024、最大 0.0039，所以 `SKIP_FITNESS` 实际上不会出现，NDT 落进错误局部极小时位姿仍标 `CORRECTED`，`map→odom` 会跟着走。门限没收紧是故意的：收紧后初始位姿偏一点 hdl 就永远不做配准、也就永远收敛不了。按 fitness 判断定位是否可信是 loc_trust 的事（Plan 7 M3）。
 ## 怎么算
 
 - 地图位姿的时刻 t 一般就是某条 odom 的时刻（hdl 吃 `super_lio_dora` 的 `cloud_body`，时间戳与 odom 相同）；不相同时在前后两条 odom 之间插值（位置线性、姿态 slerp）。
 - 地图位姿比最新 odom 还新：先挂起（最多 10 条），等后面的 odom 到了再算。
 - 比 2 s 的 odom 历史还旧，或前后两条 odom 相隔超过 0.2 s：丢弃，节点退出时打印丢弃数。
-- odom 时间戳回跳（录包循环、`super_lio_dora` 重启）：清空历史和 `map→odom`，直到下一个地图位姿才再输出 `map_base`。
+- odom 时间戳回跳（录包循环），或相邻两条 odom 间隔超过 0.5 s（`super_lio_dora` 崩溃后被 dora 重启：时钟不回跳，但 odom 坐标系从新原点开始，初始化至少 0.8 s）：清空历史和 `map→odom`，直到下一个地图位姿才再输出 `map_base`。
 - 地图位姿停了以后 `map→odom` 保持上一次的值，**不判断是否过期**——定位是否可信由 loc_trust 判断（Plan 7 M3）。
 
 ## 示例

@@ -113,3 +113,16 @@ TEST(PoseFuserJson, MapBaseRoundTrip) {
   EXPECT_NE(s.find("\"child_frame_id\":\"base_footprint\""), std::string::npos);
   EXPECT_NE(pose_fuser::mapOdomToJson(1.0, 2, T).find("\"child_frame_id\":\"odom\""), std::string::npos);
 }
+
+TEST(PoseFuser, OdomGapResets) {                    // final review I1: Super-LIO crash-restart on a monotonic clock
+  PoseFuser f;
+  f.onOdom(10.0, P(5, 0, 0));
+  ASSERT_TRUE(f.onMapPose(10.0, P(5, 0, 0)).map_odom);
+  ASSERT_TRUE(f.onOdom(10.1, P(5.01, 0, 0)).map_base);
+  const auto r = f.onOdom(11.2, P(0, 0, 0));          // new process: odom restarts at its origin after >= 0.8 s init
+  EXPECT_TRUE(r.reset);
+  EXPECT_FALSE(r.map_base);                           // the old map->odom must not be applied to the new odom frame
+  ASSERT_TRUE(f.onMapPose(11.2, P(5.02, 0, 0)).map_odom);
+  const auto b = f.onOdom(11.3, P(0.01, 0, 0));
+  ASSERT_TRUE(b.map_base); expectPose(*b.map_base, 5.03, 0, 0);
+}

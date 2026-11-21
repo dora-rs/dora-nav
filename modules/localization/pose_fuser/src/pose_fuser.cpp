@@ -2,7 +2,8 @@
 
 namespace pose_fuser {
 
-PoseFuser::PoseFuser(double history_s, double max_gap_s) : history_s_(history_s), max_gap_s_(max_gap_s) {}
+PoseFuser::PoseFuser(double history_s, double max_gap_s, double restart_gap_s)
+    : history_s_(history_s), max_gap_s_(max_gap_s), restart_gap_s_(restart_gap_s) {}
 
 void PoseFuser::reset() {
   odom_.clear();
@@ -43,7 +44,7 @@ void PoseFuser::resolvePending(FuserOutput& out) {
 
 FuserOutput PoseFuser::onOdom(double t, const Eigen::Isometry3d& odom_base) {
   FuserOutput out;
-  if (!odom_.empty() && t < odom_.back().first) {
+  if (!odom_.empty() && (t < odom_.back().first || t - odom_.back().first > restart_gap_s_)) {
     reset();
     out.reset = true;
   }

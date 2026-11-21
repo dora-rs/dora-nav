@@ -49,7 +49,8 @@ int main() {
           ++n_odom;
           const auto out = fuser.onOdom(t, T);
           if (out.reset && resets++ % 10 == 0)
-            std::cerr << "[pose_fuser] odom clock jumped back: map->odom cleared until the next map pose\n";
+            std::cerr << "[pose_fuser] odom clock jumped back or odom restarted (gap > 0.5 s): map->odom cleared until "
+                         "the next map pose\n";
           if (out.map_odom) send(ctx, "map_odom", pose_fuser::mapOdomToJson(t, seq_mo++, *out.map_odom));
           if (out.map_base) send(ctx, "map_base", pose_fuser::mapBaseToJson(t, seq_mb++, *out.map_base, lin, ang));
         }
