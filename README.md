@@ -32,6 +32,7 @@ DORA-NAV 的目标是提供面向软硬件融合场景提供一体化导航整�
 |            | `drivers/rslidar_sdk`                       | RoboSense 速腾雷达驱动（点云 + IMU）             |
 | 里程计     | `odometry/super_lio_dora`                   | Super-LIO 激光惯性里程计（GPLv3，输入 MID360 点云 + IMU） |
 | 定位       | `localization/hdl_localization_dora`        | 点云 + IMU 融合定位（NDT 配准，带雷达-底盘外参） |
+| 定位       | `localization/pose_fuser`                   | 地图定位位姿 + 里程计 → `map→odom`，按里程计频率输出 `map→base_footprint` |
 | 建图       | `mapping/hdl_graph_slam_dora`               | 移植自 hdl_graph_slam 的图优化 SLAM              |
 |            | `mapping/lightning_lm_mapping`              | 基于 lightning-lm 的建图（带回环检测）           |
 |            | `mapping/ndt_mapping_dora`                  | NDT 建图（默认不编译）                           |
@@ -97,7 +98,7 @@ NavigationFramework/
 ├── apps/               # dora dataflow 编排文件（run/localization/mapping/lidar）
 ├── modules/            # 功能节点（drivers/localization/mapping/planner/chassis/interface/visualization）
 │   ├── drivers/        #   雷达驱动（livox / rslidar）
-│   ├── localization/   #   hdl_localization（定位）
+│   ├── localization/   #   hdl_localization（定位）、pose_fuser（位姿融合）
 │   ├── mapping/        #   hdl_graph_slam / lightning_lm / ndt_mapping（建图）
 │   ├── planner/        #   global(astar) / local(pure_pursuit, dwa)
 │   ├── chassis/        #   ranger / mickrobot 底盘

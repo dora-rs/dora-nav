@@ -61,6 +61,7 @@ endif()
 
 if(BUILD_LOCALIZATION)
     add_subdirectory(modules/localization/hdl_localization_dora)
+    add_subdirectory(modules/localization/pose_fuser)
 endif()
 
 if(BUILD_ODOMETRY)
