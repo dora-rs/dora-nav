@@ -1,14 +1,14 @@
 {
-  "_comment": "Tracer Mini + Mid-360 (Plan 7 M2). Input: super_lio_dora cloud_body (undistorted scan in base_footprint, so lidar_to_base_link is zero and initial_pose is the base pose). initial_pose = the ROS garage bench pose (-0.06, 0.015, yaw 4.4 deg). pcd_file is relative to the dataflow directory (DORA_NAV apps/).",
+  "_comment": "Tracer Mini + Mid-360 (Plan 7 M2, tuned on the garage bag tracer_20261105_124013 / map garage_dev_121829: map->odom drift p95 4.2 cm, yaw p95 0.79 deg, trusted after 2.9 s; ROS mcl_3dl 6.8 cm / 0.81 deg). Input: the raw Livox cloud as XYZI in livox_frame (+ Mid-360 IMU); livox_frame in base_footprint = (0.03, 0, 0.414), so lidar_to_base_link is its inverse and initial_pose is the lidar pose of the ROS bench pose (base -0.06, 0.015, yaw 4.4 deg). Changed from the module defaults: ndt.resolution 2.0->1.5, scan_matching.downsample_resolution 0.6->0.2, scan_matching.max_range 50->20, map.downsample_resolution 0.3->0.1. pcd_file is relative to the dataflow directory (DORA_NAV apps/).",
   "map": {
     "pcd_file": "../maps/pcd/map.pcd",
-    "downsample_resolution": 0.3
+    "downsample_resolution": 0.1
   },
   "initial_pose": {
     "position": {
-      "x": -0.06,
-      "y": 0.015,
-      "z": 0.0
+      "x": -0.03008841738837761,
+      "y": 0.017301570261384402,
+      "z": 0.414
     },
     "orientation": {
       "w": 0.9992629,
@@ -19,9 +19,9 @@
   },
   "transform": {
     "lidar_to_base_link": {
-      "x": 0.0,
-      "y": 0.0,
-      "z": 0.0,
+      "x": -0.03,
+      "y": -0.0,
+      "z": -0.414,
       "roll": 0.0,
       "pitch": 0.0,
       "yaw": 0.0
@@ -35,7 +35,7 @@
   },
   "ndt": {
     "method": "NDT_OMP",
-    "resolution": 2.0,
+    "resolution": 1.5,
     "neighbor_search_method": "DIRECT1",
     "neighbor_search_radius": 2.0,
     "transformation_epsilon": 0.05,
@@ -44,9 +44,9 @@
     "max_fitness_score": 5.0
   },
   "scan_matching": {
-    "downsample_resolution": 0.6,
+    "downsample_resolution": 0.2,
     "min_range": 1.0,
-    "max_range": 50.0
+    "max_range": 20.0
   },
   "ukf": {
     "process_noise": {
