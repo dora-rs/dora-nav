@@ -30,6 +30,7 @@ DORA-NAV 的目标是提供面向软硬件融合场景提供一体化导航整�
 | ---------- | ------------------------------------------- | ------------------------------------------------ |
 | 传感器驱动 | `drivers/livox_driver`                      | Livox MID360 驱动（点云 + IMU）                  |
 |            | `drivers/rslidar_sdk`                       | RoboSense 速腾雷达驱动（点云 + IMU）             |
+| 里程计     | `odometry/super_lio_dora`                   | Super-LIO 激光惯性里程计（GPLv3，输入 MID360 点云 + IMU） |
 | 定位       | `localization/hdl_localization_dora`        | 点云 + IMU 融合定位（NDT 配准，带雷达-底盘外参） |
 | 建图       | `mapping/hdl_graph_slam_dora`               | 移植自 hdl_graph_slam 的图优化 SLAM              |
 |            | `mapping/lightning_lm_mapping`              | 基于 lightning-lm 的建图（带回环检测）           |
