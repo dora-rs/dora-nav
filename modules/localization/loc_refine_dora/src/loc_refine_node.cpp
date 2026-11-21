@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
     free_dora_event(event);
   }
   std::cout << "[loc_refine_dora] stop | state " << to_string(driver.state()) << " (" << driver.reason()
-            << "), clouds without odom " << driver.droppedClouds() << std::endl;
+            << "), clouds without odom " << driver.droppedClouds() << ", restarts " << driver.restarts() << std::endl;
   free_dora_context(ctx);
   return rc;
 }

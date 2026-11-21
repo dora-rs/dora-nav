@@ -141,3 +141,33 @@ TEST(LocRefineDriver, ResultJsonHasRosKeys) {
     EXPECT_NE(lines[0].find(k), std::string::npos) << k;
   EXPECT_TRUE(r.d->takeResults().empty());
 }
+
+// --- final review fixes ---
+TEST(LocRefineDriver, ClockJumpResets) {   // I2: bag loop / sensor clock reset: back to WAIT_DATA, boots again
+  Rig r; double t = r.bootPublish();
+  ASSERT_GE(t, 0.0);
+  EXPECT_EQ(r.d->state(), RelocState::CONVERGING);
+  std::optional<Publish> again;
+  for (double tb = 0.0; tb < 3.0 && !again; tb += 0.1) {   // stamps start over at 0 (were ~1-2 s)
+    again = r.step(2 * tb);                  // still behind the old stamps at first
+    if (tb == 0.0) EXPECT_EQ(r.d->state(), RelocState::WAIT_DATA) << r.d->reason();
+  }
+  EXPECT_TRUE(again.has_value());
+}
+
+TEST(LocRefineDriver, OdomGapResets) {   // I2: Super-LIO restarted (new odom frame) without a clock jump
+  Rig r; double t = r.bootPublish();
+  ASSERT_GE(t, 0.0);
+  r.step(t + 1.0);                          // 1 s gap > 0.5 s
+  EXPECT_EQ(r.d->state(), RelocState::WAIT_DATA) << r.d->reason();
+}
+
+TEST(LocRefineDriver, ManualInitialPoseUsesDataTime) {   // I3: a manual pose stamped by another clock
+  Rig r; double t = r.bootPublish();
+  ASSERT_GE(t, 0.0);
+  r.d->onManualInitialPose(1.0e9);         // e.g. wall clock, far ahead of the data time
+  EXPECT_EQ(r.d->reason(), "manual initial pose");
+  bool timed_out = false;                  // no trust: CONVERGING must still time out in data time (10 s)
+  for (int k = 0; k < 120 && !timed_out; ++k) { t += 0.1; r.step(t); timed_out = r.d->reason() == "did not converge"; }
+  EXPECT_TRUE(timed_out);
+}

@@ -12,8 +12,20 @@ using namespace superlio_loc_refine;
 LocRefineDriver::LocRefineDriver(DriverConfig cfg, SolveFn solve, bool async)
     : cfg_(std::move(cfg)), solve_(std::move(solve)), async_(async), fsm_(cfg_.fsm), acc_(cfg_.window_s, 0.05f) {}
 
+void LocRefineDriver::resetForRestart() {
+  odom_.clear();
+  acc_.clear();
+  trust_.reset();
+  map_pose_.reset();
+  t_first_scan_.reset();
+  fsm_ = RelocFsm(cfg_.fsm);
+  if (solving_) discard_result_ = true;   // its solve id may collide with the new FSM's
+  ++restarts_;
+}
+
 void LocRefineDriver::onOdom(double t, const Eigen::Isometry3d& odom_base) {
-  if (!odom_.empty() && t < odom_.back().first) odom_.clear();   // clock jumped back (bag loop / restart)
+  if (last_t_ && (t < *last_t_ || t - *last_t_ > kRestartGapS)) resetForRestart();
+  last_t_ = t;
   odom_.emplace_back(t, odom_base);
   while (odom_.size() > 2 && odom_.front().first < t - 2.0) odom_.pop_front();
 }
@@ -37,7 +49,7 @@ void LocRefineDriver::onMapPose(double t, double x, double y, double yaw) {
   map_pose_ = std::make_pair(t, std::array<double, 3>{x, y, yaw});
 }
 
-void LocRefineDriver::onManualInitialPose(double t) { fsm_.on_manual_initialpose(t); }
+void LocRefineDriver::onManualInitialPose(double t) { fsm_.on_manual_initialpose(last_t_ ? *last_t_ : t); }
 
 bool LocRefineDriver::scanFresh(double t) const { return acc_.size() > 0 && t - acc_.latest_t() <= cfg_.max_scan_age_s; }
 
@@ -61,6 +73,7 @@ RelocResult LocRefineDriver::takeResult() {
 
 std::optional<Publish> LocRefineDriver::tick(double t) {
   std::optional<Publish> out;
+  if (resultReady() && discard_result_) { takeResult(); discard_result_ = false; }   // from before a restart
   if (resultReady()) {
     RelocResult r = takeResult();
     raw_ = {r.x, r.y, r.yaw};

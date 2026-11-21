@@ -1,0 +1,60 @@
+// TrustNodeCore: the loc_trust_dora node's logic without dora (Plan 7 M3, final review I2 / I4).
+//   - data clock = the newest stamp seen on ANY input; the status is re-judged at it (poll), so a stopped odometry is
+//     reported (LioHealth "stale") while hdl / clouds keep arriving -- not only when odometry arrives
+//   - an odometry stamp going back or a gap > 0.5 s (bag loop, sensor clock reset, Super-LIO restart in a new odom
+//     frame) resets LocTrust / LioHealth / HdlSignals: trust then waits for a new initial pose (loc_refine_dora resets
+//     on the same rule and relocalizes)
+//   If every input stops, nothing is published: the consumer (cmd_gate, Plan 7 M4) must time the status out itself.
+#ifndef LOC_TRUST_DORA_TRUST_NODE_CORE_H_
+#define LOC_TRUST_DORA_TRUST_NODE_CORE_H_
+
+#include <deque>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "hdl_signals.h"
+#include "lio_health.h"
+#include "loc_trust.h"
+
+namespace loc_trust_dora {
+
+struct TrustStatus {
+  double t;
+  int status;
+  std::string reason;
+  int lio_status;
+  std::string lio_reason;
+};
+
+class TrustNodeCore {
+ public:
+  TrustNodeCore(TrustParams tp, LioParams lp, HdlSignalParams hp);
+  void onInitialPose(double t);
+  void onOdom(double t, const Pose2& odom_base);
+  void onCloud(double t);
+  void onMapPose(double t, const std::string& status, std::optional<double> fitness, double std_xy, double std_yaw_deg);
+  void onMapOdom(double t, const Pose2& map_odom);
+  // the status at the data clock, at most one per min_period_s of data time (nullopt: nothing new / no data yet)
+  std::optional<TrustStatus> poll(double min_period_s = 0.05);
+  size_t restarts() const { return restarts_; }
+
+  static constexpr double kRestartGapS = 0.5;   // as pose_fuser and loc_refine_dora
+
+ private:
+  void advance(double t);
+  void reset();
+
+  TrustParams tp_; LioParams lp_; HdlSignalParams hp_;
+  std::unique_ptr<LocTrust> lt_;
+  std::unique_ptr<LioHealth> lio_;
+  std::unique_ptr<HdlSignals> hdl_;
+  std::deque<std::pair<double, Pose2>> odom_;   // last ~2 s, to pair map->odom with the robot's odom pose
+  std::optional<double> now_, last_odom_t_, last_poll_t_;
+  size_t restarts_ = 0;
+};
+
+}  // namespace loc_trust_dora
+
+#endif  // LOC_TRUST_DORA_TRUST_NODE_CORE_H_

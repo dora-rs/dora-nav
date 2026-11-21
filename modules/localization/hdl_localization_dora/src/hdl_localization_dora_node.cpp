@@ -305,7 +305,7 @@ private:
                 task = std::move(cloud_queue_.front());
                 cloud_queue_.pop();
             }
-            applyPendingInitialPose();
+            applyPendingInitialPose(task.timestamp);
             if (wait_for_initialpose_ && !have_initialpose_) {   // boot without an initial pose: no matching yet
                 if (waiting_logged_++ % 100 == 0) std::cout << "[HDL] waiting for an initialpose input" << std::endl;
                 continue;
@@ -570,8 +570,10 @@ private:
         pending_initialpose_ = std::make_pair(t, lidar);
     }
 
-    // worker thread: apply a pending initial pose (rebuild the estimator, drop IMU from before it)
-    void applyPendingInitialPose() {
+    // worker thread: apply a pending initial pose (rebuild the estimator, drop IMU from before it). `now` is the stamp of
+    // the scan about to be matched: the message's own stamp may come from another clock (a bridge's wall clock) and is
+    // only logged -- ROS hdl_localization ignores it too (final review M3 I3)
+    void applyPendingInitialPose(double now) {
         std::optional<std::pair<double, Eigen::Matrix4f>> p;
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -583,9 +585,9 @@ private:
         pose_estimator_.reset(new PoseEstimator(registration_, pos, quat.normalized(), config_.getCoolTimeDuration()));
         {
             std::lock_guard<std::mutex> lock(imu_mutex_);
-            while (!imu_buffer_.empty() && imu_buffer_.front().timestamp < p->first) imu_buffer_.pop_front();
+            while (!imu_buffer_.empty() && imu_buffer_.front().timestamp < now) imu_buffer_.pop_front();
         }
-        last_pointcloud_time_ = p->first;
+        last_pointcloud_time_ = now;
         have_initialpose_ = true;
         std::cout << "[HDL] initial pose applied @" << std::fixed << p->first << ": lidar (" << pos.x() << ", " << pos.y()
                   << ", " << pos.z() << ")" << std::endl;

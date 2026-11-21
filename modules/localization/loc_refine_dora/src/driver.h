@@ -38,6 +38,7 @@ class LocRefineDriver {
   void onCloudBody(double t, const std::vector<Eigen::Vector3f>& pts_in_base);   // dropped without odom at t
   void onTrust(double t, bool ok);
   void onMapPose(double t, double x, double y, double yaw);
+  // t is ignored when odometry has been seen: the FSM runs on the data clock, whatever clock stamped the message
   void onManualInitialPose(double t);
   std::optional<Publish> tick(double t);   // the last publish of this tick, if any
 
@@ -45,6 +46,7 @@ class LocRefineDriver {
   std::string reason() const { return fsm_.reason(); }
   std::vector<std::string> takeResults();
   size_t droppedClouds() const { return dropped_clouds_; }
+  size_t restarts() const { return restarts_; }
 
  private:
   bool scanFresh(double t) const;
@@ -53,6 +55,11 @@ class LocRefineDriver {
   superlio_loc_refine::RelocResult takeResult();
   void act(const superlio_loc_refine::FsmAction& a, double t, std::optional<Publish>& out);
   void report(const superlio_loc_refine::RelocResult& r, const superlio_loc_refine::FsmAction& a, double t);
+  void resetForRestart();
+
+  // an odometry stamp going back (bag loop, sensor clock reset) or a gap longer than this (Super-LIO restarted in a
+  // new odom frame; it needs >= 0.8 s to initialise) resets everything -- as pose_fuser does
+  static constexpr double kRestartGapS = 0.5;
 
   DriverConfig cfg_;
   SolveFn solve_;
@@ -71,7 +78,9 @@ class LocRefineDriver {
   std::optional<double> t_first_scan_;
   std::array<double, 3> raw_{0, 0, 0};
   std::vector<std::string> results_;
-  size_t dropped_clouds_ = 0;
+  size_t dropped_clouds_ = 0, restarts_ = 0;
+  std::optional<double> last_t_;   // newest odometry stamp (the data clock)
+  bool discard_result_ = false;    // a solve started before a restart: drop its result
 };
 
 }  // namespace loc_refine_dora

@@ -3,7 +3,9 @@
 //   argv[1]: JSON parameters (default <module>/config/loc_trust_tracer.json): "trust", "lio_health", "hdl"
 //   inputs : initialpose (loc_refine_dora / manual), odom (super_lio_dora, odom->base), cloud (any point cloud:
 //            only its stamp, scan freshness), map_pose (hdl pose JSON), map_odom (pose_fuser)
-//   output : status  {"timestamp","status":0|2,"reason","lio":{"status","reason"}}
+//   output : status  {"timestamp","status":0|2,"reason","lio":{"status","reason"}}, re-judged on every input at
+//            the data clock (newest stamp), at most every 0.05 s; nothing at all when every input stops -- the consumer
+//            must time the status out (cmd_gate, Plan 7 M4)
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -18,9 +20,7 @@ extern "C" {
 #include "node_api.h"
 }
 
-#include "hdl_signals.h"
-#include "lio_health.h"
-#include "loc_trust.h"
+#include "trust_node_core.h"
 
 using namespace loc_trust_dora;
 using nlohmann::json;
@@ -70,8 +70,7 @@ int main(int argc, char** argv) {
             << " require_scan " << lp.require_scan << std::endl;
   void* ctx = init_dora_context_from_env();
   if (ctx == nullptr) { std::cerr << "[loc_trust_dora] failed to init dora context\n"; return 1; }
-  LocTrust lt(tp); LioHealth lio(lp); HdlSignals hdl(hp);
-  std::deque<std::pair<double, Pose2>> odom;   // last ~2 s, to pair map->odom with the robot's odom pose
+  TrustNodeCore core(tp, lp, hp);
   std::string last;
   size_t bad = 0;
   while (true) {
@@ -87,38 +86,29 @@ int main(int argc, char** argv) {
       try {
         if (id == "cloud") {
           double t = 0;
-          if (len >= 8) { std::memcpy(&t, data, 8); lio.on_scan(t); }   // XYZI / MID360-style stamp: first f64 (XYZI)
+          if (len >= 8) { std::memcpy(&t, data, 8); core.onCloud(t); }   // XYZI: the first f64 is the stamp
         } else {
           const json j = json::parse(std::string(data, len));
           double t; Pose2 p;
           if (id == "initialpose") {
-            lt.on_initialpose(j.at("header").at("timestamp").get<double>());
+            core.onInitialPose(j.at("header").at("timestamp").get<double>());
             std::cout << "[loc_trust_dora] initial pose from " << j.value("source", std::string("?")) << std::endl;
           } else if (id == "odom" && pose2(j, t, p)) {
-            if (!odom.empty() && t < odom.back().first) odom.clear();
-            odom.emplace_back(t, p);
-            while (odom.size() > 2 && odom.front().first < t - 2.0) odom.pop_front();
-            lio.on_odom(t, p.x, p.y, p.yaw);
-            const auto ls = lio.status(t);
-            lt.on_lio_health(t, ls.first);
-            const auto s = lt.status(t);
-            const json out = {{"timestamp", t}, {"status", s.first}, {"reason", s.second},
-                              {"lio", {{"status", ls.first}, {"reason", ls.second}}}};
-            send(ctx, "status", out.dump());
-            if (s.second != last) { std::cout << "[loc_trust_dora] " << s.second << " @" << std::fixed << t << std::endl; last = s.second; }
+            core.onOdom(t, p);
           } else if (id == "map_pose") {
-            t = j.at("header").at("timestamp").get<double>();
             std::optional<double> fit;
             if (j.contains("fitness") && j["fitness"].is_number()) fit = j["fitness"].get<double>();
-            hdl.on_hdl_pose(t, j.value("status", std::string("CORRECTED")), fit, j.value("std_xy", 0.0), j.value("std_yaw_deg", 0.0));
-            lt.on_mcl_status(t, hdl.mcl_status(), hdl.match_ratio());
-            lt.on_pose(t, hdl.std_xy(), hdl.std_xy(), hdl.std_yaw_rad());
+            core.onMapPose(j.at("header").at("timestamp").get<double>(), j.value("status", std::string("CORRECTED")), fit,
+                           j.value("std_xy", 0.0), j.value("std_yaw_deg", 0.0));
           } else if (id == "map_odom" && pose2(j, t, p)) {
-            Pose2 ob{0, 0, 0};   // the robot's odom pose at this stamp (nearest within 0.1 s)
-            double best = 0.1;
-            for (const auto& o : odom) if (std::abs(o.first - t) < best) { best = std::abs(o.first - t); ob = o.second; }
-            lt.on_map_odom(t, p.x, p.y, p.yaw, ob);
+            core.onMapOdom(t, p);
           }
+        }
+        if (const auto s = core.poll()) {   // re-judged on every input at the data clock (final review I4)
+          const json out = {{"timestamp", s->t}, {"status", s->status}, {"reason", s->reason},
+                            {"lio", {{"status", s->lio_status}, {"reason", s->lio_reason}}}};
+          send(ctx, "status", out.dump());
+          if (s->reason != last) { std::cout << "[loc_trust_dora] " << s->reason << " @" << std::fixed << s->t << std::endl; last = s->reason; }
         }
       } catch (const std::exception& e) {
         if (bad++ % 100 == 0) std::cerr << "[loc_trust_dora] bad " << id << " input: " << e.what() << "\n";
@@ -126,6 +116,7 @@ int main(int argc, char** argv) {
     }
     free_dora_event(event);
   }
+  std::cout << "[loc_trust_dora] stop | restarts " << core.restarts() << std::endl;
   free_dora_context(ctx);
   return 0;
 }
