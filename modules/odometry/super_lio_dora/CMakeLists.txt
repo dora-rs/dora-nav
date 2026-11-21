@@ -30,12 +30,13 @@ add_test(NAME super_lio_provenance COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test
 
 # --- node-side code (wire formats, data wrapper, params) and unit tests ---
 find_package(nlohmann_json REQUIRED)
+find_package(yaml-cpp REQUIRED)
 find_package(GTest REQUIRED)
 file(GLOB SUPER_LIO_DORA_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 list(FILTER SUPER_LIO_DORA_SRC EXCLUDE REGEX "super_lio_dora_node\\.cpp$")
 add_library(super_lio_dora_lib STATIC ${SUPER_LIO_DORA_SRC})
 set_target_properties(super_lio_dora_lib PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-target_link_libraries(super_lio_dora_lib PUBLIC super_lio_core nlohmann_json::nlohmann_json)
+target_link_libraries(super_lio_dora_lib PUBLIC super_lio_core nlohmann_json::nlohmann_json yaml-cpp)
 
 file(GLOB SUPER_LIO_DORA_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test/test_*.cpp)
 add_executable(test_super_lio_dora ${SUPER_LIO_DORA_TESTS})
