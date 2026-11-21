@@ -63,6 +63,7 @@ if(BUILD_LOCALIZATION)
     add_subdirectory(modules/localization/hdl_localization_dora)
     add_subdirectory(modules/localization/pose_fuser)
     add_subdirectory(modules/localization/loc_refine_dora)
+    add_subdirectory(modules/localization/loc_trust_dora)
 endif()
 
 if(BUILD_ODOMETRY)
