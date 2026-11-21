@@ -4,10 +4,12 @@
 #define SUPER_LIO_DORA_DATA_WRAPPER_H_
 
 #include <deque>
+#include <functional>
 #include <memory>
 #include <tuple>
 #include <vector>
 
+#include <pcl/io/pcd_io.h>   // OctVoxMap.hpp uses pcl::io without including it
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
 
@@ -26,12 +28,33 @@ class DataWrapper {
  public:
   using Ptr = std::shared_ptr<DataWrapper>;
 
-  bool sync_measure(MeasureGroup& meas);
+  // --- inputs (from the dora node) ---
+  // Mirrors ROSWrapper::imuHandler: an IMU sample older than the last one clears the IMU buffer (loop back);
+  // once the ESKF is set, each sample is propagated and the robot state is reported through on_imu_odom.
+  void push_imu(const IMUData& d);
+  void push_lidar(const LidarData& d) { lidar_buffer_.push_back(d); }
+
+  // --- what the vendored core calls (same names as ROSWrapper) ---
+  bool sync_measure(MeasureGroup& meas);   // line-for-line ROSWrapper::sync_measure
   void setESKF(ESKF::Ptr& eskf) { eskf_ = eskf; }
-  void pub_odom(const NavState& state);
+  void pub_odom(const NavState& state);    // base pose via g_odom_robo, body-frame velocity (ROSWrapper::pub_odom)
   void pub_cloud_world(const BASIC::CloudPtr& pc, double time);
 
+  // --- outputs (set by the dora node; not called when empty) ---
+  // stamp, base_footprint position / orientation in odom, linear velocity in the base frame
+  std::function<void(double, const Eigen::Vector3d&, const Eigen::Quaterniond&, const Eigen::Vector3d&)> on_odom;
+  std::function<void(double, const DynamicState&)> on_imu_odom;   // IMU-rate robot state from ESKF::Predict
+  std::function<void(const BASIC::CloudPtr&, double)> on_cloud_world;
+
+  size_t imu_buffer_size() const { return imu_buffer_.size(); }
+  size_t lidar_buffer_size() const { return lidar_buffer_.size(); }
+
  private:
+  std::deque<IMUData> imu_buffer_;
+  std::deque<LidarData> lidar_buffer_;
+  bool lidar_pushed_ = false;
+  double last_timestamp_imu_ = -1.0;
+  double last_timestamp_lidar_ = -1.0;
   ESKF::Ptr eskf_{nullptr};
 };
 
