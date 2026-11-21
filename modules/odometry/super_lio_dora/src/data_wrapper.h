@@ -48,6 +48,8 @@ class DataWrapper {
   // IMU-rate robot state from ESKF::Predict: stamp, robot pose (state_robot), body-frame linear / angular velocity
   std::function<void(double, const DynamicState&, const Eigen::Vector3d&, const Eigen::Vector3d&)> on_imu_odom;
   std::function<void(const BASIC::CloudPtr&, double)> on_cloud_world;
+  // the same undistorted scan in the robot frame (lio.ros.robot_frame) with the odom stamp; needs a pub_odom first
+  std::function<void(const BASIC::CloudPtr&, double)> on_cloud_body;
 
   // true once after an IMU loop back: the core's state (ESKF time, map, kf_init statics) belongs to the old clock,
   // so the node restarts Super-LIO
@@ -65,6 +67,9 @@ class DataWrapper {
   double last_timestamp_lidar_ = -1.0;
   ESKF::Ptr eskf_{nullptr};
   bool reset_ = false;
+  bool have_robot_ = false;   // robot pose of the last pub_odom (for on_cloud_body)
+  BASIC::M3 robot_R_ = BASIC::M3::Identity();
+  BASIC::V3 robot_t_ = BASIC::V3::Zero();
 };
 
 // ESKF::Predict fills only time, R and p of the robot state ("todo: v, w, a"); the velocities come from the IMU state:

@@ -92,3 +92,32 @@ TEST(RobotTwist, FromImuState) {                   // review C1: odom_imu must c
   EXPECT_NEAR(v.x(), 0.0, 1e-6); EXPECT_NEAR(v.y(), -1.0, 1e-6);   // heading +90 deg: world +x is body -y
   EXPECT_NEAR(w.z(), 0.5, 1e-6);
 }
+
+TEST(DataWrapper, CloudBodyInRobotFrame) {         // Plan 7 M2 task 1: cloud_body = undistorted scan in base_footprint
+  const BASIC::M3 I3 = BASIC::M3::Identity();
+  LI2Sup::g_odom_robo = BASIC::SE3(I3, BASIC::V3(0.041, 0.023, 0.370));
+  DataWrapper w; Eigen::Vector3d robo_p; Eigen::Quaterniond robo_q;
+  w.on_odom = [&](double, const Eigen::Vector3d& p, const Eigen::Quaterniond& q, const Eigen::Vector3d&) {
+    robo_p = p; robo_q = q; };
+  std::vector<Eigen::Vector3f> got; double got_t = -1;
+  w.on_cloud_body = [&](const BASIC::CloudPtr& pc, double t) {
+    got_t = t; for (const auto& pt : pc->points) got.emplace_back(pt.x, pt.y, pt.z); };
+  const BASIC::M3 Rz90 = Eigen::AngleAxisf(M_PI / 2, Eigen::Vector3f::UnitZ()).toRotationMatrix();
+  LI2Sup::NavState s(5.0, BASIC::SO3(Rz90), BASIC::V3(1, 2, 0.4));
+  w.pub_odom(s);
+  const Eigen::Vector3d world = robo_q * Eigen::Vector3d(1, 0, 0.2) + robo_p;   // a point 1 m ahead, 0.2 m up
+  BASIC::CloudPtr pc(new BASIC::PointCloudType());
+  BASIC::PointType pt; pt.x = world.x(); pt.y = world.y(); pt.z = world.z(); pt.intensity = 7; pc->push_back(pt);
+  w.pub_cloud_world(pc, 5.0);
+  ASSERT_EQ(got.size(), 1u);
+  EXPECT_DOUBLE_EQ(got_t, 5.0);
+  EXPECT_NEAR(got[0].x(), 1.0, 1e-4); EXPECT_NEAR(got[0].y(), 0.0, 1e-4); EXPECT_NEAR(got[0].z(), 0.2, 1e-4);
+}
+
+TEST(DataWrapper, CloudBodyNeedsOdomFirst) {
+  DataWrapper w; bool called = false;
+  w.on_cloud_body = [&](const BASIC::CloudPtr&, double) { called = true; };
+  BASIC::CloudPtr pc(new BASIC::PointCloudType()); pc->push_back(BASIC::PointType());
+  w.pub_cloud_world(pc, 1.0);
+  EXPECT_FALSE(called);
+}

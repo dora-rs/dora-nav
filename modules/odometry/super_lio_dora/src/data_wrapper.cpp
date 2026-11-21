@@ -69,10 +69,11 @@ bool DataWrapper::sync_measure(MeasureGroup& meas) {
 }
 
 void DataWrapper::pub_odom(const NavState& state) {
-  if (!on_odom) return;
   // ROSWrapper::pub_odom (pub_odom_robot_): robot = IMU pose composed with g_odom_robo
   const BASIC::V3 robo_position = state.R.R_ * (-g_odom_robo.R_ * g_odom_robo.t_) + state.p;
   const BASIC::M3 robo_R = state.R.R_ * g_odom_robo.R_;
+  robot_R_ = robo_R; robot_t_ = robo_position; have_robot_ = true;
+  if (!on_odom) return;
   const BASIC::V3 v_robot = robo_R.transpose() * state.v;
   const Eigen::Quaterniond q(robo_R.cast<double>());
   on_odom(state.timestamp, robo_position.cast<double>(), q.normalized(), v_robot.cast<double>());
@@ -80,6 +81,18 @@ void DataWrapper::pub_odom(const NavState& state) {
 
 void DataWrapper::pub_cloud_world(const BASIC::CloudPtr& pc, double time) {
   if (on_cloud_world) on_cloud_world(pc, time);
+  // the core calls pub_odom(state) and then pub_cloud_world(.., state.timestamp) with the same state
+  if (on_cloud_body && have_robot_) {
+    BASIC::CloudPtr body(new BASIC::PointCloudType());
+    body->reserve(pc->size());
+    const BASIC::M3 Rt = robot_R_.transpose();
+    for (const auto& pt : pc->points) {
+      const BASIC::V3 b = Rt * (BASIC::V3(pt.x, pt.y, pt.z) - robot_t_);
+      BASIC::PointType q = pt; q.x = b.x(); q.y = b.y(); q.z = b.z();
+      body->push_back(q);
+    }
+    on_cloud_body(body, time);
+  }
 }
 
 }  // namespace LI2Sup

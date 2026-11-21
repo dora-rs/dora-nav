@@ -12,6 +12,7 @@
 | `odom` | 输出 | 雷达频率，`lio.ros.robot_frame` 在 `lio.ros.global_frame` 下的位姿（Odometry JSON：`header{timestamp,seq,frame_id,child_frame_id}`、`pose{position,orientation}`、`twist{linear,angular}`；`twist.linear` 为机体系速度） |
 | `odom_imu` | 输出 | 同上，IMU 频率（ESKF 预测）；`twist.linear` / `twist.angular` 都是机体系，取自 IMU 状态（ESKF 的机器人状态只填位姿） |
 | `cloud_world` | 输出 | 去畸变后世界系点云，XYZI 二进制 `[f64 时间戳][u32 N][N×f32 x,y,z,intensity]`，每 `lio.output.pub_step` 帧一次 |
+| `cloud_body` | 输出（可选） | 同一帧点云换到机器人系（`lio.ros.robot_frame`），时间戳与 `odom` 相同，给地图定位用；环境变量 `CLOUD_BODY=1` 时才发（数据流里要声明这个输出），同样受 `pub_step` 控制 |
 
 坐标关系与 ROS 版一致：IMU 在机器人系下的位置由 `lio.extrinsic.odom_robo` 给出，`odom` 输出的是机器人（Tracer 为 `base_footprint`）而不是 IMU 的位姿。
 

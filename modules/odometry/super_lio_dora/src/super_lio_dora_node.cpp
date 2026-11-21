@@ -7,10 +7,13 @@
 //                        IMU state, ESKF::Predict leaves them empty in the robot state)
 //   exit 3  : the IMU clock jumped back (bag loop, driver restart); dora restarts the node (restart_policy: on-failure)
 //            cloud_world undistorted scan in the world frame, XYZI binary, every lio.output.pub_step-th frame
+//            cloud_body  the same scan in the robot frame with the odom stamp (map localization input);
+//                        sent only when the environment variable CLOUD_BODY is 1 or true
 //   argv[1]: ROS-format parameter yaml (default: <module>/config/super_lio_tracer.yaml)
 #include <glog/logging.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -68,6 +71,15 @@ int main(int argc, char** argv) {
     const auto b = super_lio_dora::cloudToXyzi(t, pc);
     send(ctx, "cloud_world", b.data(), b.size());
   };
+  const char* cb = std::getenv("CLOUD_BODY");
+  const bool cloud_body = cb != nullptr && (std::string(cb) == "1" || std::string(cb) == "true");
+  std::cout << "[super_lio_dora] cloud_body output " << (cloud_body ? "on" : "off (CLOUD_BODY unset)") << std::endl;
+  if (cloud_body) {
+    wrapper->on_cloud_body = [&](const BASIC::CloudPtr& pc, double t) {
+      const auto b = super_lio_dora::cloudToXyzi(t, pc);
+      send(ctx, "cloud_body", b.data(), b.size());
+    };
+  }
 
   auto lio = std::make_shared<LI2Sup::SuperLIO>();
   lio->setDataWrapper(wrapper);
