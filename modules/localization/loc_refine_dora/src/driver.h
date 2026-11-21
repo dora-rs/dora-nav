@@ -1,0 +1,79 @@
+// LocRefineDriver: superlio_loc_refine's ROS node logic without ROS (Plan 7 M3). Scans come as cloud_body (already
+// undistorted, in base_footprint, stamped like the odometry), odometry as odom->base_footprint; every time is a data
+// stamp (the node ticks it on each odometry message), so replays are reproducible.
+//   accumulate window_s of scans -> data_ready -> RelocFsm -> solve (async in the node, sync in tests) -> carry the
+//   scan-time result to "now" with the odometry (reject stale / implausible odometry) -> publish unless it agrees with
+//   a recent map pose -> one JSON result line per solve (the ROS loc_refine/result keys).
+#ifndef LOC_REFINE_DORA_DRIVER_H_
+#define LOC_REFINE_DORA_DRIVER_H_
+
+#include <array>
+#include <deque>
+#include <functional>
+#include <future>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <Eigen/Geometry>
+
+#include "driver_config.h"
+#include "superlio_loc_refine/reloc_fsm.hpp"
+#include "superlio_loc_refine/reloc_solver.hpp"
+#include "superlio_loc_refine/scan_accumulator.hpp"
+
+namespace loc_refine_dora {
+
+struct Publish { double t, x, y, yaw; };   // initial pose to send (base_footprint in the map)
+
+class LocRefineDriver {
+ public:
+  using SolveFn = std::function<superlio_loc_refine::RelocResult(const std::vector<Eigen::Vector3f>&)>;
+  // solve may be empty until the map is loaded (setSolveFn); async = run each solve on std::async
+  LocRefineDriver(DriverConfig cfg, SolveFn solve, bool async);
+  void setSolveFn(SolveFn solve) { solve_ = std::move(solve); }
+
+  void onOdom(double t, const Eigen::Isometry3d& odom_base);
+  void onCloudBody(double t, const std::vector<Eigen::Vector3f>& pts_in_base);   // dropped without odom at t
+  void onTrust(double t, bool ok);
+  void onMapPose(double t, double x, double y, double yaw);
+  void onManualInitialPose(double t);
+  std::optional<Publish> tick(double t);   // the last publish of this tick, if any
+
+  superlio_loc_refine::RelocState state() const { return fsm_.state(); }
+  std::string reason() const { return fsm_.reason(); }
+  std::vector<std::string> takeResults();
+  size_t droppedClouds() const { return dropped_clouds_; }
+
+ private:
+  bool scanFresh(double t) const;
+  bool trustOk(double t) const;
+  bool resultReady();
+  superlio_loc_refine::RelocResult takeResult();
+  void act(const superlio_loc_refine::FsmAction& a, double t, std::optional<Publish>& out);
+  void report(const superlio_loc_refine::RelocResult& r, const superlio_loc_refine::FsmAction& a, double t);
+
+  DriverConfig cfg_;
+  SolveFn solve_;
+  bool async_;
+  superlio_loc_refine::RelocFsm fsm_;
+  superlio_loc_refine::ScanAccumulator acc_;
+  std::deque<std::pair<double, Eigen::Isometry3d>> odom_;   // last ~2 s
+  std::optional<std::pair<double, bool>> trust_;
+  std::optional<std::pair<double, std::array<double, 3>>> map_pose_;
+  std::future<superlio_loc_refine::RelocResult> future_;
+  std::optional<superlio_loc_refine::RelocResult> sync_result_;
+  bool solving_ = false;
+  uint64_t solve_tag_ = 0;
+  Eigen::Isometry3d scan_odom_ = Eigen::Isometry3d::Identity();
+  double t_scan_ = -1, t_published_ = -1;
+  std::optional<double> t_first_scan_;
+  std::array<double, 3> raw_{0, 0, 0};
+  std::vector<std::string> results_;
+  size_t dropped_clouds_ = 0;
+};
+
+}  // namespace loc_refine_dora
+
+#endif  // LOC_REFINE_DORA_DRIVER_H_
