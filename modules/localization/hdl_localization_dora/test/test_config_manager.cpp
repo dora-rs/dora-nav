@@ -1,0 +1,30 @@
+// hdl_localization_dora config: scan_matching.time_offset (Plan 7 M2 out-of-sample fix). A non-deskewed 100 ms scan
+// stamped at its start is matched at about mid-scan; without the offset map->odom yaw lags by yaw_rate x ~50 ms.
+#include <gtest/gtest.h>
+
+#include <cstdio>
+#include <fstream>
+#include <string>
+
+#include "../src/config_manager.h"
+
+namespace {
+std::string writeConfig(const std::string& body) {
+  const std::string p = std::string(::testing::TempDir()) + "hdl_cfg_" +
+                        ::testing::UnitTest::GetInstance()->current_test_info()->name() + ".json";
+  std::ofstream(p) << body;
+  return p;
+}
+}  // namespace
+
+TEST(ConfigManager, ScanTimeOffsetDefaultsToZero) {
+  auto& c = hdl_localization::ConfigManager::getInstance();   // singleton; each test loads its own file
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"scan_matching": {"downsample_resolution": 0.2}})")));
+  EXPECT_DOUBLE_EQ(c.getScanMatchingTimeOffset(), 0.0);
+}
+
+TEST(ConfigManager, ScanTimeOffsetRead) {
+  auto& c = hdl_localization::ConfigManager::getInstance();   // singleton; each test loads its own file
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"scan_matching": {"time_offset": 0.05}})")));
+  EXPECT_DOUBLE_EQ(c.getScanMatchingTimeOffset(), 0.05);
+}

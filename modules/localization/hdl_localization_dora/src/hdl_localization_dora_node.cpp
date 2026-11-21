@@ -89,6 +89,8 @@ public:
         // lowers the NDT fitness floor and cuts per-frame cost.
         scan_min_range_ = config_.getScanMatchingMinRange();
         scan_max_range_ = config_.getScanMatchingMaxRange();
+        scan_time_offset_ = config_.getScanMatchingTimeOffset();
+        std::cout << "Scan time offset: " << scan_time_offset_ << " s" << std::endl;
         std::cout << "Scan range crop: [" << scan_min_range_ << ", "
                   << (scan_max_range_ > 0.0 ? std::to_string(scan_max_range_) : std::string("inf"))
                   << "] m, downsample=" << downsample_resolution << "m" << std::endl;
@@ -245,6 +247,9 @@ private:
             std::cerr << "Invalid timestamp: " << timestamp << std::endl;
             return;
         }
+        // the scan is matched at about mid-scan: shift its stamp once, here, so IMU prediction, correction and the
+        // published pose all use the same time (scan_matching.time_offset, default 0)
+        timestamp += scan_time_offset_;
 
         // Check for at least one finite point
         bool has_valid_points = false;
@@ -619,6 +624,7 @@ private:
     // Scan range crop bounds in meters (0 = disabled)
     double scan_min_range_;
     double scan_max_range_;
+    double scan_time_offset_ = 0.0;
 
     bool initialized_;
 

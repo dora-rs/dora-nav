@@ -118,6 +118,10 @@ double ConfigManager::getScanMatchingMaxRange() const {
     return config_.value("scan_matching", nlohmann::json::object()).value("max_range", 0.0);
 }
 
+double ConfigManager::getScanMatchingTimeOffset() const {
+    return config_.value("scan_matching", nlohmann::json::object()).value("time_offset", 0.0);
+}
+
 // UKF configuration
 double ConfigManager::getUkfProcessNoisePosition() const {
     auto ukf = config_.value("ukf", nlohmann::json::object());

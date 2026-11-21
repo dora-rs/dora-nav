@@ -1,5 +1,5 @@
 {
-  "_comment": "Tracer Mini + Mid-360 (Plan 7 M2, tuned on the garage bag tracer_20261105_124013 / map garage_dev_121829: map->odom drift p95 4.2 cm, yaw p95 0.79 deg, trusted after 2.9 s; ROS mcl_3dl 6.8 cm / 0.81 deg). Input: the raw Livox cloud as XYZI in livox_frame (+ Mid-360 IMU); livox_frame in base_footprint = (0.03, 0, 0.414), so lidar_to_base_link is its inverse and initial_pose is the lidar pose of the ROS bench pose (base -0.06, 0.015, yaw 4.4 deg). Changed from the module defaults: ndt.resolution 2.0->1.5, scan_matching.downsample_resolution 0.6->0.2, scan_matching.max_range 50->20, map.downsample_resolution 0.3->0.1. pcd_file is relative to the dataflow directory (DORA_NAV apps/). ndt.max_fitness_score stays at the module default 5.0 on purpose: on this bag fitness is p50 0.0024 / max 0.0039, so SKIP_FITNESS practically never fires and a pose stuck in a wrong NDT minimum is still reported CORRECTED; a tight threshold would stop hdl from ever converging from an offset initial pose (it has no other recovery). Judging the fitness value is loc_trust's job (Plan 7 M3).",
+  "_comment": "Tracer Mini + Mid-360 (Plan 7 M2). Results (map garage_dev_121829, metrics as superlio_stack ops/replay/loc_eval.py): tuning bag tracer_20261105_124013: map->odom drift p95 3.9 cm, yaw p95 0.65 deg, trusted after 2.9 s; out-of-sample bag tracer_20261121_112559 (more turning): 3.7 cm, 0.81 deg, 2.85 s (ROS mcl_3dl on it: 6.0 cm, 1.02 deg, 3.5 s). Input: the raw Livox cloud as XYZI in livox_frame (+ Mid-360 IMU); livox_frame in base_footprint = (0.03, 0, 0.414), so lidar_to_base_link is its inverse and initial_pose is the lidar pose of the ROS bench pose (base -0.06, 0.015, yaw 4.4 deg). Changed from the module defaults: ndt.resolution 2.0->1.5, scan_matching.downsample_resolution 0.6->0.2, scan_matching.max_range 50->20, map.downsample_resolution 0.3->0.1, scan_matching.time_offset 0->0.05 (the non-deskewed 100 ms scan is stamped at its start but matched at about mid-scan; without it map->odom yaw lagged by yaw_rate x 53 ms, yaw p95 2.04 deg on the turning bag). ndt.max_fitness_score stays at the module default 5.0 on purpose: fitness is p50 0.0024 (tuning bag) / 0.0155 (2026-11-21 bag), so SKIP_FITNESS practically never fires and a pose stuck in a wrong NDT minimum is still reported CORRECTED; a tight threshold would stop hdl from ever converging from an offset initial pose (it has no other recovery). Judging the fitness value is loc_trust's job (Plan 7 M3). No live DORA_NAV chain can feed this raw-XYZI config yet (one livox driver emits one point format; super_lio_dora needs MID360). pcd_file is relative to the dataflow directory (DORA_NAV apps/).",
   "map": {
     "pcd_file": "../maps/pcd/map.pcd",
     "downsample_resolution": 0.1
@@ -46,7 +46,8 @@
   "scan_matching": {
     "downsample_resolution": 0.2,
     "min_range": 1.0,
-    "max_range": 20.0
+    "max_range": 20.0,
+    "time_offset": 0.05
   },
   "ukf": {
     "process_noise": {

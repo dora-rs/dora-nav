@@ -60,6 +60,9 @@ public:
     double getScanMatchingDownsampleResolution() const;
     double getScanMatchingMinRange() const;
     double getScanMatchingMaxRange() const;
+    // Seconds added to each point cloud stamp before IMU prediction, NDT correction and publishing (default 0).
+    // A non-deskewed scan stamped at its start is matched at about mid-scan: 0.05 for a 10 Hz Livox scan.
+    double getScanMatchingTimeOffset() const;
 
     // UKF configuration
     double getUkfProcessNoisePosition() const;
