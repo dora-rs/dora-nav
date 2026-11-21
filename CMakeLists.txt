@@ -35,9 +35,12 @@ find_package(PkgConfig QUIET)
 find_package(Threads REQUIRED)
 
 # ── 子模块编译开关 ────────────────────────────────────────────
+enable_testing()   # module unit tests (ctest --test-dir build)
+
 option(BUILD_DRIVER             "Build driver node"                 ON)
 option(BUILD_CHASSIS            "Build chassis node"                ON)
 option(BUILD_LOCALIZATION       "Build localization node"           ON)
+option(BUILD_ODOMETRY           "Build odometry (Super-LIO) node"   ON)
 option(BUILD_MAPPING            "Build mapping node"                ON)
 option(BUILD_GLOBAL_PLANNER     "Build global planner node"         ON)
 option(BUILD_LOCAL_PLANNER      "Build local planner node"          ON)
@@ -58,6 +61,10 @@ endif()
 
 if(BUILD_LOCALIZATION)
     add_subdirectory(modules/localization/hdl_localization_dora)
+endif()
+
+if(BUILD_ODOMETRY)
+    add_subdirectory(modules/odometry/super_lio_dora)
 endif()
 
 if(BUILD_MAPPING)
