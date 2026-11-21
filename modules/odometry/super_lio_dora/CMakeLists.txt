@@ -27,24 +27,30 @@ enable_testing()
 add_test(NAME no_ros_in_super_lio_dora
     COMMAND sh -c "! grep -rnE '#include *[<\"](rclcpp|ros/|sensor_msgs|nav_msgs|geometry_msgs|tf2|pcl_conversions|livox_ros_driver2)' ${CMAKE_CURRENT_SOURCE_DIR}/core ${CMAKE_CURRENT_SOURCE_DIR}/src")
 add_test(NAME super_lio_provenance COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test/check_provenance.sh)
+add_test(NAME super_lio_app_paths COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test/check_app_paths.sh)
 
 # --- node-side code (wire formats, data wrapper, params) and unit tests ---
 find_package(nlohmann_json REQUIRED)
 find_package(yaml-cpp REQUIRED)
-find_package(GTest REQUIRED)
 file(GLOB SUPER_LIO_DORA_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 list(FILTER SUPER_LIO_DORA_SRC EXCLUDE REGEX "super_lio_dora_node\\.cpp$")
 add_library(super_lio_dora_lib STATIC ${SUPER_LIO_DORA_SRC})
 set_target_properties(super_lio_dora_lib PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(super_lio_dora_lib PUBLIC super_lio_core nlohmann_json::nlohmann_json yaml-cpp)
 
-file(GLOB SUPER_LIO_DORA_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test/test_*.cpp)
-add_executable(test_super_lio_dora ${SUPER_LIO_DORA_TESTS})
-set_target_properties(test_super_lio_dora PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-target_link_libraries(test_super_lio_dora super_lio_dora_lib GTest::gtest_main)
-target_compile_definitions(test_super_lio_dora PRIVATE SUPER_LIO_DORA_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-include(GoogleTest)
-gtest_discover_tests(test_super_lio_dora)
+# unit tests only where GoogleTest is installed (libgtest-dev); the node builds without it
+find_package(GTest)
+if(GTest_FOUND)
+  file(GLOB SUPER_LIO_DORA_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test/test_*.cpp)
+  add_executable(test_super_lio_dora ${SUPER_LIO_DORA_TESTS})
+  set_target_properties(test_super_lio_dora PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+  target_link_libraries(test_super_lio_dora super_lio_dora_lib GTest::gtest_main)
+  target_compile_definitions(test_super_lio_dora PRIVATE SUPER_LIO_DORA_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  include(GoogleTest)
+  gtest_discover_tests(test_super_lio_dora)
+else()
+  message(STATUS "super_lio_dora: GoogleTest not found, unit tests skipped (apt install libgtest-dev)")
+endif()
 
 # --- the dora node ---
 find_package(Threads REQUIRED)

@@ -3,7 +3,9 @@
 //            imu         DORA_NAV IMU JSON (acceleration in g, as the Mid-360 reports it)
 //   outputs: odom        base frame (lio.ros.robot_frame) in lio.ros.global_frame at lidar rate, Odometry JSON
 //                        (twist.linear = body-frame velocity, as Super-LIO's ROS robot odometry)
-//            odom_imu    same at IMU rate (ESKF prediction; twist.linear body frame, twist.angular = gyro state)
+//            odom_imu    same at IMU rate (ESKF prediction; twist.linear / twist.angular in the base frame from the
+//                        IMU state, ESKF::Predict leaves them empty in the robot state)
+//   exit 3  : the IMU clock jumped back (bag loop, driver restart); dora restarts the node (restart_policy: on-failure)
 //            cloud_world undistorted scan in the world frame, XYZI binary, every lio.output.pub_step-th frame
 //   argv[1]: ROS-format parameter yaml (default: <module>/config/super_lio_tracer.yaml)
 #include <glog/logging.h>
@@ -26,6 +28,7 @@ extern "C" {
 #include "wire_format.h"
 
 namespace {
+constexpr int kExitClockJump = 3;
 void send(void* ctx, const char* id, const char* data, size_t len) {
   if (dora_send_output(ctx, id, std::strlen(id), data, len) != 0) std::cerr << "[super_lio_dora] failed to send " << id << "\n";
 }
@@ -53,11 +56,11 @@ int main(int argc, char** argv) {
                                               frames.global_frame.c_str(), frames.robot_frame.c_str());
     send(ctx, "odom", s.data(), s.size());
   };
-  wrapper->on_imu_odom = [&](double t, const LI2Sup::DynamicState& st) {
+  wrapper->on_imu_odom = [&](double t, const LI2Sup::DynamicState& st, const Eigen::Vector3d& v_body,
+                             const Eigen::Vector3d& w_body) {
     const Eigen::Matrix3d R = st.R.cast<double>();
-    const Eigen::Vector3d v_body = R.transpose() * st.v.cast<double>();
     const auto s = super_lio_dora::odomToJson(t, seq_imu++, st.p.cast<double>(), Eigen::Quaterniond(R).normalized(),
-                                              v_body, st.w.cast<double>(), frames.global_frame.c_str(),
+                                              v_body, w_body, frames.global_frame.c_str(),
                                               frames.robot_frame.c_str());
     send(ctx, "odom_imu", s.data(), s.size());
   };
@@ -94,6 +97,16 @@ int main(int argc, char** argv) {
         LI2Sup::IMUData imu;
         if (super_lio_dora::parseImuJson(data, len, imu)) wrapper->push_imu(imu);
         else if (bad_imu++ % 100 == 0) std::cerr << "[super_lio_dora] bad IMU JSON (" << len << " bytes), skipped\n";
+      }
+      if (wrapper->consume_reset()) {
+        // The core keeps per-run state in function statics (kf_init's IMU mean, ...) and the vendored core stays
+        // untouched, so a clean restart is a new process: exit non-zero and let dora restart the node
+        // (restart_policy: on-failure in apps/super_lio.yml).
+        std::cerr << "[super_lio_dora] IMU clock jumped back: saving the map and exiting so dora restarts the node\n";
+        free_dora_event(event);
+        lio->saveMap();
+        free_dora_context(ctx);
+        return kExitClockJump;
       }
       lio->process();
     }

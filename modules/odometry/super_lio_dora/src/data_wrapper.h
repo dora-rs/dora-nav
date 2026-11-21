@@ -29,8 +29,10 @@ class DataWrapper {
   using Ptr = std::shared_ptr<DataWrapper>;
 
   // --- inputs (from the dora node) ---
-  // Mirrors ROSWrapper::imuHandler: an IMU sample older than the last one clears the IMU buffer (loop back);
-  // once the ESKF is set, each sample is propagated and the robot state is reported through on_imu_odom.
+  // Mirrors ROSWrapper::imuHandler, except that an IMU sample older than the last one (bag loop, driver restart)
+  // clears all buffers and timestamps (ROSWrapper::clear) and raises the reset flag: ROS only cleared the IMU buffer,
+  // so every later lidar frame was dropped as older than the last one and odom went silent.
+  // Once the ESKF is set, each sample is propagated and the robot state is reported through on_imu_odom.
   void push_imu(const IMUData& d);
   void push_lidar(const LidarData& d) { lidar_buffer_.push_back(d); }
 
@@ -43,8 +45,14 @@ class DataWrapper {
   // --- outputs (set by the dora node; not called when empty) ---
   // stamp, base_footprint position / orientation in odom, linear velocity in the base frame
   std::function<void(double, const Eigen::Vector3d&, const Eigen::Quaterniond&, const Eigen::Vector3d&)> on_odom;
-  std::function<void(double, const DynamicState&)> on_imu_odom;   // IMU-rate robot state from ESKF::Predict
+  // IMU-rate robot state from ESKF::Predict: stamp, robot pose (state_robot), body-frame linear / angular velocity
+  std::function<void(double, const DynamicState&, const Eigen::Vector3d&, const Eigen::Vector3d&)> on_imu_odom;
   std::function<void(const BASIC::CloudPtr&, double)> on_cloud_world;
+
+  // true once after an IMU loop back: the core's state (ESKF time, map, kf_init statics) belongs to the old clock,
+  // so the node restarts Super-LIO
+  bool consume_reset() { const bool r = reset_; reset_ = false; return r; }
+  void clear();   // ROSWrapper::clear
 
   size_t imu_buffer_size() const { return imu_buffer_.size(); }
   size_t lidar_buffer_size() const { return lidar_buffer_.size(); }
@@ -56,7 +64,13 @@ class DataWrapper {
   double last_timestamp_imu_ = -1.0;
   double last_timestamp_lidar_ = -1.0;
   ESKF::Ptr eskf_{nullptr};
+  bool reset_ = false;
 };
+
+// ESKF::Predict fills only time, R and p of the robot state ("todo: v, w, a"); the velocities come from the IMU state:
+// v_body = robo_R^T * v_world, w_body = R_imu_robot^T * w_imu (g_odom_robo.R_ is the robot frame in the IMU frame).
+void robotTwist(const DynamicState& imu_state, const BASIC::M3& robo_R, Eigen::Vector3d& v_body,
+                Eigen::Vector3d& w_body);
 
 }  // namespace LI2Sup
 

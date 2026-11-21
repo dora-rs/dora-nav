@@ -4,8 +4,10 @@ namespace LI2Sup {
 
 void DataWrapper::push_imu(const IMUData& data) {
   if (data.secs < last_timestamp_imu_) {   // ROSWrapper: "imu loop back, clear buffer"
-    LOG(WARNING) << "imu loop back, clear buffer";
-    imu_buffer_.clear();
+    LOG(WARNING) << "imu loop back (" << std::fixed << last_timestamp_imu_ << " -> " << data.secs
+                 << "), clear buffers and reset";
+    clear();
+    reset_ = true;
     imu_buffer_.push_back(data);
     last_timestamp_imu_ = data.secs;
     return;
@@ -13,7 +15,25 @@ void DataWrapper::push_imu(const IMUData& data) {
   imu_buffer_.push_back(data);
   last_timestamp_imu_ = data.secs;
   DynamicState imu_state, robo_state;
-  if (eskf_ && eskf_->Predict(data, imu_state, robo_state) && on_imu_odom) on_imu_odom(data.secs, robo_state);
+  if (eskf_ && eskf_->Predict(data, imu_state, robo_state) && on_imu_odom) {
+    Eigen::Vector3d v_body, w_body;
+    robotTwist(imu_state, robo_state.R, v_body, w_body);
+    on_imu_odom(data.secs, robo_state, v_body, w_body);
+  }
+}
+
+void DataWrapper::clear() {
+  lidar_buffer_.clear();
+  imu_buffer_.clear();
+  lidar_pushed_ = false;
+  last_timestamp_imu_ = -1.0;
+  last_timestamp_lidar_ = -1.0;
+}
+
+void robotTwist(const DynamicState& imu_state, const BASIC::M3& robo_R, Eigen::Vector3d& v_body,
+                Eigen::Vector3d& w_body) {
+  v_body = (robo_R.transpose() * imu_state.v).cast<double>();
+  w_body = (g_odom_robo.R_.transpose() * imu_state.w).cast<double>();
 }
 
 bool DataWrapper::sync_measure(MeasureGroup& meas) {
@@ -25,6 +45,8 @@ bool DataWrapper::sync_measure(MeasureGroup& meas) {
     lidar_pushed_ = true;
   }
   if (last_timestamp_lidar_ > meas.lidar.end_time) {
+    LOG_EVERY_N(WARNING, 50) << "lidar frame ending " << std::fixed << meas.lidar.end_time
+                             << " is older than the last one (" << last_timestamp_lidar_ << "), dropped";
     lidar_buffer_.pop_front();
     lidar_pushed_ = false;
     return false;

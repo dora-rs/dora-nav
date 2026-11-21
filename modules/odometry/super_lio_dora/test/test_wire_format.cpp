@@ -114,3 +114,11 @@ TEST(Xyzi, LayoutMatchesDoraNav) {
   EXPECT_DOUBLE_EQ(stamp, 9.25); EXPECT_EQ(n, 2u);
   EXPECT_FLOAT_EQ(v[0], 1); EXPECT_FLOAT_EQ(v[3], 4);
 }
+
+TEST(Mid360Parse, RejectsXyziLookalike) {   // review I3: XYZI (12 + 16N) with N = 2 has (len - 20) % 24 == 0
+  std::vector<char> b(12 + 2 * 16, 0);
+  put<double>(b, 0, 1793911214.34); put<uint32_t>(b, 8, 2);
+  put<float>(b, 12, 1.f); put<float>(b, 28, 2.f);
+  double stamp = 0; std::vector<Mid360Point> out;
+  EXPECT_FALSE(super_lio_dora::parseMid360(b.data(), b.size(), stamp, out));
+}

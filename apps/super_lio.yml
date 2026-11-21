@@ -1,0 +1,33 @@
+# Super-LIO 激光惯性里程计（实车）：Livox Mid-360 -> super_lio_dora
+# 在 apps/ 目录下运行：  dora run super_lio.yml
+# dora 以数据流文件所在目录为节点工作目录，livox_dora_driver 按 ../modules/drivers/livox_driver/config/MID360_config.json
+# 读取雷达配置，所以本文件必须放在 apps/ 下。
+nodes:
+  ####################### 雷达驱动节点 #######################
+  # 必须输出 MID360 点格式（每点相对时间 + tag），Super-LIO 用每点时间做去畸变
+  - id: livox_driver
+    path: ../build/modules/drivers/livox_driver/livox_dora_driver
+    env:
+      POINT_CLOUD_FORMAT: MID360
+    outputs:
+      - pointcloud
+      - imu
+
+  ####################### Super-LIO 里程计节点 #######################
+  # 参数默认读 modules/odometry/super_lio_dora/config/super_lio_tracer.yaml（绝对路径，与工作目录无关），
+  # 换参数文件时用 args: <yaml 路径>
+  # IMU 时间戳回跳（驱动重启等）时节点保存地图后以退出码 3 退出，由 dora 重启得到干净状态
+  - id: super_lio
+    path: ../build/modules/odometry/super_lio_dora/super_lio_dora_node
+    restart_policy: on-failure
+    inputs:
+      pointcloud:
+        source: livox_driver/pointcloud
+        queue_size: 4
+      imu:
+        source: livox_driver/imu
+        queue_size: 400
+    outputs:
+      - odom
+      - odom_imu
+      - cloud_world

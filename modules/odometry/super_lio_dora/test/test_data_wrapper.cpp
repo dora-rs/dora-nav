@@ -67,3 +67,28 @@ TEST(DataWrapper, PubOdomAppliesOdomRobo) {
   EXPECT_DOUBLE_EQ(got_t, 5.0);
   EXPECT_NEAR(got_p.x(), -0.041, 1e-6); EXPECT_NEAR(got_p.y(), -0.023, 1e-6); EXPECT_NEAR(got_p.z(), -0.370, 1e-6);
 }
+
+TEST(DataWrapper, ImuLoopBackResetsLidarToo) {   // review I4: after a clock jump back odom must resume
+  DataWrapper w; LI2Sup::MeasureGroup m;
+  w.push_lidar(lidar(10.0, 10.1)); w.push_imu(imu(10.0)); w.push_imu(imu(10.15));
+  ASSERT_TRUE(w.sync_measure(m));
+  EXPECT_FALSE(w.consume_reset());
+  w.push_imu(imu(9.0));                            // bag loop / driver restart
+  EXPECT_TRUE(w.consume_reset());                  // the node rebuilds Super-LIO once
+  EXPECT_FALSE(w.consume_reset());
+  w.push_lidar(lidar(8.95, 9.05)); w.push_imu(imu(9.1));
+  EXPECT_TRUE(w.sync_measure(m));                  // not dropped as "older than the last frame"
+}
+
+TEST(RobotTwist, FromImuState) {                   // review C1: odom_imu must carry the robot's velocity
+  const BASIC::M3 I3 = BASIC::M3::Identity();
+  LI2Sup::g_odom_robo = BASIC::SE3(I3, BASIC::V3(0.041, 0.023, 0.370));
+  LI2Sup::DynamicState imu_state;
+  imu_state.v = BASIC::V3(1, 0, 0);                // world frame
+  imu_state.w = BASIC::V3(0, 0, 0.5);              // IMU body frame
+  const BASIC::M3 robo_R = Eigen::AngleAxisf(M_PI / 2, Eigen::Vector3f::UnitZ()).toRotationMatrix();
+  Eigen::Vector3d v, w;
+  LI2Sup::robotTwist(imu_state, robo_R, v, w);
+  EXPECT_NEAR(v.x(), 0.0, 1e-6); EXPECT_NEAR(v.y(), -1.0, 1e-6);   // heading +90 deg: world +x is body -y
+  EXPECT_NEAR(w.z(), 0.5, 1e-6);
+}

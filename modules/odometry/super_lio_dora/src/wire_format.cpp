@@ -16,6 +16,9 @@ void put(std::vector<char>& b, size_t off, const T& v) { std::memcpy(b.data() + 
 
 bool parseMid360(const char* data, size_t len, double& stamp, std::vector<Mid360Point>& pts) {
   if (data == nullptr || len < kMid360Header || (len - kMid360Header) % kMid360Point != 0) return false;
+  // header pad bytes are zero in every MID360 producer; an XYZI frame (12 + 16 N bytes) can match the length rule
+  // (N = 2 mod 3) but carries the stamp's high bytes there
+  for (const size_t i : {4, 5, 6, 7, 17, 18, 19}) if (data[i] != 0) return false;
   stamp = get<double>(data + 8);
   const size_t n = (len - kMid360Header) / kMid360Point;
   pts.resize(n);
