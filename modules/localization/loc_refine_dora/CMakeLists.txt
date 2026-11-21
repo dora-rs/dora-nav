@@ -40,6 +40,15 @@ set_target_properties(loc_refine_driver PROPERTIES CXX_STANDARD 17 CXX_STANDARD_
 target_include_directories(loc_refine_driver PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(loc_refine_driver PUBLIC loc_refine_core yaml-cpp)
 
+find_package(nlohmann_json REQUIRED)
+find_package(Threads REQUIRED)
+add_executable(loc_refine_dora_node src/loc_refine_node.cpp)
+set_target_properties(loc_refine_dora_node PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_include_directories(loc_refine_dora_node PRIVATE ${DORA_INCLUDE_DIR} ${PCL_INCLUDE_DIRS})
+target_compile_definitions(loc_refine_dora_node PRIVATE LOC_REFINE_DORA_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(loc_refine_dora_node loc_refine_driver ${PCL_LIBRARIES} nlohmann_json::nlohmann_json
+                      ${DORA_NODE_API_LIB} Threads::Threads dl rt)
+
 enable_testing()
 add_test(NAME loc_refine_provenance COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test/check_provenance.sh)
 set_tests_properties(loc_refine_provenance PROPERTIES SKIP_RETURN_CODE 77)
