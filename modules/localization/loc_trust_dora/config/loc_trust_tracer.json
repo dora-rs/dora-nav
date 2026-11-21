@@ -1,9 +1,31 @@
 {
-  "_comment": "Plan 7 M3 loc_trust_dora (Tracer). trust = LocTrust (superlio_nav defaults), lio_health = LioHealth (require_scan as the ROS node), hdl = mapping of hdl_localization's pose fields. PROVISIONAL (task 6): max_std_xy / max_std_yaw_deg widened because hdl's UKF std is ~constant (0.455 m, 3.9-4.9 deg on the garage bag: set by the UKF noise parameters, not by accuracy); task 7 sets the final values from three garage bags + fault injection.",
-  "trust": {"max_std_xy": 1.0, "max_std_yaw_deg": 10.0, "min_match_ratio": 0.8, "max_jump_m": 0.15, "max_jump_deg": 4.0,
-            "jump_window_s": 1.0, "recover_s": 3.0, "stale_s": 1.0, "settle_m": 0.05, "settle_deg": 1.5,
-            "settle_window_s": 2.0, "median_n": 5, "max_jump_deg_rotating": 7.0, "rotating_rate_deg": 5.0},
-  "lio_health": {"stale_s": 0.5, "max_jump_m": 0.3, "max_jump_deg": 15.0, "recover_s": 3.0, "require_scan": true,
-                 "scan_stale_s": 0.5},
-  "hdl": {"max_fitness": 0.05, "match_window_n": 10}
+  "_comment": "Plan 7 M3 loc_trust_dora (Tracer garage). trust = LocTrust (superlio_nav defaults except the two std gates), lio_health = LioHealth (require_scan as the ROS node), hdl = mapping of hdl_localization's pose fields. Calibrated on three garage bags (11-05, 11-21 am, 11-21 rearranged) with automatic relocalization + 6 fault injections (initial pose +0.5 m / +-30 deg): changed from the defaults: max_std_xy 0.10 -> 1.0 m and max_std_yaw_deg 5 -> 10 (hdl's UKF std is ~constant, 0.455 m / 3.9-4.9 deg, set by the UKF noise parameters, not by accuracy -- the gate is kept but wide); hdl.max_fitness 0.1 (new): hdl fitness of right poses max 0.031 (p99 0.025), of hdl stuck in a wrong NDT minimum 0.5-1.0 while it still reports CORRECTED; 0.1 leaves 3x margin for the room drifting from the map. min_match_ratio 0.8 and all jump / settle parameters unchanged.",
+  "trust": {
+    "max_std_xy": 1.0,
+    "max_std_yaw_deg": 10.0,
+    "min_match_ratio": 0.8,
+    "max_jump_m": 0.15,
+    "max_jump_deg": 4.0,
+    "jump_window_s": 1.0,
+    "recover_s": 3.0,
+    "stale_s": 1.0,
+    "settle_m": 0.05,
+    "settle_deg": 1.5,
+    "settle_window_s": 2.0,
+    "median_n": 5,
+    "max_jump_deg_rotating": 7.0,
+    "rotating_rate_deg": 5.0
+  },
+  "lio_health": {
+    "stale_s": 0.5,
+    "max_jump_m": 0.3,
+    "max_jump_deg": 15.0,
+    "recover_s": 3.0,
+    "require_scan": true,
+    "scan_stale_s": 0.5
+  },
+  "hdl": {
+    "max_fitness": 0.1,
+    "match_window_n": 10
+  }
 }
