@@ -45,3 +45,10 @@ target_link_libraries(test_super_lio_dora super_lio_dora_lib GTest::gtest_main)
 target_compile_definitions(test_super_lio_dora PRIVATE SUPER_LIO_DORA_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 include(GoogleTest)
 gtest_discover_tests(test_super_lio_dora)
+
+# --- the dora node ---
+find_package(Threads REQUIRED)
+add_executable(super_lio_dora_node src/super_lio_dora_node.cpp)
+set_target_properties(super_lio_dora_node PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_include_directories(super_lio_dora_node PRIVATE ${DORA_INCLUDE_DIR})
+target_link_libraries(super_lio_dora_node super_lio_dora_lib ${DORA_NODE_API_LIB} Threads::Threads dl rt)

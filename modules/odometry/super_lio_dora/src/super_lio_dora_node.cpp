@@ -1,0 +1,106 @@
+// super_lio_dora_node: Super-LIO (vendored core, GPLv3) as a dora node.
+//   inputs : pointcloud  DORA_NAV MID360 binary (livox_driver POINT_CLOUD_FORMAT=MID360)
+//            imu         DORA_NAV IMU JSON (acceleration in g, as the Mid-360 reports it)
+//   outputs: odom        base frame (lio.ros.robot_frame) in lio.ros.global_frame at lidar rate, Odometry JSON
+//                        (twist.linear = body-frame velocity, as Super-LIO's ROS robot odometry)
+//            odom_imu    same at IMU rate (ESKF prediction; twist.linear body frame, twist.angular = gyro state)
+//            cloud_world undistorted scan in the world frame, XYZI binary, every lio.output.pub_step-th frame
+//   argv[1]: ROS-format parameter yaml (default: <module>/config/super_lio_tracer.yaml)
+#include <glog/logging.h>
+
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+extern "C" {
+#include "node_api.h"
+}
+
+#include "data_wrapper.h"
+#include "lio/params.h"
+#include "lio/super_lio.h"
+#include "param_loader.h"
+#include "wire_format.h"
+
+namespace {
+void send(void* ctx, const char* id, const char* data, size_t len) {
+  if (dora_send_output(ctx, id, std::strlen(id), data, len) != 0) std::cerr << "[super_lio_dora] failed to send " << id << "\n";
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  google::InitGoogleLogging(argv[0]);
+  FLAGS_logtostderr = true;
+  const std::string config = argc > 1 ? argv[1] : std::string(ROOT) + "config/super_lio_tracer.yaml";
+  LI2Sup::DoraParams frames;
+  if (!LI2Sup::LoadParamFromYaml(config, &frames)) {
+    std::cerr << "[super_lio_dora] cannot load parameters from " << config << "\n";
+    return 1;
+  }
+  std::cout << "[super_lio_dora] parameters: " << config << " | frames " << frames.global_frame << " -> "
+            << frames.robot_frame << " | filter_rate " << LI2Sup::g_filter_rate << std::endl;
+
+  void* ctx = init_dora_context_from_env();
+  if (ctx == nullptr) { std::cerr << "[super_lio_dora] failed to init dora context\n"; return 1; }
+
+  auto wrapper = std::make_shared<LI2Sup::DataWrapper>();
+  uint32_t seq_odom = 0, seq_imu = 0;
+  wrapper->on_odom = [&](double t, const Eigen::Vector3d& p, const Eigen::Quaterniond& q, const Eigen::Vector3d& v) {
+    const auto s = super_lio_dora::odomToJson(t, seq_odom++, p, q, v, Eigen::Vector3d::Zero(),
+                                              frames.global_frame.c_str(), frames.robot_frame.c_str());
+    send(ctx, "odom", s.data(), s.size());
+  };
+  wrapper->on_imu_odom = [&](double t, const LI2Sup::DynamicState& st) {
+    const Eigen::Matrix3d R = st.R.cast<double>();
+    const Eigen::Vector3d v_body = R.transpose() * st.v.cast<double>();
+    const auto s = super_lio_dora::odomToJson(t, seq_imu++, st.p.cast<double>(), Eigen::Quaterniond(R).normalized(),
+                                              v_body, st.w.cast<double>(), frames.global_frame.c_str(),
+                                              frames.robot_frame.c_str());
+    send(ctx, "odom_imu", s.data(), s.size());
+  };
+  wrapper->on_cloud_world = [&](const BASIC::CloudPtr& pc, double t) {
+    const auto b = super_lio_dora::cloudToXyzi(t, pc);
+    send(ctx, "cloud_world", b.data(), b.size());
+  };
+
+  auto lio = std::make_shared<LI2Sup::SuperLIO>();
+  lio->setDataWrapper(wrapper);
+  lio->init();
+
+  size_t bad_clouds = 0, bad_imu = 0;
+  std::vector<super_lio_dora::Mid360Point> pts;
+  while (true) {
+    void* event = dora_next_event(ctx);
+    if (event == nullptr) break;
+    const auto type = read_dora_event_type(event);
+    if (type == DoraEventType_Stop) { free_dora_event(event); std::cout << "[super_lio_dora] stop" << std::endl; break; }
+    if (type == DoraEventType_Input) {
+      char* id_ptr; size_t id_len; char* data; size_t len;
+      read_dora_input_id(event, &id_ptr, &id_len);
+      read_dora_input_data(event, &data, &len);
+      const std::string id(id_ptr, id_len);
+      if (id == "pointcloud") {
+        double stamp = 0; LI2Sup::LidarData lidar;
+        if (!super_lio_dora::parseMid360(data, len, stamp, pts)) {
+          if (bad_clouds++ % 100 == 0) std::cerr << "[super_lio_dora] not a MID360 point cloud (" << len << " bytes), skipped\n";
+        } else if (super_lio_dora::toLidarData(stamp, pts, LI2Sup::g_filter_rate, LI2Sup::g_blind2,
+                                               LI2Sup::g_maxrange2, lidar)) {
+          wrapper->push_lidar(lidar);
+        }
+      } else if (id == "imu") {
+        LI2Sup::IMUData imu;
+        if (super_lio_dora::parseImuJson(data, len, imu)) wrapper->push_imu(imu);
+        else if (bad_imu++ % 100 == 0) std::cerr << "[super_lio_dora] bad IMU JSON (" << len << " bytes), skipped\n";
+      }
+      lio->process();
+    }
+    free_dora_event(event);
+  }
+  lio->saveMap();
+  lio->printTimeRecord();
+  free_dora_context(ctx);
+  return 0;
+}
