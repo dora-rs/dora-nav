@@ -238,15 +238,15 @@ TEST(PlannerConfig, DefaultKeepsLegacyBehaviour) {
 }
 
 // Task 5 step 5: the formal map with the Tracer config (skipped when this machine does not have the map).
-TEST(PlannerGarage, StartToPToQToP5) {
+TEST(PlannerGarage, InspectionLegs) {  // garage_20261121 points (user-confirmed 2026-11-21)
   PlannerConfig c; std::string err;
   ASSERT_TRUE(loadPlannerConfig(std::string(ASTAR_PLANNER_DIR) + "/config/astar_planner_tracer.json", c, err)) << err;
   OccupancyGrid g;
   if (!nav_costmap::loadMapYaml(c.map_yaml, g, err)) GTEST_SKIP() << "formal map not on this machine: " << err;
   GlobalPlanner p(c, g);
   struct Leg { const char* name; Pose2D from; double gx, gy; };
-  for (const Leg& l : {Leg{"start->P", {0.444, -0.928, 0}, 0.44, 0.49}, Leg{"P->Q", {0.44, 0.49, 0}, 1.93, 0.75},
-                       Leg{"Q->P5", {1.93, 0.75, 0}, 0.44, -0.93}}) {
+  for (const Leg& l : {Leg{"P5->P", {0.0, 0.0, 0}, 0.0, 1.0}, Leg{"P->Q", {0.0, 1.0, 0}, 1.5, 1.5},
+                       Leg{"Q->R", {1.5, 1.5, 0}, 3.0, 0.5}, Leg{"Q->P5", {1.5, 1.5, 0}, 0.0, 0.0}, Leg{"R->P5", {3.0, 0.5, 0}, 0.0, 0.0}}) {
     const auto t0 = std::chrono::steady_clock::now();
     const auto r = p.plan(l.from, l.gx, l.gy);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

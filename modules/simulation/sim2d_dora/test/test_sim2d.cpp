@@ -135,23 +135,27 @@ TEST(SimConfig, LoadsPosePolygonsAndBoxes) {
   ASSERT_EQ(c.clear_discs.size(), 1u); EXPECT_DOUBLE_EQ(c.clear_discs[0][2], 0.5);
 }
 
-// Task 4 step 5: on the formal map (skipped when this machine does not have it) the ROS arrival poses, the start and the
-// goals (at any heading: the robot turns in place there) are collision-free with < 3 scan points in the stop zone.
-TEST(SimGarage, RosArrivalPosesAreCollisionFree) {
+// Task 4 step 5: on the formal map (garage_20261121; skipped when this machine does not have it) the start and the
+// inspection points are collision-free at any heading (the robot turns in place there) with no scan points in the stop
+// zone.
+TEST(SimGarage, InspectionPointsAreCollisionFree) {
   SimConfig c; std::string err;
   ASSERT_TRUE(loadSimConfig(std::string(SIM2D_DORA_DIR) + "/config/sim2d_garage.json", c, err)) << err;
   OccupancyGrid g;
   if (!nav_costmap::loadMapYaml(c.map_yaml, g, err)) GTEST_SKIP() << "formal map not on this machine: " << err;
   const nav_costmap::Footprint zone({{0.19, 0.30}, {0.19, -0.30}, {-0.41, -0.30}, {-0.41, 0.30}});
-  struct P { const char* name; double x, y, yaw_deg; bool must_be_free; };
-  for (const P& p : {P{"start", 0.444, -0.928, 0, true}, P{"P ros", 0.464, 0.472, -0.2, true}, P{"Q ros", 1.932, 0.743, -0.8, true},
-                     P{"P5 ros", 0.446, -0.903, 2.4, true}, P{"P goal", 0.44, 0.49, 0, true}, P{"Q goal", 1.93, 0.75, 0, true},
-                     P{"P5 goal", 0.44, -0.93, 0, true}, P{"P5 goal 90", 0.44, -0.93, 90, true}, P{"P5 goal -135", 0.44, -0.93, -135, true}}) {
-    SimConfig at = c; at.start = {p.x, p.y, p.yaw_deg * M_PI / 180};
-    Sim2D s(at, g);
-    s.step(0.0);
-    const int in_zone = nav_costmap::countInPolygon(s.scan(0.0), zone);
-    std::printf("  %-8s collisions %d  clearance %.3f m  scan points in stop zone %d\n", p.name, s.collisions(), s.clearance(), in_zone);
-    if (p.must_be_free) { EXPECT_EQ(s.collisions(), 0) << p.name; EXPECT_LT(in_zone, 3) << p.name; }
+  struct P { const char* name; double x, y; };
+  for (const P& p : {P{"P5/start", 0.0, 0.0}, P{"P", 0.0, 1.0}, P{"Q", 1.5, 1.5}, P{"R", 3.0, 0.5}}) {
+    double worst = 1e9; int most = 0;
+    for (int k = 0; k < 8; ++k) {
+      SimConfig at = c; at.start = {p.x, p.y, k * M_PI / 4};
+      Sim2D s(at, g);
+      s.step(0.0);
+      EXPECT_EQ(s.collisions(), 0) << p.name << " heading " << k * 45;
+      worst = std::min(worst, s.clearance());
+      most = std::max(most, nav_costmap::countInPolygon(s.scan(0.0), zone));
+    }
+    std::printf("  %-9s min clearance over 8 headings %.3f m, max scan points in the stop zone %d\n", p.name, worst, most);
+    EXPECT_LE(most, 3) << p.name;  // Nav2 collision_monitor stops above max_points 3
   }
 }

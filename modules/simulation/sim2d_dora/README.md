@@ -17,11 +17,11 @@
 | `scan` | 输出 | LaserScan 二进制，每 2 个 tick |
 | `sim_state` | 输出 | `{"timestamp","x","y","yaw","v","w","collisions","clearance","min_clearance"}` |
 
-配置：`argv[1]` 或环境变量 `SIM2D_CONFIG`（默认 `config/sim2d_garage.json`），`SIM2D_MAP` 覆盖地图路径。`sim2d_garage.json` 用正式图 `garage_20261105`，在起点和 ROS 版实车 11-07 停过的 P / Q / P5 位姿处清掉半径 0.51 m 的圆（碰撞停车区原地转一圈扫过的范围）：11-05 的地图里 P5 一带有当时在场、后来不在的东西，ROS 版实车在这些位姿原地转向时碰撞监控从没停车。
+配置：`argv[1]` 或环境变量 `SIM2D_CONFIG`（默认 `config/sim2d_garage.json`），`SIM2D_MAP` 覆盖地图路径。`sim2d_garage.json` 用正式图 `garage_20261121`（2026-11-21 晚重建：用户整理了车库，通道都 ≥ 1 m），起点 = 建图起点 = P5 (0, 0, 0)，地图原样当世界、不清任何区域。（旧图 `garage_20261105` 在 P5 一带有建图后挪走的东西，当时要在实车停过的位姿处清掉半径 0.51 m 的圆，见 M4 验证文档。）
 
 ## 场景节点和示例数据流
 
-`scripts/sim_mission.py`：按场景 JSON（`SCENARIO`）依次发目标、武装安全门、替 loc_trust / loc_refine 发状态和脚本事件（丢定位、急停、沉默…），`OUT_DIR` 下记录全部收发。`config/mission_garage.json` = P → Q → P5。
+`scripts/sim_mission.py`：按场景 JSON（`SCENARIO`）依次发目标、武装安全门、替 loc_trust / loc_refine 发状态和脚本事件（丢定位、急停、沉默…），`OUT_DIR` 下记录全部收发。`config/mission_garage.json` = P (0, 1) → Q (1.5, 1.5) → P5 (0, 0)（`garage_20261121` 上用户确认的点）。
 
 `apps/nav_sim2d.yml`：sim2d → astar_planner → pure_pursuit → cmd_gate，goal_resume 当目标入口。在 `apps/` 下 `dora run nav_sim2d.yml`（先按本机改地图路径）。
 
