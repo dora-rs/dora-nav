@@ -13,6 +13,7 @@ Dora 版比 ROS 版多的（`GateNodeCore`，设计 §4.5）：开机**未武装
   - `disarm`：撤防；
   - `estop`：急停；
   - `chassis:<底盘理由>`：底盘撤防。
+- 仍处于撤防状态时，0.2 s 后把这条取消再补发一次（终审 I1）：撤防那一刻如果目标续行节点的重发正在路上，补发的取消会把它取消掉。期间重新武装就不补发。
 - 已撤防时再撤防、急停，不再发。
 - 同一 tick 里的丢定位取消合并成这一条。
 - 接了可选输入 `chassis`（底盘节点的 `state`）时：武装满 0.5 s 后，底盘报告未武装（遥控接管、故障、失联、上游故障、武装被拒、节点重启），安全门跟着撤防。
@@ -30,7 +31,7 @@ Dora 版比 ROS 版多的（`GateNodeCore`，设计 §4.5）：开机**未武装
 | `tick` | 输入 | `dora/timer/millis/50` |
 | `cmd_vel` | 输出 | 每个 tick 都发（含零速） |
 | `state` | 输出 | `{"timestamp","reason","armed","estop"}`，变化时 + 每秒一次 |
-| `cancel` | 输出 | `{"timestamp","reason"}`：`loc_lost` 每次丢失只发一次；`disarm` / `estop` / `chassis:<理由>` 每次撤防发一次 |
+| `cancel` | 输出 | `{"timestamp","reason"}`：`loc_lost` 每次丢失只发一次；`disarm` / `estop` / `chassis:<理由>` 每次撤防发一次，仍撤防时 0.2 s 后补发一次 |
 
 ## 参数
 

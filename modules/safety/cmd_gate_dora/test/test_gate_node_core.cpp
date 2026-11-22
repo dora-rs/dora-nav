@@ -103,8 +103,8 @@ TEST(GateNodeCore, EstopCancelsOnceWithReason) {
   c.on_estop(1.02, true);
   auto k = c.tick(1.05);
   EXPECT_TRUE(k.cancel); EXPECT_EQ(k.cancel_reason, "estop");
-  c.on_arm(1.07, false);                         // already disarmed: nothing more
-  EXPECT_TRUE(cancels(c, 1.1, 1.5).empty());
+  c.on_arm(1.07, false);                         // already disarmed: nothing more than the 0.2 s repeat
+  EXPECT_EQ(cancels(c, 1.1, 1.5), std::vector<std::string>{"estop"});
 }
 
 TEST(GateNodeCore, NoCancelWhenAlreadyDisarmed) {
@@ -121,7 +121,7 @@ TEST(GateNodeCore, ChassisDisarmAfterGraceDisarmsGate) {
     const auto k = c.tick(1.05);
     EXPECT_FALSE(k.armed) << why; EXPECT_EQ(k.reason, "disarmed") << why; expectZero(k);
     EXPECT_TRUE(k.cancel) << why; EXPECT_EQ(k.cancel_reason, "chassis:" + why);
-    EXPECT_TRUE(cancels(c, 1.1, 1.5).empty()) << why;
+    EXPECT_EQ(cancels(c, 1.1, 1.5), std::vector<std::string>{"chassis:" + why}) << why;  // the 0.2 s repeat only
   }
 }
 
@@ -163,7 +163,7 @@ TEST(GateNodeCore, ArmDuringEstopNoExtraCancel) {   // Review Focus 3
   EXPECT_TRUE(cancels(c, 0.0, 2.0).empty());
 }
 
-TEST(GateNodeCore, LocLostAndDisarmSameTickOneCancel) {   // Review Focus 4
+TEST(GateNodeCore, LocLostAndDisarmSameTickMerged) {   // Review Focus 4: merged, reason disarm (+ its 0.2 s repeat)
   GateNodeCore probe(tracer()); armedUntil1s(probe);
   double at = -1;
   for (int k = 21; k <= 100 && at < 0; ++k) { const double t = r6(k * 0.05); if (probe.tick(t).cancel) at = t; }
@@ -176,5 +176,25 @@ TEST(GateNodeCore, LocLostAndDisarmSameTickOneCancel) {   // Review Focus 4
     const auto o = c.tick(t);
     if (o.cancel) got.push_back(o.cancel_reason);
   }
-  ASSERT_EQ(got.size(), 1u); EXPECT_EQ(got[0], "disarm");
+  EXPECT_EQ(got, (std::vector<std::string>{"disarm", "disarm"}));
+}
+
+// M5b final review I1: a goal_resume resend already in flight when the disarm cancel goes out would become ACTIVE
+// behind it (and drive on after a re-arm). The cancel is repeated once 0.2 s later while still disarmed.
+TEST(GateNodeCore, DisarmCancelRepeatedOnceAfter200ms) {
+  GateNodeCore c(tracer()); armedUntil1s(c);
+  c.on_arm(1.02, false);
+  std::vector<std::pair<double, std::string>> got;
+  for (int k = 21; k <= 60; ++k) { const double t = r6(k * 0.05); const auto o = c.tick(t); if (o.cancel) got.push_back({t, o.cancel_reason}); }
+  ASSERT_EQ(got.size(), 2u);
+  EXPECT_DOUBLE_EQ(got[0].first, 1.05); EXPECT_EQ(got[0].second, "disarm");
+  EXPECT_DOUBLE_EQ(got[1].first, 1.25); EXPECT_EQ(got[1].second, "disarm");
+}
+
+TEST(GateNodeCore, NoRepeatAfterRearm) {
+  GateNodeCore c(tracer()); armedUntil1s(c);
+  c.on_arm(1.02, false);
+  ASSERT_TRUE(c.tick(1.05).cancel);
+  c.on_arm(1.1, true);                             // re-armed before the repeat is due
+  EXPECT_TRUE(cancels(c, 1.1, 3.0).empty());
 }

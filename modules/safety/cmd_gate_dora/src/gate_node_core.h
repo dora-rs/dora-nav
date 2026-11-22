@@ -4,7 +4,9 @@
 // runs on the node's timer, so a status that stops arriving still times out (M3 final review I4).
 // Plan 7 M5b: every armed -> disarmed transition (disarm, e-stop, or the chassis reporting not armed once
 // chassis_arm_grace_s has passed since arming) cancels the goal once on the next tick, with its reason ("disarm",
-// "estop", "chassis:<chassis reason>"); a loc_lost cancel in the same tick is merged into it.
+// "estop", "chassis:<chassis reason>"); a loc_lost cancel in the same tick is merged into it. While still disarmed the
+// cancel is repeated once cancel_repeat_s (0.2 s) later: a goal_resume resend already in flight when the first one
+// went out would otherwise become ACTIVE behind it and drive on after a re-arm (M5b final review I1).
 #pragma once
 
 #include <string>
@@ -30,6 +32,9 @@ class GateNodeCore {
   double chassis_arm_grace_s_, armed_since_ = 0;
   bool armed_ = false, estop_ = false;
   std::string pending_cancel_;  // reason of a disarm not yet announced; empty: none
+  std::string repeat_reason_;   // the announced disarm's reason, repeated once at repeat_at_ while still disarmed
+  double repeat_at_ = 0;
+  static constexpr double cancel_repeat_s = 0.2;
 };
 
 }  // namespace cmd_gate_dora

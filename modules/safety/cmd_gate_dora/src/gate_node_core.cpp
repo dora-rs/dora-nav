@@ -34,8 +34,15 @@ GateNodeCore::Tick GateNodeCore::tick(double t) {
   Tick k;
   k.armed = armed_; k.estop = estop_;
   const bool loc_lost = logic_.take_cancel_request(t, true);  // a message in Dora: always "ready"
-  k.cancel = loc_lost || !pending_cancel_.empty();
-  k.cancel_reason = !pending_cancel_.empty() ? pending_cancel_ : (loc_lost ? "loc_lost" : "");
+  std::string why = pending_cancel_;
+  if (!why.empty()) {
+    repeat_reason_ = why; repeat_at_ = t + cancel_repeat_s;
+  } else if (!repeat_reason_.empty() && (armed_ || t >= repeat_at_ - 1e-9)) {
+    if (!armed_) why = repeat_reason_;  // still disarmed: repeat once; re-armed meanwhile: drop it
+    repeat_reason_.clear();
+  }
+  k.cancel = loc_lost || !why.empty();
+  k.cancel_reason = !why.empty() ? why : (loc_lost ? "loc_lost" : "");
   pending_cancel_.clear();
   auto out = logic_.output(t);
   if (estop_) { k.reason = "estop"; return k; }
