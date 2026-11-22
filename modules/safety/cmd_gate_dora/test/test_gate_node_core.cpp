@@ -2,6 +2,7 @@
 // also disarms, cancel as a message, and the status timeout when every input goes silent (M3 final review I4).
 #include <cmath>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -73,4 +74,107 @@ TEST(GateNodeCore, SilenceCancelsOnce) {
     if (c.tick(t).cancel) { ++n; at = t; }
   }
   EXPECT_EQ(n, 1); EXPECT_GE(at, 3.5); EXPECT_LE(at, 3.6);
+  GateNodeCore c2(tracer()); armedUntil1s(c2);  // the same cancel carries the reason loc_lost
+  std::string why;
+  for (int k = 21; k <= 100; ++k) { const auto o = c2.tick(r6(k * 0.05)); if (o.cancel) why = o.cancel_reason; }
+  EXPECT_EQ(why, "loc_lost");
+}
+
+// Plan 7 M5b: every armed -> disarmed transition cancels the goal once, with the reason (design 2026-11-22).
+namespace {
+// Ticks every 0.05 s over [t0, t1); returns the cancel reasons in order.
+std::vector<std::string> cancels(GateNodeCore& c, double t0, double t1) {
+  std::vector<std::string> out;
+  for (double t = t0; t < t1 - 1e-9; t = r6(t + 0.05)) { const auto o = c.tick(t); if (o.cancel) out.push_back(o.cancel_reason); }
+  return out;
+}
+}  // namespace
+
+TEST(GateNodeCore, DisarmCancelsOnceWithReason) {
+  GateNodeCore c(tracer()); armedUntil1s(c);
+  c.on_arm(1.02, false);
+  auto k = c.tick(1.05);
+  EXPECT_TRUE(k.cancel); EXPECT_EQ(k.cancel_reason, "disarm"); EXPECT_FALSE(k.armed);
+  EXPECT_FALSE(c.tick(1.1).cancel);
+}
+
+TEST(GateNodeCore, EstopCancelsOnceWithReason) {
+  GateNodeCore c(tracer()); armedUntil1s(c);
+  c.on_estop(1.02, true);
+  auto k = c.tick(1.05);
+  EXPECT_TRUE(k.cancel); EXPECT_EQ(k.cancel_reason, "estop");
+  c.on_arm(1.07, false);                         // already disarmed: nothing more
+  EXPECT_TRUE(cancels(c, 1.1, 1.5).empty());
+}
+
+TEST(GateNodeCore, NoCancelWhenAlreadyDisarmed) {
+  GateNodeCore c(tracer()); c.on_status(0.0, 0);
+  c.on_arm(0.0, false); c.on_estop(0.1, true); c.on_estop(0.2, false); c.on_arm(0.3, false);
+  EXPECT_TRUE(cancels(c, 0.0, 1.0).empty());
+}
+
+TEST(GateNodeCore, ChassisDisarmAfterGraceDisarmsGate) {
+  for (const std::string why : {"rc_override", "boot"}) {   // boot: the chassis node restarted (Review Focus 2)
+    GateNodeCore c(tracer()); armedUntil1s(c);
+    c.on_chassis(0.6, true, "armed");
+    c.on_chassis(1.02, false, why);
+    const auto k = c.tick(1.05);
+    EXPECT_FALSE(k.armed) << why; EXPECT_EQ(k.reason, "disarmed") << why; expectZero(k);
+    EXPECT_TRUE(k.cancel) << why; EXPECT_EQ(k.cancel_reason, "chassis:" + why);
+    EXPECT_TRUE(cancels(c, 1.1, 1.5).empty()) << why;
+  }
+}
+
+TEST(GateNodeCore, ChassisStateInsideGraceIgnored) {
+  GateNodeCore c(tracer()); c.on_status(0.0, 0); c.on_cmd(0.0, 0.1, 0.0);
+  c.on_arm(0.0, true);
+  c.on_chassis(0.3, false, "boot");               // sent before the chassis saw the arm
+  c.on_chassis(0.4, true, "armed"); c.on_chassis(0.8, true, "armed");
+  c.on_status(0.8, 0); c.on_cmd(0.8, 0.1, 0.0);
+  const auto k = c.tick(0.8);
+  EXPECT_TRUE(k.armed); EXPECT_EQ(k.reason, "ok"); EXPECT_FALSE(k.cancel);
+}
+
+TEST(GateNodeCore, ChassisArmRefusedDisarmsAfterGrace) {
+  GateNodeCore c(tracer()); c.on_status(0.0, 0);
+  c.on_arm(0.0, true);
+  c.on_chassis(0.2, false, "arm_refused:low_battery");
+  EXPECT_TRUE(c.tick(0.25).armed);
+  c.on_chassis(0.6, false, "arm_refused:low_battery");
+  const auto k = c.tick(0.65);
+  EXPECT_FALSE(k.armed); EXPECT_EQ(k.cancel_reason, "chassis:arm_refused:low_battery");
+}
+
+TEST(GateNodeCore, RearmRestartsGrace) {
+  GateNodeCore c(tracer()); c.on_status(0.0, 0);
+  c.on_arm(0.0, true); c.on_chassis(1.0, false, "rc_override");
+  ASSERT_FALSE(c.tick(1.05).armed);
+  c.on_arm(2.0, true);
+  c.on_chassis(2.2, false, "rc_override");        // inside the new grace period
+  EXPECT_TRUE(c.tick(2.25).armed);
+  c.on_chassis(2.6, false, "rc_override");
+  const auto k = c.tick(2.65);
+  EXPECT_FALSE(k.armed); EXPECT_EQ(k.cancel_reason, "chassis:rc_override");
+}
+
+TEST(GateNodeCore, ArmDuringEstopNoExtraCancel) {   // Review Focus 3
+  GateNodeCore c(tracer()); c.on_status(0.0, 0);
+  c.on_estop(0.0, true); c.on_arm(0.1, true); c.on_chassis(1.0, false, "arm_refused:estop");
+  EXPECT_TRUE(cancels(c, 0.0, 2.0).empty());
+}
+
+TEST(GateNodeCore, LocLostAndDisarmSameTickOneCancel) {   // Review Focus 4
+  GateNodeCore probe(tracer()); armedUntil1s(probe);
+  double at = -1;
+  for (int k = 21; k <= 100 && at < 0; ++k) { const double t = r6(k * 0.05); if (probe.tick(t).cancel) at = t; }
+  ASSERT_GT(at, 0);
+  GateNodeCore c(tracer()); armedUntil1s(c);
+  std::vector<std::string> got;
+  for (int k = 21; k <= 100; ++k) {
+    const double t = r6(k * 0.05);
+    if (std::fabs(t - at) < 1e-9) c.on_arm(t, false);
+    const auto o = c.tick(t);
+    if (o.cancel) got.push_back(o.cancel_reason);
+  }
+  ASSERT_EQ(got.size(), 1u); EXPECT_EQ(got[0], "disarm");
 }

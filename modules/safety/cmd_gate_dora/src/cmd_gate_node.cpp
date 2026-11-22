@@ -1,13 +1,16 @@
 // cmd_gate_dora_node (Plan 7 M4): the last stage before the chassis. Zero velocity unless armed, no e-stop, a fresh
 // trusted localization status and a fresh command; caps 0.2 m/s / 0.6 rad/s with no reversing (Tracer config); cancels
-// the goal once after 2 s of continuous localization loss. Times are this node's monotonic clock at receipt (the ROS
-// node used its receive time too); the timer keeps judging when every input has stopped.
-//   argv[1]: JSON parameters (default <module>/config/cmd_gate_tracer.json)
+// the goal once after 2 s of continuous localization loss, and (Plan 7 M5b) once on every armed -> disarmed transition.
+// Times are this node's monotonic clock at receipt (the ROS node used its receive time too); the timer keeps judging
+// when every input has stopped.
+//   argv[1]: JSON parameters (default <module>/config/cmd_gate_tracer.json); chassis_arm_grace_s (default 0.5)
 //   inputs : cmd_vel {"linear":{"x"},"angular":{"z"}} (controller), status {"status":0|2,...} (loc_trust_dora),
 //            estop {"estop":bool} (level: true holds until false; also disarms), arm {"arm":bool},
-//            tick (dora/timer/millis/50)
+//            chassis (optional) {"armed":bool,"reason",...} (tracer_dora_node state: not armed once
+//            chassis_arm_grace_s after arming -> the gate disarms too), tick (dora/timer/millis/50)
 //   outputs: cmd_vel (every tick, zeros included), state {"timestamp","reason","armed","estop"} (on change + every 1 s),
-//            cancel {"timestamp","reason":"loc_lost"} (once per loss episode)
+//            cancel {"timestamp","reason"}: "loc_lost" (once per loss episode), "disarm" / "estop" /
+//                   "chassis:<chassis reason>" (once per armed -> disarmed transition)
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -26,7 +29,7 @@ using namespace cmd_gate_dora;
 using nlohmann::json;
 
 namespace {
-bool loadParams(const std::string& path, GateParams& p) {
+bool loadParams(const std::string& path, GateParams& p, double& chassis_arm_grace_s) {
   std::ifstream f(path);
   if (!f) return false;
   json j;
@@ -34,6 +37,7 @@ bool loadParams(const std::string& path, GateParams& p) {
   p.stale_cmd_s = j.value("stale_cmd_s", p.stale_cmd_s);
   p.stale_status_s = j.value("stale_status_s", p.stale_status_s);
   p.cancel_after_s = j.value("cancel_after_s", p.cancel_after_s);
+  chassis_arm_grace_s = j.value("chassis_arm_grace_s", chassis_arm_grace_s);
   for (const char* k : {"max_vx", "max_wz"}) {
     std::optional<double>& cap = std::strcmp(k, "max_vx") == 0 ? p.max_vx : p.max_wz;
     if (j.contains(k) && j[k].is_number() && j[k].get<double>() > 0) cap = j[k].get<double>();
@@ -54,7 +58,8 @@ void send(void* ctx, const char* id, const std::string& s) {
 int main(int argc, char** argv) {
   const std::string cfg = argc > 1 ? argv[1] : std::string(CMD_GATE_DORA_DIR) + "/config/cmd_gate_tracer.json";
   GateParams params;
-  if (!loadParams(cfg, params)) {
+  double chassis_arm_grace_s = 0.5;
+  if (!loadParams(cfg, params, chassis_arm_grace_s)) {
     std::cerr << "[cmd_gate_dora] cannot read parameters " << cfg << "\n";
     return 2;
   }
@@ -62,7 +67,7 @@ int main(int argc, char** argv) {
             << params.stale_status_s << " s, cancel_after " << params.cancel_after_s << " s, max_vx "
             << (params.max_vx ? std::to_string(*params.max_vx) : "off") << ", max_wz "
             << (params.max_wz ? std::to_string(*params.max_wz) : "off") << "; starts DISARMED" << std::endl;
-  GateNodeCore core(params);
+  GateNodeCore core(params, chassis_arm_grace_s);
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[cmd_gate_dora] no dora context\n"; return 1; }
   const auto t0 = std::chrono::steady_clock::now();
@@ -90,8 +95,11 @@ int main(int argc, char** argv) {
           last_state = st; last_state_t = t;
         }
         if (k.cancel) {
-          send(ctx, "cancel", json{{"timestamp", wall()}, {"reason", "loc_lost"}}.dump());
-          std::cout << "[cmd_gate_dora] localization lost for " << params.cancel_after_s << " s: goal cancelled" << std::endl;
+          send(ctx, "cancel", json{{"timestamp", wall()}, {"reason", k.cancel_reason}}.dump());
+          if (k.cancel_reason == "loc_lost")
+            std::cout << "[cmd_gate_dora] localization lost for " << params.cancel_after_s << " s: goal cancelled" << std::endl;
+          else
+            std::cout << "[cmd_gate_dora] disarmed (" << k.cancel_reason << "): goal cancelled" << std::endl;
         }
       } else if (len > 0) {
         const json j = json::parse(data, data + len);
@@ -103,6 +111,8 @@ int main(int argc, char** argv) {
           core.on_estop(t, j.at("estop").get<bool>());
         } else if (id == "arm") {
           core.on_arm(t, j.at("arm").get<bool>());
+        } else if (id == "chassis") {
+          core.on_chassis(t, j.at("armed").get<bool>(), j.value("reason", std::string()));
         }
       }
     } catch (const std::exception& e) {

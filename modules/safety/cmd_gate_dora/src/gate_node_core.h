@@ -2,6 +2,9 @@
 // outputs zero until an explicit arm; the e-stop also disarms (after its release the gate stays "disarmed" until armed
 // again, and an arm while the e-stop is held is ignored); the goal cancel is a message (no service to wait for). tick()
 // runs on the node's timer, so a status that stops arriving still times out (M3 final review I4).
+// Plan 7 M5b: every armed -> disarmed transition (disarm, e-stop, or the chassis reporting not armed once
+// chassis_arm_grace_s has passed since arming) cancels the goal once on the next tick, with its reason ("disarm",
+// "estop", "chassis:<chassis reason>"); a loc_lost cancel in the same tick is merged into it.
 #pragma once
 
 #include <string>
@@ -12,17 +15,21 @@ namespace cmd_gate_dora {
 
 class GateNodeCore {
  public:
-  explicit GateNodeCore(GateParams p = {});
+  explicit GateNodeCore(GateParams p = {}, double chassis_arm_grace_s = 0.5);
   void on_cmd(double t, double vx, double wz);
   void on_status(double t, int code);
   void on_estop(double t, bool on);
   void on_arm(double t, bool arm);
-  struct Tick { Twist cmd; std::string reason; bool armed = false, estop = false, cancel = false; };
+  void on_chassis(double t, bool armed, const std::string& reason);
+  struct Tick { Twist cmd; std::string reason, cancel_reason; bool armed = false, estop = false, cancel = false; };
   Tick tick(double t);
 
  private:
+  void disarm(const std::string& why);
   GateLogic logic_;
+  double chassis_arm_grace_s_, armed_since_ = 0;
   bool armed_ = false, estop_ = false;
+  std::string pending_cancel_;  // reason of a disarm not yet announced; empty: none
 };
 
 }  // namespace cmd_gate_dora

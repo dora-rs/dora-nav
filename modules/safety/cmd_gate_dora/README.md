@@ -8,6 +8,16 @@
 
 Dora 版比 ROS 版多的（`GateNodeCore`，设计 §4.5）：开机**未武装**，输出恒为零，直到收到 `arm`；急停同时撤防，松开急停后仍是 `disarmed`，要再 `arm`；急停期间的 `arm` 不理。每 50 ms 由定时器判一次，所以**所有输入都停了也会在 0.5 s 内变零速**（loc_trust 沉默时由这里兜底，M3 终审 I4）。取消是一条消息（没有“服务未就绪”）。
 
+**撤防即取消目标（Plan 7 M5b）：**
+- 每次武装→撤防的跳变都会在下一个 tick 发一次取消，带理由：
+  - `disarm`：撤防；
+  - `estop`：急停；
+  - `chassis:<底盘理由>`：底盘撤防。
+- 已撤防时再撤防、急停，不再发。
+- 同一 tick 里的丢定位取消合并成这一条。
+- 接了可选输入 `chassis`（底盘节点的 `state`）时：武装满 0.5 s 后，底盘报告未武装（遥控接管、故障、失联、上游故障、武装被拒、节点重启），安全门跟着撤防。
+- 重新武装后车不动，等新目标。
+
 ## 输入 / 输出
 
 | id | 方向 | 内容 |
@@ -16,14 +26,15 @@ Dora 版比 ROS 版多的（`GateNodeCore`，设计 §4.5）：开机**未武装
 | `status` | 输入 | loc_trust_dora 的 `{"status":0\|2,...}`（0 = 可信） |
 | `estop` | 输入 | `{"estop":bool}`，电平：`true` 锁住直到收到 `false`，并撤防 |
 | `arm` | 输入 | `{"arm":bool}` |
+| `chassis` | 输入（可选） | 底盘节点的 `state`：`{"armed":bool,"reason",...}` |
 | `tick` | 输入 | `dora/timer/millis/50` |
 | `cmd_vel` | 输出 | 每个 tick 都发（含零速） |
 | `state` | 输出 | `{"timestamp","reason","armed","estop"}`，变化时 + 每秒一次 |
-| `cancel` | 输出 | `{"timestamp","reason":"loc_lost"}`，每次丢失只发一次 |
+| `cancel` | 输出 | `{"timestamp","reason"}`：`loc_lost` 每次丢失只发一次；`disarm` / `estop` / `chassis:<理由>` 每次撤防发一次 |
 
 ## 参数
 
-`argv[1]` = JSON（默认 `config/cmd_gate_tracer.json`）：`stale_cmd_s` 0.5、`stale_status_s` 0.5、`cancel_after_s` 2.0、`max_vx` 0.2、`max_wz` 0.6（≤ 0 或 null = 不限）。来源：superlio_bringup `nav_tracer_map.launch.py`。时间用本节点的单调时钟（收到时间，同 ROS 节点）。
+`argv[1]` = JSON（默认 `config/cmd_gate_tracer.json`）：`stale_cmd_s` 0.5、`stale_status_s` 0.5、`cancel_after_s` 2.0、`max_vx` 0.2、`max_wz` 0.6（≤ 0 或 null = 不限）、`chassis_arm_grace_s` 0.5（武装后多久才相信底盘的"未武装"）。来源：superlio_bringup `nav_tracer_map.launch.py`。时间用本节点的单调时钟（收到时间，同 ROS 节点）。
 
 ## 测试
 
