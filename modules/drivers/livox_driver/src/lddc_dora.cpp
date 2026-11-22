@@ -62,10 +62,13 @@ LddcDora::LddcDora(int format, int multi_topic, int data_src, int output_type,
 }
 
 LddcDora::~LddcDora() {
-  PrepareExit();
-
-  // Signal threads to stop, then wait for them
+  // Stop the poll threads first, then the SDK (the official DriverNode also joins before the SDK goes down). The
+  // threads block in Semaphore::Wait(), which has no timeout and is only signalled by incoming lidar data: wake them
+  // explicitly, so they also exit when no data comes (SDK already stopped, lidar gone). Before, PrepareExit() ran first
+  // and the joins hung until dora killed the process at the end of the stop grace period (10 s).
+  if (lds_) lds_->RequestExit();
   try { exit_signal_.set_value(); } catch (...) {}
+  if (lds_) { lds_->pcd_semaphore_.Signal(); lds_->imu_semaphore_.Signal(); }
 
   if (pcd_thread_ && pcd_thread_->joinable()) {
     pcd_thread_->join();
@@ -74,6 +77,7 @@ LddcDora::~LddcDora() {
     imu_thread_->join();
   }
 
+  PrepareExit();  // Livox SDK uninit
   std::cout << "LddcDora destroyed" << std::endl;
 }
 
