@@ -48,7 +48,16 @@ std::vector<std::array<double, 2>> resample(const std::vector<std::array<double,
 }  // namespace
 
 GlobalPlanner::GlobalPlanner(PlannerConfig cfg, const nav_costmap::OccupancyGrid& map)
-    : cfg_(std::move(cfg)), costmap_(map, inflation(cfg_)) {}
+    : cfg_(std::move(cfg)), costmap_(map, inflation(cfg_)) {
+  const double r_in = cfg_.inscribedRadius();
+  if (cfg_.clearance_radius > 0 && cfg_.clearance_penalty > 0) {
+    clear_cost_ = cfg_.clearance_radius <= r_in
+                      ? kInscribed
+                      : cfg_.clearance_radius <= cfg_.inflation_radius
+                            ? static_cast<int>((kInscribed - 1) * std::exp(-cfg_.cost_scaling * (cfg_.clearance_radius - r_in)))
+                            : 1;  // beyond the inflation radius: any inflated cell is in the band
+  }
+}
 
 void GlobalPlanner::onScan(const nav_costmap::Pose2D& robot, const nav_costmap::LaserScan& scan) {
   costmap_.updateObstacles(robot, scan, cfg_.obstacle);
@@ -110,7 +119,8 @@ PlanResult GlobalPlanner::plan(const nav_costmap::Pose2D& start, double gx, doub
         const int j = ny * w + nx;
         if (closed[j]) continue;
         const uint8_t c = costmap_.cost(nx, ny);
-        const double step = (dx && dy ? M_SQRT2 : 1.0) * (kNeutral + kFactor * (c == kUnknown ? 0 : c));
+        const double band = (c != kUnknown && c >= clear_cost_) ? cfg_.clearance_penalty : 0.0;
+        const double step = (dx && dy ? M_SQRT2 : 1.0) * (kNeutral + kFactor * (c == kUnknown ? 0 : c) + band);
         if (g[i] + step < g[j]) { g[j] = g[i] + step; from[j] = i; open.push({g[j] + hcost(nx, ny), j}); }
       }
   }

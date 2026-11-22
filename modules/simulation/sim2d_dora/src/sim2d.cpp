@@ -44,6 +44,7 @@ bool loadSimConfig(const std::string& path, SimConfig& c, std::string& err) {
       Box x;
       x.x = b.at("x"); x.y = b.at("y"); x.w = b.at("w"); x.h = b.at("h");
       x.yaw = b.value("yaw_deg", 0.0) * kDeg; x.t_on = b.value("t_on", 0.0); x.t_off = b.value("t_off", 1e18);
+      x.trigger_dist = b.value("trigger_dist", 0.0);
       c.boxes.push_back(x);
     }
     if (j.contains("scan")) {
@@ -61,7 +62,7 @@ bool loadSimConfig(const std::string& path, SimConfig& c, std::string& err) {
 Sim2D::Sim2D(SimConfig cfg, const nav_costmap::OccupancyGrid& map)
     : cfg_(std::move(cfg)), grid_(map), fp_(cfg_.footprint), pose_(cfg_.start) {
   const size_t n = static_cast<size_t>(grid_.width) * grid_.height;
-  static_.assign(n, 0); box_.assign(n, 0); box_on_.assign(cfg_.boxes.size(), false);
+  static_.assign(n, 0); box_.assign(n, 0); box_on_.assign(cfg_.boxes.size(), false); triggered_.assign(cfg_.boxes.size(), false);
   std::vector<Footprint> clear;
   for (const auto& p : cfg_.clear_polygons) clear.emplace_back(p);
   for (int y = 0; y < grid_.height; ++y)
@@ -85,7 +86,9 @@ bool Sim2D::worldCell(int cx, int cy) const {
 void Sim2D::refreshBoxes(double t) {
   bool changed = false;
   for (size_t k = 0; k < cfg_.boxes.size(); ++k) {
-    const bool on = t >= cfg_.boxes[k].t_on && t < cfg_.boxes[k].t_off;
+    const Box& b = cfg_.boxes[k];
+    if (b.trigger_dist > 0 && !triggered_[k] && std::hypot(pose_.x - b.x, pose_.y - b.y) < b.trigger_dist) triggered_[k] = true;
+    const bool on = t >= b.t_on && t < b.t_off && (b.trigger_dist <= 0 || triggered_[k]);
     changed = changed || on != box_on_[k];
     box_on_[k] = on;
   }

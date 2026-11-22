@@ -30,6 +30,8 @@ bool loadPlannerConfig(const std::string& path, PlannerConfig& c, std::string& e
     c.replan_period_s = j.value("replan_period_s", c.replan_period_s);
     c.resample_m = j.value("resample_m", c.resample_m);
     c.unknown_is_lethal = j.value("unknown_is_lethal", c.unknown_is_lethal);
+    c.clearance_radius = j.value("clearance_radius", c.clearance_radius);
+    c.clearance_penalty = j.value("clearance_penalty", c.clearance_penalty);
     if (j.contains("obstacle")) {
       c.obstacle.obstacle_max_range = j["obstacle"].value("obstacle_max_range", c.obstacle.obstacle_max_range);
       c.obstacle.raytrace_max_range = j["obstacle"].value("raytrace_max_range", c.obstacle.raytrace_max_range);

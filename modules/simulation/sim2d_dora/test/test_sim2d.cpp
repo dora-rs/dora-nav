@@ -104,6 +104,17 @@ TEST(Sim2D, BoxActiveWindow) {
   EXPECT_EQ(s.collisions(), during);
 }
 
+TEST(Sim2D, BoxAppearsWhenRobotNear) {  // trigger_dist: the box shows up the first time the robot comes that close
+  SimConfig c = cfg(); Box b; b.x = 1.0; b.y = 0.0; b.w = 0.2; b.h = 0.2; b.trigger_dist = 0.7; c.boxes.push_back(b);
+  Sim2D s(c, freeMap());
+  s.step(0.0);
+  EXPECT_TRUE(std::isinf(s.scan(0.0).ranges[static_cast<size_t>(M_PI / 0.00873)]));  // not there yet (1.0 m away)
+  drive(s, 0.05, 2.0, 0.2, 0.0);                                                          // now at x = 0.4: 0.6 m away
+  const auto sc = s.scan(2.0);
+  EXPECT_NEAR(sc.ranges[static_cast<size_t>(M_PI / 0.00873)], 0.9 - 0.4, 0.06);
+  EXPECT_EQ(s.collisions(), 0);
+}
+
 TEST(SimConfig, LoadsPosePolygonsAndBoxes) {
   const char* t = std::getenv("TMPDIR");
   const std::string path = std::string(t ? t : "/tmp") + "/sim2d_cfg_test.json";
@@ -111,7 +122,7 @@ TEST(SimConfig, LoadsPosePolygonsAndBoxes) {
   std::fputs(R"({"map_yaml":"/x/map.yaml","start":[1,2,90],"footprint":[[0.1,0.1],[0.1,-0.1],[-0.1,-0.1],[-0.1,0.1]],
     "clear_polygons":[{"pose":[1,0,90],"polygon":[[1,0],[0,1],[-1,0]]}],
     "clear_discs":[{"x":1,"y":2,"r":0.5}],
-    "boxes":[{"x":3,"y":4,"w":0.4,"h":0.2,"yaw_deg":0,"t_on":5}]})", f);
+    "boxes":[{"x":3,"y":4,"w":0.4,"h":0.2,"yaw_deg":0,"t_on":5,"trigger_dist":0.8}]})", f);
   std::fclose(f);
   SimConfig c; std::string err;
   ASSERT_TRUE(loadSimConfig(path, c, err)) << err;
@@ -120,6 +131,7 @@ TEST(SimConfig, LoadsPosePolygonsAndBoxes) {
   ASSERT_EQ(c.clear_polygons.size(), 1u);
   EXPECT_NEAR(c.clear_polygons[0][0][0], 1.0, 1e-9); EXPECT_NEAR(c.clear_polygons[0][0][1], 1.0, 1e-9);  // (1,0) rotated 90 deg + (1,0)
   ASSERT_EQ(c.boxes.size(), 1u); EXPECT_DOUBLE_EQ(c.boxes[0].t_on, 5.0); EXPECT_GT(c.boxes[0].t_off, 1e17);
+  EXPECT_DOUBLE_EQ(c.boxes[0].trigger_dist, 0.8);
   ASSERT_EQ(c.clear_discs.size(), 1u); EXPECT_DOUBLE_EQ(c.clear_discs[0][2], 0.5);
 }
 

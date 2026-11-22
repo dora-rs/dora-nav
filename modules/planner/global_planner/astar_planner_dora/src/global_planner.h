@@ -3,6 +3,8 @@
 // neutral cost and factor); 8-connected without corner cutting; heuristic = Euclidean x 50. A blocked goal snaps to
 // the nearest traversable cell within goal_tolerance. The path runs from the exact start to the exact goal (or the
 // snapped point), collinear cells dropped, resampled every resample_m; no line-of-sight shortcuts (they ignore cost).
+// Clearance band (not in NavFn): a step into a cell closer than clearance_radius to a lethal cell costs
+// clearance_penalty x its length more -- the band is the cost threshold of that distance on the inflation curve.
 #pragma once
 
 #include <array>
@@ -31,6 +33,7 @@ class GlobalPlanner {
  private:
   bool traversable(int mx, int my) const;
   PlannerConfig cfg_;
+  int clear_cost_ = 256;  // cells with cost >= this (and < 253) are in the clearance band
   nav_costmap::Costmap2D costmap_;
 };
 

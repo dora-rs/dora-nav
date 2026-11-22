@@ -1,0 +1,7 @@
+{
+  "_comment": "Plan 7 M4 nominal scenario: the Plan 6b local inspection route P -> Q -> P5 on garage_20261105 (ORS poi-cache.json), starting near P5; localization always trusted, loc_refine TRACKING.",
+  "goals": [{"id": "P", "x": 0.44, "y": 0.49, "yaw": 0.0}, {"id": "Q", "x": 1.93, "y": 0.75, "yaw": 0.0}, {"id": "P5", "x": 0.44, "y": -0.93, "yaw": 0.0}],
+  "start_delay_s": 1.0, "dwell_s": 2.0, "arm_at_s": 0.5, "timeout_s": 240, "give_up_s": 60,
+  "trust_period_s": 0.1, "refine_period_s": 0.5,
+  "events": []
+}

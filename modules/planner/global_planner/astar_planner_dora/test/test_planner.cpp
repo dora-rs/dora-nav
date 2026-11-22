@@ -67,6 +67,40 @@ TEST(Astar, KeepsAwayFromWalls) {  // start and goal 0.45 m from a wall: the pat
   EXPECT_LT(worst_mid, 128);
 }
 
+// Plan 7 M4 Task 7: the stop zone (footprint + 0.10 m) reaches 0.30 m to the side and has no recovery. The clearance
+// band makes cells closer than clearance_radius to an obstacle expensive, so the path takes a wider opening when there
+// is one instead of squeezing past obstacles inside the stop zone's reach.
+namespace {
+// 5 m x 3.5 m; a wall at x = 2.5 with a 0.65 m opening at y = 1.0 and a 1.0 m opening at y = 2.5.
+OccupancyGrid twoOpenings() {
+  auto g = grid(100, 70);
+  for (int y = 0; y < g.height; ++y) {
+    const double wy = (y + 0.5) * 0.05;
+    if (std::fabs(wy - 1.0) > 0.325 && std::fabs(wy - 2.5) > 0.5) g.at(50, y) = 100;
+  }
+  return g;
+}
+double maxY(const PlanResult& r) { double m = -1; for (const auto& q : r.poses) m = std::max(m, q[1]); return m; }
+}  // namespace
+
+TEST(Astar, ClearanceBandPrefersTheWiderOpening) {
+  const auto plain = GlobalPlanner(tracer(), twoOpenings()).plan({1.0, 1.0, 0}, 4.0, 1.0);
+  ASSERT_TRUE(plain.ok) << plain.reason;
+  EXPECT_LT(maxY(plain), 1.5);  // NavFn costs alone: through the narrow opening, 0.325 m from its edges
+  auto c = tracer(); c.clearance_radius = 0.35; c.clearance_penalty = 1000;
+  const auto band = GlobalPlanner(c, twoOpenings()).plan({1.0, 1.0, 0}, 4.0, 1.0);
+  ASSERT_TRUE(band.ok) << band.reason;
+  EXPECT_GT(maxY(band), 2.0);   // with the band: round through the 1.0 m opening
+}
+
+TEST(Astar, ClearanceBandStillReachesGoalsNearObstacles) {  // a goal 0.15 m from a wall is still reached
+  auto c = tracer(); c.clearance_radius = 0.30; c.clearance_penalty = 1000;
+  GlobalPlanner p(c, corridor());
+  const auto r = p.plan({0.5, 1.0, 0}, 3.0, 0.2);
+  ASSERT_TRUE(r.ok) << r.reason;
+  EXPECT_DOUBLE_EQ(r.poses.back()[1], 0.2);
+}
+
 TEST(Astar, PassesGapWiderThanInscribed) {
   auto g = grid(100, 60);
   for (int y = 0; y < g.height; ++y) if (y < 27 || y >= 33) g.at(50, y) = 100;  // a wall with a 0.30 m gap
@@ -183,6 +217,8 @@ TEST(PlannerConfig, DefaultKeepsLegacyBehaviour) {
   ASSERT_TRUE(loadPlannerConfig(std::string(ASTAR_PLANNER_DIR) + "/config/astar_planner_tracer.json", t, err)) << err;
   EXPECT_EQ(t.footprint.size(), 4u); EXPECT_TRUE(t.unknown_is_lethal); EXPECT_DOUBLE_EQ(t.inflation_radius, 0.55);
   EXPECT_DOUBLE_EQ(t.goal_tolerance, 0.3); EXPECT_DOUBLE_EQ(t.replan_period_s, 1.0); EXPECT_DOUBLE_EQ(t.resample_m, 0.10);
+  EXPECT_DOUBLE_EQ(t.clearance_radius, 0.35); EXPECT_DOUBLE_EQ(t.clearance_penalty, 1000);
+  EXPECT_DOUBLE_EQ(c.clearance_radius, 0.0);
 }
 
 // Task 5 step 5: the formal map with the Tracer config (skipped when this machine does not have the map).

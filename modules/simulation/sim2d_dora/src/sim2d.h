@@ -17,7 +17,9 @@
 
 namespace sim2d_dora {
 
-struct Box { double x = 0, y = 0, w = 0, h = 0, yaw = 0, t_on = 0, t_off = 1e18; };  // centre, size, yaw (rad)
+// centre, size, yaw (rad); exists for t_on <= t < t_off and, with trigger_dist > 0, only from the first moment the
+// robot (base_footprint) comes closer than trigger_dist to its centre (a box that "appears" in front of the robot)
+struct Box { double x = 0, y = 0, w = 0, h = 0, yaw = 0, t_on = 0, t_off = 1e18, trigger_dist = 0; };
 
 struct SimConfig {
   std::string map_yaml;
@@ -34,7 +36,7 @@ struct SimConfig {
 // JSON: {"map_yaml", "start":[x,y,yaw_deg], "footprint":[[x,y]..], "sensor_xy":[x,y], "cmd_timeout_s", "dt",
 //        "clear_polygons":[{"pose":[x,y,yaw_deg],"polygon":[[x,y]..]}] (polygon in that pose's frame),
 //        "clear_discs":[{"x","y","r"}],
-//        "boxes":[{"x","y","w","h","yaw_deg","t_on","t_off"}], "scan":{ScanParams keys}}
+//        "boxes":[{"x","y","w","h","yaw_deg","t_on","t_off","trigger_dist"}], "scan":{ScanParams keys}}
 bool loadSimConfig(const std::string& path, SimConfig& out, std::string& err);
 
 class Sim2D {
@@ -63,7 +65,7 @@ class Sim2D {
   bool started_ = false;
   int collisions_ = 0;
   double min_clearance_ = 1e9, clearance_ = 1e9;
-  std::vector<bool> box_on_;
+  std::vector<bool> box_on_, triggered_;
 };
 
 }  // namespace sim2d_dora
