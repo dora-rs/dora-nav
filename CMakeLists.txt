@@ -48,6 +48,7 @@ option(BUILD_GOAL_PUBLISHER     "Build goal publisher node"         ON)
 option(BUILD_PERCEPTION         "Build perception node"             ON)
 option(BUILD_VISUALIZATION      "Build Rerun visualization node"    ON)
 option(BUILD_SAFETY             "Build cmd_gate / goal_resume nodes" ON)
+option(BUILD_SIM2D              "Build the 2D kinematic simulator"  ON)
 
 # ── 子模块 ────────────────────────────────────────────────────
 if(BUILD_DRIVER)
@@ -75,6 +76,10 @@ if(BUILD_MAPPING)
     # add_subdirectory(modules/mapping/ndt_mapping_dora)
     add_subdirectory(modules/mapping/lightning_lm_mapping)
     add_subdirectory(modules/mapping/hdl_graph_slam_dora)
+endif()
+
+if(BUILD_GLOBAL_PLANNER OR BUILD_LOCAL_PLANNER OR BUILD_SIM2D)   # shared by the planner, controller and 2D sim
+    add_subdirectory(modules/planner/nav_costmap)
 endif()
 
 if(BUILD_GLOBAL_PLANNER)
