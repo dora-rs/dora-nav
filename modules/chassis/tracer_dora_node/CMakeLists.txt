@@ -5,6 +5,14 @@ add_library(tracer_core_lib STATIC src/tracer_core.cpp)
 set_target_properties(tracer_core_lib PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_include_directories(tracer_core_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+find_package(nlohmann_json REQUIRED)
+find_package(Threads REQUIRED)
+add_executable(tracer_dora_node src/tracer_dora_node.cpp src/ugv_can_bus.cpp)
+set_target_properties(tracer_dora_node PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_include_directories(tracer_dora_node PRIVATE ${DORA_INCLUDE_DIR})
+target_compile_definitions(tracer_dora_node PRIVATE TRACER_DORA_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(tracer_dora_node tracer_core_lib ugv_sdk nlohmann_json::nlohmann_json ${DORA_NODE_API_LIB} Threads::Threads dl rt)
+
 enable_testing()
 add_test(NAME no_ros_in_tracer_dora_node
     COMMAND sh -c "! grep -rnE '#include *[<\"](rclcpp|ros/|sensor_msgs|nav_msgs|geometry_msgs|tf2)' ${CMAKE_CURRENT_SOURCE_DIR}/src")

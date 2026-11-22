@@ -1,0 +1,10 @@
+{
+  "_comment": "Tracer Mini on the Orin: USB-CAN can_usb (gs_usb, 500 kbit/s). Caps as the gate (superlio_bringup: 0.2 m/s, 0.6 rad/s, no reversing); min battery 22.0 V as tracer_drive.py's preflight; command timeout 0.5 s (the base firmware itself stops ~0.65 s after the last 0x111).",
+  "port": "can_usb",
+  "cmd_timeout_s": 0.5,
+  "stop_hold_s": 0.5,
+  "max_v": 0.2,
+  "max_w": 0.6,
+  "min_battery_v": 22.0,
+  "base_silent_s": 1.0
+}
