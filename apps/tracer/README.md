@@ -13,7 +13,7 @@
 
 - Orin：雷达 `192.168.2.158` 在 `eno1`（`192.168.2.50`），底盘在 `can_usb`；DORA_NAV 已编译（`build/`）；`~/dora-lab/env.sh`（Dora 1.1）。
 - 地图：`~/nvme/tracer_slam/maps/garage_20261121`（`hdl_tracer_live.json`、`loc_refine` 的 `MAP_PCD`、规划器配置里是绝对路径，换图要改这三处）。
-- ROS 版自启（`superlio-loc` / `tracer-loc`）不能同时运行：同一个雷达、同一个 CAN。
+- ROS 版自启（`superlio-loc` / `tracer-loc`）不能同时运行：同一个雷达。单元里有 `Conflicts=`，启动一方时 systemd 会停掉另一方。
 
 ## 运行
 
@@ -22,7 +22,7 @@ source ~/dora-lab/env.sh
 bash apps/tracer/install_autostart.sh            # 装 systemd 用户单元（不 enable）；--enable 才开机自启
 systemctl --user start dora-nav                  # 或手动：bash apps/tracer/autostart.sh
 # 等 loc_trust 可信（日志 ~/nvme/tracer_nav/dora_logs/<时间>/trust.jsonl，status 0）
-tools/tracer_ctl.py arm                          # 武装：安全门 + 底盘（底盘先检查：无故障、非遥控模式、电池 ≥ 22 V）
+tools/tracer_ctl.py arm                          # 武装：安全门 + 底盘（底盘先检查：无故障、非遥控模式、电池 ≥ 22 V）；打印 ok 才算送到
 tools/tracer_ctl.py goal 0 1.0 0 --id P          # 目标（地图坐标 m、朝向度）；新图点位 P5 (0,0) P (0,1) Q (1.5,1.5) R (3,0.5)
 tools/tracer_ctl.py estop / release / disarm     # 急停（也撤防，松开后要重新 arm）/ 松开 / 撤防
 tools/tracer_ctl.py initialpose X Y YAW_DEG      # 人工初始位姿（或故障注入）
@@ -33,7 +33,17 @@ systemctl --user stop dora-nav                   # 停：底盘先发零速和�
 
 ## 自启（`autostart.sh` / `dora-nav.service.in`）
 
-和 ROS 版一样，先等时钟同步（没有 RTC 电池，开机是 1970 年，要等 NTP），再等雷达能 ping 通，然后 `dora up` + `dora start tracer_nav.yml --name tracer-nav --detach`。ROS 自启单元在运行时拒绝启动。停止：`autostop.sh`（`dora stop --name tracer-nav` + `dora destroy`）。
+启动步骤：
+1. 和 ROS 版一样，先等时钟同步（没有 RTC 电池，开机是 1970 年，要等 NTP）。
+2. 等雷达能 ping 通。
+3. 等 `can_usb` 起来。
+4. `dora up` + `dora start tracer_nav.yml --name tracer-nav --detach`。
+
+ROS 自启单元在运行时拒绝启动；单元的 `Conflicts=` 也会让 systemd 停掉另一方。停止：`autostop.sh`（`dora stop --name tracer-nav` + `dora destroy`）。
+
+数据流里 `navcmd` 和 `tracer` 配了 `restart_policy: on-failure`，有退避。底盘节点重启后是撤防状态；命令入口崩溃时，底盘收到 NodeFailed 就撤防。
+
+已知限制：`dora destroy` 也会关掉手动 `dora up` 起的守护进程。另外单元是 oneshot，数据流挂了单元仍显示 active，看状态要用 `dora list` 或黑匣子。
 
 ## 实测（2026-11-21，车不动、不武装）
 

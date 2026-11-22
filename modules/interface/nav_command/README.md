@@ -9,7 +9,15 @@
 | `goal` + `x`、`y`、可选 `yaw`（弧度）、`id` | `goal` | `{"id","source":"user","x","y","yaw"?}`（接 goal_resume） |
 | `initialpose` + `x`、`y`、`yaw` | `initialpose` | `{"header":{"timestamp","frame_id":"map"},"pose":{...},"source":"manual"}`（接 loc_refine、hdl、loc_trust 的 `manual_initialpose`） |
 
-每个 `tick`（100 ms）把收到的命令转成输出；坏消息丢弃并计数。
+每个 `tick`（100 ms）把收到的命令转成输出：
+- 输出发出后给发送方回一个数据报 `{"ok":true,"outputs":[...]}`；坏消息丢弃、计数，回 `{"ok":false,"outputs":[]}`。
+- 解析不会抛异常，什么数据报都弄不死这个节点：超长数字、深层嵌套也一样。
+- 数据流里配了 `restart_policy: on-failure`。这个节点一崩，底盘节点收到 NodeFailed 就撤防。
+
+`tracer_ctl.py` 等回复（`--timeout`，默认 1 s）：
+- 有回复：打印 `ok`，退出码 0。
+- 被拒：打印 `REJECTED`，退出码 1。
+- 没有回复：打印 `NOT CONFIRMED`，退出码 2。急停 / 撤防没确认时会提示用遥控器停车。
 
 ```bash
 tools/tracer_ctl.py arm

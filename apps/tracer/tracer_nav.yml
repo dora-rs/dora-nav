@@ -60,6 +60,9 @@ nodes:
     outputs: [scan]
   - id: navcmd
     path: ../../modules/interface/nav_command/nav_command.py
+    restart_policy: on-failure   # the disarm / estop channel comes back; tracer disarmed when it failed (NodeFailed)
+    restart_delay: 0.5
+    max_restart_delay: 5.0
     inputs:
       tick: dora/timer/millis/100
     outputs: [arm, estop, goal, initialpose]
@@ -107,6 +110,9 @@ nodes:
     outputs: [cmd_vel, state, cancel]
   - id: tracer
     path: ../../build/modules/chassis/tracer_dora_node/tracer_dora_node
+    restart_policy: on-failure   # e.g. the USB-CAN adapter vanished (ugv_sdk aborts); it always restarts disarmed
+    restart_delay: 1.0
+    max_restart_delay: 10.0
     args: ../../modules/chassis/tracer_dora_node/config/tracer_mini.json
     inputs:
       cmd_vel: cmd_gate/cmd_vel

@@ -1,9 +1,11 @@
 # Plan 7 M5: Dora navigation dataflow on the Tracer Mini (Orin). The base is NOT armed at boot.
 # Installed by install_autostart.sh to ~/.config/systemd/user/dora-nav.service. Mutually exclusive with the ROS
-# autostart units superlio-loc / tracer-loc (same lidar and CAN): autostart.sh refuses while one is active.
+# autostart units superlio-loc / tracer-loc (same lidar): Conflicts= makes systemd stop the other one when either starts
+# (dora-nav stops through autostop.sh: zeros + standby if armed); autostart.sh also refuses while one is active.
 [Unit]
 Description=Dora navigation dataflow (Tracer Mini, unarmed at boot)
 After=default.target
+Conflicts=superlio-loc.service tracer-loc.service
 
 [Service]
 Type=oneshot

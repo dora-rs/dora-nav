@@ -7,6 +7,9 @@ target_include_directories(tracer_core_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/sr
 
 find_package(nlohmann_json REQUIRED)
 find_package(Threads REQUIRED)
+if(NOT TARGET ugv_sdk)  # normally added by ranger_dora_node; build it here if that module is left out
+  add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../ranger_dora_node/ugv_sdk ${CMAKE_CURRENT_BINARY_DIR}/ugv_sdk)
+endif()
 add_executable(tracer_dora_node src/tracer_dora_node.cpp src/ugv_can_bus.cpp)
 set_target_properties(tracer_dora_node PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_include_directories(tracer_dora_node PRIVATE ${DORA_INCLUDE_DIR})

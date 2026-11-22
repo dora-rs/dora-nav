@@ -18,6 +18,7 @@
  */
 
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 #include <memory>
 
@@ -95,17 +96,21 @@ mid360ToPointCloud(const char* data, size_t len, double& timestamp)
     for (size_t i : {4u, 5u, 6u, 7u, 17u, 18u, 19u})
         if (data[i] != 0) return nullptr;
     std::memcpy(&timestamp, data + 8, sizeof(double));
+    if (!std::isfinite(timestamp) || timestamp < 0) return nullptr;  // the u64 stamp cast below needs a sane value
     const size_t n = (len - HEADER) / POINT;
     auto cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZI>>();
-    cloud->points.resize(n);
-    cloud->width = static_cast<uint32_t>(n); cloud->height = 1; cloud->is_dense = true;
+    cloud->points.reserve(n);
     cloud->header.stamp = static_cast<uint64_t>(timestamp * 1e6);
     const char* ptr = data + HEADER;
     for (size_t i = 0; i < n; ++i, ptr += POINT) {
         float v[4];
         std::memcpy(v, ptr, sizeof v);
-        cloud->points[i].x = v[0]; cloud->points[i].y = v[1]; cloud->points[i].z = v[2]; cloud->points[i].intensity = v[3];
+        if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) continue;  // dropped: the cloud is dense
+        pcl::PointXYZI p;
+        p.x = v[0]; p.y = v[1]; p.z = v[2]; p.intensity = v[3];
+        cloud->points.push_back(p);
     }
+    cloud->width = static_cast<uint32_t>(cloud->points.size()); cloud->height = 1; cloud->is_dense = true;
     return cloud;
 }
 

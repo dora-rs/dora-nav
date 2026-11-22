@@ -1,6 +1,8 @@
 // hdl_localization_dora point cloud wire formats: XYZI (12 + 16N) and, Plan 7 M5, the livox driver's MID360 format
 // (20-byte header + 24 B/point) -- the live driver emits one format, and super_lio_dora needs MID360.
+#include <array>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -51,4 +53,21 @@ TEST(BinarySerialization, XyziStillParses) {
   double t = 0;
   auto c = hdl_localization::binaryToPointCloud(b.data(), b.size(), t);
   ASSERT_TRUE(c); EXPECT_DOUBLE_EQ(t, 5.0); EXPECT_EQ(c->size(), 1u);
+}
+
+// Review M14: non-finite points are dropped (the cloud then really is dense); a NaN / infinite / negative stamp is
+// rejected (casting it to the u64 PCL stamp is undefined behaviour).
+TEST(BinarySerialization, Mid360DropsNonFinitePointsAndRejectsBadStamp) {
+  const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+  const std::string b = mid360(5.0, {{1.f, 2.f, 3.f, 4.f}, {nan, 0.f, 0.f, 1.f}, {0.f, inf, 0.f, 1.f}, {4.f, 5.f, 6.f, 7.f}});
+  double t = 0;
+  auto c = hdl_localization::mid360ToPointCloud(b.data(), b.size(), t);
+  ASSERT_TRUE(c);
+  ASSERT_EQ(c->size(), 2u);
+  EXPECT_EQ(c->width, 2u); EXPECT_TRUE(c->is_dense);
+  EXPECT_FLOAT_EQ(c->points[1].x, 4.f);
+  for (double bad : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), -1.0}) {
+    const std::string s = mid360(bad, {{1.f, 2.f, 3.f, 4.f}});
+    EXPECT_FALSE(hdl_localization::mid360ToPointCloud(s.data(), s.size(), t)) << bad;
+  }
 }

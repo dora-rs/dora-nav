@@ -4,3 +4,7 @@
 build/
 out/
 CLAUDE.md
+
+# Python caches
+__pycache__/
+.pytest_cache/
