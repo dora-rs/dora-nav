@@ -74,6 +74,7 @@ nodes:
       goal_status: pure_pursuit/goal_status
       trust: loc_trust/status
       refine_state: loc_refine/state
+      gate_cancel: cmd_gate/cancel      # M5b: disarm / estop / chassis cancel forgets the goal
       tick: dora/timer/millis/100
     outputs: [goal]
   - id: astar_planner
@@ -106,6 +107,7 @@ nodes:
       status: loc_trust/status
       estop: navcmd/estop
       arm: navcmd/arm
+      chassis: tracer/state             # M5b: the chassis disarmed (RC takeover, fault ...) -> the gate disarms too
       tick: dora/timer/millis/50
     outputs: [cmd_vel, state, cancel]
   - id: tracer

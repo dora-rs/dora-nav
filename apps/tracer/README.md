@@ -31,6 +31,11 @@ systemctl --user stop dora-nav                   # 停：底盘先发零速和�
 
 **急停的硬件手段**是遥控器切到遥控模式：底盘立即只听遥控，节点检测到 `control_mode` 3 就撤防，切回来以后要重新 `arm`。
 
+**撤防、急停、遥控接管都会取消当前目标**（Plan 7 M5b）：
+- 安全门跟着底盘撤防，发带理由的取消（`disarm` / `estop` / `chassis:rc_override` 等）；
+- 目标续行节点不会再重发这个目标；
+- 重新 `arm` 后车不动，要发新目标。
+
 ## 自启（`autostart.sh` / `dora-nav.service.in`）
 
 启动步骤：

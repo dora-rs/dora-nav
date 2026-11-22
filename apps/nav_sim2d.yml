@@ -31,6 +31,7 @@ nodes:
       goal_status: pure_pursuit/goal_status
       trust: sim_mission/trust
       refine_state: sim_mission/refine_state
+      gate_cancel: cmd_gate/cancel      # M5b: disarm / estop cancel forgets the goal
       tick: dora/timer/millis/100
     outputs: [goal]
   - id: astar_planner
