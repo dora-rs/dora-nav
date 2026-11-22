@@ -1,0 +1,17 @@
+# Plan 7 M5: Dora navigation dataflow on the Tracer Mini (Orin). The base is NOT armed at boot.
+# Installed by install_autostart.sh to ~/.config/systemd/user/dora-nav.service. Mutually exclusive with the ROS
+# autostart units superlio-loc / tracer-loc (same lidar and CAN): autostart.sh refuses while one is active.
+[Unit]
+Description=Dora navigation dataflow (Tracer Mini, unarmed at boot)
+After=default.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=@APP_DIR@/autostart.sh
+ExecStop=@APP_DIR@/autostop.sh
+TimeoutStartSec=900
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target
