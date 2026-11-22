@@ -47,6 +47,7 @@ option(BUILD_LOCAL_PLANNER      "Build local planner node"          ON)
 option(BUILD_GOAL_PUBLISHER     "Build goal publisher node"         ON)
 option(BUILD_PERCEPTION         "Build perception node"             ON)
 option(BUILD_VISUALIZATION      "Build Rerun visualization node"    ON)
+option(BUILD_SAFETY             "Build cmd_gate / goal_resume nodes" ON)
 
 # ── 子模块 ────────────────────────────────────────────────────
 if(BUILD_DRIVER)
@@ -89,6 +90,10 @@ if(BUILD_GOAL_PUBLISHER)
     add_subdirectory(modules/interface/goal_publisher)
 endif()
 
+if(BUILD_SAFETY)   # after localization: the gate's pair tests link loc_trust_lib when it is built
+    add_subdirectory(modules/safety/cmd_gate_dora)
+endif()
+
 if(BUILD_VISUALIZATION)
     add_subdirectory(modules/visualization/rerun_visualizer)
     add_subdirectory(modules/visualization/rerun_mapping)
@@ -111,5 +116,6 @@ message(STATUS "local_planner   : ${BUILD_LOCAL_PLANNER}")
 message(STATUS "goal_publisher  : ${BUILD_GOAL_PUBLISHER}")
 message(STATUS "perception      : ${BUILD_PERCEPTION}")
 message(STATUS "visualization   : ${BUILD_VISUALIZATION}")
+message(STATUS "safety          : ${BUILD_SAFETY}")
 message(STATUS "=============================================================")
 message(STATUS "")

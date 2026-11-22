@@ -1,0 +1,44 @@
+// GateLogic -- superlio_nav/gate.py (superlio_stack, Apache-2.0) ported line by line: the ROS-free core of the velocity
+// gate. Zero output unless a fresh velocity command AND a fresh NORMAL localization status are present and no e-stop is
+// set; never passes a last-known velocity through a gap. Times are seconds on one clock.
+// R12: "stop" and "cancel" are separate. output() zeros on stale (> stale_status_s) or non-NORMAL status immediately;
+// the goal cancel (take_cancel_request) fires only once localization has been lost CONTINUOUSLY for cancel_after_s.
+#pragma once
+
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace cmd_gate_dora {
+
+constexpr int NORMAL = 0;
+
+struct Twist { double vx = 0, vy = 0, wz = 0; };
+
+struct GateParams {
+  double stale_cmd_s = 0.5, stale_status_s = 0.5, cancel_after_s = 2.0;
+  std::optional<double> max_vx, max_wz;  // caps (Plan 5a; unset = off): vx clamped to [0, max_vx] -- no reversing
+};
+
+class GateLogic {
+ public:
+  explicit GateLogic(GateParams p = {});
+  const GateParams& params() const { return p_; }
+  void on_cmd(double t, double vx, double vy, double wz);
+  void on_status(double t, int code);
+  void on_estop(bool on);
+  std::pair<Twist, std::string> output(double t) const;
+  bool take_loc_lost_edge(double t);
+  // True exactly when the caller should send the goal cancel now (see gate.py for the episode rules R5 / R12).
+  bool take_cancel_request(double t, bool service_ready);
+
+ private:
+  const char* loc_reason(double t) const;  // nullptr = localization OK
+  GateParams p_;
+  std::optional<std::pair<double, Twist>> cmd_;
+  std::optional<std::pair<double, int>> status_;
+  bool estop_ = false, was_ok_ = false, cancel_was_ok_ = false, cancel_sent_ = false;
+  std::optional<double> lost_since_;  // tick time of the OK->lost edge of the current loss episode
+};
+
+}  // namespace cmd_gate_dora
