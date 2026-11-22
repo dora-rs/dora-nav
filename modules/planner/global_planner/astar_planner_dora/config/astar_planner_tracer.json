@@ -1,0 +1,12 @@
+{
+  "_comment": "Tracer Mini, Nav2 values from superlio_bringup nav2_tracer_map.yaml: footprint polygon (base_footprint = turning centre, 0.09 m behind the front edge), inflation 0.55 m with cost_scaling_factor 3.0, NavFn tolerance 0.3 m, allow_unknown false, global costmap obstacle layer (/scan: mark <= 3.5 m, raytrace <= 4.0 m), replanning at 1 Hz (bt_tracer.xml). Map: the formal map garage_20261105 (env PLANNER_MAP overrides).",
+  "map_yaml": "/home/nvidia/nvme/tracer_slam/maps/garage_20261105/map.yaml",
+  "footprint": [[0.09, 0.20], [0.09, -0.20], [-0.31, -0.20], [-0.31, 0.20]],
+  "inflation_radius": 0.55,
+  "cost_scaling": 3.0,
+  "goal_tolerance": 0.3,
+  "replan_period_s": 1.0,
+  "resample_m": 0.10,
+  "unknown_is_lethal": true,
+  "obstacle": {"obstacle_max_range": 3.5, "raytrace_max_range": 4.0}
+}

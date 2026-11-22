@@ -1,9 +1,11 @@
 {
-  "map": {
-    "pgm_file": "maps/pgm/map.pgm",
-    "yaml_file": "maps/pgm/map.yaml"
-  },
-  "output": {
-    "path_topic": "path"
-  }
+  "_comment": "Module default = the behaviour of the original hard-coded node (apps/run.yml): map ../maps/pgm/map.yaml relative to the dataflow directory, obstacles inflated by a 0.2 m radius, unknown cells free, one plan per goal, path resampled every 0.3 m. The original snapped start / goal to the nearest free cell without a limit; 1.0 m here.",
+  "map_yaml": "../maps/pgm/map.yaml",
+  "robot_radius": 0.2,
+  "inflation_radius": 0.2,
+  "cost_scaling": 3.0,
+  "goal_tolerance": 1.0,
+  "replan_period_s": 0.0,
+  "resample_m": 0.3,
+  "unknown_is_lethal": false
 }

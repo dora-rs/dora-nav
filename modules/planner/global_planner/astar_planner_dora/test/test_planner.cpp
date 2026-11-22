@@ -1,0 +1,209 @@
+// GlobalPlanner (A* with Nav2 NavFn costs on a nav_costmap::Costmap2D) and PlannerCore (when to plan / replan).
+#include <chrono>
+#include <cmath>
+#include <limits>
+
+#include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+
+#include "global_planner.h"
+#include "planner_config.h"
+#include "planner_core.h"
+
+using namespace astar_planner;
+using nav_costmap::OccupancyGrid;
+using nav_costmap::Pose2D;
+
+namespace {
+// w x h cells of 0.05 m, origin (0, 0), all free.
+OccupancyGrid grid(int w, int h) {
+  OccupancyGrid g; g.resolution = 0.05; g.origin_x = 0; g.origin_y = 0; g.width = w; g.height = h;
+  g.data.assign(static_cast<size_t>(w) * h, 0);
+  return g;
+}
+// 5 m x 2 m corridor: walls on the first and last rows.
+OccupancyGrid corridor() {
+  auto g = grid(100, 40);
+  for (int x = 0; x < g.width; ++x) { g.at(x, 0) = 100; g.at(x, g.height - 1) = 100; }
+  return g;
+}
+PlannerConfig tracer() {
+  PlannerConfig c;
+  c.footprint = {{0.09, 0.20}, {0.09, -0.20}, {-0.31, -0.20}, {-0.31, 0.20}};
+  c.inflation_radius = 0.55; c.cost_scaling = 3.0; c.goal_tolerance = 0.3; c.replan_period_s = 1.0; c.resample_m = 0.10;
+  c.unknown_is_lethal = true;
+  return c;
+}
+int costAt(const GlobalPlanner& p, double x, double y) {
+  int mx, my;
+  return p.costmap().worldToMap(x, y, mx, my) ? p.costmap().cost(mx, my) : -1;
+}
+nav_costmap::LaserScan beamAhead(float r) {
+  nav_costmap::LaserScan s; s.angle_min = 0; s.angle_increment = 0.01f; s.range_min = 0.15f; s.range_max = 8; s.ranges = {r};
+  return s;
+}
+}  // namespace
+
+TEST(Astar, UnknownIsBlocked) {
+  auto g = corridor();
+  for (int y = 1; y < g.height - 1; ++y) g.at(50, y) = -1;  // an unknown band across the corridor
+  GlobalPlanner tr(tracer(), g);
+  const auto r = tr.plan({0.5, 1.0, 0}, 4.5, 1.0);
+  EXPECT_FALSE(r.ok); EXPECT_EQ(r.reason, "no_path");
+  auto legacy = tracer(); legacy.unknown_is_lethal = false;
+  EXPECT_TRUE(GlobalPlanner(legacy, g).plan({0.5, 1.0, 0}, 4.5, 1.0).ok);
+}
+
+TEST(Astar, KeepsAwayFromWalls) {  // start and goal 0.45 m from a wall: the path moves to the zero-cost middle
+  GlobalPlanner p(tracer(), corridor());
+  ASSERT_GT(costAt(p, 2.5, 0.475), 50);
+  const auto r = p.plan({0.5, 0.475, 0}, 4.5, 0.475);
+  ASSERT_TRUE(r.ok) << r.reason;
+  double max_y = 0;
+  for (const auto& q : r.poses) max_y = std::max(max_y, q[1]);
+  EXPECT_GE(max_y, 0.6);
+  int worst_mid = 0;
+  for (const auto& q : r.poses) if (q[0] > 1.5 && q[0] < 3.5) worst_mid = std::max(worst_mid, costAt(p, q[0], q[1]));
+  EXPECT_LT(worst_mid, 128);
+}
+
+TEST(Astar, PassesGapWiderThanInscribed) {
+  auto g = grid(100, 60);
+  for (int y = 0; y < g.height; ++y) if (y < 27 || y >= 33) g.at(50, y) = 100;  // a wall with a 0.30 m gap
+  GlobalPlanner p(tracer(), g);
+  const auto r = p.plan({1.0, 1.5, 0}, 4.0, 1.5);
+  ASSERT_TRUE(r.ok) << r.reason;
+}
+
+TEST(Astar, EndsAtExactGoal) {
+  GlobalPlanner p(tracer(), corridor());
+  const auto r = p.plan({0.51, 1.02, 0}, 3.033, 1.071);
+  ASSERT_TRUE(r.ok);
+  EXPECT_DOUBLE_EQ(r.poses.back()[0], 3.033); EXPECT_DOUBLE_EQ(r.poses.back()[1], 1.071);
+  EXPECT_DOUBLE_EQ(r.poses.front()[0], 0.51); EXPECT_DOUBLE_EQ(r.poses.front()[1], 1.02);
+  for (size_t i = 1; i < r.poses.size(); ++i)
+    EXPECT_LE(std::hypot(r.poses[i][0] - r.poses[i - 1][0], r.poses[i][1] - r.poses[i - 1][1]), 0.10 + 1e-9);
+}
+
+TEST(Astar, GoalNearObstacleSnapsWithinTolerance) {
+  auto g = corridor(); g.at(60, 20) = 100;  // goal exactly on a lethal cell
+  GlobalPlanner p(tracer(), g);
+  const auto r = p.plan({0.5, 1.0, 0}, 3.025, 1.025);
+  ASSERT_TRUE(r.ok) << r.reason;
+  EXPECT_LE(std::hypot(r.poses.back()[0] - 3.025, r.poses.back()[1] - 1.025), 0.3);
+  EXPECT_LT(costAt(p, r.poses.back()[0], r.poses.back()[1]), 253);
+}
+
+TEST(Astar, GoalBlockedBeyondTolerance) {
+  auto g = corridor();
+  for (int y = 10; y < 30; ++y) for (int x = 50; x < 70; ++x) g.at(x, y) = 100;  // 1 m x 1 m block
+  GlobalPlanner p(tracer(), g);
+  const auto r = p.plan({0.5, 1.0, 0}, 3.0, 1.0);
+  EXPECT_FALSE(r.ok); EXPECT_EQ(r.reason, "goal_blocked");
+}
+
+TEST(Astar, StartOffMapIsError) {
+  GlobalPlanner p(tracer(), corridor());
+  const auto r = p.plan({-1.0, 1.0, 0}, 3.0, 1.0);
+  EXPECT_FALSE(r.ok); EXPECT_EQ(r.reason, "start_off_map");
+  EXPECT_EQ(p.plan({0.5, 1.0, 0}, 30.0, 1.0).reason, "goal_off_map");
+}
+
+TEST(PlannerCore, GoalBeforePosePlansOnFirstPose) {
+  GlobalPlanner p(tracer(), corridor());
+  PlannerCore c(p, 1.0);
+  c.onGoal(0.0, "g1", 4.0, 1.0);
+  EXPECT_FALSE(c.tick(0.1));
+  c.onPose(0.2, {0.5, 1.0, 0});
+  const auto out = c.tick(0.2);
+  ASSERT_TRUE(out);
+  const auto j = nlohmann::json::parse(*out);
+  EXPECT_EQ(j["goal_id"], "g1"); EXPECT_FALSE(j["error"].get<bool>()); EXPECT_GT(j["poses"].size(), 2u);
+  EXPECT_EQ(j["header"]["frame_id"], "map");
+  EXPECT_FALSE(c.tick(0.5));  // not due before replan_period_s
+  EXPECT_TRUE(c.tick(1.25));
+}
+
+TEST(PlannerCore, ReplansAroundNewObstacle) {
+  GlobalPlanner p(tracer(), corridor());
+  PlannerCore c(p, 1.0);
+  c.onPose(0.0, {0.5, 1.025, 0}); c.onGoal(0.0, "g1", 4.5, 1.025);
+  ASSERT_TRUE(c.tick(0.0));
+  p.onScan({0.5, 1.025, 0}, beamAhead(2.0f));  // a hit at (2.5, 1.025) on the straight path
+  const auto out = c.tick(1.0);
+  ASSERT_TRUE(out);
+  const auto j = nlohmann::json::parse(*out);
+  ASSERT_FALSE(j["error"].get<bool>());
+  for (const auto& q : j["poses"]) EXPECT_GT(std::hypot(q["x"].get<double>() - 2.525, q["y"].get<double>() - 1.025), 0.09);
+}
+
+TEST(PlannerCore, FailureClearsObstaclesThenRetries) {  // a stale obstacle mark must not block forever
+  GlobalPlanner p(tracer(), corridor());
+  for (int k = 0; k < 40; ++k) {  // a wall of marks across the corridor at x = 2.5
+    nav_costmap::LaserScan s = beamAhead(static_cast<float>(std::hypot(2.0, k * 0.05 - 0.975)));
+    s.angle_min = static_cast<float>(std::atan2(k * 0.05 - 0.975, 2.0));
+    p.onScan({0.5, 1.0, 0}, s);
+  }
+  PlannerCore c(p, 1.0);
+  c.onPose(0.0, {0.5, 1.0, 0}); c.onGoal(0.0, "g1", 4.5, 1.0);
+  const auto out = c.tick(0.0);
+  ASSERT_TRUE(out);
+  EXPECT_FALSE(nlohmann::json::parse(*out)["error"].get<bool>());
+}
+
+TEST(PlannerCore, CancelStopsReplanning) {
+  GlobalPlanner p(tracer(), corridor());
+  PlannerCore c(p, 1.0);
+  c.onPose(0.0, {0.5, 1.0, 0}); c.onGoal(0.0, "g1", 4.0, 1.0);
+  ASSERT_TRUE(c.tick(0.0));
+  c.onCancel(0.5);
+  EXPECT_FALSE(c.tick(1.5)); EXPECT_FALSE(c.tick(3.0));
+  c.onGoal(3.1, "g2", 3.0, 1.0);
+  EXPECT_TRUE(c.tick(3.1));
+}
+
+TEST(PlannerCore, GoalEndedStopsReplanning) {
+  GlobalPlanner p(tracer(), corridor());
+  PlannerCore c(p, 1.0);
+  c.onPose(0.0, {0.5, 1.0, 0}); c.onGoal(0.0, "g1", 4.0, 1.0);
+  ASSERT_TRUE(c.tick(0.0));
+  c.onGoalEnded(0.5, "other");
+  EXPECT_TRUE(c.tick(1.0));
+  c.onGoalEnded(1.5, "g1");
+  EXPECT_FALSE(c.tick(2.5));
+}
+
+TEST(PlannerConfig, DefaultKeepsLegacyBehaviour) {
+  PlannerConfig c; std::string err;
+  ASSERT_TRUE(loadPlannerConfig(std::string(ASTAR_PLANNER_DIR) + "/config/astar_planner_config.json", c, err)) << err;
+  EXPECT_EQ(c.map_yaml, "../maps/pgm/map.yaml");
+  EXPECT_DOUBLE_EQ(c.robot_radius, 0.2); EXPECT_DOUBLE_EQ(c.inflation_radius, 0.2);
+  EXPECT_FALSE(c.unknown_is_lethal); EXPECT_DOUBLE_EQ(c.replan_period_s, 0.0); EXPECT_DOUBLE_EQ(c.resample_m, 0.3);
+  PlannerConfig t;
+  ASSERT_TRUE(loadPlannerConfig(std::string(ASTAR_PLANNER_DIR) + "/config/astar_planner_tracer.json", t, err)) << err;
+  EXPECT_EQ(t.footprint.size(), 4u); EXPECT_TRUE(t.unknown_is_lethal); EXPECT_DOUBLE_EQ(t.inflation_radius, 0.55);
+  EXPECT_DOUBLE_EQ(t.goal_tolerance, 0.3); EXPECT_DOUBLE_EQ(t.replan_period_s, 1.0); EXPECT_DOUBLE_EQ(t.resample_m, 0.10);
+}
+
+// Task 5 step 5: the formal map with the Tracer config (skipped when this machine does not have the map).
+TEST(PlannerGarage, StartToPToQToP5) {
+  PlannerConfig c; std::string err;
+  ASSERT_TRUE(loadPlannerConfig(std::string(ASTAR_PLANNER_DIR) + "/config/astar_planner_tracer.json", c, err)) << err;
+  OccupancyGrid g;
+  if (!nav_costmap::loadMapYaml(c.map_yaml, g, err)) GTEST_SKIP() << "formal map not on this machine: " << err;
+  GlobalPlanner p(c, g);
+  struct Leg { const char* name; Pose2D from; double gx, gy; };
+  for (const Leg& l : {Leg{"start->P", {0.444, -0.928, 0}, 0.44, 0.49}, Leg{"P->Q", {0.44, 0.49, 0}, 1.93, 0.75},
+                       Leg{"Q->P5", {1.93, 0.75, 0}, 0.44, -0.93}}) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto r = p.plan(l.from, l.gx, l.gy);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ASSERT_TRUE(r.ok) << l.name << ": " << r.reason;
+    double len = 0; int worst = 0;
+    for (size_t i = 1; i < r.poses.size(); ++i) len += std::hypot(r.poses[i][0] - r.poses[i - 1][0], r.poses[i][1] - r.poses[i - 1][1]);
+    for (const auto& q : r.poses) worst = std::max(worst, costAt(p, q[0], q[1]));
+    std::printf("  %-9s length %.2f m (straight %.2f), %zu points, %.1f ms, max cost on path %d\n", l.name, len,
+                std::hypot(l.gx - l.from.x, l.gy - l.from.y), r.poses.size(), ms, worst);
+    EXPECT_LT(worst, 253);
+  }
+}
