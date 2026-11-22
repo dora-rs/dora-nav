@@ -1,5 +1,6 @@
 // GlobalPlanner -- A* on a nav_costmap::Costmap2D with Nav2 NavFn costs: a cell is traversable when its cost is < 253
-// (inscribed / lethal block) and, with unknown_is_lethal, != 255; a step costs its length x (50 + 0.8 x cost) (NavFn's
+// (inscribed / lethal block) and, with unknown_is_lethal, != 255; a start that is not traversable (but not lethal) leaves
+// via the nearest traversable cell within goal_tolerance; a step costs its length x (50 + 0.8 x cost) (NavFn's
 // neutral cost and factor); 8-connected without corner cutting; heuristic = Euclidean x 50. A blocked goal snaps to
 // the nearest traversable cell within goal_tolerance. The path runs from the exact start to the exact goal (or the
 // snapped point), collinear cells dropped, resampled every resample_m; no line-of-sight shortcuts (they ignore cost).

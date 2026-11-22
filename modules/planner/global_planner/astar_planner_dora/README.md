@@ -3,8 +3,8 @@
 全局规划：在 `nav_costmap` 代价地图上做 A*，代价按 Nav2 NavFn（代价 ≥ 253 不能走；每步 = 步长 ×（50 + 0.8 × 代价）；8 邻接不切角）。Plan 7 M4 重写了内部，节点名和输入不变。
 
 - 车体轮廓膨胀（内切半径以内不能走，0.55 m 内按 `cost_scaling` 衰减）；`unknown_is_lethal` 时未知区不能走。
-- 扫描障碍层（`scan` 输入）+ 按 `replan_period_s` 重规划；规划失败先清扫描障碍、再试一次（Nav2 的“清代价地图后重规划”），还不行才发错误路径（带原因：`start_off_map`、`start_in_lethal`、`goal_off_map`、`goal_blocked`、`no_path`）。
-- 目标被挡时在 `goal_tolerance` 内找最近能走的格；路径从精确起点到精确目标，按 `resample_m` 重采样，不做视线捷径（捷径不看代价，会贴墙）。
+- 扫描障碍层（`scan` 输入）+ 按 `replan_period_s` 重规划；规划失败先清扫描障碍、再试一次（Nav2 的“清代价地图后重规划”），还不行才发错误路径（带原因：`start_off_map`、`start_in_lethal`、`start_blocked`、`goal_off_map`、`goal_blocked`、`no_path`）。
+- 目标被挡时在 `goal_tolerance` 内找最近能走的格；起点被挡（在内切带 / 未知区里，但不在障碍格上）时也一样先挪到最近能走的格（旧节点的行为），压在障碍格上报 `start_in_lethal`；路径从精确起点到精确目标，按 `resample_m` 重采样，不做视线捷径（捷径不看代价，会贴墙）。
 - 净空带（不是 Nav2 的）：离障碍小于 `clearance_radius` 的格，每步多 `clearance_penalty`。Tracer 0.35 m / 1000：碰撞停车区侧向够到 0.30 m 而且没有恢复动作，路径离障碍太近车就会停住；有余地时路径会让开 0.35 m。
 - 目标先于位姿到达时，收到第一个位姿就规划（旧节点会一直不规划）；取消或目标结束（`goal_status`）后停止重规划。
 

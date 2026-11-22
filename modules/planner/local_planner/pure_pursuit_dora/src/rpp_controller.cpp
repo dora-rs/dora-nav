@@ -27,11 +27,20 @@ void RppController::setGoal(double, const std::string& id, double x, double y, s
   state_ = "ACTIVE";
   events_.push_back({id_, "ACTIVE", ""});
   path_.clear(); nearest_ = 0; xy_latched_ = false; anchor_.reset();
+  if (pending_path_ && pending_path_->id == id) {  // its path came first
+    const PendingPath p = *pending_path_;
+    pending_path_.reset();
+    setPath(p.t, p.id, p.poses, p.error, p.reason);
+  }
 }
 
 void RppController::setPath(double t, const std::string& goal_id, const std::vector<std::array<double, 2>>& poses,
                             bool error, const std::string& reason) {
-  if (goal_id != id_ || state_ != "ACTIVE") return;
+  if (goal_id != id_) {  // not the current goal: keep it in case its goal is still on the way
+    pending_path_ = PendingPath{goal_id, poses, error, reason, t};
+    return;
+  }
+  if (state_ != "ACTIVE") return;
   if (error) { end("ABORTED", reason.empty() ? "no_path" : reason); return; }
   path_ = poses; path_t_ = t; nearest_ = 0;
 }
@@ -59,10 +68,11 @@ bool RppController::collisionAhead(double v, double w) const {
   return false;
 }
 
-RppController::Output RppController::update(double t, const nav_costmap::Pose2D& pose, double v_meas) {
+RppController::Output RppController::update(double t, const nav_costmap::Pose2D& pose, double v_meas, std::optional<double> pose_t) {
   Output o;
   auto finish = [&](const char* why) { o.v = 0; o.w = 0; o.why = why; o.events.insert(o.events.end(), events_.begin(), events_.end()); events_.clear(); return o; };
   if (state_ != "ACTIVE") return finish(state_ == "IDLE" ? "idle" : "done");
+  if (p_.pose_timeout_s > 0 && pose_t && t - *pose_t > p_.pose_timeout_s) return finish("stale_pose");
   // progress checker (Nav2 SimpleProgressChecker)
   if (!anchor_ || std::hypot(pose.x - anchor_->x, pose.y - anchor_->y) >= p_.progress_required_movement_radius) {
     anchor_ = pose; anchor_t_ = t;
@@ -72,14 +82,15 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
   }
   if (p_.scan_timeout_s > 0 && (!scan_t_ || t - *scan_t_ > p_.scan_timeout_s)) return finish("scan_stale");
   auto guarded = [&](double v, double w, const char* why) {
-    if (stop_zone_ && in_zone_ >= p_.stop_zone_max_points) return finish("collision_stop");
+    if (stop_zone_ && in_zone_ > p_.stop_zone_max_points) return finish("collision_stop");  // Nav2: > max_points
     if (collisionAhead(v, w)) return finish("collision_ahead");
     o.v = std::max(0.0, v); o.w = std::clamp(w, -p_.max_angular_vel, p_.max_angular_vel); o.why = why;
     o.events.insert(o.events.end(), events_.begin(), events_.end()); events_.clear();
     return o;
   };
   // stateful goal checker (Nav2 SimpleGoalChecker)
-  if (!xy_latched_ && std::hypot(gx_ - pose.x, gy_ - pose.y) <= p_.xy_goal_tolerance) xy_latched_ = true;
+  const double tx = path_.empty() ? gx_ : path_.back()[0], ty = path_.empty() ? gy_ : path_.back()[1];  // Nav2 end_pose_
+  if (!xy_latched_ && std::hypot(tx - pose.x, ty - pose.y) <= p_.xy_goal_tolerance) xy_latched_ = true;
   if (xy_latched_) {
     if (!gyaw_) { end("SUCCEEDED", ""); return finish("succeeded"); }
     const double e = wrap(*gyaw_ - pose.yaw);

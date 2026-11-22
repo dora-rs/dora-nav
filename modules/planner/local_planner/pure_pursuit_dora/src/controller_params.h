@@ -25,7 +25,7 @@ struct ControllerParams {
   double progress_required_movement_radius = 0.3, progress_movement_time_allowance = 15.0;
   std::vector<std::array<double, 2>> footprint, stop_zone;
   int stop_zone_max_points = 3;
-  double path_timeout_s = 2.5, scan_timeout_s = 1.0;
+  double path_timeout_s = 2.5, scan_timeout_s = 1.0, pose_timeout_s = 0.5;
 };
 
 bool loadControllerParams(const std::string& path, ControllerParams& out, std::string& err);

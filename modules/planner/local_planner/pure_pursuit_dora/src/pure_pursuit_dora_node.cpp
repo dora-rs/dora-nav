@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
   const auto t0 = std::chrono::steady_clock::now();
   auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
   std::optional<nav_costmap::Pose2D> pose;
-  double v_meas = 0;
+  double v_meas = 0, pose_t = 0;
   unsigned long bad = 0, goals = 0;
   std::string last_why;
   while (true) {
@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
     try {
       if (id == "tick" || id == "timer") {
         RppController::Output o;
-        if (pose) o = ctl.update(t, *pose, v_meas);
+        if (pose) o = ctl.update(t, *pose, v_meas, pose_t);
         send(ctx, "cmd_vel", json{{"linear", {{"x", o.v}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", o.w}}}}.dump());
         for (const auto& e : o.events) {
           send(ctx, "goal_status", json{{"timestamp", wall()}, {"id", e.id}, {"state", e.state}, {"reason", e.reason}}.dump());
@@ -77,6 +77,7 @@ int main(int argc, char** argv) {
           const double qx = q.at("x"), qy = q.at("y"), qz = q.at("z"), qw = q.at("w");
           pose = nav_costmap::Pose2D{j["pose"]["position"].at("x").get<double>(), j["pose"]["position"].at("y").get<double>(),
                                      std::atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))};
+          pose_t = t;
           if (j.contains("twist")) v_meas = j["twist"]["linear"].value("x", v_meas);
         } else if (id == "Odometry") {
           v_meas = j.at("twist").at("linear").at("x").get<double>();

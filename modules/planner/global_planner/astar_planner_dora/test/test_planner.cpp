@@ -136,6 +136,22 @@ TEST(Astar, GoalBlockedBeyondTolerance) {
   EXPECT_FALSE(r.ok); EXPECT_EQ(r.reason, "goal_blocked");
 }
 
+TEST(Astar, StartNearWallSnapsToFreeCell) {  // the original node moved a blocked start to the nearest free cell
+  PlannerConfig legacy; std::string err;
+  ASSERT_TRUE(loadPlannerConfig(std::string(ASTAR_PLANNER_DIR) + "/config/astar_planner_config.json", legacy, err)) << err;
+  GlobalPlanner p(legacy, corridor());
+  ASSERT_GE(costAt(p, 2.0, 0.12), 253);  // 0.1 m from the wall cell: every neighbour is inside the 0.2 m radius too
+  ASSERT_GE(costAt(p, 2.0, 0.17), 253);
+  const auto r = p.plan({2.0, 0.12, 0}, 4.0, 1.0);
+  ASSERT_TRUE(r.ok) << r.reason;
+  EXPECT_DOUBLE_EQ(r.poses.front()[0], 2.0); EXPECT_DOUBLE_EQ(r.poses.front()[1], 0.12);
+}
+
+TEST(Astar, StartInLethalIsError) {
+  GlobalPlanner p(tracer(), corridor());
+  EXPECT_EQ(p.plan({2.0, 0.025, 0}, 4.0, 1.0).reason, "start_in_lethal");
+}
+
 TEST(Astar, StartOffMapIsError) {
   GlobalPlanner p(tracer(), corridor());
   const auto r = p.plan({-1.0, 1.0, 0}, 3.0, 1.0);

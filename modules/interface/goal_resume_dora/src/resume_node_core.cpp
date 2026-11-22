@@ -37,7 +37,9 @@ void ResumeNodeCore::on_trust(double t, int status) {
 void ResumeNodeCore::on_refine_state(double t, const std::string& first_word) { logic_.on_refine_state(t, first_word); }
 
 std::optional<Goal> ResumeNodeCore::tick(double t) {
-  if (!trust_t_ || t - *trust_t_ > trust_stale_s_) logic_.on_trust(t, false);
+  // A silent loc_trust is a loss that began at its last status (not at the tick that noticed): the gate's cancel comes
+  // stale_status_s + cancel_after_s after that last status, which must count as >= min_loss_s of loss (final review).
+  if (!trust_t_ || t - *trust_t_ > trust_stale_s_) logic_.on_trust(trust_t_ ? *trust_t_ : t, false);
   auto g = logic_.should_resend(t);
   if (!g) return std::nullopt;
   Goal r = *g;

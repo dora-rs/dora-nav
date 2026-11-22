@@ -78,21 +78,30 @@ PlanResult GlobalPlanner::plan(const nav_costmap::Pose2D& start, double gx, doub
   if (!costmap_.worldToMap(start.x, start.y, sx, sy)) { r.reason = "start_off_map"; return r; }
   if (costmap_.cost(sx, sy) == kLethal) { r.reason = "start_in_lethal"; return r; }
   if (!costmap_.worldToMap(gx, gy, tx, ty)) { r.reason = "goal_off_map"; return r; }
-  double ex = gx, ey = gy;  // path end: the exact goal, or the snapped cell centre
-  if (!traversable(tx, ty)) {
-    const double res = costmap_.resolution();
-    const int R = static_cast<int>(std::ceil(cfg_.goal_tolerance / res));
+  // nearest traversable cell within goal_tolerance of (px, py) (cell cx, cy), or false
+  auto snap = [&](double px, double py, int& cx, int& cy) {
+    const int R = static_cast<int>(std::ceil(cfg_.goal_tolerance / costmap_.resolution()));
     double best = std::numeric_limits<double>::infinity();
     int bx = -1, by = -1;
-    for (int y = ty - R; y <= ty + R; ++y)
-      for (int x = tx - R; x <= tx + R; ++x) {
+    for (int y = cy - R; y <= cy + R; ++y)
+      for (int x = cx - R; x <= cx + R; ++x) {
         if (!traversable(x, y)) continue;
         double wx, wy; costmap_.mapToWorld(x, y, wx, wy);
-        const double d = std::hypot(wx - gx, wy - gy);
+        const double d = std::hypot(wx - px, wy - py);
         if (d <= cfg_.goal_tolerance && d < best) { best = d; bx = x; by = y; }
       }
-    if (bx < 0) { r.reason = "goal_blocked"; return r; }
-    tx = bx; ty = by; costmap_.mapToWorld(tx, ty, ex, ey);
+    if (bx < 0) return false;
+    cx = bx; cy = by;
+    return true;
+  };
+  // a start inside the inscribed band / unknown: leave it via the nearest traversable cell (the original node's start
+  // snapping; NavFn would only clear the robot cell)
+  const bool start_snapped = !traversable(sx, sy);
+  if (start_snapped && !snap(start.x, start.y, sx, sy)) { r.reason = "start_blocked"; return r; }
+  double ex = gx, ey = gy;  // path end: the exact goal, or the snapped cell centre
+  if (!traversable(tx, ty)) {
+    if (!snap(gx, gy, tx, ty)) { r.reason = "goal_blocked"; return r; }
+    costmap_.mapToWorld(tx, ty, ex, ey);
   }
   const int w = costmap_.width(), h = costmap_.height();
   const size_t n = static_cast<size_t>(w) * h;
@@ -129,7 +138,7 @@ PlanResult GlobalPlanner::plan(const nav_costmap::Pose2D& start, double gx, doub
   for (int i = goal; i != -1; i = from[i]) cells.push_back(i);
   std::reverse(cells.begin(), cells.end());
   std::vector<std::array<double, 2>> poly{{start.x, start.y}};
-  for (size_t k = 1; k + 1 < cells.size(); ++k) {
+  for (size_t k = start_snapped ? 0 : 1; k + 1 < cells.size(); ++k) {  // a snapped start cell is a waypoint
     double wx, wy; costmap_.mapToWorld(cells[k] % w, cells[k] / w, wx, wy);
     poly.push_back({wx, wy});
   }

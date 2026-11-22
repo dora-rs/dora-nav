@@ -5,11 +5,14 @@
 //  - v = desired, scaled down on tight curves (radius < min_radius, not below min_speed) and near the end of the path
 //    (remaining < approach dist, not below min_approach_linear_velocity); w = v * curvature, |w| <= max_angular_vel;
 //    never negative v
-//  - stateful goal check: within xy_goal_tolerance the position latches, then turn in place to the goal heading
-//    (|e| <= yaw_goal_tolerance -> SUCCEEDED; no heading in the goal -> SUCCEEDED at once)
-//  - stop (goal stays ACTIVE): >= stop_zone_max_points scan points in the stop zone (collision_monitor), footprint hits a
-//    scan point within max_allowed_time_to_collision along the commanded arc, no path / empty path, path older than
-//    path_timeout_s, scan older than scan_timeout_s
+//  - stateful goal check (Nav2: against the path's last pose, which is the goal unless the planner had to move a blocked
+//    goal): within xy_goal_tolerance the position latches, then turn in place to the goal heading (|e| <=
+//    yaw_goal_tolerance -> SUCCEEDED; no heading in the goal -> SUCCEEDED at once)
+//  - stop (goal stays ACTIVE): more than stop_zone_max_points scan points in the stop zone (Nav2 collision_monitor:
+//    points inside > max_points), footprint hits a scan point within max_allowed_time_to_collision along the commanded
+//    arc, no path / empty path, path older than path_timeout_s, scan older than scan_timeout_s, pose older than
+//    pose_timeout_s
+//  - a path for a goal id not seen yet is kept and adopted when that goal arrives (dora does not order the two)
 //  - ABORTED: an error path for the current goal (planner's reason), no progress (< progress radius in the allowance)
 //  - CANCELED: cancel(), or a new goal while one is active ("preempted")
 #pragma once
@@ -37,7 +40,8 @@ class RppController {
   void cancel(double t, const std::string& reason);
   void onScan(double t, const nav_costmap::LaserScan& scan);
   struct Output { double v = 0, w = 0; std::vector<GoalEvent> events; std::string why; };
-  Output update(double t, const nav_costmap::Pose2D& pose, double v_meas);
+  // pose_t: when the pose was received (default t = fresh)
+  Output update(double t, const nav_costmap::Pose2D& pose, double v_meas, std::optional<double> pose_t = std::nullopt);
   bool active() const { return state_ == "ACTIVE"; }
   bool xyReached() const { return xy_latched_; }
   const std::string& goalId() const { return id_; }
@@ -60,6 +64,8 @@ class RppController {
   std::optional<nav_costmap::Pose2D> anchor_;
   double anchor_t_ = 0;
   std::vector<GoalEvent> events_;
+  struct PendingPath { std::string id; std::vector<std::array<double, 2>> poses; bool error; std::string reason; double t; };
+  std::optional<PendingPath> pending_path_;
 };
 
 }  // namespace pure_pursuit

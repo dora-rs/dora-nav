@@ -104,3 +104,27 @@ TEST(ResumeNodeCore, TrustSilenceCountsAsLost) {
   const auto re = run(c, 5.5, 9.0, feed);
   ASSERT_EQ(re.size(), 1u); EXPECT_EQ(re[0].id, g.id + "-r1");
 }
+
+// Final review: loc_trust goes silent (every input stopped). The gate cancels 0.5 s (stale) + 2.0 s after the last
+// status, give or take a tick, and goal_resume's 1 s staleness + min_loss_s 1.5 s add up to the same 2.5 s -- the loss
+// must count from the silence (the last status received), not from the tick that noticed it, or the resume depends on
+// the timer phase (about half the cases were forgotten as "a short trust blip").
+TEST(ResumeNodeCore, TrustSilenceResumeIndependentOfPhase) {
+  int cases = 0, resumed_once = 0;
+  for (int ph = 0; ph < 10; ++ph)
+    for (int cancel_cs : {245, 250, 255, 260}) {   // cancel this many 0.01 s after the last status (at 2.00 s)
+      ResumeNodeCore c({}, 1.0);
+      Goal g; g.x = 1; g.y = 0; g.source = "user";
+      std::string id; int resends = 0;
+      for (int n = 0; n <= 1000; ++n) {            // 0.01 s steps
+        const double t = n * 0.01;
+        if (n % 10 == 0 && (n <= 200 || n >= 600)) c.on_trust(t, 0);
+        if (n % 50 == 0) c.on_refine_state(t, n < 300 ? "TRACKING" : n < 600 ? "RELOCALIZING" : "TRACKING");
+        if (n == 50) id = c.on_goal_msg(t, g).id;
+        if (n == 200 + cancel_cs) c.on_goal_status(t, id, "CANCELED");
+        if (n >= ph && (n - ph) % 10 == 0 && c.tick(t)) ++resends;
+      }
+      ++cases; resumed_once += resends == 1;
+    }
+  EXPECT_EQ(resumed_once, cases);
+}

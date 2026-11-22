@@ -2,7 +2,7 @@
 // and is forwarded (on_goal_msg returns it with id / source filled in: legacy {"x","y","yaw"} goals get "g<n>" and
 // "user"). Goals from source "user" are tracked and resumable; any other source is a foreign goal (same rule as the
 // ROS node: ORS retries its own goals). Only the tracked goal's (or its resend's) terminal goal_status counts. A
-// loc_trust status older than trust_stale_s counts as lost. A resend gets id "<id>-r<n>" and source "resume".
+// loc_trust status older than trust_stale_s counts as lost, from the time of the last status received. A resend gets id "<id>-r<n>" and source "resume".
 #pragma once
 
 #include <set>

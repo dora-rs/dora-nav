@@ -1,17 +1,64 @@
 {
   "_comment": "Tracer Mini, Nav2 values from superlio_bringup nav2_tracer_map.yaml: RPP (desired 0.2 m/s, lookahead 0.6 m in 0.3..0.9 m scaled by 1.5 s, rotate to heading beyond 0.785 rad at 0.6 rad/s, curvature scaling below r 0.9 m to >= 0.1 m/s, approach scaling within 0.6 m to >= 0.1 m/s, collision check 1.0 s, no reversing), SimpleGoalChecker stateful 0.05 m / 0.1396 rad, progress 0.3 m in 15 s, collision_monitor PolygonStop = footprint + 0.10 m with max_points 3 and source_timeout 1.0 s. path_timeout_s 2.5 = 2.5 replanning periods of the 1 Hz planner. |w| <= 0.6 rad/s as the gate cap.",
   "desired_linear_vel": 0.2,
-  "lookahead_dist": 0.6, "min_lookahead_dist": 0.3, "max_lookahead_dist": 0.9, "lookahead_time": 1.5,
+  "lookahead_dist": 0.6,
+  "min_lookahead_dist": 0.3,
+  "max_lookahead_dist": 0.9,
+  "lookahead_time": 1.5,
   "use_velocity_scaled_lookahead_dist": true,
-  "use_rotate_to_heading": true, "rotate_to_heading_min_angle": 0.785, "rotate_to_heading_angular_vel": 0.6,
-  "use_regulated_linear_velocity_scaling": true, "regulated_linear_scaling_min_radius": 0.9, "regulated_linear_scaling_min_speed": 0.1,
-  "approach_velocity_scaling_dist": 0.6, "min_approach_linear_velocity": 0.1,
+  "use_rotate_to_heading": true,
+  "rotate_to_heading_min_angle": 0.785,
+  "rotate_to_heading_angular_vel": 0.6,
+  "use_regulated_linear_velocity_scaling": true,
+  "regulated_linear_scaling_min_radius": 0.9,
+  "regulated_linear_scaling_min_speed": 0.1,
+  "approach_velocity_scaling_dist": 0.6,
+  "min_approach_linear_velocity": 0.1,
   "max_angular_vel": 0.6,
-  "use_collision_detection": true, "max_allowed_time_to_collision": 1.0,
-  "xy_goal_tolerance": 0.05, "yaw_goal_tolerance": 0.1396,
-  "progress_required_movement_radius": 0.3, "progress_movement_time_allowance": 15.0,
-  "footprint": [[0.09, 0.20], [0.09, -0.20], [-0.31, -0.20], [-0.31, 0.20]],
-  "stop_zone": [[0.19, 0.30], [0.19, -0.30], [-0.41, -0.30], [-0.41, 0.30]],
+  "use_collision_detection": true,
+  "max_allowed_time_to_collision": 1.0,
+  "xy_goal_tolerance": 0.05,
+  "yaw_goal_tolerance": 0.1396,
+  "progress_required_movement_radius": 0.3,
+  "progress_movement_time_allowance": 15.0,
+  "footprint": [
+    [
+      0.09,
+      0.2
+    ],
+    [
+      0.09,
+      -0.2
+    ],
+    [
+      -0.31,
+      -0.2
+    ],
+    [
+      -0.31,
+      0.2
+    ]
+  ],
+  "stop_zone": [
+    [
+      0.19,
+      0.3
+    ],
+    [
+      0.19,
+      -0.3
+    ],
+    [
+      -0.41,
+      -0.3
+    ],
+    [
+      -0.41,
+      0.3
+    ]
+  ],
   "stop_zone_max_points": 3,
-  "path_timeout_s": 2.5, "scan_timeout_s": 1.0
+  "path_timeout_s": 2.5,
+  "scan_timeout_s": 1.0,
+  "pose_timeout_s": 0.5
 }
