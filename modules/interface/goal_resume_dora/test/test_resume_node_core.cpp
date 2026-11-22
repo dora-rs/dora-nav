@@ -128,3 +128,62 @@ TEST(ResumeNodeCore, TrustSilenceResumeIndependentOfPhase) {
     }
   EXPECT_EQ(resumed_once, cases);
 }
+
+// Plan 7 M5b: the gate's cancel on disarm / estop / chassis disarm makes goal_resume forget the goal (no resend after
+// re-arming); its loc_lost cancel does not.
+namespace {
+struct Rig {
+  ResumeNodeCore c{ResumeParams{}};
+  int trust = 0; std::string state = "TRACKING";
+  std::function<void(double)> feed = [this](double t) { c.on_trust(t, trust); c.on_refine_state(t, state); };
+  // A user goal ACTIVE at t0 + 0.05, localization lost from t0 + 1.0 (RELOCALIZING), returns *after* the caller ends it.
+  Goal startAndLose(double t0, double x) {
+    run(c, t0 - 1.0, t0, feed);
+    const Goal g = c.on_goal_msg(t0, userGoal(x, 0.0));
+    c.on_goal_status(t0 + 0.05, g.id, "ACTIVE");
+    run(c, t0, t0 + 1.0, feed);
+    trust = 2; state = "RELOCALIZING";
+    run(c, t0 + 1.0, t0 + 3.2, feed);   // lost for 2.2 s (> min_loss_s 1.5)
+    return g;
+  }
+  std::vector<Goal> recover(double t0, double t1) {
+    state = "CONVERGING"; run(c, t0, t0 + 1.0, feed);
+    trust = 0; state = "TRACKING"; return run(c, t0 + 1.0, t1, feed);
+  }
+};
+}  // namespace
+
+TEST(ResumeNodeCore, GateDisarmDuringLossForgetsGoal) {
+  Rig r; const Goal g = r.startAndLose(1.0, 1.5);
+  r.c.on_gate_cancel(4.2, "disarm");              // the gate's cancel first, then the controller's CANCELED
+  r.c.on_goal_status(4.25, g.id, "CANCELED");
+  EXPECT_TRUE(r.recover(4.25, 12.0).empty());
+}
+
+TEST(ResumeNodeCore, GateDisarmWhilePendingNoResend) {
+  Rig r; const Goal g = r.startAndLose(1.0, 1.5);
+  r.c.on_goal_status(4.2, g.id, "CANCELED");      // loc_lost cancel: pending
+  r.c.on_gate_cancel(4.5, "estop");               // then the operator's e-stop
+  EXPECT_TRUE(r.recover(4.5, 12.0).empty());
+}
+
+TEST(ResumeNodeCore, NewUserGoalAfterGateCancelIsTracked) {
+  Rig r; const Goal g = r.startAndLose(1.0, 1.5);
+  r.c.on_goal_status(4.2, g.id, "CANCELED");
+  r.c.on_gate_cancel(4.5, "chassis:rc_override");
+  EXPECT_TRUE(r.recover(4.5, 12.0).empty());
+  const Goal g2 = r.startAndLose(13.0, 3.0);      // a new goal after re-arming: resumable as before
+  r.c.on_goal_status(16.2, g2.id, "CANCELED");
+  const auto re = r.recover(16.2, 24.0);
+  ASSERT_EQ(re.size(), 1u);
+  EXPECT_EQ(re[0].id, g2.id + "-r1"); EXPECT_DOUBLE_EQ(re[0].x, 3.0);
+}
+
+TEST(ResumeNodeCore, LocLostGateCancelKeepsResume) {
+  Rig r; const Goal g = r.startAndLose(1.0, 1.5);
+  r.c.on_gate_cancel(4.2, "loc_lost"); r.c.on_gate_cancel(4.2, "");
+  r.c.on_goal_status(4.2, g.id, "CANCELED");
+  const auto re = r.recover(4.2, 12.0);
+  ASSERT_EQ(re.size(), 1u);
+  EXPECT_EQ(re[0].id, g.id + "-r1");
+}

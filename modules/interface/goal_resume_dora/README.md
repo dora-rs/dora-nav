@@ -10,6 +10,8 @@
 - 丢失后必须见过 `RELOCALIZING` / `CONVERGING`，且现在 `TRACKING`、可信满 1 s，才重发。
 - 超过 1 s 没收到 loc_trust 状态 = 不可信，丢失从最后一次收到状态算起（Dora 里 loc_trust 所有输入停了会沉默；安全门在最后状态后 0.5 + 2.0 s 取消，这样续行不受定时器相位影响）。
 
+**Plan 7 M5b（撤防即取消）：** 安全门的取消理由不是 `loc_lost` 时（`disarm`、`estop`、`chassis:<理由>`），忘掉当前目标，包括正在等着重发的那个，所以重新武装后不会续行。`loc_lost` 的取消照旧走续行。
+
 ## 输入 / 输出
 
 | id | 方向 | 内容 |
@@ -18,6 +20,7 @@
 | `goal_status` | 输入 | 控制器的 `{"id","state":"ACTIVE"\|"SUCCEEDED"\|"ABORTED"\|"CANCELED",...}` |
 | `trust` | 输入 | loc_trust_dora 的 `status` |
 | `refine_state` | 输入 | loc_refine_dora 的 `state`（取第一个词） |
+| `gate_cancel` | 输入 | 安全门的 `cancel`：`{"timestamp","reason"}` |
 | `tick` | 输入 | `dora/timer/millis/100` |
 | `goal` | 输出 | 转发的目标和重发的目标（`source` `"resume"`，`id` `<原 id>-r<n>`） |
 

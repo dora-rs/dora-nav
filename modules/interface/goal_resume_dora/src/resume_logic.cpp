@@ -56,6 +56,10 @@ void ResumeLogic::on_goal_ended(double t, Outcome outcome) {
   }
 }
 
+void ResumeLogic::on_operator_cancel(double, const std::string& reason) {
+  if (goal_) forget("gate cancel: " + reason);
+}
+
 std::optional<Goal> ResumeLogic::should_resend(double t) {
   if (!pending_ || !goal_) return std::nullopt;
   if (resumes_ >= p_.max_resumes) {

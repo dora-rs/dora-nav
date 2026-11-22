@@ -36,6 +36,10 @@ void ResumeNodeCore::on_trust(double t, int status) {
 
 void ResumeNodeCore::on_refine_state(double t, const std::string& first_word) { logic_.on_refine_state(t, first_word); }
 
+void ResumeNodeCore::on_gate_cancel(double t, const std::string& reason) {
+  if (!reason.empty() && reason != "loc_lost") logic_.on_operator_cancel(t, reason);
+}
+
 std::optional<Goal> ResumeNodeCore::tick(double t) {
   // A silent loc_trust is a loss that began at its last status (not at the tick that noticed): the gate's cancel comes
   // stale_status_s + cancel_after_s after that last status, which must count as >= min_loss_s of loss (final review).

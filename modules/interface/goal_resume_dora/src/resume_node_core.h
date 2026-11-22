@@ -19,6 +19,7 @@ class ResumeNodeCore {
   void on_goal_status(double t, const std::string& id, const std::string& state);
   void on_trust(double t, int status);
   void on_refine_state(double t, const std::string& first_word);
+  void on_gate_cancel(double t, const std::string& reason);  // "" / "loc_lost": nothing; else forget the goal (M5b)
   std::optional<Goal> tick(double t);
   const ResumeLogic& logic() const { return logic_; }
 

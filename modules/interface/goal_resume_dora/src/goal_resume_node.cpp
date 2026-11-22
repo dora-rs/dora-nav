@@ -4,7 +4,8 @@
 //   argv[1]: JSON parameters (default <module>/config/goal_resume_tracer.json)
 //   inputs : goal {"id"?,"source"?:"user"|"bridge","x","y","yaw"?}, goal_status {"id","state",...} (controller),
 //            trust {"status":0|2,...} (loc_trust_dora), refine_state {"state",...} (loc_refine_dora; first word),
-//            tick (dora/timer/millis/100)
+//            gate_cancel {"timestamp","reason"} (cmd_gate cancel; Plan 7 M5b: a reason other than loc_lost -- disarm,
+//            estop, chassis:<r> -- forgets the goal, so re-arming does not resume it), tick (dora/timer/millis/100)
 //   output : goal {"id","source","x","y","yaw"?} -- forwarded goals and resends (source "resume", id "<id>-r<n>")
 #include <chrono>
 #include <cstring>
@@ -89,6 +90,8 @@ int main(int argc, char** argv) {
           core.on_goal_status(t, m.at("id").get<std::string>(), m.at("state").get<std::string>());
         } else if (id == "trust") {
           core.on_trust(t, m.at("status").get<int>());
+        } else if (id == "gate_cancel") {
+          core.on_gate_cancel(t, m.value("reason", std::string()));
         } else if (id == "refine_state") {
           std::istringstream ss(m.at("state").get<std::string>()); std::string w; ss >> w;
           core.on_refine_state(t, w);
