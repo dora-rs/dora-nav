@@ -92,6 +92,7 @@ endif()
 
 if(BUILD_SAFETY)   # after localization: the gate's pair tests link loc_trust_lib when it is built
     add_subdirectory(modules/safety/cmd_gate_dora)
+    add_subdirectory(modules/interface/goal_resume_dora)
 endif()
 
 if(BUILD_VISUALIZATION)
