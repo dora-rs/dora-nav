@@ -59,6 +59,7 @@ endif()
 if(BUILD_CHASSIS)
     # add_subdirectory(modules/chassis/dora_mickrobot)
     add_subdirectory(modules/chassis/ranger_dora_node)
+    add_subdirectory(modules/chassis/tracer_dora_node)   # reuses the ugv_sdk target ranger_dora_node adds
 endif()
 
 if(BUILD_LOCALIZATION)
