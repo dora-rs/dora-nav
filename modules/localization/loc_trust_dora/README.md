@@ -25,4 +25,4 @@ hdl 信号的映射（`HdlSignals`）：位姿 `status` 不是 `CORRECTED` → m
 
 ## 测试
 
-`ctest --test-dir build -R "LocTrust|LioHealth|HdlSignals"`。没移植的 3 条 ROS 用例：两条和安全门 GateLogic 一起测的（Plan 7 M4）、一条检查 ROS 话题名的。
+`ctest --test-dir build -R "LocTrust|LioHealth|HdlSignals"`。没移植的 3 条 ROS 用例：两条和安全门 GateLogic 一起测的（Plan 7 M4 在 cmd_gate_dora 里移植了：`GateWithLocTrust` / `GateWithLioHealth`）、一条检查 ROS 话题名的。

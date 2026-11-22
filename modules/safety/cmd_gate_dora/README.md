@@ -1,0 +1,30 @@
+# cmd_gate_dora
+
+底盘前的最后一道门：速度指令只有在“已武装、没急停、定位可信、指令新鲜”时才放行，并按 Tracer 限速、不倒车；定位连续丢失 2 s 时取消当前目标一次。逻辑 `GateLogic` 是 superlio_stack `superlio_nav/gate.py` 的逐行移植（Apache-2.0），ROS 版 21 条 pytest 用例 + M3 留下的 2 条“跳变 → 经安全门取消目标”交叉用例都移植成了 GoogleTest。
+
+## 判断顺序
+
+`estop`（急停）→ `disarmed`（未武装）→ `no_status` / `stale_status`（定位状态没有或超过 0.5 s）→ `not_localized`（状态不是 0）→ `no_cmd` / `stale_cmd`（指令没有或超过 0.5 s）→ `ok`（限速后放行）。除了 `ok`，输出都是零速。
+
+Dora 版比 ROS 版多的（`GateNodeCore`，设计 §4.5）：开机**未武装**，输出恒为零，直到收到 `arm`；急停同时撤防，松开急停后仍是 `disarmed`，要再 `arm`；急停期间的 `arm` 不理。每 50 ms 由定时器判一次，所以**所有输入都停了也会在 0.5 s 内变零速**（loc_trust 沉默时由这里兜底，M3 终审 I4）。取消是一条消息（没有“服务未就绪”）。
+
+## 输入 / 输出
+
+| id | 方向 | 内容 |
+|---|---|---|
+| `cmd_vel` | 输入 | 控制器的 `{"linear":{"x"},"angular":{"z"}}` |
+| `status` | 输入 | loc_trust_dora 的 `{"status":0\|2,...}`（0 = 可信） |
+| `estop` | 输入 | `{"estop":bool}`，电平：`true` 锁住直到收到 `false`，并撤防 |
+| `arm` | 输入 | `{"arm":bool}` |
+| `tick` | 输入 | `dora/timer/millis/50` |
+| `cmd_vel` | 输出 | 每个 tick 都发（含零速） |
+| `state` | 输出 | `{"timestamp","reason","armed","estop"}`，变化时 + 每秒一次 |
+| `cancel` | 输出 | `{"timestamp","reason":"loc_lost"}`，每次丢失只发一次 |
+
+## 参数
+
+`argv[1]` = JSON（默认 `config/cmd_gate_tracer.json`）：`stale_cmd_s` 0.5、`stale_status_s` 0.5、`cancel_after_s` 2.0、`max_vx` 0.2、`max_wz` 0.6（≤ 0 或 null = 不限）。来源：superlio_bringup `nav_tracer_map.launch.py`。时间用本节点的单调时钟（收到时间，同 ROS 节点）。
+
+## 测试
+
+`ctest --test-dir build -R "GateLogic|GateWith|GateNodeCore"`（交叉用例在编译了 loc_trust_dora 时才有）。
