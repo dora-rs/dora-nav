@@ -85,8 +85,10 @@ int main(int argc, char **argv) {
 
   std::cout << "Data Source is raw lidar." << std::endl;
 
-  std::string user_config_path =
-      "../modules/drivers/livox_driver/config/MID360_config.json";
+  // LIVOX_CONFIG (Plan 7 M5) selects the lidar / host IP config; default: the path relative to apps/ as before
+  const char* env_cfg = std::getenv("LIVOX_CONFIG");
+  std::string user_config_path = env_cfg && *env_cfg ? std::string(env_cfg)
+      : std::string("../modules/drivers/livox_driver/config/MID360_config.json");
   std::cout << "Config file: " << user_config_path << std::endl;
 
   LdsLidar *read_lidar = LdsLidar::GetInstance(publish_freq);

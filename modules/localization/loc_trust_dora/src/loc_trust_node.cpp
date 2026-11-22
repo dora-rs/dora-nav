@@ -1,7 +1,7 @@
 // loc_trust_dora_node (Plan 7 M3): one trust status for the map localization (LocTrust) with Super-LIO health
 // (LioHealth), hdl_localization's pose fields mapped by HdlSignals. Every time is a data stamp; one status per odom.
 //   argv[1]: JSON parameters (default <module>/config/loc_trust_tracer.json): "trust", "lio_health", "hdl"
-//   inputs : initialpose (loc_refine_dora / manual), odom (super_lio_dora, odom->base), cloud (any point cloud:
+//   inputs : initialpose (loc_refine_dora), manual_initialpose (nav_command), odom (super_lio_dora, odom->base), cloud (any point cloud:
 //            only its stamp, scan freshness), map_pose (hdl pose JSON), map_odom (pose_fuser)
 //   output : status  {"timestamp","status":0|2,"reason","lio":{"status","reason"}}, re-judged on every input at
 //            the data clock (newest stamp), at most every 0.05 s; nothing at all when every input stops -- the consumer
@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
         } else {
           const json j = json::parse(std::string(data, len));
           double t; Pose2 p;
-          if (id == "initialpose") {
+          if (id == "initialpose" || id == "manual_initialpose") {   // manual: nav_command (a dora input has one source)
             core.onInitialPose(j.at("header").at("timestamp").get<double>());
             std::cout << "[loc_trust_dora] initial pose from " << j.value("source", std::string("?")) << std::endl;
           } else if (id == "odom" && pose2(j, t, p)) {

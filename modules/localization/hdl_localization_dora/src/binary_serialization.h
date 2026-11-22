@@ -80,6 +80,35 @@ binaryToPointCloud(const char* data, size_t len, double& timestamp)
     return cloud;
 }
 
+/**
+ * @brief Deserialize the livox driver's MID360 format (Plan 7 M5: the live driver emits one format and super_lio_dora
+ *        needs this one): u32 seq, 4 zero bytes, f64 stamp (s), u8 lidar_id, 3 zero bytes; then N x 24 bytes:
+ *        f32 x, y, z, intensity, u32 offset_ns, u8 tag, u8 line, 2 zero bytes. The length must be 20 + 24N and the
+ *        header padding zero.
+ * @return the cloud (x, y, z, intensity), or nullptr on a malformed buffer.
+ */
+inline pcl::PointCloud<pcl::PointXYZI>::Ptr
+mid360ToPointCloud(const char* data, size_t len, double& timestamp)
+{
+    constexpr size_t HEADER = 20, POINT = 24;
+    if (!data || len < HEADER || (len - HEADER) % POINT != 0) return nullptr;
+    for (size_t i : {4u, 5u, 6u, 7u, 17u, 18u, 19u})
+        if (data[i] != 0) return nullptr;
+    std::memcpy(&timestamp, data + 8, sizeof(double));
+    const size_t n = (len - HEADER) / POINT;
+    auto cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZI>>();
+    cloud->points.resize(n);
+    cloud->width = static_cast<uint32_t>(n); cloud->height = 1; cloud->is_dense = true;
+    cloud->header.stamp = static_cast<uint64_t>(timestamp * 1e6);
+    const char* ptr = data + HEADER;
+    for (size_t i = 0; i < n; ++i, ptr += POINT) {
+        float v[4];
+        std::memcpy(v, ptr, sizeof v);
+        cloud->points[i].x = v[0]; cloud->points[i].y = v[1]; cloud->points[i].z = v[2]; cloud->points[i].intensity = v[3];
+    }
+    return cloud;
+}
+
 } // namespace hdl_localization
 
 #endif // BINARY_SERIALIZATION_H

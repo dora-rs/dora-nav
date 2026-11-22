@@ -118,6 +118,10 @@ double ConfigManager::getScanMatchingMaxRange() const {
     return config_.value("scan_matching", nlohmann::json::object()).value("max_range", 0.0);
 }
 
+std::string ConfigManager::getScanInputFormat() const {
+    return config_.value("scan_matching", nlohmann::json::object()).value("input_format", std::string("XYZI"));
+}
+
 double ConfigManager::getScanMatchingTimeOffset() const {
     return config_.value("scan_matching", nlohmann::json::object()).value("time_offset", 0.0);
 }

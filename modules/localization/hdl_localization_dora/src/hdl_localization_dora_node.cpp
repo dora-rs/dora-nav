@@ -92,6 +92,8 @@ public:
         scan_min_range_ = config_.getScanMatchingMinRange();
         scan_max_range_ = config_.getScanMatchingMaxRange();
         scan_time_offset_ = config_.getScanMatchingTimeOffset();
+        mid360_input_ = config_.getScanInputFormat() == "MID360";
+        std::cout << "Point cloud input format: " << (mid360_input_ ? "MID360" : "XYZI") << std::endl;
         wait_for_initialpose_ = config_.waitForInitialPose();
         std::cout << "Wait for initialpose: " << (wait_for_initialpose_ ? "yes" : "no") << std::endl;
         std::cout << "Scan time offset: " << scan_time_offset_ << " s" << std::endl;
@@ -145,7 +147,9 @@ public:
                     handlePointCloudInput(data, data_len);
                 } else if (topic_id == "imu") {
                     handleImuInput(data, data_len);
-                } else if (topic_id == "initialpose") {
+                } else if (topic_id == "initialpose" || topic_id == "manual_initialpose") {
+                    // manual_initialpose: a person's / fault-injection pose (nav_command); a dora input has one source,
+                    // so it gets its own id next to loc_refine's initialpose (Plan 7 M5)
                     handleInitialPose(data, data_len);
                 }
             }
@@ -241,7 +245,7 @@ private:
 
     void handlePointCloudInput(const char* data, size_t len) {
         double timestamp = 0.0;
-        auto cloud = binaryToPointCloud(data, len, timestamp);
+        auto cloud = mid360_input_ ? mid360ToPointCloud(data, len, timestamp) : binaryToPointCloud(data, len, timestamp);
 
         if (!cloud || cloud->empty()) {
             std::cerr << "Binary point cloud parse failed or cloud is empty" << std::endl;
@@ -694,6 +698,7 @@ private:
     double scan_min_range_;
     double scan_max_range_;
     double scan_time_offset_ = 0.0;
+    bool mid360_input_ = false;   // scan_matching.input_format "MID360" (Plan 7 M5 live driver), else XYZI
     bool wait_for_initialpose_ = false;
     bool have_initialpose_ = false;              // worker thread only
     size_t waiting_logged_ = 0;

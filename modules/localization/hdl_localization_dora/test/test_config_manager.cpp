@@ -40,3 +40,16 @@ TEST(ConfigManager, WaitForInitialPoseRead) {
   ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"wait_for_initialpose": true})")));
   EXPECT_TRUE(c.waitForInitialPose());
 }
+
+// Plan 7 M5: the live driver emits one point format; the Tracer chain uses MID360 (super_lio_dora needs it).
+TEST(ConfigManager, ScanInputFormatDefaultsToXyzi) {
+  auto& c = hdl_localization::ConfigManager::getInstance();
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"scan_matching": {}})")));
+  EXPECT_EQ(c.getScanInputFormat(), "XYZI");
+}
+
+TEST(ConfigManager, ScanInputFormatRead) {
+  auto& c = hdl_localization::ConfigManager::getInstance();
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"scan_matching": {"input_format": "MID360"}})")));
+  EXPECT_EQ(c.getScanInputFormat(), "MID360");
+}
