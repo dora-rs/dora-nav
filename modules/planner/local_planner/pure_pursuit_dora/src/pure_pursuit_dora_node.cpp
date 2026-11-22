@@ -1,317 +1,104 @@
-/**
- * pure_pursuit_dora_node.cpp
- *
- * Pure Pursuit 局部规划器 Dora 节点
- *
- * 输入 (来自 run.yml):
- *   path      ← astar_planner/path
- *              格式: { "header":{...}, "poses":[{"x":...,"y":...}, ...] }
- *   goal      ← goal_publisher/goal
- *              格式: { "x":..., "y":..., "yaw":... }   （yaw 可选）
- *   pose      ← hdl_localization/pose
- *              格式: { "pose":{ "position":{x,y,z}, "orientation":{x,y,z,w} } }
- *   Odometry  ← mickrobotx4/Odometry
- *              格式: { "twist":{ "linear":{x,y,z}, "angular":{x,y,z} } }
- *   timer     ← dora/timer/millis/10  (控制周期触发)
- *
- * 输出:
- *   cmd_vel   → mickrobotx4/cmd_vel
- *              格式: { "linear":{"x":...}, "angular":{"z":...} }
- */
-
+// pure_pursuit_dora_node: path-following controller (Regulated Pure Pursuit behaviour, rpp_controller.h) that also owns
+// the goal lifecycle (goal_status) like Nav2's controller_server.
+//   argv[1]: JSON parameters (default <module>/config/pure_pursuit_default.json, the original node's numbers; Tracer:
+//            config/pure_pursuit_tracer.json)
+//   inputs : goal {"id"?,"x","y","yaw"?}, path (astar_planner), pose (pose_fuser map_base / hdl pose JSON; twist.linear.x
+//            when present is the measured speed), cancel {"reason"?} (cmd_gate), scan (LaserScan binary, base frame),
+//            tick (timer, 50 ms); legacy: timer (= tick), Odometry (twist.linear.x)
+//   outputs: cmd_vel {"linear":{"x"},"angular":{"z"}} every tick (zeros when idle / stopped),
+//            goal_status {"timestamp","id","state":"ACTIVE"|"SUCCEEDED"|"ABORTED"|"CANCELED","reason"} on changes
+#include <chrono>
+#include <cmath>
+#include <cstring>
 #include <iostream>
 #include <string>
-#include <vector>
-#include <cmath>
-#include <optional>
 
 #include <nlohmann/json.hpp>
-#include "pure_pursuit/pure_pursuit_component.hpp"
 
 extern "C" {
 #include "node_api.h"
 }
 
-using json = nlohmann::json;
+#include "rpp_controller.h"
+
 using namespace pure_pursuit;
+using nlohmann::json;
 
-// =====================================================================
-//  辅助：四元数 → yaw
-// =====================================================================
-static double quatToYaw(double qx, double qy, double qz, double qw) {
-    return std::atan2(2.0 * (qw * qz + qx * qy),
-                      1.0 - 2.0 * (qy * qy + qz * qz));
+namespace {
+void send(void* ctx, const char* id, const std::string& s) {
+  if (dora_send_output(ctx, id, std::strlen(id), s.data(), s.size()) != 0) std::cerr << "[pure_pursuit] failed to send " << id << "\n";
 }
+double wall() { return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+}  // namespace
 
-// =====================================================================
-//  辅助：路径预处理（计算 yaw 序列 + Menger 曲率序列）
-//  与 v1 完全相同，保证与 astar_planner 输出格式兼容
-// =====================================================================
-static void computePathYawAndCurvature(
-    const std::vector<double>& cx,
-    const std::vector<double>& cy,
-    std::vector<double>& cyaw,
-    std::vector<double>& ck)
-{
-    const int n = static_cast<int>(cx.size());
-    cyaw.assign(n, 0.0);
-    ck.assign(n, 0.0);
-
-    if (n == 0) return;
-
-    // yaw：相邻点方向
-    for (int i = 0; i < n - 1; ++i) {
-        cyaw[i] = std::atan2(cy[i + 1] - cy[i], cx[i + 1] - cx[i]);
-    }
-    cyaw[n - 1] = cyaw[std::max(0, n - 2)];
-
-    if (n < 3) return;
-
-    // Menger 曲率：三点圆弧法
-    for (int i = 1; i < n - 1; ++i) {
-        double ax = cx[i]     - cx[i - 1], ay = cy[i]     - cy[i - 1];
-        double bx = cx[i + 1] - cx[i],     by = cy[i + 1] - cy[i];
-        double cross = ax * by - ay * bx;
-        double la = std::hypot(ax, ay);
-        double lb = std::hypot(bx, by);
-        double lc = std::hypot(cx[i + 1] - cx[i - 1], cy[i + 1] - cy[i - 1]);
-        ck[i] = (la * lb * lc < 1e-9) ? 0.0 : 2.0 * std::abs(cross) / (la * lb * lc);
-    }
-    ck[0]     = ck[1];
-    ck[n - 1] = ck[n - 2];
-}
-
-// =====================================================================
-//  Dora 节点类
-// =====================================================================
-class PurePursuitDoraNode {
-public:
-    explicit PurePursuitDoraNode(void* dora_context)
-        : dora_context_(dora_context), planner_(config_) {}
-
-    void run() {
-        std::cout << "[PurePursuit] event loop started" << std::endl;
-
-        while (true) {
-            void* event = dora_next_event(dora_context_);
-            if (!event) {
-                std::cerr << "[PurePursuit] unexpected end of dora events" << std::endl;
-                break;
-            }
-
-            DoraEventType type = read_dora_event_type(event);
-
-            if (type == DoraEventType_Input) {
-                char*  data     = nullptr;
-                size_t data_len = 0;
-                char*  id       = nullptr;
-                size_t id_len   = 0;
-
-                read_dora_input_data(event, &data, &data_len);
-                read_dora_input_id(event, &id, &id_len);
-
-                std::string topic(id, id_len);
-
-                if (topic == "path") {
-                    handlePath(data, data_len);
-                } else if (topic == "goal") {
-                    handleGoal(data, data_len);
-                } else if (topic == "pose") {
-                    handlePose(data, data_len);
-                } else if (topic == "Odometry") {
-                    handleOdometry(data, data_len);
-                } else if (topic == "timer") {
-                    handleTimer();
-                }
-            } else if (type == DoraEventType_Stop) {
-                std::cout << "[PurePursuit] stop event received" << std::endl;
-                free_dora_event(event);
-                break;
-            }
-
-            free_dora_event(event);
+int main(int argc, char** argv) {
+  const std::string cfg = argc > 1 ? argv[1] : std::string(PURE_PURSUIT_DIR) + "/config/pure_pursuit_default.json";
+  ControllerParams p; std::string err;
+  if (!loadControllerParams(cfg, p, err)) { std::cerr << "[pure_pursuit] " << err << "\n"; return 2; }
+  std::cout << "[pure_pursuit] " << cfg << ": " << p.desired_linear_vel << " m/s, goal " << p.xy_goal_tolerance << " m / "
+            << p.yaw_goal_tolerance << " rad, collision checks " << (p.use_collision_detection ? "on" : "off") << std::endl;
+  RppController ctl(p);
+  void* ctx = init_dora_context_from_env();
+  if (!ctx) { std::cerr << "[pure_pursuit] no dora context\n"; return 1; }
+  const auto t0 = std::chrono::steady_clock::now();
+  auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+  std::optional<nav_costmap::Pose2D> pose;
+  double v_meas = 0;
+  unsigned long bad = 0, goals = 0;
+  std::string last_why;
+  while (true) {
+    void* ev = dora_next_event(ctx);
+    if (!ev) break;
+    const auto ty = read_dora_event_type(ev);
+    if (ty == DoraEventType_Stop) { free_dora_event(ev); break; }
+    if (ty != DoraEventType_Input) { free_dora_event(ev); continue; }
+    char* id_ptr; size_t id_len; read_dora_input_id(ev, &id_ptr, &id_len);
+    const std::string id(id_ptr, id_len);
+    char* data; size_t len; read_dora_input_data(ev, &data, &len);
+    const double t = now();
+    try {
+      if (id == "tick" || id == "timer") {
+        RppController::Output o;
+        if (pose) o = ctl.update(t, *pose, v_meas);
+        send(ctx, "cmd_vel", json{{"linear", {{"x", o.v}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", o.w}}}}.dump());
+        for (const auto& e : o.events) {
+          send(ctx, "goal_status", json{{"timestamp", wall()}, {"id", e.id}, {"state", e.state}, {"reason", e.reason}}.dump());
+          std::cout << "[pure_pursuit] goal " << e.id << " " << e.state << (e.reason.empty() ? "" : " (" + e.reason + ")") << std::endl;
         }
-    }
-
-private:
-    // ------------------------------------------------------------------
-    //  输入处理：path
-    //  格式: { "header":{...}, "poses":[{"x":...,"y":...}, ...] }
-    //  支持重复接收新路径（新 goal 触发后更新）
-    // ------------------------------------------------------------------
-    void handlePath(const char* data, size_t len) {
-        try {
-            json j = json::parse(std::string(data, len));
-
-            if (!j.contains("poses") || j["poses"].empty()) {
-                std::cerr << "[PurePursuit] received empty path, ignored" << std::endl;
-                return;
-            }
-
-            cx_.clear();
-            cy_.clear();
-
-            for (const auto& pt : j["poses"]) {
-                cx_.push_back(pt["x"].get<double>());
-                cy_.push_back(pt["y"].get<double>());
-            }
-
-            computePathYawAndCurvature(cx_, cy_, cyaw_, ck_);
-
-            // 重置算法内部状态，准备跟踪新路径
-            planner_.reset();
-            path_received_  = true;
-
-            std::cout << "[PurePursuit] new path received, "
-                      << cx_.size() << " waypoints" << std::endl;
-        } catch (const std::exception& e) {
-            std::cerr << "[PurePursuit] path parse error: " << e.what() << std::endl;
+        if (o.why != last_why && ctl.active()) { std::cout << "[pure_pursuit] " << o.why << std::endl; }
+        last_why = o.why;
+      } else if (id == "scan") {
+        nav_costmap::LaserScan s;
+        if (nav_costmap::parseScan(reinterpret_cast<const uint8_t*>(data), len, s)) ctl.onScan(t, s);
+      } else if (len > 0) {
+        const json j = json::parse(data, data + len);
+        if (id == "pose") {
+          const auto& q = j.at("pose").at("orientation");
+          const double qx = q.at("x"), qy = q.at("y"), qz = q.at("z"), qw = q.at("w");
+          pose = nav_costmap::Pose2D{j["pose"]["position"].at("x").get<double>(), j["pose"]["position"].at("y").get<double>(),
+                                     std::atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))};
+          if (j.contains("twist")) v_meas = j["twist"]["linear"].value("x", v_meas);
+        } else if (id == "Odometry") {
+          v_meas = j.at("twist").at("linear").at("x").get<double>();
+        } else if (id == "goal") {
+          const std::string gid = j.contains("id") && j["id"].is_string() ? j["id"].get<std::string>() : "g" + std::to_string(++goals);
+          std::optional<double> yaw;
+          if (j.contains("yaw") && j["yaw"].is_number()) yaw = j["yaw"].get<double>();
+          ctl.setGoal(t, gid, j.at("x").get<double>(), j.at("y").get<double>(), yaw);
+        } else if (id == "path") {
+          std::vector<std::array<double, 2>> poses;
+          for (const auto& q : j.value("poses", json::array())) poses.push_back({q.at("x").get<double>(), q.at("y").get<double>()});
+          const std::string gid = j.contains("goal_id") ? j["goal_id"].get<std::string>() : ctl.goalId();
+          ctl.setPath(t, gid, poses, j.value("error", false), j.value("reason", std::string()));
+        } else if (id == "cancel") {
+          ctl.cancel(t, j.value("reason", std::string("cancel")));
         }
+      }
+    } catch (const std::exception& e) {
+      if (bad++ % 100 == 0) std::cerr << "[pure_pursuit] bad '" << id << "' message: " << e.what() << "\n";
     }
-
-    // ------------------------------------------------------------------
-    //  输入处理：goal
-    //  格式: { "x":..., "y":..., "yaw":... }   （yaw 为可选字段）
-    //  只提取 yaw，位置部分由 astar_planner 处理后通过 path 传入
-    // ------------------------------------------------------------------
-    void handleGoal(const char* data, size_t len) {
-        try {
-            json j = json::parse(std::string(data, len));
-
-            if (j.contains("yaw") && j["yaw"].is_number()) {
-                double goal_yaw = j["yaw"].get<double>();
-                planner_.setGoalYaw(goal_yaw, true);
-                std::cout << "[PurePursuit] goal yaw updated: "
-                          << goal_yaw * 180.0 / M_PI << " deg" << std::endl;
-            } else {
-                // 目标不含 yaw，禁用终点对齐
-                planner_.setGoalYaw(0.0, false);
-                std::cout << "[PurePursuit] goal has no yaw, skip goal yaw align" << std::endl;
-            }
-        } catch (const std::exception& e) {
-            std::cerr << "[PurePursuit] goal parse error: " << e.what() << std::endl;
-        }
-    }
-
-    // ------------------------------------------------------------------
-    //  输入处理：pose
-    //  格式: { "pose":{ "position":{x,y,z}, "orientation":{x,y,z,w} } }
-    // ------------------------------------------------------------------
-    void handlePose(const char* data, size_t len) {
-        try {
-            json j = json::parse(std::string(data, len));
-
-            current_pose_.x = j["pose"]["position"]["x"].get<double>();
-            current_pose_.y = j["pose"]["position"]["y"].get<double>();
-
-            double qx = j["pose"]["orientation"]["x"].get<double>();
-            double qy = j["pose"]["orientation"]["y"].get<double>();
-            double qz = j["pose"]["orientation"]["z"].get<double>();
-            double qw = j["pose"]["orientation"]["w"].get<double>();
-            current_pose_.yaw = quatToYaw(qx, qy, qz, qw);
-
-            pose_received_ = true;
-        } catch (const std::exception& e) {
-            std::cerr << "[PurePursuit] pose parse error: " << e.what() << std::endl;
-        }
-    }
-
-    // ------------------------------------------------------------------
-    //  输入处理：Odometry（只取线速度 vx 用于自适应前视距离）
-    //  格式: { "twist":{ "linear":{x,y,z}, "angular":{x,y,z} } }
-    // ------------------------------------------------------------------
-    void handleOdometry(const char* data, size_t len) {
-        try {
-            json j = json::parse(std::string(data, len));
-            current_vx_        = j["twist"]["linear"]["x"].get<double>();
-            velocity_received_ = true;
-        } catch (const std::exception& e) {
-            std::cerr << "[PurePursuit] Odometry parse error: " << e.what() << std::endl;
-        }
-    }
-
-    // ------------------------------------------------------------------
-    //  定时器触发：执行控制计算并发布 cmd_vel
-    // ------------------------------------------------------------------
-    void handleTimer() {
-        // 三路数据均就绪才开始控制
-        if (!path_received_ || !pose_received_ || !velocity_received_) return;
-
-        // 已到达终点：持续发停车指令，不再计算
-        if (planner_.isGoalReached()) {
-            publishCmdVel(0.0, 0.0);
-            return;
-        }
-
-        auto [v, w] = planner_.compute(
-            cx_, cy_, cyaw_, ck_,
-            current_pose_, current_vx_);
-
-        publishCmdVel(v, w);
-    }
-
-    // ------------------------------------------------------------------
-    //  输出：cmd_vel
-    //  格式: { "linear":{"x": v}, "angular":{"z": w} }
-    // ------------------------------------------------------------------
-    void publishCmdVel(double linear_x, double angular_z) {
-        // std::cout << "[PurePursuit] linear_x=" << linear_x
-        //           << "  angular_z=" << angular_z << std::endl;
-
-        json j;
-        j["linear"]["x"]  = linear_x;
-        j["angular"]["z"] = angular_z;
-
-        std::string payload = j.dump();
-        const std::string topic = "cmd_vel";
-
-        int rc = dora_send_output(
-            dora_context_,
-            const_cast<char*>(topic.c_str()), topic.length(),
-            const_cast<char*>(payload.c_str()), payload.length());
-
-        if (rc != 0) {
-            std::cerr << "[PurePursuit] dora_send_output failed (rc=" << rc << ")" << std::endl;
-        }
-    }
-
-    // ------------------------------------------------------------------
-    //  成员变量
-    // ------------------------------------------------------------------
-    void* dora_context_;
-
-    PurePursuitConfig    config_;
-    PurePursuitComponent planner_;
-
-    // 路径数据
-    std::vector<double> cx_, cy_, cyaw_, ck_;
-    bool path_received_ = false;
-
-    // 当前位姿（来自 hdl_localization）
-    Pose2D current_pose_{};
-    bool   pose_received_ = false;
-
-    // 当前线速度（来自 Odometry）
-    double current_vx_        = 0.0;
-    bool   velocity_received_ = false;
-};
-
-// =====================================================================
-//  main
-// =====================================================================
-int main() {
-    std::cout << "[PurePursuit] Dora node starting..." << std::endl;
-
-    void* dora_context = init_dora_context_from_env();
-    if (!dora_context) {
-        std::cerr << "[PurePursuit] failed to initialize dora context" << std::endl;
-        return 1;
-    }
-
-    PurePursuitDoraNode node(dora_context);
-    node.run();
-
-    free_dora_context(dora_context);
-    std::cout << "[PurePursuit] Dora node exiting" << std::endl;
-    return 0;
+    free_dora_event(ev);
+  }
+  free_dora_context(ctx);
+  return 0;
 }

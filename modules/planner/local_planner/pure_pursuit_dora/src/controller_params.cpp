@@ -1,0 +1,34 @@
+#include "controller_params.h"
+
+#include <fstream>
+
+#include <nlohmann/json.hpp>
+
+namespace pure_pursuit {
+
+bool loadControllerParams(const std::string& path, ControllerParams& p, std::string& err) {
+  std::ifstream f(path);
+  if (!f) { err = "cannot open " + path; return false; }
+  try {
+    nlohmann::json j; f >> j;
+#define GET(k) p.k = j.value(#k, p.k)
+    GET(desired_linear_vel); GET(lookahead_dist); GET(min_lookahead_dist); GET(max_lookahead_dist); GET(lookahead_time);
+    GET(use_velocity_scaled_lookahead_dist); GET(use_rotate_to_heading); GET(rotate_to_heading_min_angle);
+    GET(rotate_to_heading_angular_vel); GET(use_regulated_linear_velocity_scaling); GET(regulated_linear_scaling_min_radius);
+    GET(regulated_linear_scaling_min_speed); GET(approach_velocity_scaling_dist); GET(min_approach_linear_velocity);
+    GET(max_angular_vel); GET(use_collision_detection); GET(max_allowed_time_to_collision); GET(xy_goal_tolerance);
+    GET(yaw_goal_tolerance); GET(progress_required_movement_radius); GET(progress_movement_time_allowance);
+    GET(stop_zone_max_points); GET(path_timeout_s); GET(scan_timeout_s);
+#undef GET
+    for (const char* k : {"footprint", "stop_zone"}) {
+      auto& dst = std::string(k) == "footprint" ? p.footprint : p.stop_zone;
+      if (!j.contains(k)) continue;
+      dst.clear();
+      for (const auto& v : j[k]) dst.push_back({v.at(0).get<double>(), v.at(1).get<double>()});
+    }
+  } catch (const std::exception& e) { err = path + ": " + e.what(); return false; }
+  if (p.use_collision_detection && p.footprint.size() < 3) { err = path + ": use_collision_detection needs a footprint"; return false; }
+  return true;
+}
+
+}  // namespace pure_pursuit
