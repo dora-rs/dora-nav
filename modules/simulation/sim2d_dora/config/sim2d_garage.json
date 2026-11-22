@@ -1,0 +1,55 @@
+{
+  "_comment": "Plan 7 M4 closed loop on the formal map garage_20261105 (env SIM2D_MAP overrides map_yaml). Start near P5 as the Plan 6b local inspection. clear_discs: at the start and at the three poses the ROS stack actually stopped at on 2026-11-07 (Plan 6b section 7: P (0.464, 0.472, -0.2 deg), Q (1.932, 0.743, -0.8 deg), P5 (0.446, -0.903, 2.4 deg)) the map cells inside the disc the collision-stop zone (footprint + 0.10 m, corner radius 0.508 m) sweeps when the robot turns in place are removed. The 11-05 map has things 0.33-0.47 m tall around P5 that were gone on 11-07 (one point lies under the robot at P5); the ROS robot turned in place at these poses (to the goal heading, to the next leg) and its collision monitor never stopped it, so those zones held < 3 scan points then. A full-turn disc is wider than the sector actually swept: the sim is a little more permissive than reality right at the goals. Everything else of the map stays a wall.",
+  "map_yaml": "/home/nvidia/nvme/tracer_slam/maps/garage_20261105/map.yaml",
+  "start": [
+    0.444,
+    -0.928,
+    0.0
+  ],
+  "footprint": [
+    [
+      0.09,
+      0.2
+    ],
+    [
+      0.09,
+      -0.2
+    ],
+    [
+      -0.31,
+      -0.2
+    ],
+    [
+      -0.31,
+      0.2
+    ]
+  ],
+  "sensor_xy": [
+    0.03,
+    0.0
+  ],
+  "cmd_timeout_s": 0.5,
+  "boxes": [],
+  "clear_discs": [
+    {
+      "x": 0.444,
+      "y": -0.928,
+      "r": 0.51
+    },
+    {
+      "x": 0.464,
+      "y": 0.472,
+      "r": 0.51
+    },
+    {
+      "x": 1.932,
+      "y": 0.743,
+      "r": 0.51
+    },
+    {
+      "x": 0.446,
+      "y": -0.903,
+      "r": 0.51
+    }
+  ]
+}

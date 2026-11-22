@@ -95,6 +95,10 @@ if(BUILD_GOAL_PUBLISHER)
     add_subdirectory(modules/interface/goal_publisher)
 endif()
 
+if(BUILD_SIM2D)
+    add_subdirectory(modules/simulation/sim2d_dora)
+endif()
+
 if(BUILD_SAFETY)   # after localization: the gate's pair tests link loc_trust_lib when it is built
     add_subdirectory(modules/safety/cmd_gate_dora)
     add_subdirectory(modules/interface/goal_resume_dora)
@@ -123,5 +127,6 @@ message(STATUS "goal_publisher  : ${BUILD_GOAL_PUBLISHER}")
 message(STATUS "perception      : ${BUILD_PERCEPTION}")
 message(STATUS "visualization   : ${BUILD_VISUALIZATION}")
 message(STATUS "safety          : ${BUILD_SAFETY}")
+message(STATUS "sim2d           : ${BUILD_SIM2D}")
 message(STATUS "=============================================================")
 message(STATUS "")

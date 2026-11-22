@@ -1,0 +1,86 @@
+// sim2d_dora_node (Plan 7 M4): 2D kinematic simulator for closed-loop navigation tests (sim2d.h). One integration step
+// per tick on this node's monotonic clock; the pose is ground truth in the map frame (perfect localization).
+//   argv[1] or env SIM2D_CONFIG: JSON config (default <module>/config/sim2d_garage.json); env SIM2D_MAP overrides map_yaml
+//   inputs : cmd_vel {"linear":{"x"},"angular":{"z"}}, tick (dora/timer/millis/50)
+//   outputs: map_base  Odometry JSON as pose_fuser (frame map, child base_footprint, twist v / w), every tick
+//            scan      LaserScan binary (nav_costmap), every 2nd tick
+//            sim_state {"timestamp","x","y","yaw","v","w","collisions","clearance","min_clearance"}, every tick
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+extern "C" {
+#include "node_api.h"
+}
+
+#include "sim2d.h"
+
+using namespace sim2d_dora;
+using nlohmann::json;
+
+namespace {
+void send(void* ctx, const char* id, const std::string& s) {
+  if (dora_send_output(ctx, id, std::strlen(id), s.data(), s.size()) != 0) std::cerr << "[sim2d] failed to send " << id << "\n";
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  const char* env_cfg = std::getenv("SIM2D_CONFIG");
+  const std::string cfg_path = argc > 1 ? argv[1] : env_cfg ? env_cfg : std::string(SIM2D_DORA_DIR) + "/config/sim2d_garage.json";
+  SimConfig cfg; std::string err;
+  if (!loadSimConfig(cfg_path, cfg, err)) { std::cerr << "[sim2d] " << err << "\n"; return 2; }
+  if (const char* m = std::getenv("SIM2D_MAP")) cfg.map_yaml = m;
+  nav_costmap::OccupancyGrid map;
+  if (!nav_costmap::loadMapYaml(cfg.map_yaml, map, err)) { std::cerr << "[sim2d] " << err << "\n"; return 2; }
+  std::cout << "[sim2d] " << cfg_path << ": map " << cfg.map_yaml << " (" << map.width << "x" << map.height << "), start ("
+            << cfg.start.x << ", " << cfg.start.y << ", " << cfg.start.yaw * 180 / M_PI << " deg), "
+            << cfg.clear_polygons.size() << " clear polygons, " << cfg.clear_discs.size() << " clear discs, " << cfg.boxes.size() << " boxes" << std::endl;
+  Sim2D sim(cfg, map);
+  void* ctx = init_dora_context_from_env();
+  if (!ctx) { std::cerr << "[sim2d] no dora context\n"; return 1; }
+  const auto t0 = std::chrono::steady_clock::now();
+  auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+  unsigned long seq = 0, bad = 0; int last_coll = 0;
+  while (true) {
+    void* ev = dora_next_event(ctx);
+    if (!ev) break;
+    const auto ty = read_dora_event_type(ev);
+    if (ty == DoraEventType_Stop) { free_dora_event(ev); break; }
+    if (ty != DoraEventType_Input) { free_dora_event(ev); continue; }
+    char* id_ptr; size_t id_len; read_dora_input_id(ev, &id_ptr, &id_len);
+    const std::string id(id_ptr, id_len);
+    char* data; size_t len; read_dora_input_data(ev, &data, &len);
+    const double t = now();
+    try {
+      if (id == "cmd_vel" && len > 0) {
+        const json j = json::parse(data, data + len);
+        sim.setCmd(t, j.at("linear").at("x").get<double>(), j.at("angular").at("z").get<double>());
+      } else if (id == "tick") {
+        sim.step(t);
+        const auto p = sim.pose();
+        ++seq;
+        send(ctx, "map_base", json{{"header", {{"timestamp", t}, {"seq", seq}, {"frame_id", "map"}, {"child_frame_id", "base_footprint"}}},
+                                   {"pose", {{"position", {{"x", p.x}, {"y", p.y}, {"z", 0.0}}},
+                                             {"orientation", {{"x", 0.0}, {"y", 0.0}, {"z", std::sin(p.yaw / 2)}, {"w", std::cos(p.yaw / 2)}}}}},
+                                   {"twist", {{"linear", {{"x", sim.v()}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", sim.w()}}}}}}.dump());
+        if (seq % 2 == 0) send(ctx, "scan", nav_costmap::serializeScan(sim.scan(t)));
+        send(ctx, "sim_state", json{{"timestamp", t}, {"x", p.x}, {"y", p.y}, {"yaw", p.yaw}, {"v", sim.v()}, {"w", sim.w()},
+                                    {"collisions", sim.collisions()}, {"clearance", sim.clearance()}, {"min_clearance", sim.minClearance()}}.dump());
+        if (sim.collisions() != last_coll) {
+          last_coll = sim.collisions();
+          std::cout << "[sim2d] COLLISION at (" << p.x << ", " << p.y << "), total steps in collision " << last_coll << std::endl;
+        }
+      }
+    } catch (const std::exception& e) {
+      if (bad++ % 100 == 0) std::cerr << "[sim2d] bad '" << id << "' message: " << e.what() << "\n";
+    }
+    free_dora_event(ev);
+  }
+  free_dora_context(ctx);
+  return 0;
+}
