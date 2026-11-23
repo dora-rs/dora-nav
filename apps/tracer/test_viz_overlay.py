@@ -44,11 +44,15 @@ case "$1" in
     if [ "$2" = tracer_nav.viz.yml ]; then
       [ "${STUB_VIZ_RC:-0}" = 0 ] || { echo "stub: start failed" >&2; exit "$STUB_VIZ_RC"; }
       echo viz > "$d/state"
-      if [ "${STUB_BRIDGE_LOG:-1}" = 1 ]; then
-        mkdir -p out/01a2-viz
-        echo '{"level":"stdout","node":"viz_bridge","msg":"nav-bridge: started by Dora (dataflow 01a2-viz, node viz_bridge)"}' \
-          > out/01a2-viz/log_viz_bridge.jsonl
-      fi
+      mkdir -p out/01a2-viz
+      case "${STUB_BRIDGE_LOG:-1}" in
+        1) echo '{"level":"stdout","node":"viz_bridge","msg":"nav-bridge: started by Dora (dataflow 01a2-viz, node viz_bridge)"}' \
+             > out/01a2-viz/log_viz_bridge.jsonl ;;
+        old) echo '{"level":"stdout","node":"viz_bridge","msg":"nav-bridge: robot tracer, listening on tcp/0.0.0.0:7450, ..."}' \
+             > out/01a2-viz/log_viz_bridge.jsonl ;;
+        *) echo '{"level":"warn","node":"viz_bridge","msg":"node exited before initializing dora connection"}' \
+             > out/01a2-viz/log_viz_bridge.jsonl ;;
+      esac
     else
       echo plain > "$d/state"
     fi
@@ -182,6 +186,14 @@ def test_overlay_appends_bridge_and_waits_for_it(app):
     assert len(yaml.safe_load(out.read_text())["nodes"]) == BASE_NODES + 1
 
 
+def test_a_bridge_built_before_the_start_line_counts_as_up(app):
+    """The bridge deployed before this change logs "nav-bridge: robot ..." first, also after Dora's init."""
+    d, bridge, _ = app
+    r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge), "STUB_BRIDGE_LOG": "old"})
+    assert r.returncode == 0, r.stderr
+    assert calls == [VIZ, "dora list"]
+
+
 def test_config_override(app):
     d, bridge, _ = app
     other = d.parent / "other.json"
@@ -295,7 +307,7 @@ def test_viz_dataflow_not_up_in_time_is_stopped_and_the_plain_one_started(app, c
         env["STUB_NODES"] = str(BASE_NODES)
         reason = f"Running with {BASE_NODES} nodes, not {BASE_NODES + 1}"
     else:
-        env["STUB_BRIDGE_LOG"] = "0"  # the bridge never got through Dora's init
+        env["STUB_BRIDGE_LOG"] = "0"  # the bridge never got through Dora's init: only the daemon's line
         reason = "no start line from the bridge in out/01a2-viz/log_viz_bridge.jsonl"
     r, calls = run_autostart(d, env)
     assert r.returncode == 0, r.stderr

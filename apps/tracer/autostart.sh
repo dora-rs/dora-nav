@@ -68,7 +68,8 @@ if [ -n "${NAV_VIZ_BRIDGE:-}" ]; then
         read -r uuid count <<<"$row"
         if [ "$count" != "$nodes" ]; then
           why="tracer-nav Running with $count nodes, not $nodes, after ${wait_s} s"
-        elif grep -qs 'nav-bridge: started by Dora' "out/$uuid/log_viz_bridge.jsonl"; then
+        # "nav-bridge: robot ..." is the first line of a bridge built before the started-by-Dora line (also after init).
+        elif grep -qsE 'nav-bridge: (started by Dora|robot )' "out/$uuid/log_viz_bridge.jsonl"; then
           up=1
           break
         else
