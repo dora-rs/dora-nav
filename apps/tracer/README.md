@@ -83,12 +83,19 @@ ROS 自启单元在运行时拒绝启动；单元的 `Conflicts=` 也会让 syst
 
 - `NAV_VIZ_BRIDGE_CONFIG`（可选）：桥的配置文件。不设置时用二进制旁边的 `../../config/tracer.json`，即二进制在 `<nav-bridge>/target/release/` 时是 `<nav-bridge>/config/tracer.json`。
 - **生成文件的位置：** 写在 `apps/tracer/tracer_nav.viz.yml`（已加进 `apps/tracer/.gitignore`），不写在 `out/`。Dora 以数据流 YAML 所在目录为节点的工作目录（节点 `path` 的相对路径、`args`、`env` 里的相对路径都以它为基准；日志写在 `<YAML 目录>/out/<dataflow_id>/log_<节点>.jsonl`，会话文件在 `<YAML 目录>/out/`）。放在 `out/` 里会让所有 `../../build/...` 路径失效，日志也会跑到 `out/out/`。放在 `apps/tracer/` 里路径和日志位置都和不带桥时一致，所以桥的 `NAV_VIZ_LOG_DIR` 用默认值（`<cwd>/out/<dataflow_id>/`）就是对的，不用设置。
-- **失败回退：** 二进制不存在或不可执行、配置不存在、模板或 `viz_overlay.py` 缺失、python 出错，`autostart.sh` 都打印 `dora-nav: viz bridge overlay failed -- starting tracer_nav.yml without the bridge` 和原因（stderr 一行 `viz_overlay: ...`），删掉半成品，退回不带桥的 `tracer_nav.yml`。接桥失败不能让车起不来。桥自己启动出问题时也只记一行 ERROR 然后空转，不让数据流失败。
-- **用 systemd 启动时：** 单元里有 `EnvironmentFile=-%h/.config/dora-nav/env`（`-` 表示文件可以不存在）。要开桥，在这个文件里写：
+- **能保证什么：** 接桥失败不能让车起不来。但 Dora 1.1 有两种情况会让整个数据流起不来，桥自己管不了：数据流里有一个输入引用了不存在的 `节点/输出`，Dora 整个拒绝；有一个节点在连上 Dora 之前就退出（不管退出码，也包括二进制不存在或不能执行），同一批启动的所有节点初始化都失败。所以分三道关，每一道失败都在 stderr 打一行原因，然后启动不带桥的 `tracer_nav.yml`：
+  1. **`viz_overlay.py` 生成之前检查**（失败打印 `dora-nav: viz bridge overlay failed -- starting tracer_nav.yml without the bridge` 和一行 `viz_overlay: <原因>`，删掉半成品）：桥的 10 个输入源都必须是 `tracer_nav.yml` 里某个节点真有的输出（`dora/` 定时器除外）；替换进去的二进制、配置和数据流路径只能用字母、数字和 `_./+,:=%~-`（有空格、引号、反斜杠会被 Dora 拆成多个参数）；二进制、配置要存在；`<桥> --help` 要在 5 s 内退出 0 并打印桥的用法（不存在、不能执行、缺动态库、不是桥都会被挡住）。另外模板或 `viz_overlay.py` 缺失、没有 PyYAML、python 出错也回退。
+  2. **`dora start tracer_nav.viz.yml` 不再用 `exec`**：返回非 0 就打印 `dora start tracer_nav.viz.yml failed` 并回退。
+  3. **等它真的起来**：`dora start --detach` 在节点都连上 Dora 之前就返回，所以之后最多等 `NAV_VIZ_START_WAIT` 秒（默认 20），每秒 `dora list` 一次，要同时满足：`tracer-nav` 是 `Running`、节点数等于生成文件的节点数（现在 14 + 1 = 15）、桥的 Dora 日志 `out/<uuid>/log_viz_bridge.jsonl` 里有 `nav-bridge: started by Dora`（桥连上 Dora 后打印的第一行；Dora 只有在所有节点都订阅上之后才让它返回）。`tracer-nav` 不再是 `Running`（失败、结束或不见了）就立刻回退；到时间还没满足也回退。回退时先 `dora stop --name tracer-nav --grace-duration 10s`（错误忽略），等它不再 `Running`（最多 15 s），再启动不带桥的数据流。
+
+  过了这三关以后，桥自己（参数不对、配置坏了、端口被占、Zenoh 出错）只在它的 Dora 日志里记一行 `nav-bridge: ERROR: ...` 然后空转到 Stop、退出码 0，不让数据流失败。
+- **安装：** 不要直接用开发目录 `target/release` 里的二进制（在那里重新编译会改掉正在运行的文件）。在 dorobot-studio 里用 `runtime/nav-bridge/install.sh <目录> [<二进制>]` 装一份（先写临时文件再改名替换，正在运行的那份不受影响），它会打印要写进 env 文件的两行。推荐目录 `/home/nvidia/nvme/dora-lab/opt/nav-bridge`。
+- **用 systemd 启动时：** 单元里有 `EnvironmentFile=-%h/.config/dora-nav/env`（`-` 表示文件可以不存在）。要开桥，在这个文件里写（`install.sh` 打印的两行）：
 
   ```
-  NAV_VIZ_BRIDGE=/home/nvidia/nvme/dorobot-studio/runtime/nav-bridge/target/release/dorobot-nav-bridge
+  NAV_VIZ_BRIDGE=/home/nvidia/nvme/dora-lab/opt/nav-bridge/dorobot-nav-bridge
+  NAV_VIZ_BRIDGE_CONFIG=/home/nvidia/nvme/dora-lab/opt/nav-bridge/tracer.json
   ```
 
-  改了单元模板后要重新跑 `install_autostart.sh`，再重启 `dora-nav`。
-- **测试：** `cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`。测试在临时目录里用 `DORA_DRYRUN=1` 跑 `autostart.sh`：跳过 ROS 单元检查、等时钟 / 雷达 / CAN、`env.sh`、`dora up`，最后把 `dora start ...` 换成 `echo dora start ...` 打印出来。只给测试用，不要在车上设。
+  改了单元模板后要重新跑 `install_autostart.sh`，再重启 `dora-nav`。接了桥以后单元启动会多等最多约 20 s（等桥起来）。
+- **测试：** `cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`。测试在临时目录里用 `DORA_DRYRUN=1` 跑 `autostart.sh`：跳过 ROS 单元检查、等时钟 / 雷达 / CAN、`env.sh`、`dora up`，所有 `dora` 命令改成调用 `DORA_DRYRUN_DORA`（测试的记录桩；没设就拒绝运行，所以干跑碰不到真的 dora）。测试还把 `dora`、`systemctl`、`timedatectl`、`ping`、`ip` 的桩放在 `PATH` 最前面、`HOME` 指向临时目录（不读 `~/dora-lab/env.sh`），并检查桩记下的每一次调用。只给测试用，不要在车上设。
