@@ -74,3 +74,21 @@ ROS 自启单元在运行时拒绝启动；单元的 `Conflicts=` 也会让 syst
 | 拔 CAN 线（武装、零速，2026-11-22） | 插回瞬间适配器补发 21 条排队帧；底盘回来 4 ms 后节点补发回待机，控制模式回到 0 |
 
 `systemctl --user stop dora-nav` 约 1.5 s 返回。以前要约 10 s：雷达驱动收到 Stop 后进程不退出，要等宽限期满被强制结束，2026-11-22 已修。
+
+## 可视化桥（可选，`NAV_VIZ_BRIDGE`）
+
+不设置 `NAV_VIZ_BRIDGE`（或设为空）时，启动的命令和上面完全一样：`dora start tracer_nav.yml --name tracer-nav --detach`，不生成任何文件。
+
+设置 `NAV_VIZ_BRIDGE=<dorobot-nav-bridge 二进制的路径>` 后，`autostart.sh` 用 `viz_overlay.py` 把 `viz_bridge.yml.in` 里的 `viz_bridge` 节点按文本追加到 `tracer_nav.yml` 的 `nodes` 末尾（原文件每一行原样保留），写成 `tracer_nav.viz.yml`，再 `dora start tracer_nav.viz.yml`。桥有 10 个输入（`pose`、`path`、`goal`、`goal_status`、`scan`、`cloud`、`trust`、`refine_state`、`gate_state`、`chassis`），`queue_size` 都是 2，没有输出，不影响其他节点。
+
+- `NAV_VIZ_BRIDGE_CONFIG`（可选）：桥的配置文件。不设置时用二进制旁边的 `../../config/tracer.json`，即二进制在 `<nav-bridge>/target/release/` 时是 `<nav-bridge>/config/tracer.json`。
+- **生成文件的位置：** 写在 `apps/tracer/tracer_nav.viz.yml`（已加进 `apps/tracer/.gitignore`），不写在 `out/`。Dora 以数据流 YAML 所在目录为节点的工作目录（节点 `path` 的相对路径、`args`、`env` 里的相对路径都以它为基准；日志写在 `<YAML 目录>/out/<dataflow_id>/log_<节点>.jsonl`，会话文件在 `<YAML 目录>/out/`）。放在 `out/` 里会让所有 `../../build/...` 路径失效，日志也会跑到 `out/out/`。放在 `apps/tracer/` 里路径和日志位置都和不带桥时一致，所以桥的 `NAV_VIZ_LOG_DIR` 用默认值（`<cwd>/out/<dataflow_id>/`）就是对的，不用设置。
+- **失败回退：** 二进制不存在或不可执行、配置不存在、模板或 `viz_overlay.py` 缺失、python 出错，`autostart.sh` 都打印 `dora-nav: viz bridge overlay failed -- starting tracer_nav.yml without the bridge` 和原因（stderr 一行 `viz_overlay: ...`），删掉半成品，退回不带桥的 `tracer_nav.yml`。接桥失败不能让车起不来。桥自己启动出问题时也只记一行 ERROR 然后空转，不让数据流失败。
+- **用 systemd 启动时：** 单元里有 `EnvironmentFile=-%h/.config/dora-nav/env`（`-` 表示文件可以不存在）。要开桥，在这个文件里写：
+
+  ```
+  NAV_VIZ_BRIDGE=/home/nvidia/nvme/dorobot-studio/runtime/nav-bridge/target/release/dorobot-nav-bridge
+  ```
+
+  改了单元模板后要重新跑 `install_autostart.sh`，再重启 `dora-nav`。
+- **测试：** `cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`。测试在临时目录里用 `DORA_DRYRUN=1` 跑 `autostart.sh`：跳过 ROS 单元检查、等时钟 / 雷达 / CAN、`env.sh`、`dora up`，最后把 `dora start ...` 换成 `echo dora start ...` 打印出来。只给测试用，不要在车上设。

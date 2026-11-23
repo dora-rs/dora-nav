@@ -9,6 +9,7 @@ Conflicts=superlio-loc.service tracer-loc.service
 
 [Service]
 Type=oneshot
+EnvironmentFile=-%h/.config/dora-nav/env
 RemainAfterExit=yes
 ExecStart=@APP_DIR@/autostart.sh
 ExecStop=@APP_DIR@/autostop.sh
