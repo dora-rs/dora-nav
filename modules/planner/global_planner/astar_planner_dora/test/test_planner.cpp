@@ -8,6 +8,7 @@
 
 #include "global_planner.h"
 #include "planner_config.h"
+#include "costmap_throttle.h"
 #include "planner_core.h"
 
 using namespace astar_planner;
@@ -257,5 +258,36 @@ TEST(PlannerGarage, InspectionLegs) {  // garage_20261121 points (user-confirmed
     std::printf("  %-9s length %.2f m (straight %.2f), %zu points, %.1f ms, max cost on path %d\n", l.name, len,
                 std::hypot(l.gx - l.from.x, l.gy - l.from.y), r.poses.size(), ms, worst);
     EXPECT_LT(worst, 253);
+  }
+}
+
+TEST(PlannerCore, costmap_throttle_caps_rate_and_resends) {
+  {  // hash changes every call, called every 0.2 s for 10 s: at most 1 Hz (+ the first call)
+    CostmapThrottle th(1.0, 5.0);
+    int n = 0; uint64_t h = 0;
+    for (int i = 0; i <= 50; ++i) {
+      const double t = 0.2 * i;
+      if (th.due(t, ++h)) { ++n; th.sent(t, h); }
+      if (i == 0) EXPECT_EQ(n, 1);  // the first call is due
+    }
+    EXPECT_LE(n, 11);
+    EXPECT_GE(n, 9);
+  }
+  {  // hash never changes: only resent every >= 5 s
+    CostmapThrottle th(1.0, 5.0);
+    std::vector<double> sent;
+    for (int i = 0; i <= 200; ++i) {
+      const double t = 0.1 * i;
+      if (th.due(t, 42)) { sent.push_back(t); th.sent(t, 42); }
+    }
+    ASSERT_GE(sent.size(), 3u);
+    EXPECT_EQ(sent.front(), 0.0);
+    for (size_t i = 1; i < sent.size(); ++i) EXPECT_GE(sent[i] - sent[i - 1], 5.0 - 1e-9);
+  }
+  {  // a change right after a send waits for min_period, then goes out
+    CostmapThrottle th(1.0, 5.0);
+    ASSERT_TRUE(th.due(0, 1)); th.sent(0, 1);
+    EXPECT_FALSE(th.due(0.5, 2));
+    EXPECT_TRUE(th.due(1.0, 2));
   }
 }

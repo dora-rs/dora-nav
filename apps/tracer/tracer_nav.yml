@@ -87,7 +87,7 @@ nodes:
       goal_status: pure_pursuit/goal_status
       scan: cloud_to_scan/scan
       tick: dora/timer/millis/100
-    outputs: [path]
+    outputs: [path, costmap]
   - id: pure_pursuit
     path: ../../build/modules/planner/local_planner/pure_pursuit_dora/pure_pursuit_dora_node
     args: ../../modules/planner/local_planner/pure_pursuit_dora/config/pure_pursuit_tracer.json

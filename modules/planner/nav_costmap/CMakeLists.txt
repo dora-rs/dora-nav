@@ -3,7 +3,7 @@ project(nav_costmap)
 # a Nav2-style costmap (static + scan obstacle layer + inflation), the binary LaserScan wire format, and the point
 # cloud -> scan conversion (pointcloud_to_laserscan semantics) with its cloud_to_scan_dora node.
 add_library(nav_costmap STATIC src/occupancy_grid.cpp src/footprint.cpp src/costmap2d.cpp src/laser_scan.cpp
-            src/cloud_to_scan.cpp)
+            src/cloud_to_scan.cpp src/costmap_wire.cpp)
 set_target_properties(nav_costmap PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nav_costmap PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
@@ -21,7 +21,7 @@ add_test(NAME no_ros_in_nav_costmap
 find_package(GTest)
 if(GTest_FOUND)
   include(GoogleTest)
-  add_executable(test_nav_costmap test/test_map_footprint.cpp test/test_costmap.cpp test/test_scan.cpp)
+  add_executable(test_nav_costmap test/test_map_footprint.cpp test/test_costmap.cpp test/test_scan.cpp test/test_costmap_wire.cpp)
   set_target_properties(test_nav_costmap PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
   target_link_libraries(test_nav_costmap nav_costmap GTest::gtest_main)
   gtest_discover_tests(test_nav_costmap)

@@ -24,7 +24,7 @@ INPUTS = {
     "pose": "pose_fuser/map_base", "path": "astar_planner/path", "goal": "goal_resume/goal",
     "goal_status": "pure_pursuit/goal_status", "scan": "cloud_to_scan/scan", "cloud": "super_lio/cloud_body",
     "trust": "loc_trust/status", "refine_state": "loc_refine/state", "gate_state": "cmd_gate/state",
-    "chassis": "tracer/state",
+    "chassis": "tracer/state", "costmap": "astar_planner/costmap",
 }
 BASE_NODES = len(yaml.safe_load((HERE / "tracer_nav.yml").read_text())["nodes"])
 PLAIN = "dora start tracer_nav.yml --name tracer-nav --detach"
@@ -142,12 +142,18 @@ def test_scripts_syntax():
 
 
 def test_overlay_sources_are_outputs_of_the_real_dataflow():
-    """The bridge's 10 inputs exist in the real tracer_nav.yml: a rename there breaks this test, not the car."""
+    """The bridge's 11 inputs exist in the real tracer_nav.yml: a rename there breaks this test, not the car."""
     base = (HERE / "tracer_nav.yml").read_text()
     overlay = (HERE / "viz_bridge.yml.in").read_text()
     assert viz_overlay.bridge_sources(overlay) == INPUTS
     assert viz_overlay.missing_sources(base, overlay) == []
     assert set(INPUTS.values()) <= viz_overlay.outputs(base)
+
+
+def test_template_has_costmap_input():
+    overlay = (HERE / "viz_bridge.yml.in").read_text()
+    assert viz_overlay.bridge_sources(overlay)["costmap"] == "astar_planner/costmap"
+    assert "costmap: {source: astar_planner/costmap, queue_size: 2}" in overlay
 
 
 def test_dry_run_without_a_stub_dora_refuses(app):
@@ -191,7 +197,7 @@ def test_overlay_appends_bridge_and_waits_for_it(app):
     assert "@" not in tail
     for inp, src in INPUTS.items():
         assert f"{inp}: {{source: {src}, queue_size: 2}}" in tail
-    assert tail.count("queue_size: 2") == 10
+    assert tail.count("queue_size: 2") == len(INPUTS)
     assert len(yaml.safe_load(out.read_text())["nodes"]) == BASE_NODES + 1
 
 

@@ -665,3 +665,21 @@ int main() {
 |OdomMessage m = j|完整反序列化|
 
 > 
+
+## 代价地图（`astar_planner/costmap`，二进制）
+
+A* 规划器的全局代价地图，Nav2 语义，不降采样（0.05 m）。有变化时最多 1 Hz，另每 5 s 补发。小端：
+
+|偏移|类型|字段|
+|---|---|---|
+|0|f64|stamp（Unix 秒）|
+|8|u32|width|
+|12|u32|height|
+|16|f32|resolution（m）|
+|20|f32|origin_x（m，map 系，第 0 列的格子边缘）|
+|24|f32|origin_y（m）|
+|28|f32|origin_yaw（恒为 0）|
+|32|u8 × (width·height)|代价，行优先，**第 0 行是 y 最小的一行**|
+
+总长 32 + width·height。代价：0 空闲，1–252 膨胀，253 内切，254 致命，255 未知。
+实现：`modules/planner/nav_costmap/src/costmap_wire.h`（`serializeCostmap` / `parseCostmap`）。

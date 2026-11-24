@@ -15,3 +15,4 @@
       refine_state: {source: loc_refine/state, queue_size: 2}
       gate_state: {source: cmd_gate/state, queue_size: 2}
       chassis: {source: tracer/state, queue_size: 2}
+      costmap: {source: astar_planner/costmap, queue_size: 2}

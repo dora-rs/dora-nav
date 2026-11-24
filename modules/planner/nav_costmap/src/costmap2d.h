@@ -32,6 +32,9 @@ class Costmap2D {
   int width() const { return w_; }
   int height() const { return h_; }
   double resolution() const { return res_; }
+  double originX() const { return ox_; }
+  double originY() const { return oy_; }
+  const std::vector<uint8_t>& costs() const { return cost_; }  // row-major, row 0 = smallest y
 
  private:
   void inflate();

@@ -4,8 +4,10 @@
 //   inputs : pose (pose_fuser map_base / hdl pose JSON: pose.position, pose.orientation), goal {"id"?,"x","y",...},
 //            cancel (cmd_gate), goal_status {"id","state"} (controller; a terminal state stops replanning),
 //            scan (LaserScan binary, base_footprint: obstacle layer), tick (optional timer: replanning)
-//   output : path {"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y"}],"error",("reason")}
+//   outputs: costmap (nav_costmap/costmap_wire.h: 32-byte header + Nav2 cost bytes; on change <= 1 Hz, resent every 5 s)
+//            path {"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y"}],"error",("reason")}
 // A plan is attempted after every input event when one is due (so dataflows without a tick still plan on goal / pose).
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -19,6 +21,8 @@ extern "C" {
 #include "node_api.h"
 }
 
+#include "costmap_throttle.h"
+#include "costmap_wire.h"
 #include "planner_core.h"
 
 using namespace astar_planner;
@@ -41,7 +45,9 @@ int main(int argc, char** argv) {
   const auto t0 = std::chrono::steady_clock::now();
   auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
   std::optional<nav_costmap::Pose2D> pose;
-  unsigned long bad = 0, goals = 0;
+  unsigned long bad = 0, goals = 0, cm_n = 0;
+  CostmapThrottle cm_throttle;
+  double cm_max_ms = 0;
   while (true) {
     void* ev = dora_next_event(ctx);
     if (!ev) break;
@@ -82,6 +88,20 @@ int main(int argc, char** argv) {
       }
     } catch (const std::exception& e) {
       if (bad++ % 100 == 0) std::cerr << "[astar_planner] bad '" << id << "' message: " << e.what() << "\n";
+    }
+    // After every event: the global costmap (static + scan marks + inflation), when due.
+    try {
+      const auto c0 = std::chrono::steady_clock::now();
+      const uint64_t hash = nav_costmap::hashCosts(planner.costmap().costs());
+      if (cm_throttle.due(t, hash)) {
+        const std::string cm = nav_costmap::serializeCostmap(planner.costmap(), std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count());
+        if (dora_send_output(ctx, "costmap", 7, cm.data(), cm.size()) != 0) std::cerr << "[astar_planner] costmap send failed\n";
+        cm_throttle.sent(t, hash);
+      }
+      cm_max_ms = std::max(cm_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count());
+      if (++cm_n % 100 == 0) { std::cout << "[astar_planner] costmap check max " << cm_max_ms << " ms / 100 events" << std::endl; cm_max_ms = 0; }
+    } catch (const std::exception& e) {
+      std::cerr << "[astar_planner] costmap: " << e.what() << "\n";
     }
     free_dora_event(ev);
   }

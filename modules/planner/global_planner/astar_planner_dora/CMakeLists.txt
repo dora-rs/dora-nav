@@ -2,7 +2,7 @@ project(astar_planner_dora)
 # Global planner: A* with Nav2 NavFn costs on nav_costmap (footprint inflation, unknown blocked, scan obstacle layer),
 # replanning, cancel; parameters from JSON (config/astar_planner_config.json = the original node's behaviour,
 # config/astar_planner_tracer.json = Tracer Mini, Plan 7 M4).
-add_library(astar_planner_lib STATIC src/planner_config.cpp src/global_planner.cpp src/planner_core.cpp)
+add_library(astar_planner_lib STATIC src/planner_config.cpp src/global_planner.cpp src/planner_core.cpp src/costmap_throttle.cpp)
 set_target_properties(astar_planner_lib PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_include_directories(astar_planner_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(astar_planner_lib PUBLIC nav_costmap nlohmann_json::nlohmann_json)
