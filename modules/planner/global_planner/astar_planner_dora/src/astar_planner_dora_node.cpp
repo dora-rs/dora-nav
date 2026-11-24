@@ -45,9 +45,9 @@ int main(int argc, char** argv) {
   const auto t0 = std::chrono::steady_clock::now();
   auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
   std::optional<nav_costmap::Pose2D> pose;
-  unsigned long bad = 0, goals = 0, cm_n = 0;
+  unsigned long bad = 0, goals = 0;
   CostmapThrottle cm_throttle;
-  double cm_max_ms = 0;
+  CostmapTiming cm_timing;  // costmap-check time, reported at most once per 60 s
   while (true) {
     void* ev = dora_next_event(ctx);
     if (!ev) break;
@@ -98,8 +98,10 @@ int main(int argc, char** argv) {
         if (dora_send_output(ctx, "costmap", 7, cm.data(), cm.size()) != 0) std::cerr << "[astar_planner] costmap send failed\n";
         cm_throttle.sent(t, hash);
       }
-      cm_max_ms = std::max(cm_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count());
-      if (++cm_n % 100 == 0) { std::cout << "[astar_planner] costmap check max " << cm_max_ms << " ms / 100 events" << std::endl; cm_max_ms = 0; }
+      CostmapTiming::Stats st;
+      const auto now_s = std::chrono::steady_clock::now();
+      if (cm_timing.add(std::chrono::duration<double>(now_s.time_since_epoch()).count(), std::chrono::duration<double, std::milli>(now_s - c0).count(), st))
+        std::cout << "[astar_planner] costmap check, last 60 s: max " << st.max_ms << " ms, mean " << st.mean_ms << " ms, " << st.count << " events" << std::endl;
     } catch (const std::exception& e) {
       std::cerr << "[astar_planner] costmap: " << e.what() << "\n";
     }

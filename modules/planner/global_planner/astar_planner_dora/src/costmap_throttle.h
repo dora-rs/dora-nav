@@ -19,4 +19,20 @@ class CostmapThrottle {
   uint64_t last_hash_ = 0;
 };
 
+// CostmapTiming: max / mean of the costmap-check time over a window; report() is true at most once per period_s, and then
+// returns the window's stats and starts a new window.
+class CostmapTiming {
+ public:
+  struct Stats { double max_ms = 0, mean_ms = 0; unsigned long count = 0; };
+  explicit CostmapTiming(double period_s = 60.0) : period_(period_s) {}
+  // Add one sample taken at time t (seconds, steady clock). Returns true and fills `out` when a report is due.
+  bool add(double t, double ms, Stats& out);
+
+ private:
+  double period_;
+  bool started_ = false;
+  double start_t_ = 0, max_ = 0, sum_ = 0;
+  unsigned long n_ = 0;
+};
+
 }  // namespace astar_planner

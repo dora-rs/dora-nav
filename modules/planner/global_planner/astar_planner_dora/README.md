@@ -18,6 +18,7 @@
 | `goal_status` | 输入 | 控制器的目标状态（可选） |
 | `scan` | 输入 | LaserScan 二进制（可选，障碍层） |
 | `tick` | 输入 | 定时器（可选；没有时每个输入事件后检查要不要规划） |
+| `costmap` | 输出 | 全局代价地图（静态 + 激光障碍 + 膨胀），二进制小端：32 字节头（f64 stamp、u32 width、u32 height、f32 resolution、f32 origin_x、f32 origin_y、f32 origin_yaw = 0）+ width×height 个 u8 Nav2 代价，第 0 行是 y 最小的一行。有变化时最多 1 Hz，另每 5 s 补发（详见 `msg/README.md`） |
 | `path` | 输出 | `{"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y"}],"error",("reason")}` |
 
 ## 参数

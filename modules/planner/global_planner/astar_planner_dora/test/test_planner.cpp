@@ -291,3 +291,22 @@ TEST(PlannerCore, costmap_throttle_caps_rate_and_resends) {
     EXPECT_TRUE(th.due(1.0, 2));
   }
 }
+
+TEST(PlannerCore, costmap_timing_reports_once_per_window) {
+  CostmapTiming tm(60.0);
+  CostmapTiming::Stats st;
+  int reports = 0;
+  // 30 events/s for 150 s: reports at t=60 and t=120 only
+  for (int i = 0; i < 30 * 150; ++i) {
+    const double t = i / 30.0;
+    const double ms = (i == 100) ? 7.0 : 1.0;
+    if (tm.add(t, ms, st)) {
+      ++reports;
+      if (reports == 1) { EXPECT_DOUBLE_EQ(st.max_ms, 7.0); EXPECT_EQ(st.count, 1801ul); EXPECT_NEAR(st.mean_ms, 1.0, 0.01); }
+      if (reports == 2) EXPECT_DOUBLE_EQ(st.max_ms, 1.0);  // window was reset
+    }
+  }
+  EXPECT_EQ(reports, 2);
+  CostmapTiming quiet(60.0);
+  for (int i = 0; i < 59; ++i) EXPECT_FALSE(quiet.add(i, 1.0, st));
+}
