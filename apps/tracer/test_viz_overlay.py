@@ -61,6 +61,14 @@ case "$1" in
   list)
     echo "UUID       Name        Status    Nodes  CPU    Memory"
     echo "01a1-old   tracer-nav  Finished  0      0.0%   0.0 MB"
+    # STUB_LIST_SEQ="running,missing": the n-th `list` prints the n-th entry (the last one repeats); it overrides the
+    # state below (a viz start that failed but left a half-started tracer-nav behind).
+    if [ -n "${STUB_LIST_SEQ:-}" ]; then
+      n=$(( $(cat "$d/listn" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/listn"
+      IFS=, read -ra seq <<<"$STUB_LIST_SEQ"
+      i=$(( n > ${#seq[@]} ? ${#seq[@]} : n )); [ "${seq[i-1]}" = running ] && echo "01a3-half  tracer-nav  Running   ${STUB_NODES}     1.0%   100 MB"
+      exit 0
+    fi
     if [ "$(cat "$d/state" 2>/dev/null)" = viz ]; then
       case "${STUB_LIST:-running}" in
         running) echo "01a2-viz   tracer-nav  Running   ${STUB_NODES}     65.5%  946 MB" ;;
@@ -110,6 +118,7 @@ def run_autostart(app_dir, extra_env=None):
         write_exe(stubs / name, STUB_OTHER)
     (stubs / "calls.log").unlink(missing_ok=True)
     (stubs / "state").unlink(missing_ok=True)
+    (stubs / "listn").unlink(missing_ok=True)
     home = app_dir.parent / "home"
     home.mkdir(exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("NAV_VIZ", "STUB_", "DORA"))}
@@ -282,11 +291,13 @@ def test_stale_output_removed_on_failure(app):
     assert not (d / "tracer_nav.viz.yml").exists()
 
 
-def test_viz_start_failing_starts_the_plain_dataflow(app):
+def test_viz_start_failing_stops_before_plain(app):
+    """A failed `dora start` can leave a half-started tracer-nav: stop it and wait for it to go before the plain start."""
     d, bridge, _ = app
-    r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge), "STUB_VIZ_RC": "1"})
+    r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge), "STUB_VIZ_RC": "1",
+                                 "STUB_LIST_SEQ": "running,missing"})
     assert r.returncode == 0, r.stderr
-    assert calls == [VIZ, PLAIN]
+    assert calls == [VIZ, STOP, "dora list", "dora list", PLAIN]
     assert "dora start tracer_nav.viz.yml failed -- starting tracer_nav.yml without the bridge" in r.stderr
 
 
@@ -317,3 +328,13 @@ def test_viz_dataflow_not_up_in_time_is_stopped_and_the_plain_one_started(app, c
     polls = calls[1:calls.index(STOP)]
     assert set(polls) == {"dora list"} and 2 <= len(polls) <= 4, calls  # NAV_VIZ_START_WAIT=2, one look a second
     assert reason in r.stderr, r.stderr
+
+
+def test_non_integer_start_wait_uses_default(app):
+    """NAV_VIZ_START_WAIT=30s used to kill the script (set -u, arithmetic) after the viz dataflow had started."""
+    d, bridge, _ = app
+    r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge), "NAV_VIZ_START_WAIT": "30s"})
+    assert r.returncode == 0, r.stderr
+    assert "NAV_VIZ_START_WAIT" in r.stderr and "not a whole number" in r.stderr
+    assert calls == [VIZ, "dora list"]
+    assert f"Running with the viz bridge ({BASE_NODES + 1} nodes)" in r.stdout

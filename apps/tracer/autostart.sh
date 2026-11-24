@@ -47,14 +47,28 @@ cd "$HERE"
 viz_fallback() { echo "dora-nav: $* -- starting tracer_nav.yml without the bridge" >&2; }
 # "<uuid> <nodes>" of the Running tracer-nav in a `dora list` table (UUID Name Status Nodes CPU Memory); empty if none.
 running_row() { awk '$2 == "tracer-nav" && $3 == "Running" && !found { print $1, $4; found = 1 }'; }
+# Stop a tracer-nav that may be running (the viz dataflow that did not come up) and wait up to 15 s until none is.
+stop_viz_dataflow() {
+  "${DORA[@]}" stop --name tracer-nav --grace-duration 10s >/dev/null 2>&1 || true
+  for _ in $(seq 1 15); do
+    [ -z "$("${DORA[@]}" list 2>/dev/null | running_row)" ] && break
+    sleep 1
+  done
+}
 if [ -n "${NAV_VIZ_BRIDGE:-}" ]; then
   if ! nodes=$(python3 "$HERE/viz_overlay.py" tracer_nav.yml viz_bridge.yml.in tracer_nav.viz.yml); then
     rm -f tracer_nav.viz.yml
     viz_fallback "viz bridge overlay failed"
   elif ! "${DORA[@]}" start tracer_nav.viz.yml --name tracer-nav --detach; then
     viz_fallback "dora start tracer_nav.viz.yml failed"
+    stop_viz_dataflow  # it may have left a half-started tracer-nav behind
   else
     wait_s=${NAV_VIZ_START_WAIT:-20}
+    if ! [[ $wait_s =~ ^[0-9]+$ ]]; then
+      echo "dora-nav: NAV_VIZ_START_WAIT='$wait_s' is not a whole number of seconds -- using 20" >&2
+      wait_s=20
+    fi
+    wait_s=$((10#$wait_s))  # no octal surprise from a leading zero
     deadline=$((SECONDS + wait_s))
     why="tracer-nav not Running with $nodes nodes within ${wait_s} s"
     up=""
@@ -84,11 +98,7 @@ if [ -n "${NAV_VIZ_BRIDGE:-}" ]; then
       exit 0
     fi
     viz_fallback "$why"
-    "${DORA[@]}" stop --name tracer-nav --grace-duration 10s >/dev/null 2>&1 || true
-    for _ in $(seq 1 15); do
-      [ -z "$("${DORA[@]}" list 2>/dev/null | running_row)" ] && break
-      sleep 1
-    done
+    stop_viz_dataflow
   fi
 fi
 exec "${DORA[@]}" start tracer_nav.yml --name tracer-nav --detach
