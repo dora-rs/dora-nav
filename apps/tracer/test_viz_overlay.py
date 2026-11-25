@@ -1,8 +1,9 @@
-"""Tests for autostart.sh (render the robot profile, then start the generated dataflow) and for the optional viz-bridge
-overlay (NAV_VIZ_BRIDGE) in autostart.sh / viz_overlay.py.
+"""Tests for autostart.sh (render the robot profile, then start the generated dataflow), for autostop.sh (stop the
+dataflow autostart.sh recorded in .started_name) and for the optional viz-bridge overlay (NAV_VIZ_BRIDGE) in
+autostart.sh / viz_overlay.py.
 
-Everything runs in a scratch tree <tmp>/repo/apps/tracer/ holding copies of the app files. autostart.sh runs with
-DORA_DRYRUN=1 (all waits skipped) and with recording stubs:
+Everything runs in a scratch tree <tmp>/repo/apps/tracer/ holding copies of the app files. autostart.sh and autostop.sh
+run with DORA_DRYRUN=1 (all waits skipped, env.sh not read) and with recording stubs:
 - NAV_PROFILE_RENDER is the stub render.py: it copies one real render of the default profiles (made once per session
   by the real tools/profile/render.py in another scratch copy of the repository) into <tmp>/repo/apps/tracer/, or fails;
 - dora, systemctl, timedatectl, ping and ip are FIRST on PATH, HOME is in the scratch directory (so ~/dora-lab/env.sh,
@@ -16,6 +17,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -27,7 +29,7 @@ sys.path.insert(0, str(HERE))
 import viz_overlay  # noqa: E402
 
 ROBOT, SITE = "tracer_mini", "garage_20261121"
-FILES = ["autostart.sh", "viz_overlay.py", "viz_bridge.yml.in"]
+FILES = ["autostart.sh", "autostop.sh", "viz_overlay.py", "viz_bridge.yml.in"]
 INPUTS = {
     "pose": "pose_fuser/map_base", "path": "astar_planner/path", "goal": "goal_resume/goal",
     "goal_status": "pure_pursuit/goal_status", "scan": "cloud_to_scan/scan", "cloud": "super_lio/cloud_body",
@@ -40,12 +42,23 @@ VIZ_FLOW = "tracer-nav.viz.yml"       # <DATAFLOW_NAME>.viz.yml
 PLAIN = "dora start tracer-nav.gen.yml --name tracer-nav --detach"
 VIZ = "dora start tracer-nav.viz.yml --name tracer-nav --detach"
 STOP = "dora stop --name tracer-nav --grace-duration 10s"
+DESTROY = "dora destroy"
+STARTED = ".started_name"             # the dataflow name autostart.sh started, for autostop.sh
 USAGE = "usage: dorobot-nav-bridge <config.json>  (a node of a Dora dataflow; see README.md)"
 RENDER_ERROR = "render.py: robots/tracer_mini/robot.yaml: kinematics.max_linaer: unknown field"
-LAST_GOOD = re.compile(r"^dora-nav: profile render failed \(" + re.escape(RENDER_ERROR) +
-                       r"\) -- using the last good render from \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$", re.M)
 
-# The stub dora: records "dora <args>" in calls.log next to it. `start <x>.viz.yml` exits STUB_VIZ_RC and, when 0,
+
+def last_good_line(reason, robot="tracer_mini", site="garage_20261121"):
+    """The stderr line of a start on the last good render; group 1 is its render id."""
+    return re.compile(r"^dora-nav: profile render failed \(" + re.escape(reason) + r"\) -- using the last good render "
+                      r"([0-9a-f]{16}) for " + re.escape(f"{robot}/{site}") +
+                      r" \(file time \d{4}-\d\d-\d\d \d\d:\d\d:\d\d, may predate NTP\)$", re.M)
+
+
+LAST_GOOD = last_good_line(RENDER_ERROR)
+TIMED_OUT = "render.py timed out after 1 s"   # NAV_PROFILE_RENDER_TIMEOUT=1 in the timeout tests
+
+# The stub dora: records "dora <args>" in calls.log next to it (`stop` exits STUB_STOP_RC, default 0). `start <x>.viz.yml` exits STUB_VIZ_RC and, when 0,
 # makes the viz dataflow "run" and (STUB_BRIDGE_LOG=1) writes the bridge's start line where Dora 1.1 puts its log
 # (out/<uuid>/log_viz_bridge.jsonl, relative to the app directory). `list` prints Dora's table: an old finished run,
 # and the viz run (named STUB_NAME, default tracer-nav) as STUB_LIST says (running: Running with STUB_NODES nodes;
@@ -92,7 +105,7 @@ case "$1" in
       esac
     fi
     ;;
-  stop) echo stopped > "$d/state" ;;
+  stop) echo stopped > "$d/state"; exit "${STUB_STOP_RC:-0}" ;;
 esac
 exit 0
 """
@@ -105,16 +118,34 @@ exit 1
 #                render.py's success line of that render);
 #   fail         prints a profile error on stderr and exits 2, writing nothing;
 #   elsewhere    prints a success line with another render id and writes nothing (a profile whose apps_dir is not
-#                tracer renders into another apps/ directory).
+#                tracer renders into another apps/ directory);
+#   hang         sleeps 30 s (a hung render: SIGTERM ends it);
+#   stubborn     ignores SIGTERM and sleeps 30 s (only SIGKILL ends it).
+# It also writes the command line of its parent process (autostart.sh runs it under timeout) to render_parent.log and
+# its pid to render.pid, both next to it.
 STUB_RENDER = r'''#!/usr/bin/env python3
 import os
 import shutil
+import signal
 import sys
+import time
 
 args = sys.argv[1:]
-with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "calls.log"), "a") as f:
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "calls.log"), "a") as f:
     f.write("render.py %s\n" % " ".join(args))
+with open("/proc/%d/cmdline" % os.getppid(), "rb") as f:
+    parent = f.read().rstrip(b"\0").split(b"\0")
+with open(os.path.join(here, "render_parent.log"), "w") as f:
+    f.write("\n".join(a.decode() for a in parent) + "\n")
+with open(os.path.join(here, "render.pid"), "w") as f:
+    f.write("%d\n" % os.getpid())
 mode = os.environ.get("STUB_RENDER", "ok")
+if mode in ("hang", "stubborn"):
+    if mode == "stubborn":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(30)
+    sys.exit(0)
 if mode == "fail":
     sys.stderr.write("render.py: robots/tracer_mini/robot.yaml: kinematics.max_linaer: unknown field\n")
     sys.exit(2)
@@ -200,15 +231,15 @@ def replace_once(path, old, new):
     path.write_text(text.replace(old, new))
 
 
-def run_autostart(app_dir, extra_env=None):
-    """autostart.sh with the stubs (render.py, dora first on PATH, ...); returns (result, stub calls)."""
+def run_autostart(app_dir, extra_env=None, script="autostart.sh"):
+    """autostart.sh (or autostop.sh) with the stubs (render.py, dora first on PATH, ...); returns (result, stub calls)."""
     stubs = app_dir.parents[2] / "stubs"
     stubs.mkdir(exist_ok=True)
     dora = write_exe(stubs / "dora", STUB_DORA)
     render = write_exe(stubs / "render.py", STUB_RENDER)
     for name in ("systemctl", "timedatectl", "ping", "ip"):
         write_exe(stubs / name, STUB_OTHER)
-    for name in ("calls.log", "state", "listn"):
+    for name in ("calls.log", "state", "listn", "render_parent.log", "render.pid"):
         (stubs / name).unlink(missing_ok=True)
     home = app_dir.parents[2] / "home"
     home.mkdir(exist_ok=True)
@@ -219,10 +250,19 @@ def run_autostart(app_dir, extra_env=None):
                 "STUB_RENDER_FROM": str(RENDERED["src"]), "STUB_RENDER_LINE": RENDERED["line"],
                 "NAV_VIZ_START_WAIT": "2", "STUB_NODES": str(BASE_NODES + 1)})
     env.update(extra_env or {})
-    r = subprocess.run(["bash", str(app_dir / "autostart.sh")], capture_output=True, text=True, env=env, timeout=60)
+    r = subprocess.run(["bash", str(app_dir / script)], capture_output=True, text=True, env=env, timeout=60)
     log = stubs / "calls.log"
     calls = log.read_text().splitlines() if log.exists() else []
     return r, calls
+
+
+def run_autostop(app_dir, extra_env=None):
+    return run_autostart(app_dir, extra_env, script="autostop.sh")
+
+
+def render_parent(d):
+    """The command line autostart.sh ran the stub render.py with (its parent process), as a list."""
+    return (d.parents[2] / "stubs" / "render_parent.log").read_text().splitlines()
 
 
 def listing(d):
@@ -263,7 +303,7 @@ def test_template_has_costmap_input():
 
 
 def test_gitignore_covers_the_overlay_old_and_new():
-    for name in (VIZ_FLOW, "tracer_nav.viz.yml"):
+    for name in (VIZ_FLOW, "tracer_nav.viz.yml", STARTED):
         r = subprocess.run(["git", "-C", str(HERE), "check-ignore", "-q", f"apps/tracer/{name}"], cwd=str(REPO))
         assert r.returncode == 0, name
 
@@ -348,6 +388,10 @@ def test_names_waits_and_units_come_from_bringup_env(app, tmp_path):
     bridge_node = yaml.safe_load((d / "other-nav.viz.yml").read_text())["nodes"][-1]
     assert bridge_node["inputs"]["chassis"] == {"source": "base/state", "queue_size": 2}
     assert not (d / VIZ_FLOW).exists()
+    assert (d / STARTED).read_text() == "other-nav\n"      # what autostop.sh stops
+    r, calls = run_autostop(d)
+    assert r.returncode == 0, r.stderr
+    assert calls == ["dora stop --name other-nav --grace-duration 10s", DESTROY]
 
 
 def test_chassis_placeholder_filled(app):
@@ -371,7 +415,10 @@ def test_render_failure_uses_last_good(app, viz):
     r, calls = run_autostart(d, env)
     assert r.returncode == 0, r.stderr
     assert calls == [render_call(d)] + ([VIZ, "dora list"] if viz else [PLAIN])
-    assert "last good render" in r.stderr and LAST_GOOD.search(r.stderr), r.stderr
+    m = LAST_GOOD.search(r.stderr)
+    assert m, r.stderr
+    rid = re.search(r"^RENDER_ID=([0-9a-f]{16})$", (d / "gen" / "bringup.env").read_text(), re.M).group(1)
+    assert m.group(1) == rid                  # the render it starts, by id (the file time may be from before NTP)
     assert {p: (d / p).read_bytes() for p in before} == before
 
 
@@ -436,6 +483,121 @@ def test_a_render_made_elsewhere_is_refused(app):
     assert "0123456789abcdef" in r.stderr and "apps_dir" in r.stderr, r.stderr
 
 
+# --- the render runs under a timeout ---
+
+def test_the_render_runs_under_timeout(app):
+    """render.py runs as `timeout -k 5 60 python3 render.py ...`: a hung render cannot hold the boot until systemd's
+    TimeoutStartSec."""
+    d, _, _ = app
+    r, calls = run_autostart(d)
+    assert r.returncode == 0, r.stderr
+    stub = str(d.parents[2] / "stubs" / "render.py")
+    assert render_parent(d) == ["timeout", "-k", "5", "60", "python3", stub] + render_call(d).split()[1:]
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "-3", "1.5", " 7"])
+def test_a_bad_render_timeout_override_uses_60(app, value):
+    """NAV_PROFILE_RENDER_TIMEOUT (dry run only) must be a whole number of seconds > 0 (timeout 0 would mean none)."""
+    d, _, _ = app
+    r, calls = run_autostart(d, {"NAV_PROFILE_RENDER_TIMEOUT": value})
+    assert r.returncode == 0, r.stderr
+    assert "NAV_PROFILE_RENDER_TIMEOUT" in r.stderr and "using 60" in r.stderr, r.stderr
+    assert render_parent(d)[:4] == ["timeout", "-k", "5", "60"]
+    assert calls == [render_call(d), PLAIN]
+
+
+@pytest.mark.parametrize("mode,last_good", [("hang", True), ("hang", False), ("stubborn", True)])
+def test_a_hanging_render_times_out(app, mode, last_good):
+    """A render that does not end in time (hang: ends on SIGTERM; stubborn: only SIGKILL, 5 s later, ends it) is a
+    failed render: the last good render starts, or nothing (exit 1). The render process is gone afterwards."""
+    d, _, _ = app
+    if last_good:
+        populate(d)
+    t0 = time.monotonic()
+    r, calls = run_autostart(d, {"STUB_RENDER": mode, "NAV_PROFILE_RENDER_TIMEOUT": "1"})
+    took = time.monotonic() - t0
+    assert took < (1 + 5 + 10 if mode == "stubborn" else 1 + 10), took
+    if mode == "stubborn":
+        assert took >= 1 + 5 - 0.5, took                    # TERM ignored: KILL 5 s after it
+    pid = int((d.parents[2] / "stubs" / "render.pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    if last_good:
+        assert r.returncode == 0, r.stderr
+        assert calls == [render_call(d), PLAIN]
+        assert last_good_line(TIMED_OUT).search(r.stderr), r.stderr
+    else:
+        assert r.returncode == 1, r.stderr
+        assert calls == [render_call(d)] and no_dora_call(calls)
+        assert f"dora-nav: profile render failed ({TIMED_OUT}) -- no usable last good render" in r.stderr, r.stderr
+        assert not (d / STARTED).exists()
+
+
+# --- .started_name and autostop.sh ---
+
+@pytest.mark.parametrize("viz", [False, True])
+def test_the_started_name_is_recorded(app, viz):
+    d, bridge, _ = app
+    (d / STARTED).write_text("old-name\n")
+    r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge)} if viz else {})
+    assert r.returncode == 0, r.stderr
+    assert calls[-1] == ("dora list" if viz else PLAIN)
+    assert (d / STARTED).read_text() == "tracer-nav\n"
+    assert not [p for p in listing(d) if p.startswith(STARTED + ".")]   # no temporary file left
+
+
+def test_a_start_that_never_happens_records_nothing(app):
+    """No dataflow started (no usable render): the recorded name stays as it was."""
+    d, _, _ = app
+    (d / STARTED).write_text("old-name\n")
+    r, calls = run_autostart(d, {"STUB_RENDER": "fail"})
+    assert r.returncode == 1
+    assert (d / STARTED).read_text() == "old-name\n"
+
+
+def test_autostop_stops_the_recorded_name(app):
+    d, _, _ = app
+    (d / STARTED).write_text("other-nav\n")
+    r, calls = run_autostop(d)
+    assert r.returncode == 0, r.stderr
+    assert calls == ["dora stop --name other-nav --grace-duration 10s", DESTROY]
+    assert "falling back" not in r.stderr
+
+
+@pytest.mark.parametrize("content", [None, "", "\n", "bad name\n", "x.y\n", "../x\n", "a\nb\n", "$(touch pwned)\n",
+                                     "-rf\n", "dir"])
+def test_autostop_falls_back_to_tracer_nav(app, content):
+    """A missing, unreadable or odd .started_name: autostop.sh stops tracer-nav (the name before the robot profile)
+    and still destroys; only a plain name (^[A-Za-z0-9_-]+$, not starting with "-") is passed to dora."""
+    d, _, _ = app
+    if content == "dir":
+        (d / STARTED).mkdir()
+    elif content is not None:
+        (d / STARTED).write_text(content)
+    r, calls = run_autostop(d)
+    assert r.returncode == 0, r.stderr
+    assert calls == [STOP, DESTROY]
+    if content is not None:
+        assert "falling back to tracer-nav" in r.stderr, r.stderr
+    assert not (d / "pwned").exists() and not (d.parents[2] / "pwned").exists()
+
+
+def test_autostop_destroys_when_the_stop_fails(app):
+    d, _, _ = app
+    (d / STARTED).write_text("tracer-nav\n")
+    r, calls = run_autostop(d, {"STUB_STOP_RC": "1"})
+    assert r.returncode == 0, r.stderr
+    assert calls == [STOP, DESTROY]
+
+
+def test_autostop_dry_run_without_a_stub_dora_refuses(app):
+    d, _, _ = app
+    r, calls = run_autostop(d, {"DORA_DRYRUN_DORA": ""})
+    assert r.returncode == 2
+    assert "needs DORA_DRYRUN_DORA" in r.stderr
+    assert calls == []
+
+
 def test_the_real_renderer_in_a_scratch_repository(tmp_path):
     """The real render.py (a scratch copy of the repository, NAV_PROFILE_RENDER pointing at its render.py) and
     autostart.sh agree: its success line carries the render id autostart.sh checks."""
@@ -460,7 +622,8 @@ def test_unset_is_unchanged(app):
     assert r.returncode == 0, r.stderr
     # today's command (on the generated dataflow) after the render, nothing else (no systemctl, ping, ip, dora up)
     assert calls == [render_call(d), PLAIN]
-    assert listing(d) == sorted(before + listing(RENDERED["src"]))  # the render, no other generated file
+    # the render and the name autostart.sh started (for autostop.sh), no other generated file
+    assert listing(d) == sorted(before + listing(RENDERED["src"]) + [STARTED])
 
 
 def test_empty_is_unchanged(app):

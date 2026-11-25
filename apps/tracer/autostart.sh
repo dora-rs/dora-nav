@@ -3,23 +3,27 @@
 # base stays UNARMED (design §4.5). Steps (docs/ROBOT_PROFILE.md):
 #   1. render the robot profile ROBOT (default tracer_mini) and the site profile SITE (default garage_20261121; both
 #      may be set in ~/.config/dora-nav/env) with tools/profile/render.py into this directory: <dataflow>.gen.yml and
-#      gen/ (node configs, bridge.json, bringup.env). If that fails, the last good render here is used, saying so on
-#      stderr, but only when it is complete (gen/bringup.env's RENDER_ID equals the dataflow banner's render id) and
-#      a render of robots/$ROBOT + sites/$SITE; otherwise nothing starts (exit 1);
+#      gen/ (node configs, bridge.json, bringup.env). render.py runs under `timeout -k 5 60`: a render that has not
+#      ended after 60 s (SIGTERM, SIGKILL 5 s later) has failed. If the render fails, the last good render here is
+#      used, saying so on stderr with its render id, but only when it is complete (gen/bringup.env's RENDER_ID equals
+#      the dataflow banner's render id) and a render of robots/$ROBOT + sites/$SITE; otherwise nothing starts (exit 1);
 #   2. source gen/bringup.env: the dataflow's name and file, the chassis node, what to wait for, the units to refuse;
 #   3. refuse while one of those user units is active (same lidar / chassis); wait for the clock (no RTC battery: 1970
 #      until NTP), for each lidar to answer a ping and for each chassis link to be UP;
-#   4. dora up, then start the dataflow (with the optional viz bridge, below).
+#   4. dora up; record the dataflow name in .started_name (git-ignored; autostop.sh, the unit's ExecStop, stops that
+#      name); start the dataflow (with the optional viz bridge, below).
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 ROBOT=${ROBOT:-tracer_mini}
 SITE=${SITE:-garage_20261121}
 RENDER=$REPO/tools/profile/render.py
-# DORA_DRYRUN=1 (tests only): render with NAV_PROFILE_RENDER (the tests' stub render.py) instead of render.py; skip the
-# unit check, the clock / lidar / link waits, env.sh and dora up (printing what was skipped); run every dora command
-# with DORA_DRYRUN_DORA (the tests' recording stub) instead of dora. Refused without both, so a dry run never reaches
-# the real dora and never rewrites this directory's render.
+RENDER_TIMEOUT=60   # s; then SIGTERM, and SIGKILL 5 s later
+# DORA_DRYRUN=1 (tests only): render with NAV_PROFILE_RENDER (the tests' stub render.py) instead of render.py, under
+# NAV_PROFILE_RENDER_TIMEOUT s (if set) instead of 60; skip the unit check, the clock / lidar / link waits, env.sh and
+# dora up (printing what was skipped); run every dora command with DORA_DRYRUN_DORA (the tests' recording stub)
+# instead of dora. Refused without both stubs, so a dry run never reaches the real dora and never rewrites this
+# directory's render.
 if [ "${DORA_DRYRUN:-}" = 1 ]; then
   if [ -z "${DORA_DRYRUN_DORA:-}" ]; then
     echo "dora-nav: DORA_DRYRUN=1 needs DORA_DRYRUN_DORA (a stub dora) -- refusing" >&2; exit 2
@@ -28,8 +32,18 @@ if [ "${DORA_DRYRUN:-}" = 1 ]; then
     echo "dora-nav: DORA_DRYRUN=1 needs NAV_PROFILE_RENDER (a stub render.py) -- refusing" >&2; exit 2
   fi
   RENDER=$NAV_PROFILE_RENDER
-elif [ -n "${NAV_PROFILE_RENDER:-}" ]; then
-  echo "dora-nav: NAV_PROFILE_RENDER is for tests (with DORA_DRYRUN=1) -- ignored" >&2
+  if [ -n "${NAV_PROFILE_RENDER_TIMEOUT:-}" ]; then
+    if [[ $NAV_PROFILE_RENDER_TIMEOUT =~ ^[1-9][0-9]{0,3}$ ]]; then   # not 0: `timeout 0` means no timeout
+      RENDER_TIMEOUT=$NAV_PROFILE_RENDER_TIMEOUT
+    else
+      echo "dora-nav: NAV_PROFILE_RENDER_TIMEOUT='$NAV_PROFILE_RENDER_TIMEOUT' is not a whole number of seconds" \
+           "(1..9999) -- using 60" >&2
+    fi
+  fi
+else
+  for v in NAV_PROFILE_RENDER NAV_PROFILE_RENDER_TIMEOUT; do
+    [ -n "${!v:-}" ] && echo "dora-nav: $v is for tests (with DORA_DRYRUN=1) -- ignored" >&2
+  done
 fi
 cd "$HERE"
 
@@ -61,9 +75,11 @@ load_render() {
   fi
 }
 
-# 1. + 2. Render, then load the render (or the last good one).
+# 1. + 2. Render, then load the render (or the last good one). timeout exits 124 when the render ran out of time
+# (SIGTERM ended it) and 137 when SIGKILL had to end it.
 render_rc=0
-render_out=$(python3 "$RENDER" --robot "$ROBOT" --site "$SITE" --repo "$REPO" 2>&1) || render_rc=$?
+render_out=$(timeout -k 5 "$RENDER_TIMEOUT" python3 "$RENDER" --robot "$ROBOT" --site "$SITE" --repo "$REPO" 2>&1) \
+  || render_rc=$?
 if [ "$render_rc" = 0 ]; then
   echo "$render_out"
   made=$(sed -n 's/.*, render id \([0-9a-f]\{16\}\)$/\1/p' <<<"$render_out" | tail -n 1)
@@ -78,14 +94,20 @@ if [ "$render_rc" = 0 ]; then
     exit 1
   fi
 else
-  reason=$(grep -v '^[[:space:]]*$' <<<"$render_out" | tail -n 1)
-  reason=${reason:-render.py exited $render_rc}
+  if [ "$render_rc" = 124 ] || [ "$render_rc" = 137 ]; then
+    reason="render.py timed out after $RENDER_TIMEOUT s"
+  else
+    reason=$(grep -v '^[[:space:]]*$' <<<"$render_out" | tail -n 1)
+    reason=${reason:-render.py exited $render_rc}
+  fi
   if ! load_render; then
     echo "dora-nav: profile render failed ($reason) -- no usable last good render ($why): not starting" >&2
     exit 1
   fi
-  echo "dora-nav: profile render failed ($reason) -- using the last good render from" \
-       "$(date -r gen/bringup.env '+%Y-%m-%d %H:%M:%S')" >&2
+  # the file time comes from the clock of that render, which may have been before NTP (no RTC battery): the render id
+  # is what names it
+  echo "dora-nav: profile render failed ($reason) -- using the last good render $RENDER_ID for $ROBOT/$SITE" \
+       "(file time $(date -r gen/bringup.env '+%Y-%m-%d %H:%M:%S'), may predate NTP)" >&2
 fi
 
 # 3. + 4. Units, waits, dora up.
@@ -114,6 +136,18 @@ else
   echo "dora-nav: dry run, skipped: refuse while active: ${CONFLICTING_USER_UNITS:-none}; wait for the clock;" \
        "ping: ${WAIT_PING:-none}; link up: ${WAIT_LINK:-none}; dora up"
   DORA=("$DORA_DRYRUN_DORA")
+fi
+
+# The name autostop.sh (ExecStop) stops: written before the first dora start, renamed into place. autostop.sh accepts
+# only letters, digits, _ and - (not first; render.py's names never start with -), anything else makes it stop
+# tracer-nav; if the name cannot be recorded, any older record goes too.
+if ! [[ $DATAFLOW_NAME =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; then
+  echo "dora-nav: the dataflow name $DATAFLOW_NAME has a character other than A-Z a-z 0-9 _ -: autostop.sh will" \
+       "stop tracer-nav, not it" >&2
+fi
+if ! { printf '%s\n' "$DATAFLOW_NAME" > .started_name.tmp && mv -fT .started_name.tmp .started_name; } 2>/dev/null; then
+  rm -f .started_name.tmp .started_name
+  echo "dora-nav: cannot record the dataflow name in $HERE/.started_name -- autostop.sh will stop tracer-nav" >&2
 fi
 
 # Optional viz bridge (NAV_VIZ_BRIDGE = path of the dorobot-nav-bridge binary). The bridge must never keep the car

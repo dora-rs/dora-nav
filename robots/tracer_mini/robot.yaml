@@ -5,8 +5,11 @@
 # 0.09 m behind the front edge, measured 2026-11-05).
 robot: tracer_mini
 robot_id: tracer                  # Studio / Zenoh dviz/<robot_id>/..., dataflow name prefix
-apps_dir: tracer                  # generated dataflow in apps/tracer/, node configs in apps/tracer/gen/
-dataflow_name: tracer-nav
+apps_dir: tracer                  # generated dataflow in apps/tracer/, node configs in apps/tracer/gen/. Keep it:
+                                  # autostart.sh starts only the render in its own directory, apps/tracer/
+dataflow_name: tracer-nav         # Keep it: autostop.sh stops the name autostart.sh recorded (apps/tracer/.started_name)
+                                  # but falls back to tracer-nav; Studio's replay refuses while tracer-nav runs; the
+                                  # runbooks and tools name it (docs/ROBOT_PROFILE.md, "开机")
 
 base:
   footprint: [[0.09, 0.20], [0.09, -0.20], [-0.31, -0.20], [-0.31, 0.20]]   # body 0.40 x 0.40 m
@@ -63,7 +66,9 @@ modules:                          # tuning over each module's default file (modu
 
 bringup:                          # autostart waits for a ping of sensors.lidar.network.lidar_ip and for the link
                                   # chassis.params.port (derived; bringup.wait_for would replace that)
-  conflicting_user_units: [superlio-loc, tracer-loc]   # the old ROS 2 stack's user units
+  conflicting_user_units: [superlio-loc, tracer-loc]   # the old ROS 2 stack's user units. autostart.sh refuses
+                                  # while one is active; the unit's Conflicts= (apps/tracer/dora-nav.service.in) and
+                                  # install_autostart.sh --enable name the same two literally: change all three together
 
 studio:
   model:

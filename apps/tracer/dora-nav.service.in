@@ -2,6 +2,10 @@
 # Installed by install_autostart.sh to ~/.config/systemd/user/dora-nav.service. Mutually exclusive with the ROS
 # autostart units superlio-loc / tracer-loc (same lidar): Conflicts= makes systemd stop the other one when either starts
 # (dora-nav stops through autostop.sh: zeros + standby if armed); autostart.sh also refuses while one is active.
+# Conflicts= is a literal: systemd reads no robot profile, so it does not follow bringup.conflicting_user_units in
+# robots/<robot>/robot.yaml (which only feeds autostart.sh's refusal, through gen/bringup.env). A profile with other
+# conflicting units: change this line and the --enable check in install_autostart.sh, then run install_autostart.sh
+# again (docs/ROBOT_PROFILE.md, "开机").
 [Unit]
 Description=Dora navigation dataflow (Tracer Mini, unarmed at boot)
 After=default.target

@@ -2,3 +2,5 @@
 # profile); the render itself (tracer-nav.gen.yml, gen/) is ignored in the top-level .gitignore
 tracer-nav.viz.yml
 tracer_nav.viz.yml
+# written by autostart.sh before it starts the dataflow: the name autostop.sh stops
+.started_name
