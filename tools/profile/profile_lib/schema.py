@@ -3,6 +3,7 @@
 A spec node is either a dict (nested mapping of field -> node) or a Field.
 Errors read "<file>: <dotted.field.path>: <reason>".
 """
+import math
 import os
 
 import yaml
@@ -31,6 +32,8 @@ class Field:
 def _num(v):
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise _Fail("expected a number, got %r" % (v,))
+    if not math.isfinite(v):
+        raise _Fail("expected a finite number, got %r" % (v,))
     return float(v)
 
 
@@ -259,6 +262,27 @@ def _validate(spec, value, path, fail, open_ended=False):
     return out
 
 
+def _find_duplicate(node, path=""):
+    """Return the dotted path of the first duplicate mapping key in a composed YAML node."""
+    if isinstance(node, yaml.MappingNode):
+        seen = set()
+        for k, v in node.value:
+            key = k.value if isinstance(k, yaml.ScalarNode) else None
+            p = _join(path, str(key))
+            if key in seen:
+                return p
+            seen.add(key)
+            d = _find_duplicate(v, p)
+            if d:
+                return d
+    elif isinstance(node, yaml.SequenceNode):
+        for i, v in enumerate(node.value):
+            d = _find_duplicate(v, "%s[%d]" % (path, i))
+            if d:
+                return d
+    return None
+
+
 def _load(path, spec, open_ended=False):
     path = str(path)
 
@@ -267,7 +291,11 @@ def _load(path, spec, open_ended=False):
 
     try:
         with open(path) as f:
-            data = yaml.safe_load(f)
+            text = f.read()
+        dup = _find_duplicate(yaml.compose(text, Loader=yaml.SafeLoader))
+        if dup:
+            fail(dup, "duplicate key")
+        data = yaml.safe_load(text)
     except OSError as e:
         fail("(file)", "cannot read: %s" % e.strerror)
     except yaml.YAMLError as e:

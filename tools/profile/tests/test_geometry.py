@@ -72,3 +72,33 @@ def test_rpy_roundtrip():
         out = rpy_from_rot(rot(r))
         assert all(abs(a - b) < 1e-9 for a, b in zip(out, r))
         assert -math.pi / 2 < out[1] < math.pi / 2
+
+
+def _close(M, E, tol=1e-12):
+    for i in range(3):
+        for j in range(3):
+            assert abs(M[i][j] - E[i][j]) < tol, (i, j, M)
+
+
+def test_rot_pitch_only_literal():
+    s, c = math.sin(0.2618), math.cos(0.2618)
+    _close(rot((0, 0.2618, 0)), [[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    assert abs(rot((0, 0.2618, 0))[0][2] - 0.25883) < 1e-4  # positive pitch: R[0][2] = +sin
+
+
+def test_rot_roll_only_literal():
+    s, c = math.sin(0.3), math.cos(0.3)
+    _close(rot((0.3, 0, 0)), [[1, 0, 0], [0, c, -s], [0, s, c]])
+    assert abs(rot((0.3, 0, 0))[2][1] - 0.29552) < 1e-4  # R[2][1] = +sin(roll)
+
+
+def test_rot_yaw_only_literal():
+    s, c = math.sin(0.5), math.cos(0.5)
+    _close(rot((0, 0, 0.5)), [[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+
+def test_quat_with_pitch_and_roll_literal():
+    # roll 0.3, pitch -0.4, yaw 0.5; expected from an independent Rz*Ry*Rx matrix -> quaternion
+    q = quat((0.3, -0.4, 0.5))
+    for a, b in zip(q, (0.19050591, -0.15409708, 0.26851547, 0.93159059)):
+        assert abs(a - b) < 1e-7

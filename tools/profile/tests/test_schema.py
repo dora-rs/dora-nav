@@ -160,3 +160,18 @@ def test_driver_not_implemented_flag(tmp_path):
     with pytest.raises(ProfileError) as e:
         load_driver("bad", tmp_path)
     assert "kind" in str(e.value)
+
+
+def test_duplicate_key_is_an_error(tmp_path):
+    msg, path = err(tmp_path, MINIMAL.replace("max_angular: 0.6", "max_angular: 0.6, max_linear: 0.3"))
+    assert msg == path + ": kinematics.max_linear: duplicate key"
+    msg, path = err(tmp_path, MINIMAL + "robot: other\n")
+    assert msg == path + ": robot: duplicate key"
+
+
+@pytest.mark.parametrize("bad", [".nan", ".inf", "-.inf"])
+def test_non_finite_number_is_an_error(tmp_path, bad):
+    msg, path = err(tmp_path, MINIMAL.replace("max_linear: 0.2", "max_linear: " + bad))
+    assert msg.startswith(path + ": kinematics.max_linear: ")
+    msg, _ = err(tmp_path, MINIMAL.replace("xyz: [0.03, 0, 0.414]", "xyz: [0.03, .nan, 0.414]"))
+    assert "sensors.lidar.mount.xyz" in msg
