@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""render.py --robot NAME --site NAME [--configs-only] [--repo DIR] [--env-file FILE]
+"""render.py --robot NAME --site NAME [--configs-only [--out DIR]] [--repo DIR] [--env-file FILE]
 
 Renders robots/<robot>/robot.yaml and sites/<site>/site.yaml (with robots/_drivers/, the module defaults and
 tools/profile/templates/) into apps/<apps_dir>/ of the repository:
@@ -7,22 +7,32 @@ tools/profile/templates/) into apps/<apps_dir>/ of the repository:
   gen/<config>              every node's config (hdl.json, super_lio.yaml, ..., chassis.json, lidar.json)
   gen/bridge.json           the viz bridge config
   gen/bringup.env           what autostart.sh sources: the dataflow's name and file, what to wait for, units to refuse
-Both are generated files: git-ignored, never edited.
+All are generated files: git-ignored, never edited. The dataflow's banner ("# render id: <id>") and bringup.env
+(RENDER_ID=<id>) carry the same render id: 16 hex digits of a sha256 over every file of the render (without the id).
 
 --configs-only  the node configs and bridge.json only (no dataflow, no bringup.env); a driver that is not
                 implemented yet is no error then.
+--out DIR       with --configs-only only: write them into DIR instead of apps/<apps_dir>/gen/ (sims and tests,
+                which so never touch the gen/ the robot runs from).
 --repo DIR      the DORA_NAV tree to read from and write into (default: the one holding this script).
 --env-file FILE a KEY=VALUE file such as ~/.config/dora-nav/env to take the declared variables from
                 (NAV_VIZ_CMD_GOAL_ENABLED); without it they come from the environment. Nothing else in the
                 environment changes the output.
 
-Everything is rendered before anything is written, and each file is replaced atomically (temporary file in gen/,
-then rename; the dataflow last), so a failed render leaves the last good one as it was.
-Exit status: 0 written; 2 profile error (one line on stderr: <file>: <field>: <reason>); 1 cannot write.
+Everything is rendered before anything is written, and the files are replaced as one set (write_outputs): first
+every file is written and fsynced as a temporary file in gen/ while the previous render stays untouched; only then
+are they renamed into place, and if a rename fails the files already renamed get their previous version back. So a
+profile error or a write error leaves the last render as it was. A crash (power loss) during the renames can still
+leave a mix: the dataflow is renamed first and bringup.env last, so a mix shows as two different render ids.
+Exit status: 0 written; 2 profile error (one line on stderr: <file>: <field>: <reason>) or bad arguments; 1 cannot
+write (one line on stderr).
 """
 import argparse
+import errno
+import hashlib
 import os
 import secrets
+import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -87,20 +97,38 @@ def load_profiles(repo, robot_name, site_name):
     return robot, site
 
 
-def render_outputs(repo, robot_name, site_name, env, configs_only=False):
-    """(gen directory, {path relative to repo: text}) of one render; ProfileError before anything is written."""
+def compute_render_id(files):
+    """16 hex digits of a sha256 over {name: text}, by name: each name, NUL, its length in bytes, NUL, its bytes."""
+    h = hashlib.sha256()
+    for name in sorted(files):
+        data = files[name].encode("utf-8")
+        h.update(name.encode("utf-8") + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
+    return h.hexdigest()[:16]
+
+
+def render_outputs(repo, robot_name, site_name, env, configs_only=False, out_dir=None):
+    """One render, nothing written yet: (directory of the configs, [(path, text)] in the order write_outputs renames
+    them, render id). ProfileError on any profile error. out_dir: configs-only output somewhere else than gen/."""
     robot, site = load_profiles(repo, robot_name, site_name)
     check_names(robot)
     load_drivers(robot, repo)
-    app = os.path.join("apps", robot["apps_dir"])
-    gen = os.path.join(app, GEN_DIR)
-    out = {os.path.join(gen, name): dumps_config(name, value)
-           for name, value in render_configs(robot, site, env, repo).items()}
-    out[os.path.join(gen, "bridge.json")] = dumps_config("bridge.json", render_bridge(robot, site, env, repo))
+    app = os.path.join(str(repo), "apps", robot["apps_dir"])
+    gen = os.path.abspath(out_dir) if out_dir is not None else os.path.join(app, GEN_DIR)
+    configs = {name: dumps_config(name, value) for name, value in render_configs(robot, site, env, repo).items()}
+    configs["bridge.json"] = dumps_config("bridge.json", render_bridge(robot, site, env, repo))
+    flow = robot["dataflow_name"] + DATAFLOW_SUFFIX
+    named = {GEN_DIR + "/" + name: text for name, text in configs.items()}   # names relative to apps/<apps_dir>/
     if not configs_only:
-        out[os.path.join(app, robot["dataflow_name"] + DATAFLOW_SUFFIX)] = render_dataflow(robot, site, repo)
-        out[os.path.join(gen, "bringup.env")] = render_bringup_env(robot, repo)
-    return gen, out
+        named[flow] = render_dataflow(robot, site, repo)
+        named[GEN_DIR + "/bringup.env"] = render_bringup_env(robot, repo)
+    rid = compute_render_id(named)
+    files = []
+    if not configs_only:          # first and last: a set renamed only in part shows as two different ids
+        files.append((os.path.join(app, flow), render_dataflow(robot, site, repo, render_id=rid)))
+    files += [(os.path.join(gen, name), configs[name]) for name in sorted(configs)]
+    if not configs_only:
+        files.append((os.path.join(gen, "bringup.env"), render_bringup_env(robot, repo, render_id=rid)))
+    return gen, files, rid
 
 
 def _fsync_dir(path):
@@ -111,32 +139,71 @@ def _fsync_dir(path):
         os.close(fd)
 
 
-def write_outputs(repo, gen, outputs):
-    """Each file through a temporary file in gen/ (git-ignored, the same file system) and a rename; the dataflow
-    last, so that a dataflow on disk never names configs older than itself."""
-    repo = str(repo)
-    tmp_dir = os.path.join(repo, gen)
-    os.makedirs(tmp_dir, exist_ok=True)
-    dirs = set()
-    for rel in sorted(outputs, key=lambda p: (p.endswith(DATAFLOW_SUFFIX), p)):
-        path = os.path.join(repo, rel)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = os.path.join(tmp_dir, ".%s.%s.tmp" % (os.path.basename(rel), secrets.token_hex(4)))
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+def _unlink(path):
+    if path:
         try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def write_outputs(tmp_dir, files):
+    """Write [(path, text)] as one set.
+
+    Phase 1, while every target keeps its previous content: each target must be a regular file or absent; each text
+    is written and fsynced as a temporary file in tmp_dir (on the targets' file system); each existing target gets a
+    backup hard link there (a copy where links fail). Any error: the temporary files and backups are removed, the
+    error raised.
+    Phase 2: the temporary files are renamed onto their targets in the given order. If a rename fails, the targets
+    already renamed get their backup back (or are removed when they did not exist), the rest is removed, the error
+    raised."""
+    os.makedirs(tmp_dir, exist_ok=True)
+    staged = []                                     # [temporary file, target, backup]
+    try:
+        for path, text in files:
+            if os.path.lexists(path) and not os.path.isfile(path):
+                code = errno.EISDIR if os.path.isdir(path) else errno.EINVAL
+                raise OSError(code, "%s, cannot replace it" % os.strerror(code), path)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            entry = [os.path.join(tmp_dir, ".%s.%s.tmp" % (os.path.basename(path), secrets.token_hex(4))), path, None]
+            fd = os.open(entry[0], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+            staged.append(entry)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(outputs[rel])
+                f.write(text)
                 f.flush()
                 os.fsync(f.fileno())
+            if os.path.lexists(path):
+                entry[2] = os.path.join(tmp_dir, ".%s.%s.old" % (os.path.basename(path), secrets.token_hex(4)))
+                try:
+                    os.link(path, entry[2])
+                except OSError:
+                    shutil.copy2(path, entry[2])
+    except BaseException:
+        for tmp, _, backup in staged:
+            _unlink(tmp)
+            _unlink(backup)
+        raise
+    done = []
+    try:
+        for tmp, path, backup in staged:
             os.replace(tmp, path)
-        except BaseException:
+            done.append((path, backup))
+    except BaseException:
+        for path, backup in reversed(done):
             try:
-                os.unlink(tmp)
+                if backup:
+                    os.replace(backup, path)
+                else:
+                    os.unlink(path)
             except OSError:
                 pass
-            raise
-        dirs.add(os.path.dirname(path))
-    for d in sorted(dirs):
+        for tmp, _, backup in staged:
+            _unlink(tmp)
+            _unlink(backup)
+        raise
+    for _, _, backup in staged:
+        _unlink(backup)
+    for d in sorted({tmp_dir} | {os.path.dirname(path) for _, path, _ in staged}):
         _fsync_dir(d)
 
 
@@ -147,26 +214,29 @@ def main(argv=None):
     parser.add_argument("--site", required=True, help="sites/<SITE>/site.yaml")
     parser.add_argument("--configs-only", action="store_true",
                         help="node configs and bridge.json only; unimplemented drivers are no error")
+    parser.add_argument("--out", help="with --configs-only: write into OUT instead of apps/<apps_dir>/gen/")
     parser.add_argument("--repo", default=default_repo(), help="repository root (default: %(default)s)")
     parser.add_argument("--env-file", help="KEY=VALUE file for NAV_VIZ_CMD_GOAL_ENABLED (default: the environment)")
     args = parser.parse_args(argv)
+    if args.out is not None and (not args.configs_only or not args.out):
+        parser.error("--out DIR needs --configs-only (a full render writes apps/<apps_dir>/gen/, which the dataflow "
+                     "names)" if not args.configs_only else "--out: empty directory name")
     repo = os.path.abspath(args.repo)
     try:
         env = declared_env(args.env_file, os.environ)
-        gen, outputs = render_outputs(repo, args.robot, args.site, env, args.configs_only)
+        gen, files, rid = render_outputs(repo, args.robot, args.site, env, args.configs_only, args.out)
     except ProfileError as e:
         print("render.py: %s" % str(e).replace("\n", " "), file=sys.stderr)
         return 2
     try:
-        write_outputs(repo, gen, outputs)
+        write_outputs(gen, files)
     except OSError as e:
-        print("render.py: cannot write in %s: %s" % (os.path.join(repo, gen), e), file=sys.stderr)
+        print("render.py: cannot write the render into %s: %s" % (gen, str(e).replace("\n", " ")), file=sys.stderr)
         return 1
-    app = os.path.dirname(gen)
-    in_gen = sum(1 for p in outputs if os.path.dirname(p) == gen)
-    flow = [os.path.basename(p) for p in outputs if p.endswith(DATAFLOW_SUFFIX)]
-    print("render.py: robots/%s + sites/%s -> %s/ (%s%d files in %s/)"
-          % (args.robot, args.site, app, flow[0] + ", " if flow else "", in_gen, GEN_DIR))
+    flow = [os.path.basename(p) for p, _ in files if p.endswith(DATAFLOW_SUFFIX)]
+    in_gen = sum(1 for p, _ in files if os.path.dirname(p) == gen)
+    print("render.py: robots/%s + sites/%s -> %s%s (%d files), render id %s"
+          % (args.robot, args.site, flow[0] + " + " if flow else "", gen, in_gen, rid))
     return 0
 
 

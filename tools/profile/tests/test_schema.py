@@ -175,3 +175,14 @@ def test_non_finite_number_is_an_error(tmp_path, bad):
     assert msg.startswith(path + ": kinematics.max_linear: ")
     msg, _ = err(tmp_path, MINIMAL.replace("xyz: [0.03, 0, 0.414]", "xyz: [0.03, .nan, 0.414]"))
     assert "sensors.lidar.mount.xyz" in msg
+
+
+@pytest.mark.parametrize("pcd,grid,field", [
+    ("maps/map.pcd", "/m/map.yaml", "map.pcd"),
+    ("/m/map.pcd", "map.yaml", "map.grid_yaml"),
+])
+def test_relative_site_map_path_is_an_error(tmp_path, pcd, grid, field):
+    p = write(tmp_path, "site: g\nmap: {pcd: %s, grid_yaml: %s}\nstart_pose: {x: 0, y: 0}\n" % (pcd, grid), "s.yaml")
+    with pytest.raises(ProfileError) as e:
+        load_site(p)
+    assert str(e.value).startswith(p + ": " + field + ": ") and "absolute" in str(e.value), str(e.value)

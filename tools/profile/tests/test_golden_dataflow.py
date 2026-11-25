@@ -457,8 +457,9 @@ def test_cli_writes_files_and_exits_2_on_error(repo):
     assert set(os.listdir(str(app / "gen"))) == GEN_FILES          # no temporary files left behind
     # the written bytes are what the library renders
     robot, s = load_robot(str(repo / "robots/tracer_mini/robot.yaml")), load_site(str(repo / "sites/garage_20261121/site.yaml"))
-    assert (app / "tracer-nav.gen.yml").read_text() == render_dataflow(robot, s, str(repo))
-    assert (app / "gen" / "bringup.env").read_text() == render_bringup_env(robot, str(repo))
+    rid = bringup((app / "gen" / "bringup.env").read_text())["RENDER_ID"]
+    assert (app / "tracer-nav.gen.yml").read_text() == render_dataflow(robot, s, str(repo), render_id=rid)
+    assert (app / "gen" / "bringup.env").read_text() == render_bringup_env(robot, str(repo), render_id=rid)
     bridge = json.loads((app / "gen" / "bridge.json").read_text())
     assert bridge == json.loads(json.dumps(render_bridge(robot, s, {}, str(repo))))
     assert bridge["robot_model_file"] == str(repo / "robots/tracer_mini/model/tracer_mini.stl")
@@ -559,3 +560,90 @@ def test_gitignore_covers_generated_files():
     with open(os.path.join(REPO, ".gitignore")) as f:
         lines = {l.strip() for l in f}
     assert {"apps/*/gen/", "apps/*/*.gen.yml"} <= lines
+
+
+# --- fix round 1: writing as a set, render id, --out, absolute site maps ---
+
+def _full(repo, env=None):
+    return run_cli("--repo", str(repo), "--robot", "tracer_mini", "--site", "garage_20261121", env=env)
+
+
+def _retune(repo, old, new):
+    prof = repo / "robots" / "tracer_mini" / "robot.yaml"
+    text = prof.read_text()
+    assert old in text
+    prof.write_text(text.replace(old, new))
+
+
+def test_write_failure_leaves_previous_render_intact(repo):
+    assert _full(repo).returncode == 0
+    gen = repo / "apps" / "tracer" / "gen"
+    (gen / "loc_refine.yaml").unlink()
+    (gen / "loc_refine.yaml").mkdir()             # a target that cannot be replaced
+    before = snapshot(repo / "apps")
+    _retune(repo, "max_linear: 0.2", "max_linear: 0.15")   # chassis, cmd_gate, pure_pursuit would change
+    r = _full(repo)
+    assert r.returncode == 1 and r.stderr.count("\n") == 1 and "loc_refine.yaml" in r.stderr, r.stderr
+    assert snapshot(repo / "apps") == before      # every file as before, no temporary file left
+
+
+def test_write_failure_while_replacing_rolls_back(repo, monkeypatch):
+    """A rename that fails half-way through the set: the files already replaced get their previous version back."""
+    monkeypatch.delenv("NAV_VIZ_CMD_GOAL_ENABLED", raising=False)
+    args = ["--repo", str(repo), "--robot", "tracer_mini", "--site", "garage_20261121"]
+    assert render_cli.main(args) == 0
+    before = snapshot(repo / "apps")
+    _retune(repo, "max_linear: 0.2", "max_linear: 0.15")
+    real, calls = os.replace, []
+
+    def replace(src, dst):
+        calls.append(os.path.basename(str(dst)))
+        if str(src).endswith(".tmp") and str(dst).endswith("pure_pursuit.json"):
+            raise OSError(5, "Input/output error", str(dst))
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    assert render_cli.main(args) == 1
+    monkeypatch.setattr(os, "replace", real)
+    assert {"tracer-nav.gen.yml", "chassis.json", "cmd_gate.json"} <= set(calls[:calls.index("pure_pursuit.json")])
+    assert snapshot(repo / "apps") == before
+
+
+def _render_ids(repo):
+    app = repo / "apps" / "tracer"
+    env_id = bringup((app / "gen" / "bringup.env").read_text())["RENDER_ID"]
+    flow_ids = re.findall(r"^# render id: (\S+)$", (app / "tracer-nav.gen.yml").read_text(), re.M)
+    assert flow_ids == [env_id] and re.fullmatch(r"[0-9a-f]{16}", env_id), (flow_ids, env_id)
+    return env_id
+
+
+def test_render_id_consistent_and_changes_with_inputs(repo):
+    assert _full(repo).returncode == 0
+    first = _render_ids(repo)
+    assert _full(repo).returncode == 0
+    assert _render_ids(repo) == first             # same inputs, same id
+    flow = (repo / "apps" / "tracer" / "tracer-nav.gen.yml").read_text()
+    _retune(repo, "lookahead_dist: 0.6", "lookahead_dist: 0.7")   # changes gen/pure_pursuit.json only
+    assert _full(repo).returncode == 0
+    second = _render_ids(repo)
+    assert second != first
+    assert (repo / "apps" / "tracer" / "tracer-nav.gen.yml").read_text() == flow.replace(first, second)
+    assert _full(repo, env={"NAV_VIZ_CMD_GOAL_ENABLED": "1"}).returncode == 0   # changes gen/bridge.json only
+    assert _render_ids(repo) not in (first, second)
+
+
+def test_configs_only_out_dir_leaves_live_gen_untouched(repo, tmp_path):
+    assert _full(repo).returncode == 0
+    before = snapshot(repo / "apps")
+    out = tmp_path / "sim" / "gen"
+    r = run_cli("--repo", str(repo), "--robot", "tracer_mini", "--site", "garage_20261121", "--configs-only",
+                "--out", str(out))
+    assert r.returncode == 0, r.stderr
+    assert set(os.listdir(str(out))) == NODE_CONFIGS | {"bridge.json"}
+    for name in NODE_CONFIGS | {"bridge.json"}:
+        assert (out / name).read_bytes() == (repo / "apps" / "tracer" / "gen" / name).read_bytes(), name
+    assert snapshot(repo / "apps") == before
+    other = tmp_path / "other"
+    r = run_cli("--repo", str(repo), "--robot", "tracer_mini", "--site", "garage_20261121", "--out", str(other))
+    assert r.returncode == 2 and "--out" in r.stderr and "--configs-only" in r.stderr, r.stderr
+    assert not other.exists() and snapshot(repo / "apps") == before

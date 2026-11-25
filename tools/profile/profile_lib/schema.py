@@ -329,7 +329,11 @@ def load_robot(path):
 
 
 def load_site(path):
-    return _load(path, SITE_SPEC)[0]
+    s, fail = _load(path, SITE_SPEC)
+    for key in ("pcd", "grid_yaml"):        # the nodes run in apps/<apps_dir>/: a relative map would resolve there
+        if not os.path.isabs(s["map"][key]):
+            fail("map." + key, "expected an absolute path, got %r" % s["map"][key])
+    return s
 
 
 def load_driver(name, drivers_dir):
