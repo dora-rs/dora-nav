@@ -35,6 +35,16 @@ sensors:
     network: {nic: eno1, host_ip: 192.168.123.101, lidar_ip: 192.168.123.20}   # the Go2 itself is .161
 
 # obstacles: the defaults (z 0.10-0.60 m, range 0.15-8 m) until measured on the Go2 (it rolls and pitches walking)
-# modules: none; every module runs on its neutral default
+
+modules:                          # tuning over each module's default file; every other module runs on its default
+  pure_pursuit:                   # the Tracer's safety keys (its rendered pure_pursuit.json): the neutral default has
+                                  # no collision check and no path / scan timeouts (docs/ROBOT_PROFILE.md)
+    use_collision_detection: true # stop zone = footprint + 0.10 m (derived)
+    stop_zone_max_points: 3
+    max_allowed_time_to_collision: 1.0
+    path_timeout_s: 2.5           # 2.5 replanning periods of the 1 Hz planner
+    scan_timeout_s: 1.0
+    pose_timeout_s: 0.5
+
 # bringup: waits derived (ping 192.168.123.20; go2_twist declares no link); no conflicting user units known
 # studio: no model yet (the official DAE converted to STL / GLB, BSD-3, comes with the Go2 project)

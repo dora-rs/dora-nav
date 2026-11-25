@@ -1,5 +1,5 @@
 {
-  "_comment": "Driver livox_mid360's robot-neutral default (robots/_drivers/livox_mid360.yaml): tools/profile renders the livox node config from this file and fills in the host IP (every *_ip of MID360.host_net_info except log_data_ip, and Mid360s.host_net_info[*].host_ip) and lidar_configs[0].ip from the robot profile's sensors.lidar.network (host_ip, lidar_ip). Standard Mid-360 ports; log_data_ip empty = no lidar log stream; extrinsic_parameter zero (the mount is applied by the nodes, from the profile). The Livox parsers look members up by name, so this _comment is ignored.",
+  "_comment": "Driver livox_mid360's robot-neutral default (robots/_drivers/livox_mid360.yaml): tools/profile renders the livox node config from this file and fills in the host IP (every *_ip of MID360.host_net_info except log_data_ip, and Mid360s.host_net_info[*].host_ip) and lidar_configs[0].ip from the robot profile's sensors.lidar.network (host_ip, lidar_ip). Standard Mid-360 ports; log_data_ip empty = no lidar log stream; extrinsic_parameter zero (the mount is applied by the nodes, from the profile). tools/profile leaves this _comment out of the rendered gen/lidar.json: the prebuilt Livox SDK2 parses that file and is not checked for unknown members.",
   "lidar_summary_info": {
     "lidar_type": 8
   },

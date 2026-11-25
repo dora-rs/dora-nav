@@ -156,6 +156,25 @@ def test_cloud_to_scan_matches_code_defaults(gen_dir):
         assert k not in got        # angles and step stay at the code defaults
 
 
+def underscore_keys(v, path=""):
+    """Every key starting with "_", at any depth."""
+    if isinstance(v, dict):
+        return [path + "." + k for k in v if str(k).startswith("_")] + \
+            [p for k, x in v.items() for p in underscore_keys(x, "%s.%s" % (path, k))]
+    if isinstance(v, list):
+        return [p for i, x in enumerate(v) for p in underscore_keys(x, "%s[%d]" % (path, i))]
+    return []
+
+
+def test_rendered_lidar_json_has_no_comment(gen_dir):
+    """gen/lidar.json is parsed by the prebuilt Livox SDK2, which nobody has checked for unknown members: the render
+    leaves out the _comment of the driver's default (which keeps it). The golden comparison ignores "_" keys anyway."""
+    assert underscore_keys(render_tracer()["lidar.json"]) == []
+    assert underscore_keys(parse(str(gen_dir / "lidar.json"))) == []
+    assert "_comment" not in (gen_dir / "lidar.json").read_text()
+    assert "_comment" in parse(os.path.join(REPO, "modules/drivers/livox_driver/config/MID360_default.json"))
+
+
 def test_no_physical_value_in_module_defaults():
     for rel in NEW_DEFAULTS:
         with open(os.path.join(REPO, rel)) as f:

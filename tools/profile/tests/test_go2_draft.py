@@ -18,6 +18,11 @@ from profile_lib.schema import load_driver, load_robot, load_site
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 GO2 = os.path.join(REPO, "robots", "go2_mid360", "robot.yaml")
+TRACER = os.path.join(REPO, "robots", "tracer_mini", "robot.yaml")
+# pure_pursuit's safety keys: the neutral default (pure_pursuit_default.json) has no collision check and no path / scan
+# timeouts, so a robot profile must set them (docs/ROBOT_PROFILE.md, "怎么加一台车")
+RPP_SAFETY_KEYS = ("use_collision_detection", "stop_zone_max_points", "max_allowed_time_to_collision", "path_timeout_s",
+                   "scan_timeout_s", "pose_timeout_s")
 SITE = os.path.join(REPO, "sites", "garage_20261121", "site.yaml")
 RENDER = os.path.join(REPO, "tools", "profile", "render.py")
 
@@ -115,6 +120,7 @@ def test_go2_configs_only_renders(tmp_path):
     lio = yaml.safe_load((out / "super_lio.yaml").read_text())["/**"]["ros__parameters"]
     assert abs(lio["lio.extrinsic.odom_robo"][4] - math.degrees(PITCH)) <= 1e-6     # the IMU is pitched with the lidar
     lidar = json.loads((out / "lidar.json").read_text())
+    assert "_comment" not in lidar                       # the prebuilt Livox SDK2 parses it
     assert lidar["lidar_configs"][0]["ip"] == "192.168.123.20"
     assert lidar["MID360"]["host_net_info"]["point_data_ip"] == "192.168.123.101"
     rpp = json.loads((out / "pure_pursuit.json").read_text())
@@ -132,3 +138,21 @@ def test_go2_full_render_refuses(tmp_path):
     assert "go2_twist" in r.stderr and "not implemented" in r.stderr, r.stderr
     assert r.stderr.count("\n") == 1
     assert not os.path.exists(os.path.join(root, "apps"))     # nothing written
+
+
+def test_go2_draft_has_collision_stop(tmp_path):
+    """The rendered Go2 pure_pursuit.json stops for obstacles: collision detection on, a stop zone (the footprint grown
+    by 0.10 m), and the Tracer's path / scan / pose timeouts. The profile sets the keys itself (not inherited from the
+    neutral default, which has them off)."""
+    out = tmp_path / "go2_gen"
+    r = run_cli("--robot", "go2_mid360", "--site", "garage_20261121", "--configs-only", "--out", str(out))
+    assert r.returncode == 0, r.stderr
+    rpp = json.loads((out / "pure_pursuit.json").read_text())
+    assert rpp["use_collision_detection"] is True
+    want_zone = [[0.45, 0.255], [0.45, -0.255], [-0.45, -0.255], [-0.45, 0.255]]
+    assert len(rpp["stop_zone"]) == 4 and all(close(a, b, 1e-9) for a, b in zip(rpp["stop_zone"], want_zone)), \
+        rpp["stop_zone"]
+    tracer = render_configs(load_robot(TRACER), load_site(SITE), {}, REPO)["pure_pursuit.json"]
+    assert {k: rpp[k] for k in RPP_SAFETY_KEYS} == {k: tracer[k] for k in RPP_SAFETY_KEYS}
+    assert (rpp["path_timeout_s"], rpp["scan_timeout_s"], rpp["pose_timeout_s"]) == (2.5, 1.0, 0.5)
+    assert set(RPP_SAFETY_KEYS) <= set(load_robot(GO2)["modules"].get("pure_pursuit", {}))

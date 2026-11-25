@@ -354,7 +354,11 @@ def _render_driver(kind, name, field, robot, site, repo):
         doc = base
     for path, f in targets:
         _set_cfg(doc, path, _profile_get(robot, f, name), "%s: config.from_profile.%s" % (dfile, _dotted(path)))
-    if "_comment" in doc:
+    if kind == "lidar":
+        # the lidar config is parsed by the vendor SDK (Livox SDK2, prebuilt): nobody has checked how it treats an
+        # unknown member, so the default's _comment stays out of gen/lidar.json
+        doc.pop("_comment", None)
+    elif "_comment" in doc:
         doc["_comment"] = _comment(robot, site, rel)
     return _DRIVERS[kind], doc
 
