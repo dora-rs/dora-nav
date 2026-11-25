@@ -22,3 +22,10 @@ node:                             # the dataflow node block; its id is the profi
     estop: navcmd/estop
     tick: dora/timer/millis/20
   outputs: [odom, state]
+double:                           # the conformance kit's stand-in for the base (tools/conformance), runs on vcan0
+  program: modules/chassis/tracer_dora_node/double/fake_tracer_base.py   # relative to the repo
+  args: [--iface, vcan0]
+  bind: {params: {port: vcan0}}   # chassis.params overrides for the test run (never the real link)
+  requires: [vcan0]               # host prerequisites the runner checks first (exit 2 when missing)
+  events: {base_silent: base_silent, rc_override: rc_override, base_fault: base_fault}   # event: how the double raises it
+  not_ready: [no_feedback, low_battery]   # states in which the base reports not ready

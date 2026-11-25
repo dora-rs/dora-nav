@@ -40,7 +40,8 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:@+-]*")  # a bringup.env word: 
 SOURCE_RE = re.compile(r"dora/timer/(millis|secs)/[0-9]+|[A-Za-z_][A-Za-z0-9_-]*/[A-Za-z_][A-Za-z0-9_-]*")
 PLACEHOLDER_RE = re.compile(r"@[A-Z_]+@")
 
-DRIVER_KEYS = ("name", "kind", "implemented", "config", "node", "bringup_link_param")
+DRIVER_KEYS = ("name", "kind", "implemented", "config", "node", "bringup_link_param",
+               "double")   # double: conformance kit only (tools/conformance/conflib/kit.py), ignored here
 NODE_KEYS = ("id", "path", "restart_policy", "restart_delay", "max_restart_delay", "args", "env", "inputs", "outputs")
 RESTART_POLICIES = ("never", "on-failure", "always")
 WAIT_KINDS = ("ping", "link_up")

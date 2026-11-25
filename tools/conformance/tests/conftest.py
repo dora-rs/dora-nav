@@ -1,0 +1,7 @@
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONF = os.path.dirname(HERE)
+sys.path.insert(0, CONF)
+sys.path.insert(0, os.path.join(os.path.dirname(CONF), "profile"))

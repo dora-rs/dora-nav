@@ -1,0 +1,140 @@
+"""robots/<robot>/kit.yaml and the chassis driver's `double:` section (shape checks only)."""
+import os
+
+import yaml
+
+from profile_lib.schema import _find_duplicate
+
+EVENTS = ("base_silent", "rc_override", "base_fault")
+OPTIONAL_EVENTS = ("rc_override", "base_fault")
+NOT_READY = ("no_feedback", "low_battery")
+REQUIRES = ("vcan0",)
+
+
+class KitError(Exception):
+    """Message format: "<file>: <field>: <reason>"."""
+
+
+def _fail(file, field, reason):
+    raise KitError("%s: %s: %s" % (file, field, reason))
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _mapping(file, field, v, allowed, required=()):
+    if not isinstance(v, dict):
+        _fail(file, field, "must be a mapping")
+    for k in v:
+        if k not in allowed:
+            _fail(file, "%s.%s" % (field, k) if field else str(k), "unknown field")
+    for k in required:
+        if k not in v:
+            _fail(file, "%s.%s" % (field, k) if field else k, "missing required field")
+    return v
+
+
+def _str_list(file, field, v, allowed=None):
+    if not isinstance(v, list):
+        _fail(file, field, "must be a list")
+    for i, x in enumerate(v):
+        if not isinstance(x, str):
+            _fail(file, "%s[%d]" % (field, i), "must be a string")
+        if allowed is not None and x not in allowed:
+            _fail(file, field, "unknown value %r (allowed: %s)" % (x, ", ".join(allowed)))
+    return list(v)
+
+
+def load_kit(repo, robot):
+    path = os.path.join(str(repo), "robots", robot, "kit.yaml")
+    try:
+        with open(path) as f:
+            text = f.read()
+        dup = _find_duplicate(yaml.compose(text, Loader=yaml.SafeLoader))
+        if dup:
+            _fail(path, dup, "duplicate key")
+        data = yaml.safe_load(text)
+    except (OSError, yaml.YAMLError) as e:
+        raise KitError("%s: -: cannot read: %s" % (path, e))
+    _mapping(path, "", data, ("kit_version", "robot", "stack", "claims", "live", "exceptions"),
+             ("kit_version", "robot", "stack", "claims"))
+    if not _is_int(data["kit_version"]) or data["kit_version"] != 1:
+        _fail(path, "kit_version", "must be 1")
+    if data["robot"] != robot:
+        _fail(path, "robot", "must equal the directory name %r" % robot)
+    if data["stack"] != "lio3d":
+        _fail(path, "stack", 'must be "lio3d"')
+    if not _is_int(data["claims"]) or not 0 <= data["claims"] <= 4:
+        _fail(path, "claims", "must be an integer 0..4")
+    live = _mapping(path, "live", data.get("live") or {}, ("max_goal_dist_m",))
+    dist = live.get("max_goal_dist_m", 1.0)
+    if not _is_num(dist) or dist <= 0:
+        _fail(path, "live.max_goal_dist_m", "must be a number > 0")
+    exceptions = data.get("exceptions")
+    if exceptions is None:
+        exceptions = []
+    if not isinstance(exceptions, list):
+        _fail(path, "exceptions", "must be a list")
+    out = []
+    for i, e in enumerate(exceptions):
+        p = "exceptions[%d]" % i
+        _mapping(path, p, e, ("check", "reason", "approved_by", "date"), ("check", "reason"))
+        for k in ("check", "reason"):
+            if not isinstance(e[k], str) or not e[k]:
+                _fail(path, "%s.%s" % (p, k), "must be a non-empty string")
+        for k in ("approved_by", "date"):
+            if e.get(k) is not None:
+                if k == "date" and not isinstance(e[k], str):
+                    e[k] = str(e[k])   # YAML reads 2026-11-25 as a date
+                if not isinstance(e[k], str):
+                    _fail(path, "%s.%s" % (p, k), "must be a string or null")
+        out.append({"check": e["check"], "reason": e["reason"],
+                    "approved_by": e.get("approved_by"), "date": e.get("date")})
+    return {"kit_version": 1, "robot": robot, "stack": "lio3d", "claims": data["claims"],
+            "live": {"max_goal_dist_m": dist}, "exceptions": out}
+
+
+def load_double(driver, driver_file):
+    """Validate driver["double"] (shape only: `program` is not checked on disk). Returns it with defaults."""
+    f = driver_file
+    dbl = driver.get("double")
+    if dbl is None:
+        _fail(f, "double", "chassis driver has no double: section")
+    _mapping(f, "double", dbl, ("program", "args", "bind", "requires", "events", "not_ready"),
+             ("program", "events"))
+    if not isinstance(dbl["program"], str) or not dbl["program"]:
+        _fail(f, "double.program", "must be a non-empty path relative to the repo")
+    args = dbl.get("args")
+    args = [] if args is None else _str_list(f, "double.args", [str(a) if _is_num(a) else a for a in args]
+                                            if isinstance(args, list) else args)
+    bind = _mapping(f, "double.bind", dbl.get("bind") or {}, ("params",))
+    params = bind.get("params")
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        _fail(f, "double.bind.params", "must be a mapping")
+    requires = _str_list(f, "double.requires", dbl.get("requires") or [], REQUIRES)
+    events = dbl["events"]
+    if not isinstance(events, dict):
+        _fail(f, "double.events", "must be a mapping of event name to reason")
+    for k, v in events.items():
+        if k not in EVENTS:
+            _fail(f, "double.events.%s" % k, "unknown event (allowed: %s)" % ", ".join(EVENTS))
+        if not isinstance(v, str) or not v:
+            _fail(f, "double.events.%s" % k, "must be a non-empty string")
+    not_ready = _str_list(f, "double.not_ready", dbl.get("not_ready") or [], NOT_READY)
+    return {"program": dbl["program"], "args": args, "bind": {"params": dict(params)},
+            "requires": requires, "events": dict(events), "not_ready": not_ready}
+
+
+def missing_events(double, exceptions):
+    """base_silent is always required; the others unless an approved C7.<event> exception exists."""
+    have = double.get("events", {})
+    waived = {e["check"] for e in exceptions if e.get("approved_by")}
+    need = ["base_silent"] + [ev for ev in OPTIONAL_EVENTS if "C7." + ev not in waived]
+    return sorted(ev for ev in need if ev not in have)

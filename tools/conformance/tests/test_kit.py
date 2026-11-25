@@ -1,0 +1,130 @@
+import copy
+import os
+
+import pytest
+
+from conflib import kit
+from conflib.kit import KitError, load_double, load_kit, missing_events
+from profile_lib.schema import load_driver
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+DRIVERS = os.path.join(REPO, "robots", "_drivers")
+
+
+def make_repo(tmp_path, text, robot="r1"):
+    d = tmp_path / "robots" / robot
+    d.mkdir(parents=True)
+    (d / "kit.yaml").write_text(text)
+    return str(tmp_path)
+
+
+GOOD = "kit_version: 1\nrobot: r1\nstack: lio3d\nclaims: 2\n"
+
+
+def test_tracer_kit_loads():
+    k = load_kit(REPO, "tracer_mini")
+    assert k["claims"] == 4 and k["stack"] == "lio3d"
+    assert k["live"]["max_goal_dist_m"] == 1.0 and k["exceptions"] == []
+
+
+def test_defaults(tmp_path):
+    k = load_kit(make_repo(tmp_path, GOOD), "r1")
+    assert k["live"] == {"max_goal_dist_m": 1.0} and k["exceptions"] == []
+
+
+@pytest.mark.parametrize("text,field", [
+    (GOOD + "extra: 1\n", "extra"),
+    (GOOD + "claims: 3\n", "claims"),
+    (GOOD.replace("kit_version: 1", "kit_version: 2"), "kit_version"),
+    (GOOD.replace("robot: r1", "robot: other"), "robot"),
+    (GOOD.replace("lio3d", "lidar2d"), "stack"),
+    (GOOD.replace("claims: 2", "claims: 5"), "claims"),
+    (GOOD + "live: {max_goal_dist_m: 0}\n", "live.max_goal_dist_m"),
+    (GOOD + "live: {bogus: 1}\n", "live.bogus"),
+    (GOOD + "exceptions: [{check: C7.x}]\n", "exceptions[0].reason"),
+    (GOOD + "exceptions: [{check: C7.x, reason: r, zzz: 1}]\n", "exceptions[0].zzz"),
+])
+def test_kit_errors(tmp_path, text, field):
+    with pytest.raises(KitError) as e:
+        load_kit(make_repo(tmp_path, text), "r1")
+    assert field in str(e.value) and "kit.yaml" in str(e.value)
+
+
+def test_missing_file(tmp_path):
+    with pytest.raises(KitError):
+        load_kit(str(tmp_path), "nope")
+
+
+def test_exception_loads(tmp_path):
+    k = load_kit(make_repo(tmp_path, GOOD + "exceptions:\n  - {check: C7.rc_override, reason: no rc, approved_by: bob}\n"), "r1")
+    assert k["exceptions"] == [{"check": "C7.rc_override", "reason": "no rc", "approved_by": "bob", "date": None}]
+
+
+def test_duplicate_key(tmp_path):
+    with pytest.raises(KitError) as e:
+        load_kit(make_repo(tmp_path, GOOD + "claims: 1\n"), "r1")
+    assert "duplicate" in str(e.value) and "claims" in str(e.value)
+
+
+def tracer_driver():
+    return load_driver("tracer_agilex", DRIVERS)
+
+
+def test_tracer_double_loads():
+    d = load_double(tracer_driver(), "tracer_agilex.yaml")
+    assert set(d["events"]) == {"base_silent", "rc_override", "base_fault"}
+    assert d["program"].endswith("fake_tracer_base.py")
+    assert d["requires"] == ["vcan0"] and d["bind"]["params"] == {"port": "vcan0"}
+    assert d["not_ready"] == ["no_feedback", "low_battery"]
+
+
+def test_double_defaults():
+    d = load_double({"kind": "chassis", "double": {"program": "x.py", "events": {"base_silent": "s"}}}, "f.yaml")
+    assert d["args"] == [] and d["bind"]["params"] == {} and d["requires"] == [] and d["not_ready"] == []
+
+
+def drv(**over):
+    d = copy.deepcopy(tracer_driver())
+    d["double"].update(over)
+    return d
+
+
+@pytest.mark.parametrize("over,field", [
+    ({"events": {"base_silent": "x", "boom": "y"}}, "double.events.boom"),
+    ({"requires": ["can0"]}, "double.requires"),
+    ({"not_ready": ["bad"]}, "double.not_ready"),
+    ({"program": 3}, "double.program"),
+    ({"args": "x"}, "double.args"),
+    ({"nope": 1}, "double.nope"),
+])
+def test_double_errors(over, field):
+    with pytest.raises(KitError) as e:
+        load_double(drv(**over), "tracer_agilex.yaml")
+    assert field in str(e.value) and "tracer_agilex.yaml" in str(e.value)
+
+
+def test_double_missing_program():
+    d = tracer_driver()
+    del d["double"]["program"]
+    with pytest.raises(KitError) as e:
+        load_double(d, "f.yaml")
+    assert "double.program" in str(e.value)
+
+
+def test_chassis_without_double():
+    d = tracer_driver()
+    del d["double"]
+    with pytest.raises(KitError) as e:
+        load_double(d, "f.yaml")
+    assert "double" in str(e.value)
+
+
+def test_missing_events():
+    only = {"events": {"base_silent": "s"}}
+    assert missing_events(only, []) == ["base_fault", "rc_override"]
+    ok = {"check": "C7.rc_override", "reason": "r", "approved_by": "bob"}
+    assert missing_events(only, [ok]) == ["base_fault"]
+    assert missing_events(only, [dict(ok, approved_by=None)]) == ["base_fault", "rc_override"]
+    assert missing_events({"events": {"rc_override": "x", "base_fault": "y"}}, []) == ["base_silent"]
+    assert missing_events({"events": {"rc_override": "x", "base_fault": "y"}},
+                          [{"check": "C7.base_silent", "reason": "r", "approved_by": "b"}]) == ["base_silent"]

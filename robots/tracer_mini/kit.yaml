@@ -1,0 +1,11 @@
+# Conformance kit for the Tracer Mini (tools/conformance; docs/CHASSIS_CONTRACT.md). One file per robot:
+# what level this robot claims and the approved deviations. The chassis double lives in the driver
+# description (robots/_drivers/tracer_agilex.yaml, double:).
+kit_version: 1                    # schema version of this file
+robot: tracer_mini                # must equal this directory's name
+stack: lio3d                      # the only stack the kit knows: LIO 3D localization + Nav2-style navigation
+claims: 4                         # highest level this robot claims (0..4); run.py fails when it is not reached
+live:                             # L4 only (real robot, every step needs the user's go)
+  max_goal_dist_m: 1.0            # `live goal` refuses a goal farther than this from the robot
+exceptions: []                    # approved deviations: {check: C7.rc_override, reason: ..., approved_by: name, date: 2026-11-25}
+                                  # an entry without approved_by counts as a FAIL (kit.exception.<check>)
