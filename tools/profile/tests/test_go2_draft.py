@@ -30,7 +30,8 @@ PITCH = 0.2618
 BASE_LINK = (0.0, 0.0, 0.30)            # in base_footprint, no rotation
 LIDAR_IN_BASE_LINK = (0.15825, 0.0, 0.14451)
 GO2_CONFIGS = {"hdl.json", "super_lio.yaml", "loc_refine.yaml", "loc_trust.json", "goal_resume.json",
-               "astar_planner.json", "pure_pursuit.json", "cmd_gate.json", "cloud_to_scan.json", "lidar.json"}
+               "astar_planner.json", "pure_pursuit.json", "cmd_gate.json", "cloud_to_scan.json", "lidar.json",
+               "sim2d.json"}
 
 
 def ry(p):

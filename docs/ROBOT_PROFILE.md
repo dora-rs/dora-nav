@@ -81,6 +81,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `cloud_to_scan.json` | `z_min`、`z_max`、`range_min`、`range_max` | `obstacles` |
 | `chassis.json` | 驱动描述 `config.from_profile` 列的键 | Tracer：`max_v`、`max_w` ← `kinematics`；`port` ← `chassis.params` |
 | `lidar.json` | 主机和雷达 IP | `sensors.lidar.network`。默认配置的 `_comment` 不写进去：解析它的是预编译的 Livox SDK2，没核对过它怎么对待未知成员 |
+| `sim2d.json` | `map_yaml`、`start`、`footprint`、`sensor_xy`、`cmd_timeout_s` | 场地 `map.grid_yaml`；场地 `start_pose`（`[x, y, yaw_deg]`，仿真从冷启动位姿出发，不是手写文件的 P5 原点）；`base.footprint`；`sensors.lidar.mount` 的 xy；`chassis.json` 的 `cmd_timeout_s`（没有就用默认 0.5）。sim2d 不接受调参（没有 `modules.sim2d`） |
 | `bridge.json` | `robot_id`、`map_yaml`、`map_pcd`、`footprint`、`robot_model*` | 档案和场地；模型的 sha256 由生成器算 |
 | | `cmd.goal_enabled` | 只有环境里 `NAV_VIZ_CMD_GOAL_ENABLED=1` 时为 true |
 
@@ -92,6 +93,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `map.pcd` | 点云地图，**绝对路径**（hdl、`loc_refine`、Studio） |
 | `map.grid_yaml` | 栅格地图的 yaml，**绝对路径**（规划器、Studio） |
 | `start_pose` | 车体冷启动位姿 `{x, y, yaw_deg}`（角度单位是度）。hdl 的初始位姿由它和雷达安装复合得到 |
+| `test_goals` | 可不写，默认 `[]`。一致性仿真用的目标点列表 `[{id, x, y, yaw_deg}]`（地图坐标系，`id` 不重复，`yaw_deg` 默认 0，单位度） |
 
 ## 驱动描述 `robots/_drivers/<驱动>.yaml`
 

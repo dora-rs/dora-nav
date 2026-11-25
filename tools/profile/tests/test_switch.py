@@ -41,7 +41,7 @@ GTESTS = {
     "modules/planner/local_planner/pure_pursuit_dora/test/test_rpp.cpp": ["pure_pursuit_tracer.json"],
 }
 SIM_APPS = {   # apps/<file>: the generated configs it reads from apps/sim_gen/
-    "apps/nav_sim2d.yml": {"goal_resume.json", "astar_planner.json", "pure_pursuit.json", "cmd_gate.json"},
+    "apps/nav_sim2d.yml": {"sim2d.json", "goal_resume.json", "astar_planner.json", "pure_pursuit.json", "cmd_gate.json"},
     "apps/super_lio.yml": {"super_lio.yaml"},
 }
 SIM_RENDER = ("python3 ../tools/profile/render.py --robot tracer_mini --site garage_20261121 --configs-only "

@@ -39,6 +39,7 @@ _MODULES = {
                      "modules/planner/local_planner/pure_pursuit_dora/config/pure_pursuit_default.json"),
     "cmd_gate": ("cmd_gate.json", "modules/safety/cmd_gate_dora/config/cmd_gate_default.json"),
 }
+_SIM2D_DEFAULT = "modules/simulation/sim2d_dora/config/sim2d_default.json"
 _DRIVERS = {"chassis": "chassis.json", "lidar": "lidar.json"}   # driver kind -> file in gen/
 DRIVERS_DIR = os.path.join("robots", "_drivers")
 
@@ -370,6 +371,21 @@ def _render_cloud_to_scan(robot, site):
             "z_min": o["z_band"][0], "z_max": o["z_band"][1], "range_min": o["range"][0], "range_max": o["range"][1]}
 
 
+def _render_sim2d(robot, site, chassis_doc, repo):
+    """sim2d takes no tuning (no modules.sim2d): the default, then the physical fields. The sim starts at the
+    site's cold-start pose (start_pose), not at the hand-written P5 origin of sim2d_garage.json."""
+    doc = _read(repo, _SIM2D_DEFAULT, "module sim2d")
+    sp = site["start_pose"]
+    doc["map_yaml"] = site["map"]["grid_yaml"]
+    doc["start"] = [sp["x"], sp["y"], sp["yaw_deg"]]
+    doc["footprint"] = [list(p) for p in robot["base"]["footprint"]]
+    doc["sensor_xy"] = [_r(v) for v in robot["sensors"]["lidar"]["mount"]["xyz"][:2]]
+    if chassis_doc and "cmd_timeout_s" in chassis_doc:
+        doc["cmd_timeout_s"] = chassis_doc["cmd_timeout_s"]
+    doc["_comment"] = _comment(robot, site, _SIM2D_DEFAULT)
+    return doc
+
+
 # --- API ---
 
 def render_configs(robot, site, env, repo):
@@ -390,6 +406,7 @@ def render_configs(robot, site, env, repo):
         gen, doc = _render_driver(kind, name, field, robot, site, repo)
         if gen:
             files[gen] = doc
+    files["sim2d.json"] = _render_sim2d(robot, site, files.get("chassis.json"), repo)
     return files
 
 

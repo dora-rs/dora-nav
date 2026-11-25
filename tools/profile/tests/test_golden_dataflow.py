@@ -60,6 +60,7 @@ ARGS_ADDED = {
 NODE_CONFIGS = {"hdl.json", "super_lio.yaml", "loc_refine.yaml", "loc_trust.json", "goal_resume.json",
                 "astar_planner.json", "pure_pursuit.json", "cmd_gate.json", "cloud_to_scan.json", "chassis.json",
                 "lidar.json"}
+SIM_CONFIGS = {"sim2d.json"}      # rendered with the node configs, read by apps/nav_sim2d.yml only
 BRIDGE_ROBOT_KEYS = {"robot_id", "map_yaml", "map_pcd", "footprint", "robot_model", "robot_model_file",
                      "robot_model_color", "robot_model_pose", "robot_model_sha256"}
 # the Tracer STL: a byte copy of Studio plugins/dviz/assets/tracer_mini.stl (d6ed4e6), the model Studio embeds
@@ -196,7 +197,8 @@ def test_every_config_the_dataflow_names_is_rendered():
     for n in nodes:
         values = [n.get("args", "")] + list((n.get("env") or {}).values())
         named |= {v[len("gen/"):] for v in values if isinstance(v, str) and v.startswith("gen/")}
-    assert named == NODE_CONFIGS == set(render_configs(tracer(), site(), {}, REPO))
+    assert named == NODE_CONFIGS
+    assert set(render_configs(tracer(), site(), {}, REPO)) == NODE_CONFIGS | SIM_CONFIGS
 
 
 def test_dataflow_header_and_shape():
@@ -445,7 +447,7 @@ def test_bringup_env_refuses_unsafe_values(patch, field):
 
 # --- render.py ---
 
-GEN_FILES = NODE_CONFIGS | {"bridge.json", "bringup.env"}
+GEN_FILES = NODE_CONFIGS | SIM_CONFIGS | {"bridge.json", "bringup.env"}
 
 
 def test_cli_default_repo_is_the_scripts_repo():
@@ -497,7 +499,7 @@ def test_unimplemented_driver_refuses_dataflow_but_configs_only_ok(repo):
     assert r.returncode == 0, r.stderr
     app = repo / "apps" / "tracer"
     assert os.listdir(str(app)) == ["gen"]        # no dataflow
-    assert set(os.listdir(str(app / "gen"))) == NODE_CONFIGS | {"bridge.json"}   # no bringup.env
+    assert set(os.listdir(str(app / "gen"))) == NODE_CONFIGS | SIM_CONFIGS | {"bridge.json"}   # no bringup.env
 
 
 def test_cli_late_error_leaves_the_last_render(repo):
@@ -642,8 +644,8 @@ def test_configs_only_out_dir_leaves_live_gen_untouched(repo, tmp_path):
     r = run_cli("--repo", str(repo), "--robot", "tracer_mini", "--site", "garage_20261121", "--configs-only",
                 "--out", str(out))
     assert r.returncode == 0, r.stderr
-    assert set(os.listdir(str(out))) == NODE_CONFIGS | {"bridge.json"}
-    for name in NODE_CONFIGS | {"bridge.json"}:
+    assert set(os.listdir(str(out))) == NODE_CONFIGS | SIM_CONFIGS | {"bridge.json"}
+    for name in NODE_CONFIGS | SIM_CONFIGS | {"bridge.json"}:
         assert (out / name).read_bytes() == (repo / "apps" / "tracer" / "gen" / name).read_bytes(), name
     assert snapshot(repo / "apps") == before
     other = tmp_path / "other"

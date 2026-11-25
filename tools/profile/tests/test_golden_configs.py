@@ -40,7 +40,7 @@ PAIRS = [
     ("tracer_mini.json", "chassis.json"),
     ("MID360_tracer.json", "lidar.json"),
 ]
-ALL_FILES = {g for _, g in PAIRS} | {"cloud_to_scan.json"}
+ALL_FILES = {g for _, g in PAIRS} | {"cloud_to_scan.json", "sim2d.json"}
 
 # Task 1 keys: allowed only in the rendered file, only with the code default
 NEW_KEYS = {

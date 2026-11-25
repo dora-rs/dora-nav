@@ -100,6 +100,37 @@ def single_key_list(v):
     return list(v)
 
 
+def goal_list(v):
+    if not isinstance(v, list):
+        raise _Fail("expected a list of {id, x, y, yaw_deg}, got %r" % (v,))
+    out, seen = [], set()
+    for i, g in enumerate(v):
+        sub = "[%d]" % i
+        if not isinstance(g, dict):
+            raise _Fail("expected a mapping {id, x, y, yaw_deg}, got %r" % (g,), sub)
+        for key in g:
+            if key not in ("id", "x", "y", "yaw_deg"):
+                raise _Fail("unknown field", "%s.%s" % (sub, key))
+        for key in ("id", "x", "y"):
+            if key not in g:
+                raise _Fail("missing required field", "%s.%s" % (sub, key))
+        try:
+            gid = string(g["id"])
+        except _Fail as e:
+            raise _Fail(e.reason, sub + ".id")
+        if gid in seen:
+            raise _Fail("duplicate id %r" % gid, sub + ".id")
+        seen.add(gid)
+        item = {"id": gid}
+        for key, default in (("x", None), ("y", None), ("yaw_deg", 0.0)):
+            try:
+                item[key] = _num(g[key]) if key in g else default
+            except _Fail as e:
+                raise _Fail(e.reason, "%s.%s" % (sub, key))
+        out.append(item)
+    return out
+
+
 def module_map(v):
     mapping(v)
     for k, m in v.items():
@@ -197,6 +228,7 @@ SITE_SPEC = {
         "y": Field(_num, required=True),
         "yaw_deg": Field(_num, default=0.0),
     },
+    "test_goals": Field(goal_list, default=[]),    # conformance sim goals: [{id, x, y, yaw_deg}] in the map frame
 }
 
 DRIVER_SPEC = {

@@ -1,5 +1,5 @@
-# Plan 7 M4: navigation closed loop in the 2D simulator -- P -> Q -> P5 on the formal Tracer map (sim2d_garage.json:
-# adjust map_yaml / SIM2D_MAP, and the planner's PLANNER_MAP, to where the map is on this machine).
+# Plan 7 M4: navigation closed loop in the 2D simulator -- P -> Q -> P5 on the formal Tracer map (sim_gen/sim2d.json is rendered
+# from the profile and starts at the site's cold-start pose; the hand-written sim2d_garage.json starts at P5; adjust map_yaml / SIM2D_MAP, and the planner's PLANNER_MAP, to where the map is on this machine).
 # goals: sim_mission -> goal_resume -> astar_planner + pure_pursuit -> cmd_gate -> sim2d
 # The four navigation configs are the Tracer's, rendered from its robot profile into apps/sim_gen/ (git-ignored;
 # never the robot's apps/tracer/gen/). Render them first, from apps/:
@@ -8,7 +8,7 @@
 nodes:
   - id: sim2d
     path: ../build/modules/simulation/sim2d_dora/sim2d_dora_node
-    args: ../modules/simulation/sim2d_dora/config/sim2d_garage.json
+    args: sim_gen/sim2d.json
     inputs:
       cmd_vel: cmd_gate/cmd_vel
       tick: dora/timer/millis/50

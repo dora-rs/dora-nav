@@ -1,0 +1,10 @@
+{
+  "_comment": "Robot-neutral default of the sim2d node config; tools/profile renders sim2d.json from it (map_yaml, start, footprint, sensor_xy, cmd_timeout_s come from the profiles; footprint here is the Tracer's, a placeholder). The derived sim starts at the site's cold-start pose (site start_pose), not at the hand-written P5 origin of sim2d_garage.json.",
+  "map_yaml": "",
+  "start": [0.0, 0.0, 0.0],
+  "footprint": [[0.09, 0.2], [0.09, -0.2], [-0.31, -0.2], [-0.31, 0.2]],
+  "sensor_xy": [0.0, 0.0],
+  "cmd_timeout_s": 0.5,
+  "boxes": [],
+  "clear_discs": []
+}
