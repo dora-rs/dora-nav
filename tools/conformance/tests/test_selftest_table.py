@@ -148,9 +148,12 @@ def write_log(path, recs):
 
 
 def runs(bad, n=2):
+    """The driver's log of n clean runs, as minimal_tracer_driver writes it (B7 leaves on Stop with no frames)."""
     out = []
     for i in range(n):
-        out += [{"t": i, "kind": "start", "bad": bad}, {"t": i + 0.5, "kind": "exit", "why": "stop"}]
+        out += [{"t": i, "kind": "start", "bad": bad},
+                {"t": i + 0.5, "kind": "exit", "why": "stop", "stop_frames": 0 if bad == "B7" else 26,
+                 "send_failed": 0}]
     return out
 
 
@@ -364,3 +367,97 @@ def test_driver_log_failed_sends(tmp_path):              # frames the double nev
     recs[-1]["send_failed"] = 4
     write_log(tmp_path / "l.jsonl", recs)
     assert "4 CAN frames" in st.driver_problem(str(tmp_path / "l.jsonl"), "B3")
+
+
+# --- fix round 1: absence-only FAILs, liveness of the real Tracer, both driver runs, the guard's reason ---------------
+
+def marked(cid, why="precondition: the base was not moving in the 0.5 s before the trigger"):
+    return CheckResult(cid, 1, "clause", "FAIL", {"why": why, "precondition": False})
+
+
+def replace(results, new):
+    return [new if x.id == new.id else x for x in results]
+
+
+@pytest.mark.parametrize("case, cid", [("B1", "C1.boot_disarmed"), ("B2", "C4.timeout_zero"),
+                                       ("B3", "C5.disarm_stop"), ("B4", "C6.rearm"), ("B5", "C8.upstream_lost"),
+                                       ("B6", "C2.state_rate"), ("B7", "C9.stop_zero"), ("B8", "C3.cmd_capped"),
+                                       ("tracer_timeout_5s", "C4.timeout_zero")])
+def test_a_precondition_fail_is_never_a_catch(case, cid):
+    v = st.selftest_verdict(case, replace(all_pass(), marked(cid)))
+    assert v.result == "FAIL" and v.evidence["caught_by"] == [] and v.evidence["precondition_fails"] == [cid]
+
+
+def test_a_real_fail_next_to_a_precondition_fail_is_a_catch():
+    rs = replace(replace(all_pass(), marked("C6.rearm")), r("C6.estop_blocks_arm", "FAIL"))
+    v = st.selftest_verdict("B4", rs)
+    assert v.result == "PASS" and v.evidence["caught_by"] == ["C6.estop_blocks_arm"]
+
+
+def test_a_dead_driver_catches_nothing():
+    """The FAILs chassis_checks gives a run with no state and no motion at all: no case counts as caught."""
+    from conflib import chassis_checks as cc
+    marks = {"double_ready": 1.0, "ready": 2.0, "boot_end": 4.0, "not_ready": [],
+             "cmd": {"t_arm": 20.0, "t_cap": 21.0, "t_cap_end": 22.0, "v": 0.1, "w": 0.2, "v_over": 1.0,
+                     "w_over": 2.0},
+             "timeout": {"t_last": 30.0, "t_end": 31.66}, "disarm": {"t_disarm": 40.0, "t_end": 41.0},
+             "estop": {"t_arm": 49.5, "t_estop": 50.0, "t_arm_held": 51.0, "t_release": 52.0, "t_rearm": 53.0,
+                       "t_end": 53.3},
+             "events": [], "upstream": {"t_arm": 70.0, "t_exit": 70.5, "t_end": 72.64}}
+    rs = cc.judge_run1(marks, [], [], {"cmd_timeout_s": 0.5}, (0.2, 0.6), monitor_events=[]) + \
+        cc.judge_run2({"shutdown": {"t_arm": 80.0, "t_stop": 81.0, "t_end": 82.5}}, [])
+    for case in st.SELFTEST:
+        if case != "good":
+            assert st.selftest_verdict(case, rs).result == "FAIL", case
+
+
+def test_tracer_timeout_5s_needs_its_liveness_witnesses():
+    caught = with_result(all_pass(), "C4.timeout_zero", "FAIL")
+    v = st.selftest_verdict("tracer_timeout_5s", caught)
+    assert v.result == "PASS" and v.evidence["liveness"] == {"C1.boot_disarmed": "PASS", "C3.cmd_match": "PASS",
+                                                             "C5.disarm_stop": "PASS"}
+    for w in ("C1.boot_disarmed", "C3.cmd_match", "C5.disarm_stop"):
+        v = st.selftest_verdict("tracer_timeout_5s", with_result(caught, w, "FAIL"))
+        assert v.result == "FAIL" and "real Tracer did not run" in v.evidence["why"] and w in v.evidence["why"]
+    v = st.selftest_verdict("tracer_timeout_5s", [x for x in caught if x.id != "C3.cmd_match"])
+    assert v.result == "FAIL" and "C3.cmd_match=absent" in v.evidence["why"]
+
+
+def test_a_real_tracer_that_never_ran_is_not_caught():
+    """tracer_dora_node exits at start-up (e.g. CAN connect failed): C4 FAILs on its precondition, C1 / C3 FAIL."""
+    rs = replace(replace(replace(all_pass(), marked("C4.timeout_zero")),
+                         marked("C1.boot_disarmed", "no state in the first 2.0 s")),
+                 marked("C3.cmd_match", "no motion"))
+    v = st.selftest_verdict("tracer_timeout_5s", rs)
+    assert v.result == "FAIL" and v.evidence["caught_by"] == [] and "real Tracer did not run" in v.evidence["why"]
+
+
+def test_driver_log_needs_both_runs(tmp_path):              # run 2 is where C9 is judged
+    write_log(tmp_path / "one.jsonl", runs("B7", n=1))
+    assert "2 runs" in st.driver_problem(str(tmp_path / "one.jsonl"), "B7")
+    write_log(tmp_path / "three.jsonl", runs("B3", n=3))
+    assert "2 runs" in st.driver_problem(str(tmp_path / "three.jsonl"), "B3")
+    rs = runs("B2")
+    write_log(tmp_path / "order.jsonl", [rs[0], rs[2], rs[1], rs[3]])          # start start exit exit
+    assert st.driver_problem(str(tmp_path / "order.jsonl"), "B2") is not None
+
+
+def test_driver_log_b7_must_leave_run_2_by_the_stop_path(tmp_path):
+    rs = runs("B7")
+    rs[-1] = dict(rs[-1], why="stream_end")
+    write_log(tmp_path / "a.jsonl", rs)
+    assert "Stop path" in st.driver_problem(str(tmp_path / "a.jsonl"), "B7")
+    rs = runs("B7")
+    rs[-1] = dict(rs[-1], stop_frames=26)                                       # ran the stop sequence after all
+    write_log(tmp_path / "b.jsonl", rs)
+    assert "Stop path" in st.driver_problem(str(tmp_path / "b.jsonl"), "B7")
+    write_log(tmp_path / "c.jsonl", runs("B7"))
+    assert st.driver_problem(str(tmp_path / "c.jsonl"), "B7") is None
+
+
+def test_guard_case_needs_the_real_link_refusal(tmp_path, monkeypatch):
+    def other(case):
+        raise EnvError("vcan0 does not exist; create it: sudo modprobe vcan")
+    monkeypatch.setattr(st, "guard", other)
+    v = st.guard_result(REPO, str(tmp_path))
+    assert v.result == "FAIL" and "not for the real link" in v.evidence["why"] and "vcan0" in v.evidence["refused"]

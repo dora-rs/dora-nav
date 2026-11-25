@@ -554,3 +554,78 @@ def test_judge_run1_ids_and_missing_marks():
                                                                  "C11.after_estop", "C11.after_rc_override",
                                                                  "C11.after_base_fault"))
     assert cc.judge_run2({"shutdown": SD}, [])[0].id == "C9.stop_zero"
+
+
+# --- the absence-only FAIL marker (evidence["precondition"] = False; never changes a result) -------------------------
+
+def unmet(r):
+    return isinstance(r.evidence, dict) and r.evidence.get(cc.PRECONDITION) is False
+
+
+def test_a_dead_chassis_node_gets_only_marked_fails_in_c1_to_c9():
+    """No state, no motion at all (a node that crashed at start-up): every C1-C9 FAIL is marked, so the selftest can
+    never take it for a caught violation."""
+    marks = {"double_ready": 1.0, "ready": 2.0, "boot_end": 4.0, "not_ready": [NR], "cmd": CMD, "timeout": TO,
+             "disarm": DIS, "estop": ES, "events": [EV], "upstream": UP}
+    rs = cc.judge_run1(marks, [], [], {"cmd_timeout_s": 0.5}, (0.2, 0.6), monitor_events=[]) + \
+        cc.judge_run2({"shutdown": SD}, [])
+    c1_9 = [r for r in rs if r.id.split(".")[0] in {"C%d" % n for n in range(1, 10)}]
+    assert {r.id.split(".")[0] for r in c1_9} == {"C%d" % n for n in range(1, 10)}
+    assert [r.id for r in c1_9 if r.result == "FAIL" and not unmet(r)] == []
+    assert [r.id for r in c1_9 if r.result == "PASS"] == ["C6.estop_blocks_arm"]
+
+
+def test_marker_on_stop_check_preconditions():
+    r = cc.judge_timeout(TO, frames(30.52, 31.66, 0.0), CFG)                 # C4, not moving before
+    assert r.result == "FAIL" and unmet(r)
+    assert cc.judge_shutdown(SD, frames(80.02, 81.2, 0.0)).result == "FAIL"  # C9, not moving before
+    assert unmet(cc.judge_shutdown(SD, frames(80.02, 81.2, 0.0)))
+    c7 = cc.judge_event(EV, [], c7_good()[1])[0]                            # C7 through _stop_and_report
+    assert c7.result == "FAIL" and unmet(c7)
+    c8 = cc.judge_upstream(UP, [], c8_monitor(70.62))                       # C8 through judge_upstream
+    assert c8.result == "FAIL" and unmet(c8)
+
+
+def test_marker_on_absences():
+    assert unmet(cc.judge_boot(BOOT, [], []))                               # C1: nothing at all
+    m = {"ready": 2.0, "upstream": {"t_exit": 4.0}}
+    assert unmet(cc.judge_state_rate(m, []))                                # C2: no state
+    d = by_id(cc.judge_cmd(CMD, [], 0.2, 0.6))
+    assert unmet(d["C3.cmd_match"]) and unmet(d["C3.cmd_capped"])          # C3: nothing reached the base
+    ev = frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.0, 0.0, 0.0)
+    assert unmet(by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))["C3.cmd_capped"])   # zeros: nothing to judge the cap on
+    assert unmet(by_id(cc.judge_cmd(CMD, ev, None, 0.6))["C3.cmd_capped"])  # no caps known
+    ev6, ss6 = c6_good()
+    rearm = by_id(cc.judge_estop(ES, [e for e in ev6 if e["t"] < 53.5], ss6))["C6.rearm"]
+    assert rearm.result == "FAIL" and unmet(rearm)                         # C6.rearm: no motion after the arm
+    mo8 = frames(70.02, 70.62, 0.1) + frames(70.62, 71.2, 0.0)
+    assert unmet(cc.judge_upstream(UP, mo8, states(70.02, 70.5, True, "armed")))   # C8: nothing after the exit
+
+
+def test_no_marker_on_the_violations_the_bad_drivers_show():
+    """The FAILs the selftest counts (B1-B8, the 5 s timeout) carry no marker."""
+    fails = [
+        cc.judge_boot(BOOT, [mo(2.5, 0.0)], states(2.01, 4.0, True, "armed")),                       # B1
+        cc.judge_boot(BOOT, [mo(1.5, 0.1)], []),                                                     # moved, no state
+        cc.judge_state_rate({"ready": 2.0, "upstream": {"t_exit": 6.0}}, states(2.1, 6.0, False, "x", dt=1.0)),  # B6
+        by_id(cc.judge_cmd(CMD, frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.0, 1.0, 2.0), 0.2, 0.6))[
+            "C3.cmd_capped"],                                                                          # B8
+        by_id(cc.judge_cmd(CMD, frames(20.02, 21.02, 0.05, 0.2), 0.2, 0.6))["C3.cmd_match"],          # wrong value
+        cc.judge_timeout(TO, frames(29.0, 31.66, 0.2, 0.6), CFG),                                    # B2
+        cc.judge_timeout(TO, frames(29.0, 31.66, 0.2, 0.6), {"cmd_timeout_s": 5.0}),                 # 5 s timeout
+        cc.judge_disarm(DIS, frames(39.0, 40.02, 0.1), [])[0],                                       # B3
+        cc.judge_upstream(UP, frames(70.02, 70.98, 0.1) + frames(70.98, 72.64, 0.0),
+                          states(70.02, 72.64, True, "armed")),                                      # B5
+        cc.judge_shutdown(SD, frames(80.02, 81.2, 0.1)),                                             # B7
+    ]
+    ev6, ss6 = c6_good()
+    fails.append(by_id(cc.judge_estop(ES, ev6 + frames(51.54, 52.5, 0.1), ss6 + [st(51.54, True, "armed")]))[
+        "C6.estop_blocks_arm"])                                                                        # B4
+    assert [r.id for r in fails if r.result != "FAIL"] == []
+    assert [r.id for r in fails if unmet(r)] == []
+
+
+def test_marker_only_on_fails():
+    ev, ss = c6_good()
+    rs = cc.judge_estop(ES, ev, ss) + [cc.judge_boot(BOOT, [], states(2.01, 4.0, False, "boot"))]
+    assert all(r.result == "PASS" and cc.PRECONDITION not in r.evidence for r in rs)

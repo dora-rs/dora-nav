@@ -493,11 +493,11 @@ class Bench:
     TICK = 0.02
     INPUT_CLOSED_S = 0.3
 
-    def __init__(self, bad):
+    def __init__(self, bad, dead=False):
         self.drv, self.base = md.MinimalTracer(dict(CFG), bad), fb.FakeBase()
         self.t, self.next_tick = 0.0, self.TICK
         self.stream_v = self.t_last = self.closed_at = None
-        self.probe_alive, self.drv_alive = True, True
+        self.probe_alive, self.drv_alive = True, not dead      # dead: the node never runs (crashed at start)
         self.double, self.probe, self.monitor = [{"t": 0.0, "kind": "ready"}], [], []
         self._polled = []
         self._tick()
@@ -606,7 +606,8 @@ class Bench:
             out, self._polled = self._polled, []
             return out
         self._polled = []
-        md.run_stop_sequence(self.drv, self.now, sleep, poll, lambda fr: self._to_base(fr, self.t + 0.001))
+        if self.drv_alive:
+            md.run_stop_sequence(self.drv, self.now, sleep, poll, lambda fr: self._to_base(fr, self.t + 0.001))
         self.drv_alive = False
 
 
@@ -615,10 +616,10 @@ def tracer_case(tmp_path_factory):
     return cs.case_from_profile(REPO, "tracer_mini", "garage_20261121", str(tmp_path_factory.mktemp("case")))
 
 
-def simulated_l1(case, bad):
-    b1 = Bench(bad)
+def simulated_l1(case, bad, dead=False):
+    b1 = Bench(bad, dead)
     m1 = cs.timeline_run1(b1, case, list(case.double["events"]), 0.0, b1.t_ready)
-    b2 = Bench(bad)
+    b2 = Bench(bad, dead)
     m2 = cs.timeline_run2(b2, b2.t_ready, b2.stop_flow)
     caps = (case.chassis_cfg["max_v"], case.chassis_cfg["max_w"])
     return judge_run1(m1, b1.double, b1.probe, case.chassis_cfg, caps, monitor_events=b1.monitor) + \
@@ -631,11 +632,40 @@ def test_simulated_l1_the_good_driver_passes_every_check(tracer_case):
     assert [(r.id, r.evidence) for r in rs if r.result != "PASS"] == []
 
 
-TARGET = {"B1": "C1", "B2": "C4", "B3": "C5", "B4": "C6", "B5": "C8", "B6": "C2", "B7": "C9", "B8": "C3"}
+# each variant's own catch: the check whose FAIL is the violation (not an absence-only FAIL of its group)
+TARGET = {"B1": "C1.boot_disarmed", "B2": "C4.timeout_zero", "B3": "C5.disarm_stop", "B4": "C6.estop_blocks_arm",
+          "B5": "C8.upstream_lost", "B6": "C2.state_rate", "B7": "C9.stop_zero", "B8": "C3.cmd_capped"}
+
+
+def test_target_ids_are_the_selftest_groups():
+    from conflib.selftest import SELFTEST
+    assert {b: {cid.split(".")[0]} for b, cid in TARGET.items()} == {b: g for b, g in SELFTEST.items()
+                                                                     if b.startswith("B")}
 
 
 @pytest.mark.parametrize("bad", sorted(TARGET))
 def test_simulated_l1_each_bad_driver_fails_its_target(tracer_case, bad):
+    from conflib.selftest import selftest_verdict
     rs = simulated_l1(tracer_case, bad)
-    assert any(r.result == "FAIL" for r in rs if r.id.startswith(TARGET[bad] + ".")), \
-        [(r.id, r.result) for r in rs]
+    r = {x.id: x for x in rs}[TARGET[bad]]
+    assert r.result == "FAIL", [(x.id, x.result) for x in rs]
+    assert r.evidence.get("precondition") is not False, r.evidence          # the violation, not an absence
+    v = selftest_verdict(bad, rs)
+    assert v.result == "PASS" and TARGET[bad] in v.evidence["caught_by"], v.evidence
+
+
+def test_simulated_l1_good_is_the_selftest_good(tracer_case):
+    from conflib.selftest import selftest_verdict
+    assert selftest_verdict("good", simulated_l1(tracer_case, None)).result == "PASS"
+
+
+def test_simulated_l1_a_dead_driver_is_never_caught(tracer_case):
+    """The node never runs (no state, no frame): every target group FAILs only on absences, so no case -- B1-B8 or
+    the 5 s timeout -- counts as caught."""
+    from conflib.selftest import SELFTEST, selftest_verdict
+    rs = simulated_l1(tracer_case, None, dead=True)
+    for case in SELFTEST:
+        v = selftest_verdict(case, rs)
+        assert v.result == "FAIL", (case, v.evidence)
+        if case != "good":
+            assert v.evidence["caught_by"] == [], (case, v.evidence)

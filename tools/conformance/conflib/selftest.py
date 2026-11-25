@@ -8,14 +8,19 @@ Cases, in this order (ORDER), each a CheckResult selftest.<case> (level 0):
                      (a SKIP is a FAIL: it declares every event), all groups C1-C11 present
   B1 .. B8           the same driver with env BAD=Bn, each breaking one contract rule: at least one check of its
                      SELFTEST group FAILs (other groups may fail too)
-  tracer_timeout_5s  the real tracer_dora_node with cmd_timeout_s 5.0: a C4 check FAILs
+  tracer_timeout_5s  the real tracer_dora_node with cmd_timeout_s 5.0: a C4 check FAILs, and the liveness witnesses
+                     (LIVENESS) PASS -- the real node ran before and after the C4 window
   sim_robot_id       L2 with the sim bridge's robot_id changed to conf_wrong: S3.robot_id FAILs
+
+A FAIL that rests only on an absence (chassis_checks: evidence["precondition"] = False -- the base did not move or
+nothing was reported) is never a catch: a node that is not running fails the same way.
 
 The L1 cases are case_from_profile(repo, tracer_mini, garage_20261121) with the node block's path replaced (args,
 inputs, outputs unchanged), named selftest-<case> (dataflow conf-selftest-<case>-chassis), each in
 <work>/selftest/<case>/ (its L1 results in report.json there). The minimal driver logs to minimal_driver.jsonl next
-to its config: a case whose driver never started, ran another variant, failed or did not exit cleanly is a FAIL --
-a crash must not pass for a caught violation.
+to its config: a case whose driver did not start and exit cleanly in both runs (RUNS), ran another variant, failed or
+lost CAN frames is a FAIL -- a crash must not pass for a caught violation. B7 must also have left run 2 by its Stop
+path.
 
 Any EnvError (vcan0, dora, leftovers, the Studio bridge...) ends the whole selftest (exit 2): a broken environment is
 never reported as "the selftest caught it"."""
@@ -23,6 +28,7 @@ import dataclasses
 import json
 import os
 
+from conflib.chassis_checks import PRECONDITION
 from conflib.chassis_suite import case_from_profile, guard, run_case
 from conflib.kit import KitError
 from conflib.report import CheckResult, EnvError, write_report
@@ -43,6 +49,9 @@ SELFTEST = {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"
 L1_CASES = ("good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "tracer_timeout_5s")
 ORDER = ("guard",) + L1_CASES + ("sim_robot_id",)
 C_GROUPS = tuple("C%d" % n for n in range(1, 12))
+RUNS = 2                                     # chassis_suite.run_case: run 1 (C1-C8, C10, C11) and run 2 (C9)
+# the real Tracer ran: at boot (C1), passing commands before the C4 window (C3.cmd_match), stopping after it (C5)
+LIVENESS = {"tracer_timeout_5s": ("C1.boot_disarmed", "C3.cmd_match", "C5.disarm_stop")}
 
 WHAT = {
     "guard": "the chassis case refuses the robot's real link (port can_usb)",
@@ -74,9 +83,15 @@ def _group(cid):
     return cid.split(".", 1)[0]
 
 
+def _unmet(r):
+    """An absence-only FAIL (chassis_checks PRECONDITION marker)."""
+    return isinstance(r.evidence, dict) and r.evidence.get(PRECONDITION) is False
+
+
 def selftest_verdict(case_name, results, driver_problem=None):
     """selftest.<case_name> from that case's L1 results (R28). good: every result PASS and every group C1-C11 present;
-    Bn / tracer_timeout_5s: every SELFTEST group has a FAIL among the results whose id starts with "<group>.".
+    Bn / tracer_timeout_5s: every SELFTEST group has a FAIL among the results whose id starts with "<group>." that is
+    not absence-only (PRECONDITION marker), and every LIVENESS witness of the case PASSes.
     driver_problem (driver_problem()): the minimal driver did not run as intended -> FAIL whatever the results."""
     if case_name not in SELFTEST:
         raise ValueError("no selftest case %r (cases: %s)" % (case_name, ", ".join(SELFTEST)))
@@ -87,9 +102,19 @@ def selftest_verdict(case_name, results, driver_problem=None):
         ok = not non_pass and not missing
     else:
         targets = sorted(SELFTEST[case_name])
-        caught = [r.id for r in results if r.result == "FAIL" and any(r.id.startswith(g + ".") for g in targets)]
-        ev = {"target": targets, "caught_by": caught, "failing": [r.id for r in results if r.result == "FAIL"]}
+        hits = [r for r in results if r.result == "FAIL" and any(r.id.startswith(g + ".") for g in targets)]
+        caught = [r.id for r in hits if not _unmet(r)]
+        ev = {"target": targets, "caught_by": caught, "precondition_fails": [r.id for r in hits if _unmet(r)],
+              "failing": [r.id for r in results if r.result == "FAIL"]}
         ok = all(any(c.startswith(g + ".") for c in caught) for g in targets)
+        witnesses = LIVENESS.get(case_name, ())
+        if witnesses:
+            got = {r.id: r.result for r in results}
+            ev["liveness"] = {w: got.get(w, "absent") for w in witnesses}
+            dead = ["%s=%s" % (w, got.get(w, "absent")) for w in witnesses if got.get(w) != "PASS"]
+            if dead:
+                ev["why"] = "real Tracer did not run (liveness witnesses not PASS: %s)" % ", ".join(dead)
+                ok = False
     if driver_problem:
         ev["driver"] = driver_problem
         ok = False
@@ -116,9 +141,9 @@ def _read_jsonl(path):
 
 
 def driver_problem(log_path, bad):
-    """None when the minimal driver's log shows only clean runs of variant bad (None = the reference driver): at least
-    one start, every start with that BAD, no error, as many clean exits as starts, no failed CAN send. Otherwise why
-    not."""
+    """None when the minimal driver's log shows exactly RUNS clean runs of variant bad (None = the reference driver):
+    start, exit, start, exit, every start with that BAD, no error, no failed CAN send, and for B7 run 2 (C9) left by
+    the Stop path (why "stop", no stop frames). Otherwise why not."""
     try:
         recs = _read_jsonl(log_path)
     except OSError:
@@ -133,12 +158,19 @@ def driver_problem(log_path, bad):
     if errors:
         return "the minimal driver failed: %s (%s)" % (str(errors[0].get("error"))[:200], log_path)
     exits = [r for r in recs if r.get("kind") == "exit"]
-    if len(exits) != len(starts):
-        return "the minimal driver started %d times but exited cleanly %d times (crashed or killed; %s)" % (
-            len(starts), len(exits), log_path)
+    seq = [r["kind"] for r in recs if r.get("kind") in ("start", "exit")]
+    if seq != ["start", "exit"] * RUNS:
+        return ("the minimal driver started %d times and exited cleanly %d times (%s); each case needs %d runs that "
+                "start and exit cleanly (crashed, killed or never started; %s)"
+                % (len(starts), len(exits), " ".join(seq), RUNS, log_path))
     failed = sum(r.get("send_failed") or 0 for r in exits if isinstance(r.get("send_failed"), int))
     if failed:
         return "the minimal driver could not send %d CAN frames (%s)" % (failed, log_path)
+    if bad == "B7":
+        last = exits[-1]
+        if last.get("why") != "stop" or last.get("stop_frames") != 0:
+            return ("B7 did not leave run 2 by its Stop path (why %r, stop_frames %r; want 'stop', 0; %s)"
+                    % (last.get("why"), last.get("stop_frames"), log_path))
     return None
 
 
@@ -176,10 +208,15 @@ def guard_result(repo, work):
     except EnvError as e:
         raise EnvError("selftest guard: %s" % e)
     case = dataclasses.replace(case, name="selftest-guard", chassis_cfg=dict(case.chassis_cfg, port=REAL_PORT))
+    want = "has port: %r" % REAL_PORT          # chassis_suite.guard's real-link refusal names the key and the value
     try:
         guard(case)
     except EnvError as e:
-        return _res("guard", True, {"port": REAL_PORT, "real_link": case.real_link, "refused": str(e)})
+        msg = str(e)
+        if want in msg and "real link" in msg:
+            return _res("guard", True, {"port": REAL_PORT, "real_link": case.real_link, "refused": msg})
+        return _res("guard", False, {"port": REAL_PORT, "real_link": case.real_link, "refused": msg,
+                                     "why": "guard refused, but not for the real link (want %r)" % want})
     return _res("guard", False, {"port": REAL_PORT, "real_link": case.real_link,
                                  "why": "guard accepted a chassis config carrying the robot's real link"})
 
@@ -198,7 +235,8 @@ def sim_verdict(results):
                                      "results": ["%s=%s" % (r.id, r.result) for r in results]})
 
 
-_LINE_KEYS = ("caught_by", "non_pass", "missing_groups", "driver", "why", "S3.robot_id", "refused")
+_LINE_KEYS = ("caught_by", "precondition_fails", "non_pass", "missing_groups", "driver", "why", "S3.robot_id",
+              "refused")
 
 
 def _line(r):
