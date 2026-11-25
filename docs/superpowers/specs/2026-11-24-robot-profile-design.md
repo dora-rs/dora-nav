@@ -283,7 +283,7 @@ start_pose: {x: -0.06, y: 0.015, yaw_deg: 4.4}    # 车体冷启动位姿；hdl 
 ### 9. Studio（dorobot-studio）
 
 - **桥节点：**
-  - 配置由生成器写进 `apps/out/<robot>/bridge.json`，内容包括 `robot_id`、`footprint`、模型信息；
+  - 配置由生成器写进 `apps/<apps_dir>/gen/bridge.json`，内容包括 `robot_id`、`footprint`、模型信息；
   - 仓库里的 `config/tracer.json` 留作示例和默认值。
 - **模型由桥节点提供：**
   - 新增配置 `robot_model_file`（STL / OBJ / GLB，≤ 4 MB）、`robot_model_color`、`robot_model_pose`（模型在 `base_footprint` 下的位姿，默认不变换），以及 `robot_model_sha256`。
