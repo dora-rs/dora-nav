@@ -459,19 +459,185 @@ def render_bringup_env(robot) -> str                    # KEY=VALUE 行，见下
 - [ ] `run_sim.sh` 加 `check_cmds.sh`：10 项全部通过。
 - [ ] `run_replay.sh` 加 `dviz_probe --expect`：通过。
 
-### Task 10: 部署和实车（主控执行；每一步按惯例问用户）
+### Task 10: 部署和实车（主控执行；每一步先问用户，用户同意后才做）
 
-1. 重新编译车上用的 `build/`（要用户同意），包含任务 1 的改动。
-2. `~/.config/dora-nav/env`：
-   - 加 `ROBOT=tracer_mini`、`SITE=garage_20261121`、`NAV_VIZ_CMD_GOAL_ENABLED=1`；
-   - 去掉 `NAV_VIZ_BRIDGE_CONFIG` 那一行；
-   - 先备份原文件。
-3. 装新的桥节点（任务 6 的版本；先备份 `opt/nav-bridge`）。
-4. 重启 dora-nav（先问）。检查：
-   - 15 个节点在跑；
-   - 桥节点日志有 `goal/initialpose commands enabled`；
-   - 车前检查通过；
-   - 日志目录还是 `apps/tracer/out/<uuid>`。
-5. 更新 epyc 上的 Studio（任务 7 的版本），重启。连上后模型通过查询显示出来；Studio 日志里能看到查询，而且只查了一次。
-6. `2D Pose Estimate`（在车的真实位置）；用户说 go 后发一个短目标，到点。E-STOP 在车静止时测，用户可以选择跳过。
-7. 进度文档 `docs/superpowers/plans/2026-11-24-robot-profile-progress.md`（中文）：各任务的提交、测试数字、离线和实车结果、裁定。
+按下面的顺序做，不跳步。每一步后面写了检查；检查不过就停下，告诉用户，按本节末尾的"回滚"恢复。命令里的 `$D` 是部署当天的日期（`D=$(date +%Y%m%d)`，先确认时钟已对时）。
+
+**0. 前提**（都满足才开始）
+- 任务 9 通过：`run_sim.sh` + `check_cmds.sh` 10 项全过；`run_replay.sh` + `dviz_probe --expect` 通过。
+- 两套 pytest 全过（在开发 worktree `/home/nvidia/nvme/dora-lab/tmp/DORA_NAV-profile`）：`python3 -m pytest -q tools/profile/tests`；`cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`。
+- 在临时构建目录（`$HOME/nvme/dora-lab/tmp/dora-nav-build-profile`，不是 `build/`）里 `cmake --build … -j8` 和 `ctest --test-dir …` 通过；只有 `super_lio_app_paths` 允许失败，原因是 worktree 里没有 `build/`（裁定 R4），第 4 步在主检出里复查。
+- Studio 桥 `cd runtime/nav-bridge && cargo test --locked` 全过。
+- 车停着，没有武装（这次开机后没人 arm 过；不确定就先 `tools/tracer_ctl.py disarm`，打印 ok），遥控器在手边。
+- 记下现状，写进进度文档：`git -C ~/nvme/DORA_NAV log --oneline -1`（应是 `feature/viz-costmap` 的 `06fac01`）、`git -C ~/nvme/DORA_NAV status --short`（应为空）、`systemctl --user is-active dora-nav`、`cat ~/.config/dora-nav/env`。
+- 部署期间不要重启 Orin。万一重启了，`dora-nav` 会按当时检出和编译的内容自启：先 `systemctl --user stop dora-nav`，再从中断的那一步继续。
+
+**1. 备份**（三份都要有，回滚靠它们）
+```bash
+D=$(date +%Y%m%d)
+cp -a ~/.config/dora-nav/env ~/.config/dora-nav/env.bak-$D
+cp -a ~/nvme/dora-lab/opt/nav-bridge ~/nvme/dora-lab/opt/nav-bridge.bak-$D
+mkdir -p ~/nvme/dora-lab/backup && cp -a ~/nvme/DORA_NAV/build ~/nvme/dora-lab/backup/build.bak-06fac01
+```
+- `build/` 的备份是 `06fac01` 编译出的、正在跑的二进制（约 1.8 GB）。放在仓库外面：放在 `~/nvme/DORA_NAV/` 里会作为未跟踪目录出现在 `git status` 里。CMake 构建目录里写的是绝对路径，所以只能恢复回原来的位置 `~/nvme/DORA_NAV/build`。
+- 检查：`diff -rq ~/nvme/DORA_NAV/build ~/nvme/dora-lab/backup/build.bak-06fac01` 没有输出；`ls -la ~/nvme/dora-lab/opt/nav-bridge.bak-$D`（`dorobot-nav-bridge`、`tracer.json`）；`cmp ~/.config/dora-nav/env ~/.config/dora-nav/env.bak-$D`。
+
+**2. 停 `dora-nav`：在切分支、编译之前**
+```bash
+systemctl --user stop dora-nav
+systemctl --user is-active dora-nav                  # inactive
+source ~/dora-lab/env.sh && dora list                # 没有 tracer-nav
+```
+- `autostop.sh` 最后做 `dora destroy`，所以 `dora list` 报连不上 coordinator 也说明什么都没在跑。
+- **为什么一定要先停：**
+  - 旧数据流 `tracer_nav.yml` 里 `super_lio` 不带 `args`，靠节点的默认路径读 `super_lio_tracer.yaml`。新编译的 `super_lio` 不带参数时读 `super_lio_default.yaml`，那里的外参是单位变换。
+  - `super_lio` 配了 `restart_policy: on-failure`，会自己重启（IMU 回绕时退出码 3）。如果数据流还在跑时 `build/` 里的二进制被换掉，它一重启就是"新二进制 + 旧数据流"：用单位外参，定位悄悄变错，车可能正在导航。
+  - 另外，切分支会删掉旧数据流还在引用的 `*_tracer.*` 配置文件，节点一重启就读不到。
+
+**3. 主检出切到 `feature/robot-profile`**
+```bash
+cd ~/nvme/DORA_NAV
+git status --short                                                       # 必须为空
+git -C /home/nvidia/nvme/dora-lab/tmp/DORA_NAV-profile switch --detach   # 开发 worktree 放开这个分支
+git merge-base --is-ancestor HEAD feature/robot-profile && echo fast-forward   # 06fac01 是它的祖先
+git checkout feature/robot-profile
+git log --oneline -1 && git status --short                               # 分支头（写进度文档）；仍为空
+```
+- `feature/robot-profile` 现在正被开发 worktree 检出，git 不允许两个 worktree 检出同一个分支，所以先把开发 worktree 切成分离头指针。文件都留着，`.superpowers/` 里的记录也不动。
+- 不是快进（`fast-forward` 没打印）就停下：说明主检出不在 `06fac01`。
+
+**4. 重新编译 `build/`，跑 ctest**
+```bash
+cd ~/nvme/DORA_NAV
+cmake --build build -j8 2>&1 | tail -3
+ctest --test-dir build 2>&1 | tail -5         # 全部通过，包括 super_lio_app_paths
+```
+- 有一项失败就回滚。
+
+**5. 装新的桥节点**（`feat/dviz-robot-profile` 的头，和任务 9 用的是同一个提交）
+```bash
+cd ~/nvme/dorobot-studio && git status --short && git log --oneline -1
+cd runtime/nav-bridge && export TMPDIR=$HOME/nvme/dora-lab/tmp
+LIBRARY_PATH=$HOME/nvme/dora-lab/linkshim cargo build --release --locked
+./install.sh /home/nvidia/nvme/dora-lab/opt/nav-bridge      # 或者第二个参数给任务 9 用过的 release 二进制
+```
+- `install.sh` 打印 `NAV_VIZ_BRIDGE=…`、`NAV_VIZ_CMD_GOAL_ENABLED=1` 和一行说明 `ROBOT` / `SITE` 的注释。如果打印了 `NAV_VIZ_BRIDGE_CONFIG=…`（旧版 `install.sh`），不要照抄。
+- 它也会把仓库里的 `config/tracer.json` 装到 `opt/nav-bridge/tracer.json`（`goal_enabled: false`）。没有 `NAV_VIZ_BRIDGE_CONFIG` 时桥不读它。
+- 检查：`/home/nvidia/nvme/dora-lab/opt/nav-bridge/dorobot-nav-bridge --help` 打印 `usage: dorobot-nav-bridge <config.json> …`。
+
+**6. env 文件：整个文件正好是这四行**
+```
+NAV_VIZ_BRIDGE=/home/nvidia/nvme/dora-lab/opt/nav-bridge/dorobot-nav-bridge
+NAV_VIZ_CMD_GOAL_ENABLED=1
+ROBOT=tracer_mini
+SITE=garage_20261121
+```
+- 没有 `NAV_VIZ_BRIDGE_CONFIG`：设置了它，它仍然优先于生成的 `gen/bridge.json`，桥就没有模型，命令通道也按旧文件走。
+- `NAV_VIZ_CMD_GOAL_ENABLED` 必须正好是 `1`。
+- 检查：
+  - `diff ~/.config/dora-nav/env.bak-$D ~/.config/dora-nav/env`：只少了 `NAV_VIZ_BRIDGE_CONFIG` 那一行，多了后三行。备份里还有别的行时，先问用户，不要自己删。
+  - `grep -c NAV_VIZ_BRIDGE_CONFIG ~/.config/dora-nav/env` 是 0。
+  - `stat -c %a ~/.config/dviz/cmd_token` 是 600：没有令牌时，命令通道即使打开了也是关的。
+
+**7. 第一次生成，手动跑**（带 `--env-file`，和开机时 systemd 读进环境的值一样）
+```bash
+cd ~/nvme/DORA_NAV
+python3 tools/profile/render.py --robot tracer_mini --site garage_20261121 --env-file ~/.config/dora-nav/env; echo exit=$?
+python3 -c 'import json; b = json.load(open("apps/tracer/gen/bridge.json")); print(b["cmd"]["goal_enabled"], b["robot_model_file"], b["robot_model_sha256"])'
+sha256sum robots/tracer_mini/model/tracer_mini.stl
+grep '^RENDER_ID=' apps/tracer/gen/bringup.env; grep '^# render id:' apps/tracer/tracer-nav.gen.yml
+grep -c _comment apps/tracer/gen/lidar.json
+```
+- `exit=0`，打印 `render.py: robots/tracer_mini + sites/garage_20261121 -> tracer-nav.gen.yml + /home/nvidia/nvme/DORA_NAV/apps/tracer/gen (13 files), render id <ID>`。
+- `goal_enabled` 是 `True`。
+- `robot_model_file` 是 `/home/nvidia/nvme/DORA_NAV/robots/tracer_mini/model/tracer_mini.stl`，`robot_model_sha256` 等于 `sha256sum` 的结果。
+- `RENDER_ID`、数据流开头的 `# render id:`、打印的 `<ID>` 三个相同。
+- `lidar.json` 里 `_comment` 出现 0 次。
+
+**8. 启动 `dora-nav`（先问用户）**
+```bash
+systemctl --user start dora-nav                        # 带桥会多等最多约 20 s
+journalctl --user -u dora-nav -b --no-pager | tail -20
+source ~/dora-lab/env.sh && dora list
+```
+逐项检查（`<uuid>` 取自 `dora list`，日志在 `~/nvme/DORA_NAV/apps/tracer/out/<uuid>/`）：
+- **日志（journal）：**
+  - 有生成那一行，render id 和第 7 步相同（同样的输入、同样的 `NAV_VIZ_CMD_GOAL_ENABLED`，输出逐字节相同）；
+  - 有 `dora-nav: tracer-nav is Running with the viz bridge (15 nodes)`；
+  - 没有 `profile render failed`，也没有 `without the bridge`。
+- **数据流：**
+  - `dora list` 里 `tracer-nav` 是 `Running`，15 个节点；
+  - `cat apps/tracer/.started_name` 是 `tracer-nav`；
+  - 日志目录还是 `apps/tracer/out/<uuid>/`，每个节点一个 `log_<节点>.jsonl`。
+- **`log_viz_bridge.jsonl`** 里有：
+  - `nav-bridge: started by Dora`；
+  - `nav-bridge: goal/initialpose commands enabled`；
+  - `nav-bridge: robot model /home/nvidia/nvme/DORA_NAV/robots/tracer_mini/model/tracer_mini.stl (model/stl, <n> bytes, sha256 <第 7 步的 sha>) on dviz/tracer/model`。
+- **各节点：**
+
+  | 日志 | 应有的行 |
+  |---|---|
+  | `log_livox.jsonl` | `Init lds lidar successfully!` |
+  | `log_super_lio.jsonl` | `[super_lio_dora] parameters: gen/super_lio.yaml` |
+  | `log_loc_refine.jsonl` | `[loc_refine_dora] parameters gen/loc_refine.yaml` |
+  | `log_cloud_to_scan.jsonl` | `[cloud_to_scan] z 0.1..0.6 m, range 0.15..8 m` |
+  | `log_cmd_gate.jsonl` | `max_vx 0.200000, max_wz 0.600000; starts DISARMED` |
+  | `log_tracer.jsonl` | `[tracer_dora] gen/chassis.json: port can_usb, caps 0.2 m/s / 0.6 rad/s`，以 `DISARMED (listening only)` 结尾 |
+- **车前检查：** 等到可信（约 40 s），`python3 ~/dora-lab/nav_test/m5/live_drive.py preflight` 三项 OK（`loc_trust` status 0、`loc_refine` TRACKING、底盘正常），位姿和车实际停的位置相符。
+
+**9. epyc 上的 Studio**
+- 把 Studio 更新到 `feat/dviz-robot-profile` 的头（和第 5 步同一个提交），编译，重启。
+- 连上 `tracer`，检查 Studio 的 stderr：
+  - `dviz: querying dviz/tracer/model for the robot body model <sha 前 12 位>` 恰好一行；
+  - `dviz: got the robot body model <sha 前 12 位> (model/stl, <n> bytes)` 恰好一行；
+  - 车的模型画在车的位姿上。
+- 断开再连：不再查询（模型按 sha 缓存）。
+- 已知限制：模型的 sha 在一次连接里不变。桥换了模型重启以后，Studio 要重连才会取新模型。
+
+**10. 实车**
+- 用 `2D Pose Estimate` 在车的真实位置给初始位姿（定位已经对的话可以跳过）。
+- 用户说 go 以后：
+  1. `tools/tracer_ctl.py arm`（打印 ok）；
+  2. 用 Studio 的 `2D Goal Pose` 发一个短目标（前方空地，≤ 1 m）；
+  3. 看到点（`goal_status` SUCCEEDED）；
+  4. `tools/tracer_ctl.py disarm`。
+- 可选（用户可以跳过）：车静止时按 Studio 的 E-STOP，安全门进入急停并撤防，再 `tools/tracer_ctl.py release`。
+
+**11. 仓库外引用旧文件或旧默认值的脚本**
+
+逐个问用户是更新还是停用，结果写进进度文档：
+
+| 脚本 | 问题 |
+|---|---|
+| `~/nvme/dora-lab/nav_test/m5/rehearse_fault.py`（第 1、11 行） | 读 `apps/tracer/tracer_nav.yml`（已删；现在是生成的 `tracer-nav.gen.yml`） |
+| `~/nvme/dora-lab/nav_test/m3_calib.sh`（第 4 行） | 默认 `loc_trust_tracer.json`（已删；现在是 `gen/loc_trust.json` 或 `tests/golden/tracer_mini/`） |
+| `~/nvme/dora-lab/nav_test/trust_replay.py`（第 14 行） | 同上 |
+| `~/nvme/dora-lab/nav_test/m5/livox_exit_check.sh`（第 12 行） | `LIVOX_CONFIG` 指向 `MID360_tracer.json`（已删；现在是 `gen/lidar.json`） |
+| `~/nvme/dora-lab/nav_test/superlio_{smoke,bag,loop,twist,cloudbody}.yml`、`reloc_smoke.yml`、`hdl_cloudbody_smoke.yml`、`hdl_missing_map.yml`、`~/nvme/dora-lab/live/apps/super_lio_live.yml` | `super_lio`（`reloc_smoke.yml` 还有 `loc_refine`）不带 `args`。重新编译以后读中性默认配置：`super_lio_default.yaml` 的外参是单位变换。要用就补 `args:`，指向一份 `render.py --configs-only --out <目录>` 生成的配置 |
+| `~/nvme/tracer-mini/RUNBOOK-tracer-nav.md:277` | 写的是 `apps/tracer/tracer_nav.yml` |
+
+**12. 进度文档**
+
+`docs/superpowers/plans/2026-11-24-robot-profile-progress.md`（中文），写：
+- 各任务的提交；
+- 测试数字；
+- 离线和实车结果（含第 7、8 步的 render id、sha）；
+- 裁定；
+- 第 11 步的处理。
+
+**回滚**（任何一步检查不过，或者用户要求）
+```bash
+systemctl --user stop dora-nav
+cd ~/nvme/DORA_NAV && git checkout feature/viz-costmap && git log --oneline -1      # 06fac01
+mv build ~/nvme/dora-lab/backup/build.failed-$D && cp -a ~/nvme/dora-lab/backup/build.bak-06fac01 build
+cp -a ~/.config/dora-nav/env.bak-$D ~/.config/dora-nav/env
+mv ~/nvme/dora-lab/opt/nav-bridge ~/nvme/dora-lab/opt/nav-bridge.failed-$D && cp -a ~/nvme/dora-lab/opt/nav-bridge.bak-$D ~/nvme/dora-lab/opt/nav-bridge
+systemctl --user start dora-nav
+source ~/dora-lab/env.sh && dora list                 # tracer-nav Running，15 个节点
+rm -rf apps/tracer/gen apps/tracer/*.gen.yml apps/tracer/tracer-nav.viz.yml apps/tracer/.started_name apps/sim_gen
+git status --short                                    # 为空
+```
+- 旧数据流不读 `gen/` 和 `*.gen.yml`，所以最后删也可以；`06fac01` 的 `.gitignore` 不忽略它们，不删的话 `git status` 不干净。
+- 第 3 步之前回滚只需要恢复 env 和 `opt/nav-bridge`（如果动过），再启动。
+- 开发 worktree 想回到分支上：`git -C /home/nvidia/nvme/dora-lab/tmp/DORA_NAV-profile switch feature/robot-profile`（主检出已经不在这个分支上时才行）。
+- `build.failed-$D`、`nav-bridge.failed-$D` 留着查原因，以后再删。

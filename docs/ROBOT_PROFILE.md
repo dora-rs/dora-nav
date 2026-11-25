@@ -80,7 +80,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `cmd_gate.json` | `max_vx`、`max_wz` | `kinematics.max_linear` / `max_angular` |
 | `cloud_to_scan.json` | `z_min`、`z_max`、`range_min`、`range_max` | `obstacles` |
 | `chassis.json` | 驱动描述 `config.from_profile` 列的键 | Tracer：`max_v`、`max_w` ← `kinematics`；`port` ← `chassis.params` |
-| `lidar.json` | 主机和雷达 IP | `sensors.lidar.network` |
+| `lidar.json` | 主机和雷达 IP | `sensors.lidar.network`。默认配置的 `_comment` 不写进去：解析它的是预编译的 Livox SDK2，没核对过它怎么对待未知成员 |
 | `bridge.json` | `robot_id`、`map_yaml`、`map_pcd`、`footprint`、`robot_model*` | 档案和场地；模型的 sha256 由生成器算 |
 | | `cmd.goal_enabled` | 只有环境里 `NAV_VIZ_CMD_GOAL_ENABLED=1` 时为 true |
 
@@ -121,6 +121,13 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
   ```
 - `--repo DIR`：从哪个 DORA_NAV 目录读、往哪写，默认是脚本所在的仓库。
 - `--env-file FILE`：从 KEY=VALUE 文件读 `NAV_VIZ_CMD_GOAL_ENABLED`；不给时从环境变量读。开机时不给：systemd 单元已经把 `~/.config/dora-nav/env` 读进环境。
+- **在车上手动生成**（车上的 `apps/tracer/` 就是正在用的结果）：
+  - 一定带 `--env-file ~/.config/dora-nav/env`：
+    ```bash
+    cd ~/nvme/DORA_NAV && python3 tools/profile/render.py --robot tracer_mini --site garage_20261121 --env-file ~/.config/dora-nav/env
+    ```
+    不带的话，交互终端里没有 `NAV_VIZ_CMD_GOAL_ENABLED`，`gen/bridge.json` 会写成 `goal_enabled: false`。到下次 `dora-nav` 启动重新生成之前，用这份结果启动的桥（手动 `dora start`，或者开机生成失败时用的"上次的结果"）都关着 Studio 的目标和初始位姿命令。正在运行的桥不受影响（它只在启动时读配置）。
+  - `--configs-only` 不带 `--out` 时，写的就是车上正在用的 `apps/tracer/gen/`。只想看结果时一律加 `--out /tmp/<目录>`。
 - **退出码：** 0 写好了；2 档案错或参数错（stderr 一行 `<文件>: <字段>: <原因>`）；1 写不进去。
 - **一组写入：** 先全部生成，再一起写：先把每个文件写成临时文件，最后一起改名；改名中途出错就恢复原来的文件。所以档案错或写入错时，上次的结果原样保留。
 - **render id：** 数据流开头的 `# render id: <16 位十六进制>` 和 `bringup.env` 的 `RENDER_ID` 是同一次生成的指纹（全部输出的 sha256）。两个不等说明上次生成中途断电，开机脚本就不把它当作"上次成功生成的结果"。
@@ -128,16 +135,37 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
 
 ## 开机
 
-`apps/tracer/autostart.sh`（`dora-nav.service` 的 ExecStart）每次启动先生成，再按 `gen/bringup.env` 等待、启动。`~/.config/dora-nav/env` 里可以写 `ROBOT=` 和 `SITE=` 选档案，不写就是 `tracer_mini` 和 `garage_20261121`。生成失败时用上次成功生成的结果（完整、而且是同一档案和场地的），并在 stderr 说明；没有就不启动。详见 `apps/tracer/README.md`。
+`apps/tracer/autostart.sh`（`dora-nav.service` 的 ExecStart）每次启动先生成，再按 `gen/bringup.env` 等待、启动。`~/.config/dora-nav/env` 里可以写 `ROBOT=` 和 `SITE=` 选档案，不写就是 `tracer_mini` 和 `garage_20261121`。
 
-`autostart.sh` 只启动它所在目录 `apps/tracer/` 里的生成结果：`apps_dir` 不是 `tracer` 的档案生成后会被拒绝启动（"the profile's apps_dir must be tracer"）。`autostart.sh`、`viz_overlay.py`、`viz_bridge.yml.in`、`nav_logger.py` 现在都在 `apps/tracer/`；第二台车要上车时再把它们挪到公共目录。
+- **生成限时：** `render.py` 在 `timeout -k 5 60` 下运行，60 s 没结束就发 SIGTERM，再过 5 s 发 SIGKILL，按生成失败处理（原因写 `render.py timed out after 60 s`），不会卡住开机直到 systemd 的 `TimeoutStartSec`。
+- **生成失败时**用上次成功生成的结果（完整、而且是同一档案和场地的），stderr 打印 `dora-nav: profile render failed (<原因>) -- using the last good render <RENDER_ID> for <档案>/<场地> (file time <时间>, may predate NTP)`。开机时还没对时（没有 RTC 电池），文件时间可能是 1970 年那段时间写的，所以以 render id 为准。没有可用的结果就不启动，退出码 1。
+- **停止：** `autostart.sh` 在第一次 `dora start` 之前把数据流名写进 `apps/tracer/.started_name`（不进版本库）。`autostop.sh`（单元的 ExecStop）停这个名字，再 `dora destroy`。文件不在、读不了、或者内容不是一个只含字母、数字、`_`、`-`（不以 `-` 开头）的名字时，停 `tracer-nav` 并在 stderr 说明。`autostop.sh` 在 `dora destroy` 之前不会因为任何错误退出。
+
+详见 `apps/tracer/README.md`。
+
+**现在的开机脚本只服务 Tracer**，档案里有三处要和脚本对上：
+- `apps_dir` 必须是 `tracer`：`autostart.sh` 只启动它所在目录 `apps/tracer/` 里的生成结果，`apps_dir` 不是 `tracer` 的档案生成后会被拒绝启动（"the profile's apps_dir must be tracer"）。`autostart.sh`、`autostop.sh`、`viz_overlay.py`、`viz_bridge.yml.in`、`nav_logger.py` 现在都在 `apps/tracer/`；第二台车要上车时再把它们挪到公共目录。
+- `dataflow_name` 保持 `tracer-nav`：`autostop.sh` 停的是记录下来的名字，但记录缺失时退回 `tracer-nav`；Studio 的回放脚本在 `tracer-nav` 运行时拒绝启动；运行手册和工具里也写的是它。
+- `bringup.conflicting_user_units`（`superlio-loc`、`tracer-loc`）只决定 `autostart.sh` 拒绝启动的条件。单元模板 `apps/tracer/dora-nav.service.in` 的 `Conflicts=` 和 `install_autostart.sh --enable` 的检查是写死的同样两个名字（systemd 不读档案）。改了这一项，要同时改这两处，再重新运行 `install_autostart.sh`。
 
 ## 怎么加一台车
 
 1. **机器人档案。** 复制 `robots/tracer_mini/robot.yaml`（或草稿 `robots/go2_mid360/robot.yaml`）到 `robots/<新档案名>/robot.yaml`，改 `robot`、`robot_id` 和物理量：
    - 选好 `base_footprint` 参考点，所有车体量都相对它；
    - 雷达安装量的是雷达坐标系的原点和朝向。资料给的是相对 `base_link` 的值时，先换算到 `base_footprint`（Go2 档案的注释里有算法）；
-   - 先不写 `modules`，用模块默认值，跑起来以后再按需调参。
+   - **`modules` 至少写 `pure_pursuit` 的安全项。** 模块的中性默认值是给仿真和单元测试用的：`pure_pursuit_default.json` 不做碰撞检查（`use_collision_detection: false`，也就没有停车区），也不检查路径和激光是否过期（`path_timeout_s`、`scan_timeout_s` 是 0）。照抄 Tracer 生成的 `pure_pursuit.json` 里的这几项（Go2 草稿就是这么写的）：
+     ```yaml
+     modules:
+       pure_pursuit:
+         use_collision_detection: true    # 停车区 = 轮廓外扩 0.10 m（派生）
+         stop_zone_max_points: 3
+         max_allowed_time_to_collision: 1.0
+         path_timeout_s: 2.5
+         scan_timeout_s: 1.0
+         pose_timeout_s: 0.5
+     ```
+     其中 `stop_zone_max_points` 和 `max_allowed_time_to_collision` 和默认值相同，也写出来，免得默认值改了悄悄影响这台车。
+   - 再逐个看要用的模块的默认配置（`modules/.../config/*_default.*`、`astar_planner_config.json`，里面的 `_comment` 或注释说明了这些值的来历），和 Tracer 档案的 `modules` 对比：超时、容差、膨胀半径之类按新车定；物理量（限速、轮廓、外参）不在这里写，由档案派生。
 2. **驱动。** 底盘或雷达和现有的不同，就加一个驱动描述 `robots/_drivers/<驱动>.yaml`（先 `implemented: false`），实现底盘节点时守 `docs/CHASSIS_CONTRACT.md`，再补 `config:` 和节点块，改成 `implemented: true`。
 3. **场地。** 新地图就加 `sites/<场地>/site.yaml`（地图用绝对路径）。
 4. **检查。**
@@ -145,8 +173,8 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
    python3 tools/profile/render.py --robot <新档案名> --site <场地> --configs-only --out /tmp/check   # 校验 + 节点配置
    python3 tools/profile/render.py --robot <新档案名> --site <场地>                                   # 数据流（驱动都实现了才行）
    ```
-   对照生成的配置看派生值（雷达外参、限速、轮廓、IP）是否合理。
-5. **上车。** 在 `~/.config/dora-nav/env` 写 `ROBOT=<新档案名>`、`SITE=<场地>`，重启 `dora-nav`。
+   对照生成的配置看派生值（雷达外参、限速、轮廓、IP）是否合理。第二条写进 `apps/<apps_dir>/`：不要在车上正在用的检出里对 `apps_dir: tracer` 的档案这样检查（会换掉车上的生成结果，见"命令行"的"在车上手动生成"），在开发用的检出里做。
+5. **上车。** 在 `~/.config/dora-nav/env` 写 `ROBOT=<新档案名>`、`SITE=<场地>`，重启 `dora-nav`。现在只适用于 `apps_dir: tracer`、`dataflow_name: tracer-nav` 的档案（见上面"开机"）；别的车要先把开机脚本挪到公共目录。只换场地（`SITE=`）不受影响。
 
 ## 一致性测试
 
@@ -161,8 +189,9 @@ ctest --test-dir <构建目录>                                  # 节点单元�
   - 任务 1 新加的键（`pure_pursuit` 的 `min_linear_vel`、`final_heading_*`，hdl 的 `imu.acceleration_unit`）只能出现在生成结果里，而且必须是代码默认值。
 - `test_golden_dataflow.py`：生成的数据流和以前的 `tracer_nav.yml` 逐个节点比较（id、可执行路径、环境变量、输入来源和队列、输出、重启策略），只允许配置路径改成 `gen/…`，以及 `super_lio`、`loc_refine`、`loc_trust`、`cloud_to_scan` 多了 `args`；`bridge.json` 在 `NAV_VIZ_CMD_GOAL_ENABLED=1` 下等于车上装的桥配置（模型字段除外）；`bringup.env` 的值；命令行、一组写入、render id。
 - `test_schema.py`、`test_geometry.py`：字段校验；位姿复合、求逆和带转角的安装（Go2 的 15° 俯仰按 4×4 矩阵手算比对）。
-- `test_go2_draft.py`：Go2 草稿能通过校验，`--configs-only` 生成全部节点配置（hdl 的 `lidar_to_base_link` 俯仰是 −0.2618），完整生成报 `go2_twist` "not implemented"。
+- `test_go2_draft.py`：Go2 草稿能通过校验，`--configs-only` 生成全部节点配置（hdl 的 `lidar_to_base_link` 俯仰是 −0.2618），完整生成报 `go2_twist` "not implemented"；生成的 `pure_pursuit.json` 打开碰撞检查、有停车区，安全项和 Tracer 相同（`go2_draft_has_collision_stop`）。
 - `test_switch.py`：以前的手写配置只在 `tests/golden/tracer_mini/`；节点不带参数时读模块的中性默认文件；gtest 读基准文件；仿真读 `apps/sim_gen/`。
-- `apps/tracer/test_viz_overlay.py`：开机脚本先生成再启动生成的数据流；生成失败时用或不用上次的结果；名字、等待条件、要拒绝的单元都来自 `bringup.env`；可视化桥叠加和各种回退。
+- `apps/tracer/test_viz_overlay.py`：开机脚本先生成再启动生成的数据流；生成失败或超时（`timeout -k 5 60`）时用或不用上次的结果（提示里有 render id）；名字、等待条件、要拒绝的单元都来自 `bringup.env`；`.started_name` 的记录和 `autostop.sh` 停的名字（干跑）；可视化桥叠加和各种回退。
+- `test_golden_configs.py::test_rendered_lidar_json_has_no_comment`：生成的 `lidar.json` 没有 `_comment`。
 
 改了档案、模板或模块默认值以后，`test_golden_*` 会指出和以前 Tracer 配置的每一处差别。Tracer 的行为有意改变时，要同时改测试并写明原因。
