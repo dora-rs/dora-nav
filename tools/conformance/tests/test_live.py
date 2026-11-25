@@ -1,0 +1,855 @@
+"""L4 live checklist (conflib/live.py, run.py live). Nothing here sends anything: a fake robot writes nav_logger-shaped
+rows ({"recv", "msg"} per line, one <input>.jsonl per input) on a fake wall clock, and records every command the step
+hands to send_command. The real tracer_ctl socket is replaced by one that fails the test if it is ever touched."""
+import json
+import math
+import os
+import signal
+
+import pytest
+
+import run as runmod
+from conflib import live
+from conflib.report import CheckResult, write_report
+
+REPO = runmod.REPO
+T0 = 1795650000.0          # fake wall clock at the end of the primed history
+TICK = 0.01
+
+
+class _NoSocket:
+    def socket(self, *a, **k):
+        raise AssertionError("test tried to open a real socket (nothing may be sent)")
+
+
+@pytest.fixture(autouse=True)
+def _never_send(monkeypatch):
+    """Every test: the real send path is unusable, and live.send_command only records."""
+    import tracer_ctl
+    monkeypatch.setattr(tracer_ctl, "socket", _NoSocket())
+    calls = []
+    monkeypatch.setattr(live, "send_command", lambda msg, port, timeout=1.0: calls.append((msg, port)) or
+                        {"ok": True, "outputs": []})
+    monkeypatch.setattr(live, "_sleep", lambda dt: pytest.fail("real sleep in a live test"))
+    return calls
+
+
+class FakeRobot:
+    """nav_logger run directory + a fake clock; send() reacts like nav_command -> gate / chassis / executor."""
+
+    def __init__(self, root, name="20261125_120000"):
+        self.run = os.path.join(str(root), name)
+        os.makedirs(self.run)
+        self.n = 0
+        self.armed = False           # chassis
+        self.gate_armed = False
+        self.estop = False
+        self.trust = 0
+        self.refine = "TRACKING"
+        self.error_code = 0
+        self.pose = [0.5, -0.2, 30.0]   # x, y, yaw_deg
+        self.moving = False
+        self.obeys = True               # arm / disarm / estop / release take effect
+        self.reply = {"ok": True, "outputs": ["x"]}
+        self.goal_end = ("SUCCEEDED", 3.0)   # state, seconds after the goal; None = never ends
+        self.arrive_err = (0.03, 0.04, 2.0)  # dx, dy, dyaw_deg at the goal
+        self.sent = []                  # (msg, port, t)
+        self.events = []                # (t, fn)
+        self.on_sleep = None
+        self.on_send = None
+        self.silent = set()             # streams that stopped
+        self.advance(3.0)               # 3 s of history: self.t == T0
+
+    @property
+    def t(self):
+        return T0 - 3.0 + self.n * TICK
+
+    def clock(self):
+        return self.t
+
+    def write(self, name, msg, recv=None):
+        with open(os.path.join(self.run, name + ".jsonl"), "a") as f:
+            f.write(json.dumps({"recv": self.t if recv is None else recv, "msg": msg}) + "\n")
+
+    def quat(self, yaw_deg):
+        h = math.radians(yaw_deg) / 2
+        return {"x": 0.0, "y": 0.0, "z": math.sin(h), "w": math.cos(h)}
+
+    def gate_row(self):
+        self.write("gate_state", {"armed": self.gate_armed, "estop": self.estop,
+                                  "reason": "estop" if self.estop else ("armed" if self.gate_armed else "disarmed"),
+                                  "timestamp": self.t})
+
+    def periodic(self):
+        k = self.n
+        if self.moving:
+            self.pose[0] += 0.001
+        if k % 10 == 0 and "map_base" not in self.silent:
+            x, y, yd = self.pose
+            self.write("map_base", {"header": {"frame_id": "map", "child_frame_id": "base_footprint"},
+                                    "pose": {"position": {"x": x, "y": y, "z": 0.0}, "orientation": self.quat(yd)}})
+        if k % 10 == 0 and "trust" not in self.silent:
+            self.write("trust", {"lio": {"reason": "ok", "status": 0}, "reason": "ok" if self.trust == 0 else "stale",
+                                 "status": self.trust, "timestamp": self.t})
+        if k % 20 == 0 and "chassis_state" not in self.silent:
+            self.write("chassis_state", {"armed": self.armed, "battery_v": 26.0, "control_mode": 1,
+                                         "error_code": self.error_code, "estop": self.estop,
+                                         "mode": "armed" if self.armed else "disarmed", "reason": "",
+                                         "timestamp": self.t, "vehicle_state": 0})
+        if k % 50 == 0 and "refine_state" not in self.silent:
+            self.write("refine_state", {"reason": "published", "state": self.refine, "timestamp": self.t})
+        if k % 100 == 0 and "gate_state" not in self.silent:
+            self.gate_row()
+
+    def advance(self, dt):
+        for _ in range(max(1, int(round(dt / TICK)))):
+            self.n += 1
+            for ev in [e for e in self.events if e[0] <= self.t + 1e-9]:
+                self.events.remove(ev)
+                ev[1]()
+            self.periodic()
+
+    def sleep(self, dt):
+        self.advance(dt)
+        if self.on_sleep:
+            self.on_sleep(self)
+
+    def later(self, dt, fn):
+        self.events.append((self.t + dt, fn))
+
+    def send(self, msg, port, timeout=1.0):
+        self.sent.append((dict(msg), port, self.t))
+        if self.on_send:
+            r = self.on_send(self, msg)
+            if r != "continue":
+                return r
+        c = msg.get("cmd")
+        if self.obeys:
+            if c == "arm" and not self.estop:
+                self.later(0.15, lambda: self._set(armed=True, gate_armed=True))
+            elif c == "disarm":
+                self.later(0.15, lambda: self._set(armed=False, gate_armed=False))
+            elif c == "estop":
+                self.later(0.15, lambda: self._set(estop=True, armed=False, gate_armed=False))
+            elif c == "release":
+                self.later(0.15, lambda: self._set(estop=False))
+            elif c == "goal":
+                gid = msg["id"]
+                self.later(0.05, lambda: self.write("goal_status", {"id": gid, "reason": "", "state": "ACTIVE",
+                                                                    "timestamp": self.t}))
+                if self.goal_end:
+                    state, after = self.goal_end
+
+                    def end():
+                        dx, dy, dyaw = self.arrive_err
+                        self.pose = [msg["x"] + dx, msg["y"] + dy, math.degrees(msg["yaw"]) + dyaw]
+                        self.write("goal_status", {"id": gid, "reason": "", "state": state, "timestamp": self.t})
+                    self.later(after, end)
+        return self.reply
+
+    def _set(self, **kw):
+        for k, v in kw.items():
+            setattr(self, k, v)
+        self.gate_row()
+
+    def cmds(self):
+        return [m["cmd"] for m, _, _ in self.sent]
+
+
+@pytest.fixture
+def robot(tmp_path, monkeypatch):
+    root = tmp_path / "dora_logs"
+    root.mkdir()
+    r = FakeRobot(root)
+    monkeypatch.setenv("NAV_LOG_DIR", str(root))
+    monkeypatch.setattr(live, "_clock", r.clock)
+    monkeypatch.setattr(live, "_sleep", r.sleep)
+    monkeypatch.setattr(live, "send_command", r.send)
+    return r
+
+
+def L(tmp_path, *argv):
+    """run.py live <argv...> --work <tmp>/w, in process."""
+    return runmod.main(["live"] + list(argv) + ["--work", str(tmp_path / "w")])
+
+
+def entries(tmp_path):
+    p = tmp_path / "w" / "live.json"
+    return json.load(open(str(p))) if p.exists() else []
+
+
+def results(tmp_path, step=None):
+    return [r for e in entries(tmp_path) if step is None or e["step"] == step for r in e["results"]]
+
+
+def armed_robot(tmp_path, robot):
+    """preflight + arm as the user would (each its own invocation)."""
+    assert L(tmp_path, "preflight") == 0
+    assert L(tmp_path, "arm") == 0
+    robot.advance(0.5)
+    robot.sent.clear()
+
+
+# ---------------------------------------------------------------- reading the nav_logger run
+
+def test_latest_run_newest_by_name(tmp_path, monkeypatch):
+    for d in ("20261124_090000", "20261125_081624", "20261125_070000"):
+        (tmp_path / d).mkdir()
+    (tmp_path / "zz_not_a_dir.txt").write_text("x")
+    assert live.latest_run(str(tmp_path)) == str(tmp_path / "20261125_081624")
+    monkeypatch.setenv("NAV_LOG_DIR", str(tmp_path))
+    assert live.latest_run() == str(tmp_path / "20261125_081624")
+
+
+def test_latest_run_missing_is_env_error(tmp_path):
+    with pytest.raises(live.EnvError):
+        live.latest_run(str(tmp_path / "nope"))
+    with pytest.raises(live.EnvError):
+        live.latest_run(str(tmp_path))          # no run directories
+
+
+def test_last_ignores_partial_line_and_missing(tmp_path):
+    run = str(tmp_path)
+    assert live.last(run, "trust") is None
+    with open(os.path.join(run, "trust.jsonl"), "w") as f:
+        f.write(json.dumps({"recv": 1.0, "msg": {"status": 2}}) + "\n")
+        f.write(json.dumps({"recv": 2.0, "msg": {"status": 0}}) + "\n")
+        f.write('{"recv": 3.0, "msg": {"sta')            # nav_logger mid-write
+    assert live.last(run, "trust") == {"recv": 2.0, "msg": {"status": 0}}
+
+
+def test_rows_since_reads_across_blocks(tmp_path):
+    run = str(tmp_path)
+    with open(os.path.join(run, "map_base.jsonl"), "w") as f:
+        for i in range(5000):
+            f.write(json.dumps({"recv": 100.0 + i * 0.1, "msg": {"pad": "x" * 100}}) + "\n")
+    rows = live.rows_since(run, "map_base", 100.0 + 4000 * 0.1 - 1e-6)
+    assert len(rows) == 1000 and rows[0]["recv"] == pytest.approx(500.0)
+
+
+# ---------------------------------------------------------------- preflight
+
+def test_preflight_all_pass(robot):
+    rs = live.preflight(robot.run, robot.t)
+    assert [(r.id, r.level, r.result) for r in rs] == [("L4.trust", 4, "PASS"), ("L4.refine", 4, "PASS"),
+                                                       ("L4.chassis", 4, "PASS")]
+
+
+@pytest.mark.parametrize("setup, bad", [
+    (lambda r: setattr(r, "trust", 2), "L4.trust"),
+    (lambda r: r.silent.add("trust") or r.advance(1.2), "L4.trust"),            # older than 1 s
+    (lambda r: setattr(r, "refine", "CONVERGING"), "L4.refine"),
+    (lambda r: r.silent.add("refine_state") or r.advance(2.2), "L4.refine"),    # older than 2 s
+    (lambda r: setattr(r, "armed", True), "L4.chassis"),
+    (lambda r: setattr(r, "error_code", 3), "L4.chassis"),
+    (lambda r: r.silent.add("chassis_state") or r.advance(1.2), "L4.chassis"),  # older than 1 s
+])
+def test_preflight_fails_each(robot, setup, bad):
+    setup(robot)
+    robot.advance(0.6)
+    rs = {r.id: r for r in live.preflight(robot.run, robot.t)}
+    assert rs[bad].result == "FAIL"
+    assert all(r.result == "PASS" for k, r in rs.items() if k != bad), rs
+
+
+def test_preflight_refine_tracking_prefix_and_chassis_without_error_code(tmp_path):
+    run, now = str(tmp_path), 1000.0
+    for name, msg in (("trust", {"status": 0, "reason": "ok"}), ("refine_state", {"state": "TRACKING (held)"}),
+                      ("chassis_state", {"armed": False, "reason": "boot"})):
+        with open(os.path.join(run, name + ".jsonl"), "w") as f:
+            f.write(json.dumps({"recv": now - 0.1, "msg": msg}) + "\n")
+    assert [r.result for r in live.preflight(run, now)] == ["PASS", "PASS", "PASS"]
+
+
+def test_preflight_no_logs_all_fail(tmp_path):
+    assert [r.result for r in live.preflight(str(tmp_path), 1000.0)] == ["FAIL", "FAIL", "FAIL"]
+
+
+def test_cli_preflight_records_and_prints_pose(tmp_path, robot, capsys):
+    assert L(tmp_path, "preflight") == 0
+    out = capsys.readouterr().out
+    assert "pose" in out and "0.500" in out and robot.run in out
+    (e,) = entries(tmp_path)
+    assert e["step"] == "preflight" and e["run"] == robot.run and e["time"] == pytest.approx(robot.t)
+    assert [r["id"] for r in e["results"]] == ["L4.trust", "L4.refine", "L4.chassis"]
+    assert e["pose"][0] == pytest.approx(0.5)
+    assert robot.sent == []
+
+
+def test_cli_preflight_fail_exit1(tmp_path, robot):
+    robot.trust = 2
+    robot.advance(0.5)
+    assert L(tmp_path, "preflight") == 1
+    assert robot.sent == []
+
+
+@pytest.mark.parametrize("step", ["preflight", "arm", "estop", "release"])
+def test_cli_no_run_dir_exit2_nothing_sent(tmp_path, monkeypatch, _never_send, step, capsys):
+    monkeypatch.setenv("NAV_LOG_DIR", str(tmp_path / "none"))
+    assert L(tmp_path, step) == 2
+    assert _never_send == []
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_cli_goal_no_run_dir_exit2_nothing_sent(tmp_path, monkeypatch, _never_send):
+    monkeypatch.setenv("NAV_LOG_DIR", str(tmp_path / "none"))
+    assert L(tmp_path, "goal", "--x", "0", "--y", "0", "--yaw-deg", "0") == 2
+    assert _never_send == []
+
+
+def test_disarm_is_never_refused(tmp_path, monkeypatch, _never_send, capsys):
+    """Disarm only makes the robot safer: it is sent even when the log cannot be found (then exit 2, unverified)."""
+    monkeypatch.setenv("NAV_LOG_DIR", str(tmp_path / "none"))
+    assert L(tmp_path, "disarm") == 2
+    assert _never_send == [({"cmd": "disarm"}, 9998)]
+    assert "9998" in capsys.readouterr().out.splitlines()[0]
+
+
+# ---------------------------------------------------------------- arm
+
+def test_arm_without_preflight_refused(tmp_path, robot, capsys):
+    assert L(tmp_path, "arm") == 2
+    assert robot.sent == []
+    assert "nothing sent" in capsys.readouterr().err
+
+
+def test_arm_preflight_older_than_120s_refused(tmp_path, robot):
+    assert L(tmp_path, "preflight") == 0
+    robot.advance(120.5)
+    assert L(tmp_path, "arm") == 2
+    assert robot.sent == []
+
+
+def test_arm_preflight_119s_ok(tmp_path, robot, capsys):
+    assert L(tmp_path, "preflight") == 0
+    robot.advance(119.0)
+    capsys.readouterr()
+    assert L(tmp_path, "arm") == 0
+    assert [(m, p) for m, p, _ in robot.sent] == [({"cmd": "arm"}, 9998)]
+    assert "9998" in capsys.readouterr().out.splitlines()[0]
+    (r,) = results(tmp_path, "arm")
+    assert r["id"] == "L4.arm" and r["result"] == "PASS"
+
+
+def test_arm_latest_preflight_failed_refused(tmp_path, robot):
+    assert L(tmp_path, "preflight") == 0
+    robot.trust = 2
+    robot.advance(0.5)
+    assert L(tmp_path, "preflight") == 1
+    assert L(tmp_path, "arm") == 2
+    assert robot.sent == []
+
+
+def test_arm_preflight_from_another_run_refused(tmp_path, robot):
+    assert L(tmp_path, "preflight") == 0
+    os.makedirs(os.path.join(os.path.dirname(robot.run), "20261125_130000"))   # the dataflow restarted
+    assert L(tmp_path, "arm") == 2
+    assert robot.sent == []
+
+
+def test_arm_estop_latched_refused(tmp_path, robot):
+    assert L(tmp_path, "preflight") == 0
+    robot._set(estop=True)
+    robot.advance(0.3)
+    assert L(tmp_path, "arm") == 2
+    assert robot.sent == []
+
+
+def test_arm_not_armed_within_2s_fail_no_retry(tmp_path, robot):
+    assert L(tmp_path, "preflight") == 0
+    robot.obeys = False
+    assert L(tmp_path, "arm") == 1
+    assert robot.cmds() == ["arm"]
+    (r,) = results(tmp_path, "arm")
+    assert r["result"] == "FAIL"
+
+
+def test_arm_armed_before_send_does_not_count(tmp_path, robot):
+    """Only chassis_state rows received after the send count."""
+    assert L(tmp_path, "preflight") == 0
+    robot.obeys = False
+    robot.write("chassis_state", {"armed": True, "error_code": 0}, recv=robot.t - 0.01)
+    assert L(tmp_path, "arm") == 1
+
+
+def test_arm_no_reply_is_fail(tmp_path, robot):
+    assert L(tmp_path, "preflight") == 0
+    robot.reply = None
+    assert L(tmp_path, "arm") == 1
+    assert robot.cmds() == ["arm"]
+
+
+# ---------------------------------------------------------------- goal: refusals (nothing sent)
+
+def goal(tmp_path, x, y, yaw, *extra):
+    return L(tmp_path, "goal", "--x", str(x), "--y", str(y), "--yaw-deg", str(yaw), *extra)
+
+
+def test_goal_not_armed_refused(tmp_path, robot):
+    assert goal(tmp_path, 0.8, -0.2, 30) == 2
+    assert robot.sent == []
+    (e,) = entries(tmp_path)
+    assert e["step"] == "goal" and e["results"] == [] and "armed" in e["refused"]
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda r: r.silent.add("chassis_state") or r.advance(1.2),       # chassis_state older than 1 s
+    lambda r: r._set(armed=False),                                    # chassis not armed
+    lambda r: r._set(gate_armed=False),                               # gate not armed
+    lambda r: r._set(estop=True),                                     # gate e-stop
+    lambda r: r.silent.add("gate_state") or r.advance(2.5),           # gate_state older than 2 s
+    lambda r: r.silent.add("map_base") or r.advance(1.2),             # no fresh pose
+])
+def test_goal_precondition_refused(tmp_path, robot, spoil):
+    armed_robot(tmp_path, robot)
+    spoil(robot)
+    robot.advance(0.3)
+    assert goal(tmp_path, 0.8, -0.2, 30) == 2
+    assert robot.sent == []
+    assert results(tmp_path, "goal") == []
+
+
+def test_goal_too_far_refused(tmp_path, robot, capsys):
+    armed_robot(tmp_path, robot)
+    assert goal(tmp_path, 0.5 + 1.01, -0.2, 0) == 2       # max_goal_dist_m 1.0 (robots/tracer_mini/kit.yaml)
+    assert robot.sent == []
+    assert "max_goal_dist_m" in capsys.readouterr().err
+
+
+def test_goal_distance_from_the_robots_kit(tmp_path, robot):
+    repo = tmp_path / "repo"
+    (repo / "robots" / "tracer_mini").mkdir(parents=True)
+    (repo / "robots" / "tracer_mini" / "kit.yaml").write_text(
+        "kit_version: 1\nrobot: tracer_mini\nstack: lio3d\nclaims: 4\nlive:\n  max_goal_dist_m: 0.3\n")
+    armed_robot(tmp_path, robot)
+    assert goal(tmp_path, 0.5 + 0.5, -0.2, 0, "--repo", str(repo)) == 2
+    assert robot.sent == []
+
+
+@pytest.mark.parametrize("bad", [["--x", "nan"], ["--yaw-deg", "inf"], ["--id", "a b"], ["--id", "l4-x-r1"]])
+def test_goal_bad_arguments_refused(tmp_path, robot, bad):
+    armed_robot(tmp_path, robot)
+    argv = {"--x": "0.8", "--y": "-0.2", "--yaw-deg": "30"}
+    if bad[0] in argv:
+        argv[bad[0]] = bad[1]
+        extra = []
+    else:
+        extra = bad
+    flat = [s for kv in argv.items() for s in kv]
+    assert L(tmp_path, "goal", *flat, *extra) == 2
+    assert robot.sent == []
+
+
+# ---------------------------------------------------------------- goal: sending
+
+def test_goal_succeeded_error_like_live_drive(tmp_path, robot, capsys):
+    armed_robot(tmp_path, robot)
+    capsys.readouterr()
+    assert goal(tmp_path, 1.2, 0.1, 45, "--id", "l4-test") == 0
+    assert "9998" in capsys.readouterr().out.splitlines()[0]
+    ((m, port, _),) = robot.sent
+    assert port == 9998
+    assert m == {"cmd": "goal", "x": 1.2, "y": 0.1, "yaw": pytest.approx(math.radians(45)), "id": "l4-test"}
+    (r,) = results(tmp_path, "goal")
+    ev = r["evidence"]
+    assert r["id"] == "L4.goal" and r["result"] == "PASS"
+    assert ev["state"] == "SUCCEEDED" and ev["err_cm"] == pytest.approx(5.0, abs=0.05)
+    assert ev["err_deg"] == pytest.approx(2.0, abs=0.01) and ev["n"] >= 4
+
+
+def test_goal_default_id(tmp_path, robot):
+    armed_robot(tmp_path, robot)
+    assert goal(tmp_path, 1.2, 0.1, 45) == 0
+    assert robot.sent[0][0]["id"] == "l4-%d" % int(robot.sent[0][2])
+
+
+def test_goal_resend_id_counts(tmp_path, robot):
+    """goal_resume resends as <id>-r<n>: its terminal state is this goal's."""
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+
+    def resent(r, msg):
+        if msg["cmd"] == "goal":
+            r.later(2.0, lambda: r.write("goal_status", {"id": msg["id"] + "-r1", "state": "SUCCEEDED",
+                                                           "reason": ""}))
+        return "continue"
+    robot.on_send = resent
+    assert goal(tmp_path, 1.0, -0.2, 30, "--id", "g7") == 0
+
+
+def test_goal_other_ids_ignored_then_timeout(tmp_path, robot):
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+    robot.later(1.0, lambda: robot.write("goal_status", {"id": "other", "state": "SUCCEEDED", "reason": ""}))
+    robot.later(1.0, lambda: robot.write("goal_status", {"id": "g7-run", "state": "SUCCEEDED", "reason": ""}))
+    assert goal(tmp_path, 1.0, -0.2, 30, "--id", "g7") == 1
+    assert robot.cmds() == ["goal", "disarm"]
+
+
+def test_goal_aborted_fail_no_disarm(tmp_path, robot, capsys):
+    armed_robot(tmp_path, robot)
+    robot.goal_end = ("ABORTED", 2.0)
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal"]
+    (r,) = results(tmp_path, "goal")
+    assert r["result"] == "FAIL" and r["evidence"]["state"] == "ABORTED"
+    assert "disarm" in capsys.readouterr().out          # tells the user the robot is still armed
+
+
+def test_goal_rejected_fail_no_disarm(tmp_path, robot):
+    armed_robot(tmp_path, robot)
+    robot.reply = {"ok": False, "outputs": []}
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal"]
+    assert results(tmp_path, "goal")[0]["result"] == "FAIL"
+
+
+def _disarm_spy(tmp_path, seen):
+    """on_send: when the disarm goes out, note whether L4.goal was already recorded (it must not be)."""
+    def spy(r, msg):
+        if msg["cmd"] == "disarm":
+            seen.append([x["id"] for x in results(tmp_path, "goal")])
+        return "continue"
+    return spy
+
+
+def test_goal_ctrl_c_disarms_first_exactly_once(tmp_path, robot):
+    armed_robot(tmp_path, robot)
+    robot.goal_end = ("SUCCEEDED", 10.0)
+    seen = []
+    robot.on_send = _disarm_spy(tmp_path, seen)
+
+    def ctrl_c(r):
+        if r.cmds() == ["goal"] and r.t - r.sent[0][2] > 1.0:
+            raise KeyboardInterrupt
+    robot.on_sleep = ctrl_c
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal", "disarm"]
+    assert robot.sent[1][1] == 9998
+    assert seen == [[]]                                  # disarm went out before anything was recorded
+    (r,) = results(tmp_path, "goal")
+    assert r["id"] == "L4.goal" and r["result"] == "FAIL" and r["evidence"] == "interrupted"
+
+
+def test_goal_ctrl_c_during_goal_send_disarms(tmp_path, robot):
+    armed_robot(tmp_path, robot)
+
+    def interrupted_send(r, msg):
+        if msg["cmd"] == "goal":
+            raise KeyboardInterrupt
+        return "continue"
+    robot.on_send = interrupted_send
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal", "disarm"]
+    assert results(tmp_path, "goal")[0]["evidence"] == "interrupted"
+
+
+def test_goal_ctrl_c_disarm_raises_no_retry(tmp_path, robot, capsys):
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+
+    def failing_disarm(r, msg):
+        if msg["cmd"] == "disarm":
+            raise OSError("network down")
+        return "continue"
+    robot.on_send = failing_disarm
+    robot.on_sleep = lambda r: (_ for _ in ()).throw(KeyboardInterrupt) if r.t - r.sent[0][2] > 0.5 else None
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal", "disarm"]
+    assert results(tmp_path, "goal")[0]["evidence"] == "interrupted"
+    assert "remote" in capsys.readouterr().out
+
+
+def test_goal_second_ctrl_c_during_disarm_ignored(tmp_path, robot):
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+    handlers = []
+
+    def disarm_sees_sigint(r, msg):
+        if msg["cmd"] == "disarm":
+            handlers.append(signal.getsignal(signal.SIGINT))
+        return "continue"
+    robot.on_send = disarm_sees_sigint
+    robot.on_sleep = lambda r: (_ for _ in ()).throw(KeyboardInterrupt) if r.t - r.sent[0][2] > 0.5 else None
+    before = signal.getsignal(signal.SIGINT)
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert handlers == [signal.SIG_IGN]
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_goal_timeout_disarms_first(tmp_path, robot):
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+    seen = []
+    robot.on_send = _disarm_spy(tmp_path, seen)
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal", "disarm"]
+    assert seen == [[]]
+    t_goal, t_disarm = robot.sent[0][2], robot.sent[1][2]
+    assert 60.0 <= t_disarm - t_goal < 61.0
+    assert results(tmp_path, "goal")[0]["evidence"] == "timeout"
+
+
+def test_goal_sigterm_is_ctrl_c(tmp_path, robot):
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+    before = signal.getsignal(signal.SIGTERM)
+    fired = []
+
+    def term(r):
+        if not fired and r.t - r.sent[0][2] > 0.5:
+            fired.append(1)
+            h = signal.getsignal(signal.SIGTERM)
+            assert h not in (signal.SIG_DFL, None, before), "no SIGTERM handler during goal: would kill pytest"
+            os.kill(os.getpid(), signal.SIGTERM)
+    robot.on_sleep = term
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal", "disarm"]
+    assert results(tmp_path, "goal")[0]["evidence"] == "interrupted"
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_goal_not_confirmed_disarms(tmp_path, robot):
+    """No reply: the goal may be in the dataflow without anyone watching it -> disarm, FAIL."""
+    armed_robot(tmp_path, robot)
+    robot.reply = None
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal", "disarm"]
+    assert results(tmp_path, "goal")[0]["result"] == "FAIL"
+
+
+def test_goal_internal_error_disarms(tmp_path, robot, monkeypatch):
+    armed_robot(tmp_path, robot)
+
+    def boom(*a, **k):
+        raise RuntimeError("log unreadable")
+    monkeypatch.setattr(live, "_goal_ends", boom)
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal", "disarm"]
+    assert "log unreadable" in results(tmp_path, "goal")[0]["evidence"]
+
+
+def test_goal_ctrl_c_before_send_sends_nothing(tmp_path, robot, monkeypatch):
+    armed_robot(tmp_path, robot)
+
+    def ctrl_c(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(live, "load_kit", ctrl_c)
+    assert goal(tmp_path, 1.0, -0.2, 30) == 2
+    assert robot.sent == []
+
+
+# ---------------------------------------------------------------- disarm / estop / release
+
+def test_disarm_pass(tmp_path, robot, capsys):
+    armed_robot(tmp_path, robot)
+    capsys.readouterr()
+    assert L(tmp_path, "disarm") == 0
+    assert [(m, p) for m, p, _ in robot.sent] == [({"cmd": "disarm"}, 9998)]
+    assert "9998" in capsys.readouterr().out.splitlines()[0]
+    assert results(tmp_path, "disarm")[0]["id"] == "L4.disarm"
+    assert results(tmp_path, "disarm")[0]["result"] == "PASS"
+
+
+def test_disarm_stays_armed_fail(tmp_path, robot):
+    armed_robot(tmp_path, robot)
+    robot.obeys = False
+    assert L(tmp_path, "disarm") == 1
+    assert robot.cmds() == ["disarm"]
+
+
+def test_disarm_custom_port(tmp_path, robot, capsys):
+    assert L(tmp_path, "disarm", "--port", "19997") == 0
+    assert robot.sent[0][1] == 19997
+    assert "19997" in capsys.readouterr().out.splitlines()[0]
+
+
+def test_estop_moving_refused(tmp_path, robot):
+    robot.moving = True
+    robot.advance(1.5)
+    assert L(tmp_path, "estop") == 2
+    assert robot.sent == []
+
+
+def test_estop_no_fresh_pose_refused(tmp_path, robot):
+    robot.silent.add("map_base")
+    robot.advance(1.2)
+    assert L(tmp_path, "estop") == 2
+    assert robot.sent == []
+
+
+def test_estop_spread_just_under_1cm_ok(tmp_path, robot):
+    robot.pose[0] += 0.009
+    robot.advance(0.3)
+    assert L(tmp_path, "estop") == 0
+    assert robot.cmds() == ["estop"]
+
+
+def test_estop_pass_and_fail(tmp_path, robot):
+    assert L(tmp_path, "estop") == 0
+    assert robot.cmds() == ["estop"]
+    (r,) = results(tmp_path, "estop")
+    assert r["id"] == "L4.estop" and r["result"] == "PASS"
+    robot._set(estop=False)
+    robot.obeys = False
+    robot.advance(0.5)
+    assert L(tmp_path, "estop") == 1
+    assert robot.cmds() == ["estop", "estop"]
+
+
+def test_release(tmp_path, robot):
+    robot._set(estop=True)
+    robot.advance(0.3)
+    assert L(tmp_path, "release") == 0
+    assert robot.cmds() == ["release"]
+    assert results(tmp_path, "release")[0]["result"] == "PASS"
+    robot._set(estop=True)
+    robot.obeys = False
+    assert L(tmp_path, "release") == 1
+
+
+# ---------------------------------------------------------------- help, one step per call
+
+@pytest.mark.parametrize("step", ["arm", "goal"])
+def test_help_says_go(step, capsys):
+    with pytest.raises(SystemExit) as e:
+        runmod.main(["live", step, "--help"])
+    assert e.value.code == 0
+    assert "Run only after the user says go." in capsys.readouterr().out
+
+
+def test_live_needs_a_step(capsys):
+    with pytest.raises(SystemExit) as e:
+        runmod.main(["live"])
+    assert e.value.code == 2
+
+
+def test_each_step_sends_only_its_own_command(tmp_path, robot):
+    assert L(tmp_path, "preflight") == 0
+    assert robot.cmds() == []
+    assert L(tmp_path, "arm") == 0
+    assert robot.cmds() == ["arm"]
+    robot.advance(0.5)
+    assert goal(tmp_path, 1.0, -0.2, 30) == 0
+    assert robot.cmds() == ["arm", "goal"]
+    assert L(tmp_path, "disarm") == 0
+    assert robot.cmds() == ["arm", "goal", "disarm"]
+    robot.advance(1.5)
+    assert L(tmp_path, "estop") == 0
+    assert L(tmp_path, "release") == 0
+    assert robot.cmds() == ["arm", "goal", "disarm", "estop", "release"]
+    ids = [r["id"] for r in results(tmp_path)]
+    assert ids == ["L4.trust", "L4.refine", "L4.chassis", "L4.arm", "L4.goal", "L4.disarm", "L4.estop",
+                   "L4.release"]
+
+
+# ---------------------------------------------------------------- report
+
+def _check_report(tmp_path, robot="tracer_mini", site="garage_20261121", exceptions=()):
+    w = tmp_path / "w"
+    w.mkdir(exist_ok=True)
+    rs = [CheckResult("static.x", 0, "L0", "PASS", "ok"), CheckResult("C1.boot_disarmed", 1, "rule 1", "PASS", {}),
+          CheckResult("S1.streams", 2, "L2 S1", "PASS", {})]
+    write_report(str(w / "report.json"), {"robot": robot, "site": site, "requested_level": 2, "repo": REPO,
+                                          "exceptions": list(exceptions)}, rs)
+    return w / "report.json"
+
+
+def _live_json(tmp_path, *entries_):
+    w = tmp_path / "w"
+    w.mkdir(exist_ok=True)
+    (w / "live.json").write_text(json.dumps(list(entries_)))
+
+
+def _entry(step, t, *res):
+    return {"step": step, "time": t, "run": "/r", "results": [
+        {"id": i, "level": 4, "clause": "L4", "result": v, "evidence": None} for i, v in res]}
+
+
+ALL_PASS = [_entry("preflight", 1.0, ("L4.trust", "PASS"), ("L4.refine", "PASS"), ("L4.chassis", "PASS")),
+            _entry("arm", 2.0, ("L4.arm", "PASS")), _entry("goal", 3.0, ("L4.goal", "PASS")),
+            _entry("disarm", 4.0, ("L4.disarm", "PASS")), _entry("estop", 5.0, ("L4.estop", "PASS")),
+            _entry("release", 6.0, ("L4.release", "PASS"))]
+
+
+def report(tmp_path, *extra):
+    return L(tmp_path, "report", "--robot", "tracer_mini", "--site", "garage_20261121", *extra)
+
+
+def test_report_merges_to_level4(tmp_path, capsys):
+    _check_report(tmp_path)
+    _live_json(tmp_path, *ALL_PASS)
+    assert report(tmp_path) == 0
+    d = json.load(open(str(tmp_path / "w" / "report_l4.json")))
+    assert d["level"] == 4 and d["meta"]["requested_level"] == 4 and d["meta"]["site"] == "garage_20261121"
+    assert [r["id"] for r in d["results"] if r["level"] == 4] == list(live.L4_IDS)
+    assert "level: L4" in capsys.readouterr().out
+    assert json.load(open(str(tmp_path / "w" / "report.json")))["level"] == 2     # the check report is untouched
+
+
+def test_report_latest_result_per_id(tmp_path):
+    _check_report(tmp_path)
+    _live_json(tmp_path, _entry("goal", 0.5, ("L4.goal", "FAIL")), *ALL_PASS)
+    assert report(tmp_path) == 0
+    _live_json(tmp_path, *ALL_PASS, _entry("goal", 9.0, ("L4.goal", "FAIL")))
+    assert report(tmp_path) == 1
+    assert json.load(open(str(tmp_path / "w" / "report_l4.json")))["level"] == 2
+
+
+def test_report_missing_step_is_skip_not_l4(tmp_path):
+    _check_report(tmp_path)
+    _live_json(tmp_path, *[e for e in ALL_PASS if e["step"] != "estop"])
+    assert report(tmp_path) == 1
+    d = json.load(open(str(tmp_path / "w" / "report_l4.json")))
+    assert d["level"] == 2
+    assert [r["result"] for r in d["results"] if r["id"] == "L4.estop"] == ["SKIP"]
+
+
+def test_report_refusals_are_not_results(tmp_path):
+    _check_report(tmp_path)
+    _live_json(tmp_path, *ALL_PASS, {"step": "goal", "time": 9.0, "run": "/r", "refused": "too far",
+                                     "results": []})
+    assert report(tmp_path) == 0
+
+
+def test_report_approved_exception_applies_to_l4(tmp_path):
+    ex = {"check": "L4.estop", "reason": "no estop on this base", "approved_by": "bob", "date": "2026-11-25"}
+    _check_report(tmp_path, exceptions=[ex])
+    _live_json(tmp_path, *[e for e in ALL_PASS if e["step"] != "estop"], _entry("estop", 5.0, ("L4.estop", "FAIL")))
+    assert report(tmp_path) == 0
+    d = json.load(open(str(tmp_path / "w" / "report_l4.json")))
+    assert [r["result"] for r in d["results"] if r["id"] == "L4.estop"] == ["EXEMPT"] and d["level"] == 4
+
+
+def test_report_check_report_option(tmp_path):
+    p = _check_report(tmp_path)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    os.rename(str(p), str(other / "r.json"))
+    _live_json(tmp_path, *ALL_PASS)
+    assert report(tmp_path, "--check-report", str(other / "r.json")) == 0
+    assert json.load(open(str(other / "report_l4.json")))["level"] == 4
+
+
+@pytest.mark.parametrize("bad", ["robot", "site", "no_report", "no_live"])
+def test_report_env_errors(tmp_path, bad, capsys):
+    if bad != "no_report":
+        _check_report(tmp_path, robot="other" if bad == "robot" else "tracer_mini",
+                      site="elsewhere" if bad == "site" else "garage_20261121")
+    if bad != "no_live":
+        _live_json(tmp_path, *ALL_PASS)
+    assert report(tmp_path) == 2
+    assert not (tmp_path / "w" / "report_l4.json").exists()
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_bad_port_exit2_nothing_sent(tmp_path, robot):
+    assert L(tmp_path, "disarm", "--port", "70000") == 2
+    assert robot.sent == []
+
+
+def test_corrupt_live_json_arm_exit2_nothing_sent(tmp_path, robot):
+    (tmp_path / "w").mkdir()
+    (tmp_path / "w" / "live.json").write_text('{"not": "a list"}')
+    assert L(tmp_path, "arm") == 2
+    assert robot.sent == []

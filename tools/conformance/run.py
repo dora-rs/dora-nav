@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """run.py check --robot R --site S --level N [--work DIR] [--report FILE] [--repo DIR]
    run.py selftest [--work DIR] [--report FILE] [--repo DIR]
-   run.py live      (not implemented yet)
+   run.py live STEP [--work DIR] [--port 9998] ...   (L4 on the real robot; conflib/live.py; run.py live --help)
 
 check exit status: 0 the requested level was reached; 1 a FAIL, or the level was not reached; 2 usage or environment
 error (one line on stderr).
 selftest (conflib/selftest.py; needs vcan0, dora, the built tracer_dora_node and the Studio bridge; about 10 min):
 one line per case as it ends, the report in <work>/selftest_report.json; exit 0 every selftest.* PASS, 1 otherwise,
-2 usage or environment error (no report)."""
+2 usage or environment error (no report).
+live: one checklist step per call (preflight, arm, goal, disarm, estop, release, report), each only after the user's
+go; exit 0 PASS, 1 FAIL, 2 refused (nothing sent) or environment error."""
 import argparse
 import os
 import sys
@@ -18,6 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "profile"))
 
 from conflib.chassis_suite import run_chassis  # noqa: E402
 from conflib.kit import KitError, load_kit  # noqa: E402
+from conflib.live import add_parser as add_live_parser  # noqa: E402
 from conflib.report import EnvError, apply_exceptions, level_reached, summary, write_report  # noqa: E402
 from conflib.selftest import print_progress, run_selftest  # noqa: E402
 from conflib.sim_suite import run_sim  # noqa: E402
@@ -97,10 +100,6 @@ def cmd_selftest(args):
     return 0 if results and n_pass == len(results) else 1
 
 
-def cmd_not_yet(args):
-    raise EnvError("%s: not implemented yet" % args.cmd)
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="run.py", description="Robot-kit conformance runner.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -118,7 +117,7 @@ def main(argv=None):
     s.add_argument("--report", help="report file (default: <work>/selftest_report.json)")
     s.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
     s.set_defaults(fn=cmd_selftest)
-    sub.add_parser("live", help="not implemented yet").set_defaults(fn=cmd_not_yet)
+    add_live_parser(sub, REPO)
     args = ap.parse_args(argv)
     try:
         return args.fn(args)
