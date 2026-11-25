@@ -39,6 +39,7 @@ def test_approved_exception():
     ex = [{"check": "C7.rc_override", "reason": "no rc", "approved_by": "bob", "date": None}]
     out = apply_exceptions([R("C7.rc_override", 1, "FAIL"), R("C1", 1, "PASS")], ex)
     assert [r.result for r in out] == ["EXEMPT", "PASS"]
+    assert out[0].evidence == {"original": None, "exception": ex[0]}
     assert level_reached([R("a", 0, "PASS")] + out) == 1
 
 

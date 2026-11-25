@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""run.py check --robot R --site S --level N [--work DIR] [--report FILE] [--repo DIR]
+   run.py selftest | live      (not implemented yet)
+
+Exit status: 0 the requested level was reached; 1 a FAIL, or the level was not reached; 2 usage or environment
+error (one line on stderr)."""
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "profile"))
+
+from conflib.kit import KitError, load_kit  # noqa: E402
+from conflib.report import EnvError, apply_exceptions, level_reached, summary, write_report  # noqa: E402
+from conflib.static_checks import run_static  # noqa: E402
+
+REPO = os.path.dirname(os.path.dirname(HERE))
+
+
+def _suite(name):
+    """The L1 / L2 groups plug in here (tasks 5, 7): a function (repo, robot, site, work) -> [CheckResult]."""
+    raise EnvError("level %s: not implemented yet" % name)
+
+
+# level -> test group; add run_chassis (1) and run_sim (2) here.
+GROUPS = {
+    0: run_static,
+    1: lambda *a: _suite("1"),
+    2: lambda *a: _suite("2"),
+}
+LEVEL_CHOICES = (0, 1, 2, 4)
+
+
+def cmd_check(args):
+    repo = os.path.abspath(args.repo)
+    work = args.work or os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance", args.robot)
+    if args.level == 4:
+        raise EnvError("level 4: not implemented yet (use the live subcommand)")
+    for lv in sorted(GROUPS):          # fail early, before anything runs
+        if lv > args.level:
+            break
+        if GROUPS[lv] is not run_static:
+            GROUPS[lv](repo, args.robot, args.site, work)   # raises EnvError until wired in
+    results = []
+    for lv in sorted(GROUPS):
+        if lv <= args.level:
+            results += GROUPS[lv](repo, args.robot, args.site, work)
+    try:
+        exceptions = load_kit(repo, args.robot)["exceptions"]
+    except KitError:
+        exceptions = []                # static.kit already reports it
+    results = apply_exceptions(results, exceptions)
+    print(summary(results))
+    meta = {"robot": args.robot, "site": args.site, "requested_level": args.level, "repo": repo,
+            "exceptions": exceptions}
+    report = args.report or os.path.join(work, "report.json")
+    os.makedirs(os.path.dirname(os.path.abspath(report)), exist_ok=True)
+    write_report(report, meta, results)
+    reached = level_reached(results)
+    ok = reached is not None and reached >= args.level and not any(r.result == "FAIL" for r in results)
+    return 0 if ok else 1
+
+
+def cmd_not_yet(args):
+    raise EnvError("%s: not implemented yet" % args.cmd)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="run.py", description="Robot-kit conformance runner.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check", help="L0 static / L1 chassis / L2 sim checks up to --level")
+    c.add_argument("--robot", required=True)
+    c.add_argument("--site", required=True)
+    c.add_argument("--level", type=int, required=True, choices=LEVEL_CHOICES)
+    c.add_argument("--work", help="work directory (default: $TMPDIR/conformance/<robot>)")
+    c.add_argument("--report", help="report file (default: <work>/report.json)")
+    c.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
+    c.set_defaults(fn=cmd_check)
+    for name in ("selftest", "live"):
+        sub.add_parser(name, help="not implemented yet").set_defaults(fn=cmd_not_yet)
+    args = ap.parse_args(argv)
+    try:
+        return args.fn(args)
+    except EnvError as e:
+        print("run.py: %s" % e, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

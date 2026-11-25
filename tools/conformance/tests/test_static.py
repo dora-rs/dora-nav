@@ -1,0 +1,96 @@
+import os
+import shutil
+
+import pytest
+import yaml
+
+from conflib.static_checks import _check_bridge_identity, run_static
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+
+
+def by_id(results):
+    return {r.id: r for r in results}
+
+
+def make_repo(tmp_path):
+    dst = tmp_path / "repo"
+    dst.mkdir()
+    for d in ("robots", "sites"):
+        shutil.copytree(os.path.join(REPO, d), str(dst / d))
+    shutil.copytree(os.path.join(REPO, "tools", "profile"), str(dst / "tools" / "profile"),
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    for root, dirs, _ in os.walk(os.path.join(REPO, "modules")):
+        if os.path.basename(root) == "config":
+            rel = os.path.relpath(root, REPO)
+            shutil.copytree(root, str(dst / rel))
+            dirs[:] = []
+    return str(dst)
+
+
+def test_tracer_all_pass(tmp_path):
+    rs = run_static(REPO, "tracer_mini", "garage_20261121", str(tmp_path / "w"))
+    d = by_id(rs)
+    assert all(r.level == 0 for r in rs)
+    assert all(r.result == "PASS" for r in rs), [(r.id, r.evidence) for r in rs if r.result != "PASS"]
+    for k in ("static.profile", "static.render", "static.configs", "static.drivers_implemented", "static.kit",
+              "static.double", "static.model", "static.rpp_safety", "static.bridge_identity", "static.golden"):
+        assert k in d
+
+
+def test_repo_not_written(tmp_path):
+    gen = os.path.join(REPO, "apps", "tracer", "gen")
+    before = sorted(os.listdir(gen)) if os.path.isdir(gen) else None
+    run_static(REPO, "tracer_mini", "garage_20261121", str(tmp_path / "w"))
+    assert (sorted(os.listdir(gen)) if os.path.isdir(gen) else None) == before
+
+
+def test_no_double_fails(tmp_path):
+    repo = make_repo(tmp_path)
+    p = os.path.join(repo, "robots", "_drivers", "tracer_agilex.yaml")
+    d = yaml.safe_load(open(p))
+    del d["double"]
+    yaml.safe_dump(d, open(p, "w"))
+    rs = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert rs["static.double"].result == "FAIL"
+    assert "static.golden" not in rs
+
+
+def test_collision_off_fails(tmp_path):
+    repo = make_repo(tmp_path)
+    p = os.path.join(repo, "robots", "tracer_mini", "robot.yaml")
+    t = open(p).read()
+    assert "use_collision_detection: true" in t
+    open(p, "w").write(t.replace("use_collision_detection: true", "use_collision_detection: false"))
+    rs = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert rs["static.rpp_safety"].result == "FAIL"
+
+
+def test_big_model_fails(tmp_path):
+    repo = make_repo(tmp_path)
+    with open(os.path.join(repo, "robots", "tracer_mini", "model", "tracer_mini.stl"), "wb") as f:
+        f.write(b"\0" * (5 * 1024 * 1024))
+    rs = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert rs["static.model"].result == "FAIL"
+
+
+def test_broken_profile_does_not_raise(tmp_path):
+    repo = make_repo(tmp_path)
+    p = os.path.join(repo, "robots", "tracer_mini", "robot.yaml")
+    open(p, "w").write("robot: TODO\n")
+    rs = run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w"))
+    assert rs[0].id == "static.profile" and rs[0].result == "FAIL" and "robot.yaml" in rs[0].evidence
+    assert [r.id for r in rs] == ["static.profile"]
+
+
+ROBOT = {"robot_id": "tracer", "base": {"footprint": [[0.09, 0.2], [0.09, -0.2], [-0.31, -0.2], [-0.31, 0.2]]}}
+BRIDGE = {"robot_id": "tracer", "footprint": [[0.09, 0.2], [0.09, -0.2], [-0.31, -0.2], [-0.31, 0.2]]}
+
+
+def test_bridge_identity():
+    assert _check_bridge_identity(BRIDGE, ROBOT).result == "PASS"
+    assert _check_bridge_identity(dict(BRIDGE, robot_id="x"), ROBOT).result == "FAIL"
+    assert _check_bridge_identity(dict(BRIDGE, footprint=BRIDGE["footprint"][:3]), ROBOT).result == "FAIL"
+    moved = [list(p) for p in BRIDGE["footprint"]]
+    moved[0][0] = 0.1
+    assert _check_bridge_identity(dict(BRIDGE, footprint=moved), ROBOT).result == "FAIL"

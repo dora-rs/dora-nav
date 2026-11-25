@@ -5,6 +5,10 @@ from dataclasses import asdict, dataclass
 LEVELS = (0, 1, 2, 4)
 
 
+class EnvError(Exception):
+    """A usage or environment problem (not a driver's fault): the run ends with exit code 2."""
+
+
 @dataclass
 class CheckResult:
     id: str
@@ -16,11 +20,12 @@ class CheckResult:
 
 def apply_exceptions(results, exceptions):
     """FAIL/SKIP with an approved exception become EXEMPT; an exception without approved_by is itself a FAIL."""
-    approved = {e["check"] for e in exceptions if e.get("approved_by")}
+    approved = {e["check"]: e for e in exceptions if e.get("approved_by")}
     out = []
     for r in results:
         if r.id in approved and r.result in ("FAIL", "SKIP"):
-            r = CheckResult(r.id, r.level, r.clause, "EXEMPT", r.evidence)
+            r = CheckResult(r.id, r.level, r.clause, "EXEMPT",
+                            {"original": r.evidence, "exception": approved[r.id]})
         out.append(r)
     for e in exceptions:
         if not e.get("approved_by"):
