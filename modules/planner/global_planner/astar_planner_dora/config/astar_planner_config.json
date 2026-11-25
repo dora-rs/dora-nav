@@ -1,5 +1,5 @@
 {
-  "_comment": "Module default = the behaviour of the original hard-coded node (apps/run.yml): map ../maps/pgm/map.yaml relative to the dataflow directory, obstacles inflated by a 0.2 m radius, unknown cells free, one plan per goal, path resampled every 0.3 m. The original snapped start / goal to the nearest free cell without a limit; 1.0 m here.",
+  "_comment": "Module default = the behaviour of the original hard-coded node (apps/run.yml): map ../maps/pgm/map.yaml relative to the dataflow directory, obstacles inflated by a 0.2 m radius, unknown cells free, one plan per goal, path resampled every 0.3 m. The original snapped start / goal to the nearest free cell without a limit; 1.0 m here. clearance band off (clearance_radius / clearance_penalty 0) and the obstacle layer ranges (3.5 / 4.0 m) are the node's code defaults, listed so a robot profile can override them (tools/profile only accepts keys this file has). With a robot profile, footprint and map_yaml come from the profile and robot_radius is dropped (the planner prefers robot_radius over the footprint).",
   "map_yaml": "../maps/pgm/map.yaml",
   "robot_radius": 0.2,
   "inflation_radius": 0.2,
@@ -7,5 +7,11 @@
   "goal_tolerance": 1.0,
   "replan_period_s": 0.0,
   "resample_m": 0.3,
-  "unknown_is_lethal": false
+  "unknown_is_lethal": false,
+  "clearance_radius": 0.0,
+  "clearance_penalty": 0.0,
+  "obstacle": {
+    "obstacle_max_range": 3.5,
+    "raytrace_max_range": 4.0
+  }
 }

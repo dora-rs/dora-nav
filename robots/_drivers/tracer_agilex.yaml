@@ -1,0 +1,12 @@
+# Chassis driver: AgileX Tracer / Tracer Mini over CAN (ugv_sdk), modules/chassis/tracer_dora_node.
+# Interface as docs/CHASSIS_CONTRACT.md: cmd_vel / arm / estop / tick in, odom / state out.
+name: tracer_agilex
+kind: chassis
+implemented: true
+config:                           # gen/chassis.json = default <- robot chassis.params <- from_profile
+  default: modules/chassis/tracer_dora_node/config/tracer_agilex_default.json
+  required_params: [port]         # chassis.params must give the CAN interface
+  from_profile:                   # config key: profile field (that field is the only source)
+    max_v: kinematics.max_linear
+    max_w: kinematics.max_angular
+node: {}                          # the dataflow node block comes with the dataflow renderer (Task 4)

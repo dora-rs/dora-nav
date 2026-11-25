@@ -1,0 +1,14 @@
+# Lidar driver: Livox Mid-360 (Livox-SDK2), modules/drivers/livox_driver; outputs pointcloud (MID360 format) and imu.
+name: livox_mid360
+kind: lidar
+implemented: true
+config:                           # gen/lidar.json = default <- from_profile
+  default: modules/drivers/livox_driver/config/MID360_default.json
+  from_profile:                   # config path (key.key, [i] / [*] for list items): profile field
+    MID360.host_net_info.cmd_data_ip: sensors.lidar.network.host_ip
+    MID360.host_net_info.push_msg_ip: sensors.lidar.network.host_ip
+    MID360.host_net_info.point_data_ip: sensors.lidar.network.host_ip
+    MID360.host_net_info.imu_data_ip: sensors.lidar.network.host_ip
+    "Mid360s.host_net_info[*].host_ip": sensors.lidar.network.host_ip
+    "lidar_configs[0].ip": sensors.lidar.network.lidar_ip
+node: {}                          # the dataflow node block comes with the dataflow renderer (Task 4)

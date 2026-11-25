@@ -1,0 +1,6 @@
+{
+  "_comment": "Module's robot-neutral default (robot profile, docs/ROBOT_PROFILE.md): tools/profile renders the node config from this file, then the robot profile's modules.cmd_gate overrides, then the values it derives from the robot / site profiles (max_vx / max_wz from kinematics.max_linear / max_angular), which always win. Zero when the status or the command is older than 0.5 s; cancel the goal after 2.0 s of continuous localization loss; never reverses. Without max_vx / max_wz (this file alone) there is no cap.",
+  "stale_cmd_s": 0.5,
+  "stale_status_s": 0.5,
+  "cancel_after_s": 2.0
+}

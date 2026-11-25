@@ -1,0 +1,8 @@
+{
+  "_comment": "Module's robot-neutral default (robot profile, docs/ROBOT_PROFILE.md): tools/profile renders the node config from this file, then the robot profile's modules.goal_resume overrides (this module has no physical values, so nothing is derived). Resume a user goal lost to localization at most 2 times, after loc_trust has been ok for 1 s with loc_refine TRACKING; a cancel counts as the gate's only after >= 1.5 s of loss; a pending goal expires after 120 s; no trust status for 1 s = lost.",
+  "max_resumes": 2,
+  "settle_s": 1.0,
+  "min_loss_s": 1.5,
+  "pending_timeout_s": 120.0,
+  "trust_stale_s": 1.0
+}

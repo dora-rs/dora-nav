@@ -1,0 +1,9 @@
+{
+  "_comment": "Driver tracer_agilex's robot-neutral default (robots/_drivers/tracer_agilex.yaml): tools/profile renders the chassis node config from this file, then the robot profile's chassis.params (port: the CAN interface), then max_v / max_w from kinematics.max_linear / max_angular. min battery 22.0 V (the Tracer's 24 V pack); command timeout 0.5 s (the base firmware itself stops ~0.65 s after the last 0x111). link_fresh_s: zeros while armed once the base feedback (0x221, ~50 Hz) is older than this -- frames queued while a CAN cable is out end in zeros. can_mode_grace_s: armed but the base still not in CAN mode after this -> stop.",
+  "cmd_timeout_s": 0.5,
+  "stop_hold_s": 0.5,
+  "min_battery_v": 22.0,
+  "base_silent_s": 1.0,
+  "link_fresh_s": 0.15,
+  "can_mode_grace_s": 1.0
+}
