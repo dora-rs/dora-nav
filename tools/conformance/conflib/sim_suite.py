@@ -10,9 +10,10 @@ robot. Order (waits in the constants below):
   S1 start     dviz_probe --seconds 90 --expect <work>/expect.json in the background, as soon as the bridge has
                answered (a Zenoh client fails at once when nobody listens yet)
   S2           check_cmds.sh's sequence (R8): goal while disarmed -> not_armed; tracer_ctl arm; every test_goal ->
-               ok + SUCCEEDED; a goal >= 0.5 m from the last one again and an e-stop 2 s later -> CANCELED; arm /
-               release -> not_allowed; goal without token -> bad_token; e-stop without token -> ok
-  S1 judge     the probe's exit 0 and "dviz_probe: all expectations met"
+               ok + SUCCEEDED; a goal >= 0.5 m from the last one again and an e-stop 2 s after its ack -> CANCELED;
+               arm / release -> not_allowed; goal without token -> bad_token; e-stop without token -> ok
+  S1 judge     the probe's exit 0 and "dviz_probe: all expectations met"; the expectations are the profile's
+               (derive_expect), with the nav/goal cap raised by the suite's own goals (R25: two publishes each)
   cleanup      tracer_ctl release, disarm; dora stop
   S3.model     the bridge log's "robot model ... sha256 <sha>" == bridge.json robot_model_sha256 == the model file's
 The steps only send and record (marks); judge() decides afterwards from the marks and the bridge's node log. Raw
@@ -26,8 +27,10 @@ command line (--token-file); it is removed after the run.
 
 Refusals (EnvError, exit 2, no results), all before Dora is asked to start anything: a Studio binary, a stack binary
 or script is missing or not executable; a conf-* dataflow is running; TCP 7452 or UDP 19997 is taken. EnvError also
-when the dataflow does not start, when the bridge never answers within 30 s and its log shows it never listened
-(R23; when it did listen, no answer is S3.robot_id FAIL: a wrong robot_id), when dviz_probe cannot run to its end."""
+when the dataflow does not start; when the bridge never answers within 30 s and its log shows it never listened, or
+listened too late, or dviz_cmd never got through (exit 2 on every try) (R23, M2; when it listened in time and
+dviz_cmd got "no reply", that is S3.robot_id FAIL: a wrong robot_id); when dviz_probe cannot run to its end."""
+import datetime
 import hashlib
 import json
 import math
@@ -43,7 +46,7 @@ import yaml
 
 from conflib import dora_util
 from conflib.report import CheckResult, EnvError
-from conflib.sim_checks import SIM_WIRED, derive_expect, sim_bridge_config
+from conflib.sim_checks import SIM_WIRED, allow_event_publishes, derive_expect, sim_bridge_config
 from conflib.static_checks import check_work_dir
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -89,11 +92,14 @@ GATE_UNKNOWN_FOR_S = 10.0       # S2.not_armed: gate_unknown is tried again for 
 ARM_SETTLE_S = 1.0              # tracer_ctl arm -> the gate is armed (check_cmds.sh)
 GOAL_WAIT_S = 60                # every test_goal SUCCEEDED
 CANCEL_WAIT_S = 20              # the e-stopped goal CANCELED
-ESTOP_AFTER_S = 2.0             # goal sent -> e-stop
+ACK_WITHIN_S = 10.0             # e-stop goal: dviz_cmd started -> its ack line in sim_estop_goal.log
+ACK_POLL_S = 0.05
+ESTOP_AFTER_S = 2.0             # e-stop goal acknowledged -> e-stop (check_cmds.sh)
 ESTOP_GOAL_MIN_M = 0.5          # the re-sent goal is this far from the last one (R8)
 PROBE_SECONDS = 90
 PROBE_GRACE_S = 30.0            # dviz_probe: Zenoh open, summary, exit
 DC_SLACK_S = 15.0               # dviz_cmd beyond its own wait: Zenoh open, the 3 s query, exit
+LISTEN_MARGIN_S = 5.0           # S3.robot_id is judged only if the bridge listened this long before the window's end
 CTL_TIMEOUT_S = 10.0            # tracer_ctl waits 1 s for nav_command
 
 PROBE_OK = "dviz_probe: all expectations met"
@@ -109,6 +115,7 @@ STALE = ("cmd_token", "conf_sim.yml", "bridge_conf.json", "expect.json", "sim_cm
 # monkeypatched by the unit tests
 _now = time.monotonic
 _sleep = time.sleep
+_wall = time.time            # Dora's log time stamps are wall-clock UTC
 
 
 def flow_name(robot_id):
@@ -201,6 +208,11 @@ def s2_steps(goals):
     return steps
 
 
+def accepted_goal_sends(steps):
+    """How many goals the S2 sequence sends that the bridge accepts (want ok): each makes two nav/goal publishes."""
+    return sum(1 for st in steps if st.get("cmd") == "goal" and st.get("want") == "ok")
+
+
 def _num(v):
     return repr(float(v))
 
@@ -240,8 +252,21 @@ def parse_result(stdout):
 
 # --- the bridge's node log ------------------------------------------------------------------------------------------
 
+TS_RE = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(\.\d+)?(Z|\+00:?00)$")
+
+
+def parse_ts(v):
+    """A Dora log time stamp (UTC, e.g. 2026-11-25T22:16:07.338Z) as epoch seconds; None when it is not one."""
+    m = TS_RE.match(v) if isinstance(v, str) else None
+    if not m:
+        return None
+    base = datetime.datetime.strptime(m.group(1) + "T" + m.group(2), "%Y-%m-%dT%H:%M:%S")
+    return base.replace(tzinfo=datetime.timezone.utc).timestamp() + float(m.group(3) or 0)
+
+
 def read_node_log(path):
-    """The messages of a Dora node log (JSON lines with "msg"; other lines as they are); None when it is missing."""
+    """[{"ts": epoch s or None, "msg"}] of a Dora node log (JSON lines; other lines as they are, without a time);
+    None when it is missing."""
     try:
         with open(path, errors="replace") as f:
             raw = f.read().splitlines()
@@ -253,7 +278,10 @@ def read_node_log(path):
             d = json.loads(line)
         except ValueError:
             d = None
-        out.append(d["msg"] if isinstance(d, dict) and isinstance(d.get("msg"), str) else line)
+        if isinstance(d, dict) and isinstance(d.get("msg"), str):
+            out.append({"ts": parse_ts(d.get("ts")), "msg": d["msg"]})
+        else:
+            out.append({"ts": None, "msg": line})
     return out
 
 
@@ -261,6 +289,14 @@ def bridge_listening(lines):
     """The bridge opened its Zenoh session: run.rs prints the command-policy line (or the no-command-channel ERROR)
     only after open_session succeeded; the "listening on" config line comes before it and proves nothing."""
     return any("nav-bridge: goal/initialpose commands" in ln or "; no command channel" in ln for ln in lines)
+
+
+def listen_time(records):
+    """When the bridge started listening (the time stamp of its first listen line, see bridge_listening), or None."""
+    for r in records:
+        if bridge_listening([r["msg"]]):
+            return r["ts"]
+    return None
 
 
 def model_sha(lines):
@@ -479,13 +515,16 @@ class Session:
 
 
 def _wait_answer(s):
-    """S3.robot_id: a bare arm (no token) until a reply or ANSWER_WITHIN_S (check_cmds.sh step 0)."""
-    t0, n = _now(), 0
+    """S3.robot_id: a bare arm (no token) until a reply or ANSWER_WITHIN_S (check_cmds.sh step 0). Keeps every try's
+    exit code and the window's wall-clock ends, to tell a wrong robot_id from a late bridge or a failing tool (M2)."""
+    t0, w0, n, rcs = _now(), _wall(), 0, []
     while True:
         n += 1
         r = s.dc("S3.robot_id", "arm", req_id=_req_id("s3", n))
+        rcs.append(r["rc"])
         if r["result"] is not None or _now() - t0 + RETRY_S > ANSWER_WITHIN_S:
-            return dict(r, robot_id=s.robot_id, attempts=n, waited_s=round(_now() - t0, 2))
+            return dict(r, robot_id=s.robot_id, attempts=n, waited_s=round(_now() - t0, 2), rcs=rcs,
+                        wall_start=w0, wall_end=_wall(), stderr=_tail(s.log[-1]["stderr"]))
         _sleep(RETRY_S)
 
 
@@ -505,18 +544,32 @@ def _dc_step(s, st, i):
     return rec
 
 
+def _wait_ack(p, out, t0):
+    """Seconds from the background dviz_cmd's start to its ack line (its stdout file); None when none came within
+    ACK_WITHIN_S or it exited without one."""
+    while True:
+        if parse_result(_read(out)) is not None:
+            return round(_now() - t0, 2)
+        if p.poll() is not None or _now() - t0 >= ACK_WITHIN_S:
+            return round(_now() - t0, 2) if parse_result(_read(out)) is not None else None
+        _sleep(ACK_POLL_S)
+
+
 def _estop_cancels(s, st, i):
-    """The goal in the background, waiting for CANCELED; the e-stop after_s later."""
+    """The goal in the background, waiting for CANCELED; the e-stop after_s after the goal's ack (M1: dviz_cmd's
+    start-up must not eat into after_s, or the e-stop overtakes the goal). Without an ack the e-stop still goes out
+    (the check FAILs), so the later steps run against a latched gate as always."""
     argv = s.dc_argv("goal", st["goal"], _req_id(i, st["check"]), st["token"], st["wait"])
     t0 = _now()
     p, out, err = s.spawn("estop_goal", argv)
+    ack_s = _wait_ack(p, out, t0)
     _sleep(st["then"]["after_s"])
     e = s.dc(st["check"], st["then"]["cmd"], req_id=_req_id(i, "estop"), token=st["then"]["token"])
-    rc = _wait(p, st["wait"][1] + DC_SLACK_S - (_now() - t0))
+    rc = _wait(p, (ack_s or 0) + st["wait"][1] + DC_SLACK_S - (_now() - t0))
     text = _read(out)
     s._record(st["check"] + " (background goal)", argv, {"rc": rc, "stdout": text, "stderr": _read(err)}, t0)
     return {"check": st["check"], "want": st["want"], "goal_id": st["goal"]["id"],
-            "goal": {"result": parse_result(text), "rc": rc, "elapsed_s": round(_now() - t0, 2)},
+            "goal": {"result": parse_result(text), "rc": rc, "ack_s": ack_s, "elapsed_s": round(_now() - t0, 2)},
             "estop": dict(e, want=st["then"]["want"])}
 
 
@@ -617,9 +670,12 @@ def _judge_s2_rec(rec, ctl_arm):
         return _r(cid, CLAUSE_S2, "FAIL", rec["fail"])
     if "estop" in rec:
         g, e = rec["goal"], rec["estop"]
-        ok = e["result"] == e["want"] and g["result"] == "ok" and g["rc"] == 0
-        ev = {"goal": {"id": rec["goal_id"], "result": g["result"], "rc": g["rc"], "elapsed_s": g["elapsed_s"]},
+        ok = g["ack_s"] is not None and e["result"] == e["want"] and g["result"] == "ok" and g["rc"] == 0
+        ev = {"goal": {"id": rec["goal_id"], "result": g["result"], "rc": g["rc"], "ack_s": g["ack_s"],
+                       "elapsed_s": g["elapsed_s"]},
               "estop": {"result": e["result"], "rc": e["rc"]}}
+        if g["ack_s"] is None:
+            ev["why"] = "no goal ack within %g s; the e-stop went out without it" % ACK_WITHIN_S
         return _r(cid, CLAUSE_S2, "PASS" if ok else "FAIL", ev)
     ok = rec["result"] == rec["want"] and (rec["rc"] == 0 or not rec["wait"])
     ev = {"result": rec["result"], "rc": rec["rc"], "elapsed_s": rec["elapsed_s"]}
@@ -643,15 +699,46 @@ def _judge_s2(marks):
     return [_judge_s2_rec(rec, ctl_arm) for rec in marks["s2"] if "check" in rec]
 
 
-def _judge_robot_id(ans):
+def _judge_robot_id(ans, t_listen=None):
     ev = {"robot_id": ans["robot_id"], "result": ans["result"], "rc": ans["rc"], "attempts": ans["attempts"],
           "waited_s": ans["waited_s"]}
     if ans["result"] == "not_allowed":
         return _r("S3.robot_id", CLAUSE_S3, "PASS", ev)
     if ans["result"] is None:
-        ev["why"] = "no reply on dviz/%s/cmd within %g s although the bridge listens" % (ans["robot_id"],
-                                                                                        ANSWER_WITHIN_S)
+        ev["listened_at_s"] = round(t_listen - ans["wall_start"], 2)
+        ev["why"] = "no reply on dviz/%s/cmd within %g s although the bridge listened" % (ans["robot_id"],
+                                                                                         ANSWER_WITHIN_S)
     return _r("S3.robot_id", CLAUSE_S3, "FAIL", ev)
+
+
+def _check_no_reply(ans, records, log_path):
+    """No reply on dviz/<robot_id>/cmd within the window is the stack's FAIL (a wrong robot_id) only when the bridge
+    listened in time and dviz_cmd got through; returns the listen time. EnvError otherwise (R23, M2):
+      - the bridge never started listening;
+      - its listen line has no time stamp, so "in time" cannot be shown;
+      - it started listening less than LISTEN_MARGIN_S before the window's end (the log is read after dora stop,
+        so a late start looks like "listened");
+      - no try ended with dviz_cmd's own "no reply" (exit 1): every try failed in the tool or in Zenoh (exit 2) or
+        was killed."""
+    msgs = [r["msg"] for r in records]
+    if not bridge_listening(msgs):
+        err = next((m for m in msgs if "nav-bridge: ERROR" in m), None)
+        raise EnvError("the sim bridge never answered dviz/%s/cmd within %g s and never started listening on tcp %d "
+                       "(%s)" % (ans["robot_id"], ANSWER_WITHIN_S, BRIDGE_PORT,
+                                 err[:200] if err else "node log: %s" % log_path))
+    t_listen = listen_time(records)
+    if t_listen is None:
+        raise EnvError("the sim bridge never answered dviz/%s/cmd within %g s and its listen line in %s has no time "
+                       "stamp: cannot tell whether it listened in time" % (ans["robot_id"], ANSWER_WITHIN_S, log_path))
+    if t_listen > ans["wall_end"] - LISTEN_MARGIN_S:
+        raise EnvError("the sim bridge started listening only %.1f s into the %g s window (S3.robot_id needs it %g s "
+                       "before the end): a slow start, not a wrong robot_id" % (t_listen - ans["wall_start"],
+                                                                                ans["waited_s"], LISTEN_MARGIN_S))
+    if 1 not in ans["rcs"]:
+        raise EnvError("dviz_cmd never got through to the sim bridge on tcp %d (exit codes %s on %d tries): %s"
+                       % (BRIDGE_PORT, sorted({str(rc) for rc in ans["rcs"]}), ans["attempts"],
+                          ans["stderr"] or "no output"))
+    return t_listen
 
 
 def _judge_model(lines, model):
@@ -670,24 +757,21 @@ def _judge_model(lines, model):
     return _r("S3.model", CLAUSE_S3, "PASS" if ok else "FAIL", ev)
 
 
-def judge(marks, bridge_lines, model, log_path="?"):
-    """[S1.streams, S2.*, S3.robot_id, S3.model] from the marks and the bridge's node log (None: missing).
-    EnvError (R23 and tool failures): the bridge never answered and never listened; dviz_probe did not run to its
-    end (exit 2, or hung); the bridge ran but its node log is missing."""
+def judge(marks, bridge_log, model, log_path="?"):
+    """[S1.streams, S2.*, S3.robot_id, S3.model] from the marks and the bridge's node log (read_node_log records;
+    None: missing). EnvError (R23, M2 and tool failures): see _check_no_reply; dviz_probe did not run to its end
+    (exit 2, or hung); the bridge ran but its node log is missing."""
     ans = marks["robot_id"]
-    lines = bridge_lines or []
-    if ans["result"] is None and not bridge_listening(lines):
-        err = next((ln for ln in lines if "nav-bridge: ERROR" in ln), None)
-        raise EnvError("the sim bridge never answered dviz/%s/cmd within %g s and never started listening on tcp %d "
-                       "(%s)" % (ans["robot_id"], ANSWER_WITHIN_S, BRIDGE_PORT,
-                                 err[:200] if err else "node log: %s" % log_path))
+    records = bridge_log or []
+    t_listen = _check_no_reply(ans, records, log_path) if ans["result"] is None else None
     probe = marks["probe"]
     if probe["rc"] not in (0, 1):
         raise EnvError("dviz_probe did not run to its end (exit %s): %s"
                        % (probe["rc"], probe["stderr_tail"] or "no output"))
-    if bridge_lines is None and model["expected"]:
+    if bridge_log is None and model["expected"]:
         raise EnvError("the sim bridge answered but its node log %s is missing" % log_path)
-    return [_judge_s1(probe)] + _judge_s2(marks) + [_judge_robot_id(ans), _judge_model(lines, model)]
+    return [_judge_s1(probe)] + _judge_s2(marks) + [_judge_robot_id(ans, t_listen),
+                                                   _judge_model([r["msg"] for r in records], model)]
 
 
 # --- entry ----------------------------------------------------------------------------------------------------------
@@ -724,13 +808,17 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
             cfg = mutate_bridge(cfg)
         guard_bridge(cfg)
         _write_json(os.path.join(work, "bridge_conf.json"), cfg)
-        _write_json(os.path.join(work, "expect.json"), derive_expect(gen_cfg, SIM_WIRED))
+        steps = s2_steps(goals)
+        # R25: the suite's own goals each add two nav/goal publishes to the 0.5 Hz resend (worker.rs on_goal /
+        # on_goal_status); the replay golden had a single goal
+        expect = allow_event_publishes(derive_expect(gen_cfg, SIM_WIRED), "nav/goal",
+                                       2 * accepted_goal_sends(steps), PROBE_SECONDS)
+        _write_json(os.path.join(work, "expect.json"), expect)
         yml = os.path.join(work, "conf_sim.yml")
         with open(yml, "w") as f:
             f.write("# conformance L2 (tools/conformance/conflib/sim_suite.py); generated, do not edit\n")
             yaml.safe_dump(sim_dataflow(dora_nav, repo, os.path.join(work, "gen"), work, bins["bridge"], NAV_PORT),
                            f, sort_keys=False, default_flow_style=False)
-        steps = s2_steps(goals)
         marks = _session(Session(bins, robot_id, token_file, work), yml, flow_name(robot_id), steps)
     finally:
         try:

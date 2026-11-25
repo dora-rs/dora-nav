@@ -83,3 +83,24 @@ def test_unwired_and_unmapped_entities_dropped(bridge_cfg):
     for gone in ("map/grid", "map/cloud", "nav/plan", "nav/goal"):
         assert gone not in ents
     assert "nav/status" in ents
+
+
+def test_allow_event_publishes_raises_only_that_cap(bridge_cfg):
+    exp = sc.derive_expect(bridge_cfg, sc.SIM_WIRED)
+    before = copy.deepcopy(exp)
+    got = sc.allow_event_publishes(exp, "nav/goal", 6, 90.0)
+    assert abs(got["entities"]["nav/goal"]["max_hz"] - (0.55 + 6 / 90.0)) <= 1e-9
+    assert {k: v for k, v in got["entities"].items() if k != "nav/goal"} == \
+        {k: v for k, v in exp["entities"].items() if k != "nav/goal"}
+    assert got["max_total_bytes_per_s"] == exp["max_total_bytes_per_s"]
+    assert exp == before, "input must not be mutated"
+
+
+def test_allow_event_publishes_nothing_to_raise(bridge_cfg):
+    exp = sc.derive_expect(bridge_cfg, sc.SIM_WIRED - {"goal"})
+    assert "nav/goal" not in exp["entities"]
+    assert sc.allow_event_publishes(exp, "nav/goal", 6, 90.0) == exp           # not expected: unchanged
+    full = sc.derive_expect(bridge_cfg, sc.SIM_WIRED)
+    assert sc.allow_event_publishes(full, "nav/goal", 0, 90.0) == full          # no events: unchanged
+    with pytest.raises(ValueError):
+        sc.allow_event_publishes(full, "nav/goal", 2, 0)

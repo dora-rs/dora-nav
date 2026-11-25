@@ -1,6 +1,7 @@
 """L2 orchestration without Dora or Studio: the sim dataflow dict, the S2 step table, the refusals, and run_sim's flow
 with faked dviz_cmd / dviz_probe / tracer_ctl / dora (FakeStack answers the way the Studio bridge does). Nothing is
 sent to TCP 7452 or UDP 19997; nothing is started."""
+import datetime
 import json
 import math
 import os
@@ -120,6 +121,12 @@ def test_step_table_two_goals():
         ("estop", False, "ok")
 
 
+def test_accepted_goal_sends():
+    assert ss.accepted_goal_sends(ss.s2_steps(GARAGE)) == 3                # P, P5, P again (e-stop)
+    assert ss.accepted_goal_sends(ss.s2_steps([GARAGE[0]])) == 1           # no e-stop goal
+    assert ss.accepted_goal_sends([]) == 0
+
+
 @pytest.mark.parametrize("goals", [[GARAGE[0]], [GARAGE[1], {"id": "Q", "x": 0.0, "y": 0.3, "yaw_deg": 0.0}]])
 def test_step_table_without_a_far_goal_fails_estop_cancels(goals):
     by = {s["check"]: s for s in ss.s2_steps(goals) if "check" in s}
@@ -169,9 +176,30 @@ def test_bridge_log_signals():
 
 def test_read_node_log(tmp_path):
     p = tmp_path / "log_viz_bridge.jsonl"
-    p.write_text(json.dumps({"stream": "stdout", "msg": "nav-bridge: x"}) + "\nraw line\n")
-    assert ss.read_node_log(str(p)) == ["nav-bridge: x", "raw line"]
+    p.write_text(json.dumps({"ts": "2026-11-25T22:16:07.338Z", "stream": "stdout", "msg": "nav-bridge: x"})
+                 + "\nraw line\n")
+    recs = ss.read_node_log(str(p))
+    assert [r["msg"] for r in recs] == ["nav-bridge: x", "raw line"]
+    assert abs(recs[0]["ts"] - 1795644967.338) < 1e-6 and recs[1]["ts"] is None
     assert ss.read_node_log(str(tmp_path / "missing.jsonl")) is None
+
+
+@pytest.mark.parametrize("ts,want", [("2026-11-25T22:16:07.338Z", 1795644967.338),
+                                     ("2026-11-25T22:16:07Z", 1795644967.0),
+                                     ("2026-11-25T22:16:07.338123456Z", 1795644967.338123456),
+                                     ("2026-11-25T22:16:07.338+00:00", 1795644967.338),
+                                     ("2026-11-25T22:16:07.338+08:00", None), ("junk", None), (None, None)])
+def test_log_time_stamps_are_utc(ts, want):
+    got = ss.parse_ts(ts)
+    assert (got is None) if want is None else abs(got - want) < 1e-6
+
+
+def test_listen_time():
+    recs = [{"ts": 1.0, "msg": "nav-bridge: robot tracer, listening on tcp/0.0.0.0:7452, ..."},
+            {"ts": 2.5, "msg": "nav-bridge: goal/initialpose commands enabled"}]
+    assert ss.listen_time(recs) == 2.5                    # the policy line, after the Zenoh session opened
+    assert ss.listen_time(recs[:1]) is None
+    assert ss.listen_time([{"ts": None, "msg": recs[1]["msg"]}]) is None
 
 
 # --- refusals before anything starts --------------------------------------------------------------------------------
@@ -291,18 +319,30 @@ class FakeProc:
         self.returncode = -9
 
 
+WALL0 = 1795644000.0                   # the fake wall clock at fake monotonic 0
+
+
+def iso(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="milliseconds") \
+        .replace("+00:00", "Z")
+
+
 class FakeStack:
     """The sim stack as dviz_cmd / dviz_probe / tracer_ctl see it, answering like the Studio bridge (command.rs
-    decide): knobs make it wrong. The bridge reads <work>/bridge_conf.json and the token at start, like the real one."""
+    decide): knobs make it wrong. The bridge reads <work>/bridge_conf.json and the token at start, like the real one;
+    it listens from listen_at (fake seconds; None: never) -- before that dviz_cmd cannot open Zenoh (exit 2)."""
 
     def __init__(self, work, studio):
         self.work, self.studio = work, studio
-        self.listening = True
+        self.listen_at = 0.5
+        self.log_ts = True               # the bridge log carries Dora's time stamps
+        self.zenoh_broken = False        # dviz_cmd always exits 2 (a tool / Zenoh problem)
         self.remote_arm = False          # a bridge that lets Studio arm
         self.check_token = True
         self.goal_succeeds = True
         self.estop_cancels = True
         self.gate_unknown = 0
+        self.ack_delay = 0.3             # background goal: dviz_cmd start-up until its ack line (None: no ack)
         self.probe_rc, self.probe_err = 0, "dviz_probe: all expectations met\n"
         self.interrupt_on = None         # raise KeyboardInterrupt on this dviz_cmd --cmd
         self.armed = self.estop = False
@@ -310,7 +350,19 @@ class FakeStack:
         self.running = {"tracer-nav": "Running"}
         self.ports, self.stops, self.started = [], [], None
         self.clock = 0.0
+        self.timers = []                 # [(fake time, fn)] run by sleep
+        self.ack_clock = self.estop_clock = None
         self.bridge = self.token = self.token_mode = None
+
+    def sleep(self, s):
+        self.clock += s
+        for t, fn in sorted(self.timers, key=lambda x: x[0]):
+            if t <= self.clock:
+                self.timers.remove((t, fn))
+                fn()
+
+    def wall(self):
+        return WALL0 + self.clock
 
     # dora
     def start(self, yml, name, cwd):
@@ -322,23 +374,26 @@ class FakeStack:
         with open(tf) as f:
             self.token = f.read().strip()
         rid = self.bridge["robot_id"]
-        msgs = ["nav-bridge: started by Dora (dataflow %s, node viz_bridge)" % UUID,
-                "nav-bridge: robot %s, listening on %s, commands on dviz/%s/cmd to %s, node logs from x, graph from "
-                "nowhere" % (rid, ", ".join(self.bridge["listen"]), rid, self.bridge["cmd"]["forward"])]
-        if self.listening:
-            msgs.append("nav-bridge: goal/initialpose commands enabled")
+        t0 = self.clock + 0.1
+        msgs = [(t0, "nav-bridge: started by Dora (dataflow %s, node viz_bridge)" % UUID),
+                (t0, "nav-bridge: robot %s, listening on %s, commands on dviz/%s/cmd to %s, node logs from x, graph "
+                     "from nowhere" % (rid, ", ".join(self.bridge["listen"]), rid, self.bridge["cmd"]["forward"]))]
+        if self.listen_at is not None:
+            msgs.append((self.listen_at, "nav-bridge: goal/initialpose commands enabled"))
             if self.bridge.get("robot_model_file"):
-                msgs.append("nav-bridge: robot model %s (model/stl, 979134 bytes, sha256 %s) on dviz/%s/model"
-                            % (self.bridge["robot_model_file"], self.bridge["robot_model_sha256"], rid))
+                msgs.append((self.listen_at, "nav-bridge: robot model %s (model/stl, 979134 bytes, sha256 %s) on "
+                             "dviz/%s/model" % (self.bridge["robot_model_file"], self.bridge["robot_model_sha256"],
+                                                rid)))
         else:
-            msgs.append("nav-bridge: ERROR: zenoh open (listen tcp/0.0.0.0:7452): address in use; publishing "
-                        "nothing, Dora inputs are consumed and dropped until Stop")
+            msgs.append((t0, "nav-bridge: ERROR: zenoh open (listen tcp/0.0.0.0:7452): address in use; publishing "
+                             "nothing, Dora inputs are consumed and dropped until Stop"))
         d = dora_util.log_dir(cwd, UUID)
         os.makedirs(d)
         with open(os.path.join(d, "log_viz_bridge.jsonl"), "w") as f:
-            for m in msgs:
-                f.write(json.dumps({"ts": "t", "level": "stdout", "node": "viz_bridge", "stream": "stdout",
-                                    "msg": m, "target": None, "fields": None}) + "\n")
+            for t, m in msgs:
+                f.write(json.dumps({"ts": iso(WALL0 + t) if self.log_ts else None, "level": "stdout",
+                                    "node": "viz_bridge", "stream": "stdout", "msg": m, "target": None,
+                                    "fields": None}) + "\n")
         return UUID
 
     # the tools
@@ -346,8 +401,11 @@ class FakeStack:
     def args(argv):
         return dict(zip(argv[1::2], argv[2::2]))
 
+    def connected(self):
+        return not self.zenoh_broken and self.listen_at is not None and self.clock >= self.listen_at
+
     def answer(self, a):
-        if not self.listening or a["--robot"] != self.bridge["robot_id"]:
+        if a["--robot"] != self.bridge["robot_id"]:
             return None
         cmd = a["--cmd"]
         tok = None
@@ -387,6 +445,10 @@ class FakeStack:
         assert a["--connect"] == "tcp/127.0.0.1:7452"
         if a["--cmd"] == self.interrupt_on:
             raise KeyboardInterrupt
+        if not self.connected():
+            return {"rc": 2, "stdout": "", "stderr": "dviz_cmd: zenoh open (tcp/127.0.0.1:7452): refused\n"}
+        if a["--cmd"] == "estop" and "--token-file" in a and self.estop_clock is None:
+            self.estop_clock = self.clock
         res = self.answer(a)
         self.calls.append(("dc", a["--cmd"], "--token-file" in a, a.get("--wait-goal-state")))
         if res is None:
@@ -402,16 +464,26 @@ class FakeStack:
         if argv[0].endswith("dviz_probe"):
             self.calls.append(("probe",))
             p = FakeProc(lambda: (self.probe_rc, '{"seconds": 90.0}\n', self.probe_err), out, err)
-        else:
+        else:                            # the background goal: answered once dviz_cmd is up (ack_delay)
             a = self.args(argv)
-            res = self.answer(a)
             self.calls.append(("dc-bg", a["--cmd"], "--token-file" in a, a.get("--wait-goal-state")))
+            got = {}
+
+            def ack():
+                got["res"] = self.answer(a)
+                self.ack_clock = self.clock
+                with open(out, "w") as f:
+                    f.write(json.dumps({"id": a.get("--id", ""), "cmd": "goal", "result": got["res"],
+                                        "reason": "r"}) + "\n")
+            if self.ack_delay is not None:
+                self.timers.append((self.clock + self.ack_delay, ack))
 
             def finish():
+                res = got.get("res")
                 if res is None:
-                    return 1, "", "no reply"
-                ack = json.dumps({"id": a.get("--id", ""), "cmd": "goal", "result": res, "reason": "r"}) + "\n"
-                return (0 if res == "ok" and self.estop and self.estop_cancels else 1), ack, ""
+                    return 1, "", "dviz_cmd: no reply"
+                line = json.dumps({"id": a.get("--id", ""), "cmd": "goal", "result": res, "reason": "r"}) + "\n"
+                return (0 if res == "ok" and self.estop and self.estop_cancels else 1), line, ""
             p = FakeProc(finish, out, err)
         self.procs.append(p)
         return p
@@ -429,7 +501,8 @@ def faked(tmp_path, monkeypatch):
     monkeypatch.setattr(ss, "_run_cmd", st.run)
     monkeypatch.setattr(ss, "_spawn", st.spawn)
     monkeypatch.setattr(ss, "_now", lambda: st.clock)
-    monkeypatch.setattr(ss, "_sleep", lambda s: setattr(st, "clock", st.clock + s))
+    monkeypatch.setattr(ss, "_wall", st.wall)
+    monkeypatch.setattr(ss, "_sleep", st.sleep)
     return st
 
 
@@ -517,7 +590,14 @@ def test_run_sim_writes_configs_and_raw_logs(faked):
     with open(os.path.join(w, "gen", "bridge.json")) as f:
         gen = json.load(f)
     with open(os.path.join(w, "expect.json")) as f:
-        assert json.load(f) == derive_expect(gen, SIM_WIRED)
+        exp = json.load(f)
+    want = derive_expect(gen, SIM_WIRED)
+    # G1 / R25: nav/goal also goes out at once on each accepted goal and on its end (worker.rs on_goal /
+    # on_goal_status): P, P5 and the re-sent P -> 6 publishes in the 90 s window
+    assert abs(exp["entities"]["nav/goal"]["max_hz"] - (0.55 + 6 / 90.0)) <= 1e-9
+    assert {k: v for k, v in exp["entities"].items() if k != "nav/goal"} == \
+        {k: v for k, v in want["entities"].items() if k != "nav/goal"}
+    assert exp["max_total_bytes_per_s"] == want["max_total_bytes_per_s"]
     with open(os.path.join(w, "conf_sim.yml")) as f:
         d = yaml.safe_load(f)
     assert {n["id"] for n in d["nodes"]} == NODES
@@ -541,11 +621,49 @@ def test_wrong_robot_id_fails_s3_and_skips_s2(faked):           # design section
 
 
 def test_bridge_that_never_listens_is_env_error(faked):         # R23
-    faked.listening = False
-    with pytest.raises(EnvError, match="never"):
+    faked.listen_at = None
+    with pytest.raises(EnvError, match="never started listening"):
         go(faked)
     assert faked.stops == ["conf-tracer-sim"]
     assert not os.path.exists(os.path.join(faked.work, "cmd_token"))
+
+
+def test_wrong_robot_id_records_when_the_bridge_listened(faked):
+    res = by_id(go(faked, mutate_bridge=lambda b: dict(b, robot_id="conf_wrong")))
+    ev = res["S3.robot_id"].evidence
+    assert res["S3.robot_id"].result == "FAIL" and ev["result"] is None
+    assert ev["listened_at_s"] < 1.0 and ev["attempts"] > 20
+
+
+def test_bridge_listening_after_the_window_is_env_error(faked):  # M2: read after the stop, but too late to answer
+    faked.listen_at = 40.0
+    with pytest.raises(EnvError, match="started listening only"):
+        go(faked)
+    assert faked.stops == ["conf-tracer-sim"]
+
+
+def test_bridge_listening_at_the_end_of_the_window_is_env_error(faked):
+    faked.listen_at = 27.0                                       # a few no-reply tries, but no fair chance
+    with pytest.raises(EnvError, match="started listening only"):
+        go(faked, mutate_bridge=lambda b: dict(b, robot_id="conf_wrong"))
+
+
+def test_dviz_cmd_failing_on_every_try_is_env_error(faked):      # M2: exit 2 every time is the tool, not the stack
+    faked.zenoh_broken = True
+    with pytest.raises(EnvError, match="dviz_cmd never got through"):
+        go(faked)
+    assert faked.stops == ["conf-tracer-sim"]
+
+
+def test_listen_line_without_a_time_stamp_is_env_error(faked):
+    faked.log_ts = False
+    with pytest.raises(EnvError, match="time stamp"):
+        go(faked, mutate_bridge=lambda b: dict(b, robot_id="conf_wrong"))
+
+
+def test_listen_time_stamp_not_needed_when_the_bridge_answers(faked):
+    faked.log_ts = False
+    assert all(r.result == "PASS" for r in go(faked))
 
 
 def test_goal_without_token_accepted_fails_bad_token(faked):
@@ -569,6 +687,23 @@ def test_goal_not_succeeded_fails(faked):
     assert res["S2.goal.P5"].result == "FAIL"
 
 
+def test_estop_waits_for_the_goal_ack(faked):                    # M1: dviz_cmd start-up must not eat the 2 s
+    faked.ack_delay = 2.5
+    res = by_id(go(faked))
+    assert res["S2.estop_cancels"].result == "PASS", res["S2.estop_cancels"].evidence
+    assert faked.estop_clock >= faked.ack_clock + 2.0
+    assert res["S2.estop_cancels"].evidence["goal"]["ack_s"] >= 2.5
+
+
+def test_no_goal_ack_fails_estop_cancels(faked):
+    faked.ack_delay = None
+    res = by_id(go(faked))
+    r = res["S2.estop_cancels"]
+    assert r.result == "FAIL" and r.evidence["goal"]["ack_s"] is None and "no goal ack" in json.dumps(r.evidence)
+    assert faked.estop_clock is not None                          # the e-stop still goes out
+    assert res["S2.arm_refused"].result == "PASS"
+
+
 def test_estop_that_does_not_cancel_fails(faked):
     faked.estop_cancels = False
     res = by_id(go(faked))
@@ -586,6 +721,8 @@ def test_no_test_goals_skips_s2(faked, monkeypatch):
     real = ss._profile
     monkeypatch.setattr(ss, "_profile", lambda *a: (lambda r: (r[0], [], r[2]))(real(*a)))
     res = go(faked)
+    with open(os.path.join(faked.work, "expect.json")) as f, open(os.path.join(faked.work, "gen", "bridge.json")) as g:
+        assert json.load(f) == derive_expect(json.load(g), SIM_WIRED)        # no goals sent: the cap stays
     s2 = [r for r in res if r.id.startswith("S2")]
     assert s2 and all(r.result == "SKIP" and "test_goals" in str(r.evidence) for r in s2)
     assert {r.id for r in res if not r.id.startswith("S2")} == {"S1.streams", "S3.robot_id", "S3.model"}

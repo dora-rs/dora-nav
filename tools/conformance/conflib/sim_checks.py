@@ -71,3 +71,18 @@ def sim_bridge_config(bridge_cfg, listen_port, nav_port, token_file, wired):
     cmd["token_file"] = token_file
     cfg["inputs"] = {k: v for k, v in cfg.get("inputs", {}).items() if k in wired}
     return cfg
+
+
+def allow_event_publishes(expect, entity, n_events, seconds):
+    """A copy of expect whose entity may send n_events more messages in seconds than its periodic cap: max_hz +=
+    n_events / seconds. For publishes the bridge makes on events on top of its period, e.g. nav/goal (dorobot-studio
+    runtime/nav-bridge/src/worker.rs: GOAL_HZ 0.5 resend, plus send_goal at once in on_goal for a new goal and in
+    on_goal_status when the current goal ends -- two per accepted goal). An entity that is not expected, or has no
+    max_hz, is left as it is. expect is not modified."""
+    if not seconds > 0:
+        raise ValueError("seconds must be > 0, got %r" % (seconds,))
+    out = copy.deepcopy(expect)
+    entry = out.get("entities", {}).get(entity)
+    if n_events and entry is not None and "max_hz" in entry:
+        entry["max_hz"] = round(entry["max_hz"] + n_events / float(seconds), 9)
+    return out
