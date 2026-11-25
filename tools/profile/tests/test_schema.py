@@ -38,7 +38,7 @@ def test_tracer_profile_loads(tmp_path):
     assert lid["mount"]["xyz"] == [0.03, 0.0, 0.414]
     assert p["obstacles"] == {"z_band": [0.10, 0.60], "range": [0.15, 8.0]}
     assert p["modules"] == {}
-    assert p["bringup"] == {"wait_for": [], "conflicting_user_units": []}
+    assert p["bringup"] == {"wait_for": None, "conflicting_user_units": []}   # None: derived (Task 4, ruling R7)
     assert p["studio"] == {}
     assert p["base"]["footprint"][0] == [0.09, 0.2]
 

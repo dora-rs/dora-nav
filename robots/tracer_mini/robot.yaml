@@ -61,8 +61,8 @@ modules:                          # tuning over each module's default file (modu
     clearance_radius: 0.35
     clearance_penalty: 1000
 
-bringup:
-  wait_for: [{ping: 192.168.2.158}, {link_up: can_usb}]
+bringup:                          # autostart waits for a ping of sensors.lidar.network.lidar_ip and for the link
+                                  # chassis.params.port (derived; bringup.wait_for would replace that)
   conflicting_user_units: [superlio-loc, tracer-loc]   # the old ROS 2 stack's user units
 
 studio:

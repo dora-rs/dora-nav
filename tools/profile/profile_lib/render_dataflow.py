@@ -1,0 +1,454 @@
+"""The Dora dataflow, the viz bridge config and bringup.env from a robot profile and a site profile (design 5., 8., 9.).
+
+render_dataflow: tools/profile/templates/dataflow_common.yml holds every node but the lidar and the chassis. The node
+  blocks of their drivers (robots/_drivers/<driver>.yaml, `node:`) go in at the lines @LIDAR_NODE@ / @CHASSIS_NODE@;
+  @LIDAR@ / @CHASSIS@ become the two node ids, @GEN@ the directory of the generated node configs relative to the
+  dataflow (gen) and @MAP_PCD@ the site's map. The template is text, so its comments stay in the result. The result is
+  checked before it is returned: node ids unique, every input's source an output of a node (or a dora/ timer).
+render_bridge: tools/profile/templates/bridge.json (Studio's defaults) with the robot's values; the goal channel is on
+  only with NAV_VIZ_CMD_GOAL_ENABLED=1 in the declared environment.
+render_bringup_env: KEY=VALUE lines that autostart.sh sources (one shell word each).
+
+Nothing here reads os.environ; equal inputs give equal bytes.
+"""
+import copy
+import hashlib
+import json
+import os
+import re
+import shlex
+
+import yaml
+
+from .render_configs import DRIVERS_DIR, _robot_file
+from .schema import ProfileError, load_driver
+
+TEMPLATES = "tools/profile/templates"
+DATAFLOW_TEMPLATE = TEMPLATES + "/dataflow_common.yml"
+BRIDGE_TEMPLATE = TEMPLATES + "/bridge.json"
+GEN_DIR = "gen"                       # node configs, next to the dataflow: apps/<apps_dir>/gen/
+DATAFLOW_SUFFIX = ".gen.yml"
+DECLARED_ENV = ("NAV_VIZ_CMD_GOAL_ENABLED",)   # the only variables a render reads (NAV_VIZ_BRIDGE_CONFIG: autostart.sh)
+MODEL_TYPES = (".stl", ".obj", ".glb")
+BRIDGE_ROBOT_KEYS = ("robot_id", "map_yaml", "map_pcd", "footprint", "robot_model", "robot_model_file",
+                     "robot_model_color", "robot_model_pose", "robot_model_sha256")
+
+NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")      # a directory or file name: no "/", no leading "."
+ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")            # a Dora node id, output or input name
+ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+TOKEN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:@+-]*")  # a bringup.env word: nothing the shell would expand
+SOURCE_RE = re.compile(r"dora/timer/(millis|secs)/[0-9]+|[A-Za-z_][A-Za-z0-9_-]*/[A-Za-z_][A-Za-z0-9_-]*")
+PLACEHOLDER_RE = re.compile(r"@[A-Z_]+@")
+
+DRIVER_KEYS = ("name", "kind", "implemented", "config", "node", "bringup_link_param")
+NODE_KEYS = ("id", "path", "restart_policy", "restart_delay", "max_restart_delay", "args", "env", "inputs", "outputs")
+RESTART_POLICIES = ("never", "on-failure", "always")
+WAIT_KINDS = ("ping", "link_up")
+
+
+# --- names ---
+
+def _site_file(site):
+    return "sites/%s/site.yaml" % site["site"]
+
+
+def _driver_file(name):
+    return "%s/%s.yaml" % (DRIVERS_DIR.replace(os.sep, "/"), name)
+
+
+def check_names(robot):
+    """The profile's names that become directories, files, node ids and shell words."""
+    rfile = _robot_file(robot)
+    for field, value, what in (("robot", robot["robot"], NAME_RE), ("robot_id", robot["robot_id"], NAME_RE),
+                               ("apps_dir", robot["apps_dir"], NAME_RE),
+                               ("dataflow_name", robot["dataflow_name"], NAME_RE),
+                               ("chassis.node_id", robot["chassis"]["node_id"], ID_RE),
+                               ("chassis.driver", robot["chassis"]["driver"], NAME_RE),
+                               ("sensors.lidar.driver", robot["sensors"]["lidar"]["driver"], NAME_RE)):
+        if not what.fullmatch(value):
+            raise ProfileError("%s: %s: %r: only letters, digits and %s, not starting with %s"
+                               % (rfile, field, value, "_-" if what is ID_RE else "_.-",
+                                  "a digit or -" if what is ID_RE else ". or -"))
+
+
+def _driver(kind, robot, repo):
+    """(descriptor, its file name) of the robot's chassis or lidar driver; its top-level fields checked."""
+    field = "chassis.driver" if kind == "chassis" else "sensors.lidar.driver"
+    name = robot["chassis"]["driver"] if kind == "chassis" else robot["sensors"]["lidar"]["driver"]
+    dfile = _driver_file(name)
+    d = load_driver(name, os.path.join(str(repo), DRIVERS_DIR))
+    for key in d:
+        if key not in DRIVER_KEYS:
+            raise ProfileError("%s: %s: unknown field (known: %s)" % (dfile, key, ", ".join(DRIVER_KEYS)))
+    if d["name"] != name:
+        raise ProfileError("%s: name: %r does not match the file name" % (dfile, d["name"]))
+    if d["kind"] != kind:
+        raise ProfileError("%s: %s: driver %s is a %s driver, not %s"
+                           % (_robot_file(robot), field, name, d["kind"], kind))
+    return d, dfile
+
+
+def load_drivers(robot, repo):
+    """Both drivers of the robot, checked as _driver does: {"lidar": (descriptor, file), "chassis": (...)}."""
+    return {kind: _driver(kind, robot, repo) for kind in ("lidar", "chassis")}
+
+
+# --- YAML text ---
+
+def _scalar(value):
+    """One YAML scalar in plain style when that reads back the same, quoted otherwise."""
+    text = yaml.safe_dump(value, width=1 << 20, allow_unicode=False)
+    if text.endswith("\n...\n"):
+        text = text[:-len("\n...\n")]
+    return text.rstrip("\n")
+
+
+def _read_text(repo, rel):
+    try:
+        with open(os.path.join(str(repo), rel)) as f:
+            return f.read()
+    except OSError as e:
+        raise ProfileError("%s: (file): cannot read: %s" % (rel, e.strerror))
+
+
+# --- driver node blocks ---
+
+def _fill(value, subst, where):
+    """Placeholders in one string of a driver's node block."""
+    if not isinstance(value, str) or not value or "\n" in value:
+        raise ProfileError("%s: expected a one-line string, got %r" % (where, value))
+    for k, v in subst.items():
+        value = value.replace(k, v)
+    m = PLACEHOLDER_RE.search(value)
+    if m:
+        raise ProfileError("%s: unknown placeholder %s (known: %s)" % (where, m.group(), ", ".join(sorted(subst))))
+    return value
+
+
+def _number(value, where):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value >= 0:
+        raise ProfileError("%s: expected a number >= 0, got %r" % (where, value))
+    return value
+
+
+def _node_block(kind, d, dfile, node_id, subst):
+    """The checked node of a driver: {key: value} in NODE_KEYS order, placeholders filled, id = node_id."""
+    node = d["node"]
+    at = lambda k: "%s: node.%s" % (dfile, k)   # noqa: E731
+    for key in node:
+        if key not in NODE_KEYS:
+            raise ProfileError("%s: unknown field (known: %s)" % (at(key), ", ".join(NODE_KEYS)))
+    if kind == "chassis" and "id" in node:
+        raise ProfileError("%s: the chassis node's id is the robot profile's chassis.node_id; leave it out" % at("id"))
+    if "path" not in node:
+        raise ProfileError("%s: missing required field" % at("path"))
+    out = {"id": node_id}
+    for key in NODE_KEYS[1:]:
+        if key not in node:
+            continue
+        value = node[key]
+        if key in ("path", "args"):
+            out[key] = _fill(value, subst, at(key))
+        elif key == "restart_policy":
+            if value not in RESTART_POLICIES:
+                raise ProfileError("%s: expected one of %s, got %r" % (at(key), list(RESTART_POLICIES), value))
+            out[key] = value
+        elif key in ("restart_delay", "max_restart_delay"):
+            out[key] = _number(value, at(key))
+        elif key == "env":
+            if not isinstance(value, dict):
+                raise ProfileError("%s: expected a mapping of variables, got %r" % (at(key), value))
+            env = {}
+            for k, v in value.items():
+                w = at("env.%s" % k)
+                if not isinstance(k, str) or not ENV_KEY_RE.fullmatch(k):
+                    raise ProfileError("%s: not a variable name" % w)
+                if isinstance(v, str):
+                    v = _fill(v, subst, w)
+                elif isinstance(v, bool) or not isinstance(v, (int, float)):
+                    raise ProfileError("%s: expected a string, number or true/false, got %r" % (w, v))
+                env[k] = v
+            out[key] = env
+        elif key == "inputs":
+            if not isinstance(value, dict) or not value:
+                raise ProfileError("%s: expected a mapping of inputs, got %r" % (at(key), value))
+            inputs = {}
+            for k, v in value.items():
+                w = at("inputs.%s" % k)
+                if not isinstance(k, str) or not ID_RE.fullmatch(k):
+                    raise ProfileError("%s: not an input name" % w)
+                src, extra = (v.get("source"), {kk: vv for kk, vv in v.items() if kk != "source"}) \
+                    if isinstance(v, dict) else (v, {})
+                for kk in extra:
+                    if kk != "queue_size":
+                        raise ProfileError("%s.%s: unknown field (known: source, queue_size)" % (w, kk))
+                src = _fill(src, subst, w)
+                if not SOURCE_RE.fullmatch(src):
+                    raise ProfileError("%s: expected <node>/<output> or dora/timer/millis/<n>, got %r" % (w, src))
+                if "queue_size" in extra:
+                    q = extra["queue_size"]
+                    if isinstance(q, bool) or not isinstance(q, int) or q < 1:
+                        raise ProfileError("%s.queue_size: expected a whole number >= 1, got %r" % (w, q))
+                    inputs[k] = {"source": src, "queue_size": q}
+                else:
+                    inputs[k] = src
+            out[key] = inputs
+        elif key == "outputs":
+            if (not isinstance(value, list) or not value
+                    or any(not isinstance(o, str) or not ID_RE.fullmatch(o) for o in value)
+                    or len(set(value)) != len(value)):
+                raise ProfileError("%s: expected a list of distinct output names, got %r" % (at(key), value))
+            out[key] = list(value)
+    return out
+
+
+def _emit_node(node):
+    """The node as dataflow text, in the template's style (flow inputs / outputs)."""
+    lines = ["  - id: %s" % node["id"]]
+    for key in NODE_KEYS[1:]:
+        if key not in node:
+            continue
+        value = node[key]
+        if key == "env":
+            lines.append("    env:")
+            lines += ["      %s: %s" % (k, _scalar(v)) for k, v in value.items()]
+        elif key == "inputs":
+            lines.append("    inputs:")
+            for k, v in value.items():
+                if isinstance(v, dict):
+                    v = "{%s}" % ", ".join("%s: %s" % (kk, _scalar(vv)) for kk, vv in v.items())
+                else:
+                    v = _scalar(v)
+                lines.append("      %s: %s" % (k, v))
+        elif key == "outputs":
+            lines.append("    outputs: [%s]" % ", ".join(value))
+        else:
+            lines.append("    %s: %s" % (key, _scalar(value)))
+    return "\n".join(lines)
+
+
+# --- the dataflow ---
+
+def _check_graph(text, id_owner, node_owner):
+    """Unique node ids, and every input's source is an output of a node. So that an error names the file to fix:
+    id_owner = {driver node id: (file, field) that sets the id}, node_owner = {driver node id: its driver file}."""
+    nodes = yaml.safe_load(text)["nodes"]
+    outputs = {}
+    for n in nodes:
+        if n["id"] in outputs:
+            f, field = id_owner.get(n["id"], (DATAFLOW_TEMPLATE, "nodes"))
+            raise ProfileError("%s: %s: %r is already a node of the dataflow (%s)"
+                               % (f, field, n["id"], ", ".join(m["id"] for m in nodes)))
+        outputs[n["id"]] = set(n.get("outputs") or [])
+    for n in nodes:
+        for name, v in (n.get("inputs") or {}).items():
+            src = v["source"] if isinstance(v, dict) else v
+            node, _, output = src.partition("/")
+            if node == "dora" or output in outputs.get(node, ()):
+                continue
+            if n["id"] in node_owner:
+                raise ProfileError("%s: node.inputs.%s: %s is not an output of the dataflow"
+                                   % (node_owner[n["id"]], name, src))
+            if node in node_owner:
+                raise ProfileError("%s: node.outputs: the dataflow's input %s.%s needs %s, which the driver's node "
+                                   "does not output" % (node_owner[node], n["id"], name, src))
+            raise ProfileError("%s: %s.inputs.%s: %s is not an output of any node"
+                               % (DATAFLOW_TEMPLATE, n["id"], name, src))
+
+
+def render_dataflow(robot, site, repo):
+    """The dataflow apps/<apps_dir>/<dataflow_name>.gen.yml as text. ProfileError when a driver is not implemented."""
+    check_names(robot)
+    rfile = _robot_file(robot)
+    drivers = load_drivers(robot, repo)
+    for kind, field in (("lidar", "sensors.lidar.driver"), ("chassis", "chassis.driver")):
+        d, dfile = drivers[kind]
+        if not d["implemented"]:
+            raise ProfileError("%s: %s: driver %s is not implemented (%s: implemented: false)"
+                               % (rfile, field, d["name"], dfile))
+    pcd = site["map"]["pcd"]
+    if "\n" in pcd:
+        raise ProfileError("%s: map.pcd: expected a one-line path" % _site_file(site))
+
+    lidar, lfile = drivers["lidar"]
+    lidar_id = lidar["node"].get("id")
+    if not isinstance(lidar_id, str) or not ID_RE.fullmatch(lidar_id):
+        raise ProfileError("%s: node.id: expected the lidar node's id (letters, digits, _ and -), got %r"
+                           % (lfile, lidar_id))
+    chassis_id = robot["chassis"]["node_id"]
+    subst = {"@GEN@": GEN_DIR, "@LIDAR@": lidar_id, "@CHASSIS@": chassis_id}
+    blocks = {
+        "@LIDAR_NODE@": _emit_node(_node_block("lidar", lidar, lfile, lidar_id, subst)),
+        "@CHASSIS_NODE@": _emit_node(_node_block("chassis", drivers["chassis"][0], drivers["chassis"][1],
+                                                 chassis_id, subst)),
+    }
+    inline = dict(subst, **{"@MAP_PCD@": _scalar(pcd)})
+
+    lines, placed = [], set()
+    for line in _read_text(repo, DATAFLOW_TEMPLATE).splitlines():
+        if line.startswith("##"):
+            continue                                   # notes on the template itself
+        if line.strip() in blocks:
+            if line.strip() in placed:
+                raise ProfileError("%s: %s: more than once" % (DATAFLOW_TEMPLATE, line.strip()))
+            placed.add(line.strip())
+            lines.append(blocks[line.strip()])
+            continue
+        for k, v in inline.items():
+            line = line.replace(k, v)
+        m = PLACEHOLDER_RE.search(line)
+        if m:
+            raise ProfileError("%s: unknown placeholder %s" % (DATAFLOW_TEMPLATE, m.group()))
+        lines.append(line)
+    for k in sorted(set(blocks) - placed):
+        raise ProfileError("%s: %s: missing (the line where the driver's node goes)" % (DATAFLOW_TEMPLATE, k))
+
+    name = robot["dataflow_name"]
+    banner = [
+        "# Generated by tools/profile/render.py from robots/%s/robot.yaml and sites/%s/site.yaml; do not edit."
+        % (robot["robot"], site["site"]),
+        "# Change the profiles, the drivers (%s, %s)" % (lfile, drivers["chassis"][1]),
+        "# or the template (%s), then render again." % DATAFLOW_TEMPLATE,
+        "# Run from this directory (nodes use paths relative to it): dora start %s%s --name %s  (or autostart.sh)"
+        % (name, DATAFLOW_SUFFIX, name),
+    ]
+    text = "\n".join(banner + lines) + "\n"
+    cfile = drivers["chassis"][1]
+    _check_graph(text, {lidar_id: (lfile, "node.id"), chassis_id: (rfile, "chassis.node_id")},
+                 {lidar_id: lfile, chassis_id: cfile})
+    return text
+
+
+# --- bridge.json ---
+
+def _model(robot, repo):
+    """The robot_model* keys of bridge.json, from studio.model (none: robot_model null, Studio draws no model)."""
+    model = robot["studio"].get("model")
+    if model is None:
+        return {"robot_model": None}
+    rfile = _robot_file(robot)
+    rel = model["file"]
+    where = "%s: studio.model.file" % rfile
+    if os.path.isabs(rel):
+        raise ProfileError("%s: %r: expected a path relative to robots/%s/" % (where, rel, robot["robot"]))
+    stem, ext = os.path.splitext(os.path.basename(rel))
+    if ext.lower() not in MODEL_TYPES:
+        raise ProfileError("%s: %r: expected a model file (%s)" % (where, rel, ", ".join(MODEL_TYPES)))
+    path = os.path.normpath(os.path.join(os.path.abspath(str(repo)), "robots", robot["robot"], rel))
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError as e:
+        raise ProfileError("%s: cannot read %s: %s" % (where, path, e.strerror))
+    return {
+        "robot_model": stem,
+        "robot_model_file": path,
+        "robot_model_color": list(model["color"]),
+        "robot_model_pose": {"xyz": list(model["pose"]["xyz"]), "rpy": list(model["pose"]["rpy"])},
+        "robot_model_sha256": h.hexdigest(),
+    }
+
+
+def render_bridge(robot, site, env, repo):
+    """bridge.json as a dict: the template's defaults, the robot's and the site's values. env: the declared
+    environment (DECLARED_ENV); cmd.goal_enabled is true only for NAV_VIZ_CMD_GOAL_ENABLED == "1"."""
+    check_names(robot)
+    text = _read_text(repo, BRIDGE_TEMPLATE)
+    try:
+        out = json.loads(text)
+    except ValueError as e:
+        raise ProfileError("%s: (file): invalid JSON: %s" % (BRIDGE_TEMPLATE, e))
+    if not isinstance(out, dict) or not isinstance(out.get("cmd"), dict):
+        raise ProfileError("%s: cmd: expected the command channel's mapping" % BRIDGE_TEMPLATE)
+    for key in BRIDGE_ROBOT_KEYS:
+        if key in out:
+            raise ProfileError("%s: %s: a robot value; it comes from the profiles" % (BRIDGE_TEMPLATE, key))
+    out["_comment"] = ("Generated by tools/profile/render.py from robots/%s/robot.yaml and sites/%s/site.yaml over %s; "
+                       "do not edit." % (robot["robot"], site["site"], BRIDGE_TEMPLATE))
+    out["robot_id"] = robot["robot_id"]
+    out["map_yaml"] = site["map"]["grid_yaml"]
+    out["map_pcd"] = site["map"]["pcd"]
+    out["footprint"] = copy.deepcopy(robot["base"]["footprint"])
+    out["cmd"]["goal_enabled"] = env.get("NAV_VIZ_CMD_GOAL_ENABLED") == "1"
+    out.update(_model(robot, repo))
+    return out
+
+
+# --- bringup.env ---
+
+def _token(value, rfile, field):
+    if not isinstance(value, str):
+        raise ProfileError("%s: %s: expected a string, got %r" % (rfile, field, value))
+    if not TOKEN_RE.fullmatch(value):
+        raise ProfileError("%s: %s: %r: only letters, digits and _.:@+- (it goes into bringup.env, which "
+                           "autostart.sh sources)" % (rfile, field, value))
+    return value
+
+
+def bringup_waits(robot, driver, dfile):
+    """(hosts to ping, links to wait for) before the dataflow starts (ruling R7).
+
+    Derived: a ping of sensors.lidar.network.lidar_ip, and the link chassis.params.<p> when the chassis driver
+    declares `bringup_link_param: <p>`. A given bringup.wait_for replaces that, but may not hold a second, different
+    copy of either: each ping must be the lidar_ip and each link_up the chassis link, when the profile has them."""
+    rfile = _robot_file(robot)
+    lidar_ip = robot["sensors"]["lidar"]["network"].get("lidar_ip")
+    if lidar_ip is not None:
+        _token(lidar_ip, rfile, "sensors.lidar.network.lidar_ip")
+    param, link = driver.get("bringup_link_param"), None
+    if param is not None:
+        if not isinstance(param, str) or not param:
+            raise ProfileError("%s: bringup_link_param: expected the name of a chassis param, got %r" % (dfile, param))
+        params = robot["chassis"]["params"]
+        if param not in params:
+            raise ProfileError("%s: chassis.params.%s: missing (driver %s waits for this link)"
+                               % (rfile, param, driver["name"]))
+        link = _token(params[param], rfile, "chassis.params." + param)
+    given = robot["bringup"]["wait_for"]
+    if given is None:
+        return ([lidar_ip] if lidar_ip else []), ([link] if link else [])
+    ping, links = [], []
+    for i, entry in enumerate(given):
+        ((kind, value),) = entry.items()
+        field = "bringup.wait_for[%d].%s" % (i, kind)
+        if kind not in WAIT_KINDS:
+            raise ProfileError("%s: %s: unknown wait (expected %s)" % (rfile, field, " or ".join(WAIT_KINDS)))
+        _token(value, rfile, field)
+        if kind == "ping":
+            if lidar_ip is not None and value != lidar_ip:
+                raise ProfileError("%s: %s: %s differs from sensors.lidar.network.lidar_ip %s (leave bringup.wait_for "
+                                   "out to derive it)" % (rfile, field, value, lidar_ip))
+            ping.append(value)
+        else:
+            if link is not None and value != link:
+                raise ProfileError("%s: %s: %s differs from chassis.params.%s %s (leave bringup.wait_for out to "
+                                   "derive it)" % (rfile, field, value, param, link))
+            links.append(value)
+    return ping, links
+
+
+def render_bringup_env(robot, repo):
+    """bringup.env: KEY=VALUE lines, each value one shell word (lists space-separated inside quotes)."""
+    check_names(robot)
+    rfile = _robot_file(robot)
+    driver, dfile = _driver("chassis", robot, repo)
+    ping, links = bringup_waits(robot, driver, dfile)
+    units = [_token(u, rfile, "bringup.conflicting_user_units[%d]" % i)
+             for i, u in enumerate(robot["bringup"]["conflicting_user_units"])]
+    values = [
+        ("ROBOT_ID", robot["robot_id"]),
+        ("DATAFLOW_NAME", robot["dataflow_name"]),
+        ("DATAFLOW_FILE", robot["dataflow_name"] + DATAFLOW_SUFFIX),
+        ("APPS_DIR", robot["apps_dir"]),
+        ("CHASSIS_NODE", robot["chassis"]["node_id"]),
+        ("WAIT_PING", " ".join(ping)),
+        ("WAIT_LINK", " ".join(links)),
+        ("CONFLICTING_USER_UNITS", " ".join(units)),
+    ]
+    lines = ["# Generated by tools/profile/render.py from robots/%s/robot.yaml -- do not edit. Sourced by autostart.sh;"
+             % robot["robot"],
+             "# lists are space-separated."]
+    lines += ["%s=%s" % (k, shlex.quote(v)) for k, v in values]
+    return "\n".join(lines) + "\n"

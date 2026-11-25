@@ -171,7 +171,7 @@ ROBOT_SPEC = {
     },
     "modules": Field(module_map, default={}),
     "bringup": {
-        "wait_for": Field(single_key_list, default=[]),
+        "wait_for": Field(single_key_list, default=None),   # None: derived (render_dataflow.bringup_waits)
         "conflicting_user_units": Field(string_list, default=[]),
     },
     "studio": {

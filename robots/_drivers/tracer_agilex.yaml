@@ -9,4 +9,16 @@ config:                           # gen/chassis.json = default <- robot chassis.
   from_profile:                   # config key: profile field (that field is the only source)
     max_v: kinematics.max_linear
     max_w: kinematics.max_angular
-node: {}                          # the dataflow node block comes with the dataflow renderer (Task 4)
+bringup_link_param: port          # chassis.params.port is a network link: autostart waits until it is UP (WAIT_LINK)
+node:                             # the dataflow node block; its id is the profile's chassis.node_id
+  path: ../../build/modules/chassis/tracer_dora_node/tracer_dora_node
+  restart_policy: on-failure      # e.g. the USB-CAN adapter vanished (ugv_sdk aborts); it always restarts disarmed
+  restart_delay: 1.0
+  max_restart_delay: 10.0
+  args: "@GEN@/chassis.json"
+  inputs:
+    cmd_vel: cmd_gate/cmd_vel
+    arm: navcmd/arm
+    estop: navcmd/estop
+    tick: dora/timer/millis/20
+  outputs: [odom, state]
