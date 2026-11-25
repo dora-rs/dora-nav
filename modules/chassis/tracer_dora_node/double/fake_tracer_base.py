@@ -22,6 +22,13 @@ MOTION_PERIOD_S = 0.02
 STATE_PERIOD_S = 0.2
 
 
+def _advance(deadline, t, period):
+    """Next deadline: previous deadline + period (no drift); re-sync to t if over a period late."""
+    if deadline is None or t - deadline >= period:
+        return t + period
+    return deadline + period
+
+
 class FakeBase:
     def __init__(self):
         self.control_mode = 0
@@ -53,6 +60,8 @@ class FakeBase:
         return []
 
     def on_command(self, cmd, t):
+        if not isinstance(cmd, dict):
+            return []
         name, on = cmd.get("name"), bool(cmd.get("on"))
         kind = cmd.get("cmd")
         if kind == "quit":
@@ -73,10 +82,10 @@ class FakeBase:
             return []
         out = []
         if self._next_motion is None or t >= self._next_motion:
-            self._next_motion = t + MOTION_PERIOD_S
+            self._next_motion = _advance(self._next_motion, t, MOTION_PERIOD_S)
             out.append((tc.MOTION_STATE_ID, tc.encode_motion_state(self.last_v, self.last_w)))
         if self._next_state is None or t >= self._next_state:
-            self._next_state = t + STATE_PERIOD_S
+            self._next_state = _advance(self._next_state, t, STATE_PERIOD_S)
             self._count = (self._count + 1) & 0xFF
             out.append((tc.SYSTEM_STATE_ID, tc.encode_system_state(
                 self.vehicle_state, self.control_mode, self.battery_v,
@@ -115,29 +124,33 @@ def main(argv=None):
                 pass
 
     def read_stdin():
-        for line in sys.stdin:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                cmd = json.loads(line)
-            except ValueError:
-                continue
-            with lock:
-                evs = base.on_command(cmd, time.monotonic())
-                quit_ = base.quit
-            for ev in evs:
-                emit(ev)
-            if quit_:
-                break
-        stop.set()
+        try:
+            for line in sys.stdin:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    cmd = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(cmd, dict):
+                    continue
+                with lock:
+                    evs = base.on_command(cmd, time.monotonic())
+                    quit_ = base.quit
+                for ev in evs:
+                    emit(ev)
+                if quit_:
+                    break
+        finally:
+            stop.set()
 
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
-    threading.Thread(target=read_stdin, daemon=True).start()
     emit({"kind": "ready"})
+    threading.Thread(target=read_stdin, daemon=True).start()
     try:
         while not stop.is_set():
-            r, _, _ = select.select([sock], [], [], 0.005)
+            r, _, _ = select.select([sock], [], [], 0.002)
             if r:
                 try:
                     cid, data = tc.unpack_frame(sock.recv(16))

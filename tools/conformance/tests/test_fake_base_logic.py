@@ -88,3 +88,28 @@ def test_system_state_reflects_mode():
     b.on_frame(0x421, tc.encode_mode(1), 0.0)
     s = tc.decode_system_state(dict(b.periodic(0.0))[0x211])
     assert s["control_mode"] == 1
+
+
+def test_irregular_calls_keep_rate():
+    b = FakeBase()
+    n221 = n211 = 0
+    t = 0.0
+    while t < 1.0:
+        f = ids(b.periodic(t))
+        n221 += f.count(0x221)
+        n211 += f.count(0x211)
+        t += 0.007
+    assert 49 <= n221 <= 51
+    assert n211 == 5
+
+
+def test_resync_after_long_gap():
+    b = FakeBase()
+    b.periodic(0.0)
+    assert 0x221 in ids(b.periodic(5.0))
+    assert ids(b.periodic(5.01)) == []
+
+
+def test_non_dict_command_ignored():
+    assert FakeBase().on_command([], 0.0) == []
+    assert FakeBase().on_command(5, 0.0) == []
