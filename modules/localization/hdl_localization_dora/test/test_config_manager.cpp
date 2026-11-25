@@ -53,3 +53,26 @@ TEST(ConfigManager, ScanInputFormatRead) {
   ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"scan_matching": {"input_format": "MID360"}})")));
   EXPECT_EQ(c.getScanInputFormat(), "MID360");
 }
+
+// --- robot profile: imu.acceleration_unit ---
+TEST(ConfigManager, AccelerationUnitDefaultsToG) {
+  auto& c = hdl_localization::ConfigManager::getInstance();
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"imu": {"enabled": true}})")));
+  EXPECT_DOUBLE_EQ(c.imuAccelerationScale(), 9.80665);
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({})")));
+  EXPECT_DOUBLE_EQ(c.imuAccelerationScale(), 9.80665);
+}
+
+TEST(ConfigManager, AccelerationUnitMps2) {
+  auto& c = hdl_localization::ConfigManager::getInstance();
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"imu": {"acceleration_unit": "mps2"}})")));
+  EXPECT_DOUBLE_EQ(c.imuAccelerationScale(), 1.0);
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"imu": {"acceleration_unit": "g"}})")));
+  EXPECT_DOUBLE_EQ(c.imuAccelerationScale(), 9.80665);
+}
+
+TEST(ConfigManager, AccelerationUnitUnknownIsError) {
+  auto& c = hdl_localization::ConfigManager::getInstance();
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"imu": {"acceleration_unit": "furlongs"}})")));
+  EXPECT_THROW(c.imuAccelerationScale(), std::runtime_error);
+}

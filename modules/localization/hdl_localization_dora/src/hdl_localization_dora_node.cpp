@@ -45,6 +45,7 @@ public:
     HdlLocalizationDoraNode(void* dora_context)
         : dora_context_(dora_context),
           config_(ConfigManager::getInstance()),
+          imu_accel_scale_(config_.imuAccelerationScale()),  // main() validated imu.acceleration_unit already
           last_pointcloud_time_(0.0),
           pose_seq_(0),
           dropped_frame_count_(0),
@@ -339,7 +340,7 @@ private:
             nlohmann::json json_data = nlohmann::json::parse(json_str);
 
             ImuData imu;
-            if (!JsonSerializer::jsonToImu(json_data, imu.timestamp, imu.acc, imu.gyro)) {
+            if (!JsonSerializer::jsonToImu(json_data, imu.timestamp, imu.acc, imu.gyro, imu_accel_scale_)) {
                 return;
             }
 
@@ -659,6 +660,7 @@ private:
 
     // Configuration
     ConfigManager& config_;
+    double imu_accel_scale_;  // imu.acceleration_unit -> m/s^2 factor
 
     // Core components
     std::unique_ptr<PoseEstimator> pose_estimator_;
@@ -735,6 +737,14 @@ int main(int argc, char** argv) {
         std::cerr << "Failed to load configuration from: " << config_path << std::endl;
         free_dora_context(dora_context);
         return -1;
+    }
+
+    try {
+        config.imuAccelerationScale();
+    } catch (const std::exception& e) {
+        std::cerr << "Invalid configuration: " << e.what() << std::endl;
+        free_dora_context(dora_context);
+        return 2;
     }
 
     // Create and initialize node

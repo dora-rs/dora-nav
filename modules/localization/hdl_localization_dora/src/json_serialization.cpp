@@ -55,7 +55,8 @@ JsonSerializer::jsonToPointCloud(const nlohmann::json& json_data, double& timest
 bool JsonSerializer::jsonToImu(const nlohmann::json& json_data,
                                 double& timestamp,
                                 Eigen::Vector3f& acc,
-                                Eigen::Vector3f& gyro) {
+                                Eigen::Vector3f& gyro,
+                                double accel_scale) {
     try {
         if (!json_data.contains("header") ||
             !json_data.contains("linear_acceleration") ||
@@ -70,7 +71,7 @@ bool JsonSerializer::jsonToImu(const nlohmann::json& json_data,
         // Livox IMU outputs acceleration in g units, convert to m/s²
         // This is CRITICAL: without this conversion, acceleration is underestimated by 9.8x
         // which causes severe drift in IMU-based pose estimation
-        const float G = 9.80665f;  // Standard gravity in m/s²
+        const float G = static_cast<float>(accel_scale);  // 9.80665 (g -> m/s²) by default, 1.0 for a driver already in m/s²
         acc.x() = json_data["linear_acceleration"]["x"].get<float>() * G;
         acc.y() = json_data["linear_acceleration"]["y"].get<float>() * G;
         acc.z() = json_data["linear_acceleration"]["z"].get<float>() * G;

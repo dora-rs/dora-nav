@@ -19,6 +19,14 @@ struct ControllerParams {
   double regulated_linear_scaling_min_radius = 0.9, regulated_linear_scaling_min_speed = 0.1;
   double approach_velocity_scaling_dist = 0.6, min_approach_linear_velocity = 0.1;
   double max_angular_vel = 0.6;
+  // Robot-profile keys; the defaults reproduce the previous behaviour exactly (Tracer behaviour unchanged).
+  // min_linear_vel (m/s, default 0 = off): floor for a forward speed that is about to be commanded (v > 0, after the
+  //   curvature / approach scaling), never above desired_linear_vel. Zero-speed outputs (rotate, final heading, stop,
+  //   failure) stay 0.
+  // final_heading_min_angular_vel (rad/s, default 0.15) and final_heading_gain (1/s, default 1.5): the in-place turn at
+  //   the goal commands min(rotate_to_heading_angular_vel, max(final_heading_min_angular_vel, final_heading_gain * |yaw error|)).
+  double min_linear_vel = 0.0;
+  double final_heading_min_angular_vel = 0.15, final_heading_gain = 1.5;
   bool use_collision_detection = true;
   double max_allowed_time_to_collision = 1.0;
   double xy_goal_tolerance = 0.05, yaw_goal_tolerance = 0.1396;

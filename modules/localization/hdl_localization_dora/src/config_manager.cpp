@@ -1,6 +1,7 @@
 #include "config_manager.h"
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 
 namespace hdl_localization {
 
@@ -58,6 +59,13 @@ Eigen::Quaternionf ConfigManager::getInitialOrientation() const {
 // IMU configuration
 bool ConfigManager::isImuEnabled() const {
     return config_.value("imu", nlohmann::json::object()).value("enabled", true);
+}
+
+double ConfigManager::imuAccelerationScale() const {
+    const std::string unit = config_.value("imu", nlohmann::json::object()).value("acceleration_unit", std::string("g"));
+    if (unit == "g") return 9.80665;
+    if (unit == "mps2") return 1.0;
+    throw std::runtime_error("imu.acceleration_unit must be \"g\" or \"mps2\", got \"" + unit + "\"");
 }
 
 bool ConfigManager::shouldInvertAcceleration() const {

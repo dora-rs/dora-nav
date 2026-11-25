@@ -60,3 +60,24 @@ TEST(PoseJson, CarriesStd) {
   EXPECT_DOUBLE_EQ(j["std_yaw_deg"].get<double>(), 1.5);
   EXPECT_DOUBLE_EQ(j["fitness"].get<double>(), 0.01);
 }
+
+// --- robot profile: IMU acceleration unit (g by default, m/s^2 for a driver that already outputs it) ---
+namespace {
+nlohmann::json imuJson() {
+  return nlohmann::json::parse(R"({"header":{"timestamp":1.5},"linear_acceleration":{"x":0.0,"y":0.0,"z":1.0},
+      "angular_velocity":{"x":0.1,"y":0.2,"z":0.3}})");
+}
+}  // namespace
+
+TEST(ImuJson, ImuAccelScaleDefaultIsG) {
+  double t = 0; Eigen::Vector3f acc, gyro;
+  ASSERT_TRUE(JsonSerializer::jsonToImu(imuJson(), t, acc, gyro));
+  EXPECT_FLOAT_EQ(acc.z(), 9.80665f);
+  EXPECT_FLOAT_EQ(gyro.z(), 0.3f);
+}
+
+TEST(ImuJson, ImuAccelScaleMps2) {
+  double t = 0; Eigen::Vector3f acc, gyro;
+  ASSERT_TRUE(JsonSerializer::jsonToImu(imuJson(), t, acc, gyro, 1.0));
+  EXPECT_FLOAT_EQ(acc.z(), 1.0f);
+}

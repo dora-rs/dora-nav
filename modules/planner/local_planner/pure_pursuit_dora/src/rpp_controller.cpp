@@ -95,7 +95,7 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
     if (!gyaw_) { end("SUCCEEDED", ""); return finish("succeeded"); }
     const double e = wrap(*gyaw_ - pose.yaw);
     if (std::fabs(e) <= p_.yaw_goal_tolerance) { end("SUCCEEDED", ""); return finish("succeeded"); }
-    return guarded(0.0, sgn(e) * std::min(p_.rotate_to_heading_angular_vel, std::max(0.15, 1.5 * std::fabs(e))), "final_heading");
+    return guarded(0.0, sgn(e) * std::min(p_.rotate_to_heading_angular_vel, std::max(p_.final_heading_min_angular_vel, p_.final_heading_gain * std::fabs(e))), "final_heading");
   }
   if (path_.size() < 2) return finish("no_path");
   if (p_.path_timeout_s > 0 && t - path_t_ > p_.path_timeout_s) return finish("stale_path");
@@ -128,6 +128,7 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
   for (size_t i = nearest_ + 1; i < path_.size(); ++i) remaining += std::hypot(path_[i][0] - path_[i - 1][0], path_[i][1] - path_[i - 1][1]);
   if (remaining < p_.approach_velocity_scaling_dist)
     v = std::min(v, std::max(v * remaining / p_.approach_velocity_scaling_dist, p_.min_approach_linear_velocity));
+  if (v > 0.0 && p_.min_linear_vel > 0.0) v = std::min(p_.desired_linear_vel, std::max(v, p_.min_linear_vel));  // forward-speed floor
   return guarded(v, v * kappa, "follow");
 }
 

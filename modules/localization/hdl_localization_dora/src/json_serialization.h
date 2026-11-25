@@ -44,7 +44,8 @@ public:
     static bool jsonToImu(const nlohmann::json& json_data,
                           double& timestamp,
                           Eigen::Vector3f& acc,
-                          Eigen::Vector3f& gyro);
+                          Eigen::Vector3f& gyro,
+                          double accel_scale = 9.80665);
 
     /**
      * @brief Convert pose matrix to JSON

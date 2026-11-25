@@ -277,3 +277,96 @@ TEST(ControllerParams, DefaultKeepsLegacyNumbers) {
   EXPECT_DOUBLE_EQ(t.desired_linear_vel, 0.2); EXPECT_EQ(t.stop_zone.size(), 4u); EXPECT_EQ(t.footprint.size(), 4u);
   EXPECT_DOUBLE_EQ(t.pose_timeout_s, 0.5); EXPECT_EQ(t.stop_zone_max_points, 3);
 }
+
+// --- robot profile: min_linear_vel and the final-heading constants are parameters (defaults = the old literals) ---
+namespace {
+// Straight path 0..1 m, goal (1,0): at x = 0.9 the approach scaling (remaining 0.1 m < 0.6 m) drops v to 0.1.
+RppController::Output approachStep(const ControllerParams& p) {
+  RppController c(p);
+  c.setGoal(0.0, "g1", 1.0, 0.0, std::nullopt);
+  c.setPath(0.0, "g1", line(0, 0, 1, 0), false, ""); c.onScan(0.0, scanOf({}));
+  return c.update(0.0, {0.9, 0, 0}, 0.1);
+}
+// Goal at the origin with heading 0; the pose sits on the path end but is rotated by `e` rad, so only final_heading is left.
+// yaw_goal_tolerance is tightened to 0.01 so that small errors (where the floor applies) still turn.
+RppController::Output finalHeadingStep(ControllerParams p, double e) {
+  p.yaw_goal_tolerance = 0.01;
+  RppController c(p);
+  c.setGoal(0.0, "g1", 0.0, 0.0, 0.0);
+  c.setPath(0.0, "g1", {{0.0, 0.0}, {0.01, 0.0}}, false, "");  // path end (Nav2 end_pose_) is within xy tolerance
+  c.onScan(0.0, scanOf({}));
+  return c.update(0.0, {0, 0, -e}, 0.0);
+}
+}  // namespace
+
+TEST(RppProfile, MinLinearVelFloorsForwardSpeed) {
+  auto p = tracer();
+  EXPECT_NEAR(approachStep(p).v, 0.1, 1e-9);   // baseline: min_approach_linear_velocity
+  p.min_linear_vel = 0.2;
+  EXPECT_DOUBLE_EQ(approachStep(p).v, 0.2);
+}
+
+TEST(RppProfile, MinLinearVelNeverExceedsDesired) {
+  auto p = tracer();
+  p.min_linear_vel = 0.5;                       // above desired_linear_vel 0.2
+  EXPECT_DOUBLE_EQ(approachStep(p).v, 0.2);
+}
+
+TEST(RppProfile, MinLinearVelKeepsStopsAtZero) {
+  auto p = tracer();
+  p.min_linear_vel = 0.2;
+  {  // rotate_to_heading
+    RppController c(p);
+    c.setGoal(0.0, "g1", 2.0, 0.0, 0.0); c.setPath(0.0, "g1", line(0, 0, 2, 0), false, ""); c.onScan(0.0, scanOf({}));
+    const auto o = c.update(0.0, {0, 0, M_PI}, 0.0);
+    EXPECT_EQ(o.v, 0.0); EXPECT_NEAR(std::fabs(o.w), 0.6, 1e-9);
+  }
+  {  // final_heading
+    const auto o = finalHeadingStep(p, 0.5);
+    EXPECT_EQ(o.v, 0.0); EXPECT_GT(std::fabs(o.w), 0.0);
+  }
+  {  // arrived (xy and yaw within tolerance)
+    RppController c(p);
+    c.setGoal(0.0, "g1", 1.0, 0.0, 0.0); c.setPath(0.0, "g1", line(0, 0, 1, 0), false, ""); c.onScan(0.0, scanOf({}));
+    const auto o = c.update(0.0, {1.0, 0, 0}, 0.0);
+    EXPECT_EQ(o.v, 0.0); EXPECT_EQ(o.w, 0.0);
+  }
+  {  // no scan, stale path -> failure stops
+    RppController c(p);
+    c.setGoal(0.0, "g1", 2.0, 0.0, 0.0); c.setPath(0.0, "g1", line(0, 0, 2, 0), false, "");
+    const auto o = c.update(0.0, {0, 0, 0}, 0.0);   // scan never arrived
+    EXPECT_EQ(o.v, 0.0); EXPECT_EQ(o.w, 0.0);
+  }
+}
+
+TEST(RppProfile, FinalHeadingConstantsFromParams) {
+  auto p = tracer();
+  p.final_heading_min_angular_vel = 0.3;        // 1.5 * 0.05 = 0.075 -> floor 0.3
+  const auto o = finalHeadingStep(p, 0.05);
+  EXPECT_EQ(o.v, 0.0); EXPECT_DOUBLE_EQ(std::fabs(o.w), 0.3);
+  p = tracer(); p.final_heading_gain = 2.0;     // 2.0 * 0.2 = 0.4 (floor 0.15, cap 0.6)
+  EXPECT_NEAR(std::fabs(finalHeadingStep(p, 0.2).w), 0.4, 1e-9);
+}
+
+TEST(RppProfile, DefaultsUnchanged) {
+  const auto p = tracer();
+  EXPECT_DOUBLE_EQ(p.min_linear_vel, 0.0);
+  EXPECT_DOUBLE_EQ(p.final_heading_min_angular_vel, 0.15);
+  EXPECT_DOUBLE_EQ(p.final_heading_gain, 1.5);
+  ControllerParams d; std::string err;
+  ASSERT_TRUE(loadControllerParams(std::string(PURE_PURSUIT_DIR) + "/config/pure_pursuit_default.json", d, err)) << err;
+  EXPECT_DOUBLE_EQ(d.min_linear_vel, 0.0);
+  EXPECT_DOUBLE_EQ(d.final_heading_min_angular_vel, 0.15); EXPECT_DOUBLE_EQ(d.final_heading_gain, 1.5);
+  // the old scenarios, single steps with the original literals: v 0.1 on approach, w = max(0.15, 1.5 |e|) capped 0.6
+  EXPECT_NEAR(approachStep(p).v, 0.1, 1e-9);
+  EXPECT_NEAR(std::fabs(finalHeadingStep(p, 0.05).w), 0.15, 1e-9);
+  EXPECT_NEAR(std::fabs(finalHeadingStep(p, 0.2).w), 0.3, 1e-9);
+  EXPECT_NEAR(std::fabs(finalHeadingStep(p, 0.5).w), 0.6, 1e-9);
+  // the closed loops of the existing tests are bit-identical with the new keys spelled out at their defaults
+  auto q = p; q.min_linear_vel = 0.0; q.final_heading_min_angular_vel = 0.15; q.final_heading_gain = 1.5;
+  RppController a(p), b(q);
+  a.setGoal(0.0, "g1", 1.5, 0.5, deg(90)); b.setGoal(0.0, "g1", 1.5, 0.5, deg(90));
+  const auto ra = loop(a, {0, 0, 0}, line(0, 0, 1.5, 0.5), "g1", 40);
+  const auto rb = loop(b, {0, 0, 0}, line(0, 0, 1.5, 0.5), "g1", 40);
+  EXPECT_EQ(ra.pose.x, rb.pose.x); EXPECT_EQ(ra.pose.y, rb.pose.y); EXPECT_EQ(ra.pose.yaw, rb.pose.yaw); EXPECT_EQ(ra.t, rb.t);
+}
