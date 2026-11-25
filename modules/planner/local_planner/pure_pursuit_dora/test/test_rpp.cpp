@@ -19,7 +19,9 @@ double deg(double d) { return d * M_PI / 180.0; }
 double wrap(double a) { return std::atan2(std::sin(a), std::cos(a)); }
 ControllerParams tracer() {
   ControllerParams p; std::string err;
-  EXPECT_TRUE(loadControllerParams(std::string(PURE_PURSUIT_DIR) + "/config/pure_pursuit_tracer.json", p, err)) << err;
+  // the Tracer Mini's config of Plan 7 M4 (now rendered by tools/profile; this copy is the golden file)
+  EXPECT_TRUE(loadControllerParams(
+      std::string(PURE_PURSUIT_DIR) + "/../../../../tests/golden/tracer_mini/pure_pursuit_tracer.json", p, err)) << err;
   return p;
 }
 Path line(double x0, double y0, double x1, double y1, double step = 0.1) {

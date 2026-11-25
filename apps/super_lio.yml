@@ -1,5 +1,7 @@
 # Super-LIO 激光惯性里程计（实车）：Livox Mid-360 -> super_lio_dora
-# 在 apps/ 目录下运行：  dora run super_lio.yml
+# 先在 apps/ 目录下按 Tracer 的机器人档案生成参数（写到 apps/sim_gen/，不进版本库；不碰车上用的 apps/tracer/gen/）：
+#   python3 ../tools/profile/render.py --robot tracer_mini --site garage_20261121 --configs-only --out sim_gen
+# 再在 apps/ 目录下运行：  dora run super_lio.yml
 # dora 以数据流文件所在目录为节点工作目录，livox_dora_driver 按 ../modules/drivers/livox_driver/config/MID360_config.json
 # 读取雷达配置，所以本文件必须放在 apps/ 下。
 nodes:
@@ -14,12 +16,13 @@ nodes:
       - imu
 
   ####################### Super-LIO 里程计节点 #######################
-  # 参数默认读 modules/odometry/super_lio_dora/config/super_lio_tracer.yaml（绝对路径，与工作目录无关），
-  # 换参数文件时用 args: <yaml 路径>
+  # 参数是 Tracer 的（雷达和 IMU 外参来自档案）：sim_gen/super_lio.yaml，由上面的 render.py 生成。不带 args 时节点读
+  # 模块的中性默认 config/super_lio_default.yaml（外参是单位阵，不是 Tracer 的）。换参数文件时改 args: <yaml 路径>
   # IMU 时间戳回跳（驱动重启等）时节点保存地图后以退出码 3 退出，由 dora 重启得到干净状态
   - id: super_lio
     path: ../build/modules/odometry/super_lio_dora/super_lio_dora_node
     restart_policy: on-failure
+    args: sim_gen/super_lio.yaml
     inputs:
       pointcloud:
         source: livox_driver/pointcloud

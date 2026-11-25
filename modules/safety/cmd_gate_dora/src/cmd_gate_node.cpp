@@ -3,7 +3,9 @@
 // the goal once after 2 s of continuous localization loss, and (Plan 7 M5b) once on every armed -> disarmed transition.
 // Times are this node's monotonic clock at receipt (the ROS node used its receive time too); the timer keeps judging
 // when every input has stopped.
-//   argv[1]: JSON parameters (default <module>/config/cmd_gate_tracer.json); chassis_arm_grace_s (default 0.5)
+//   argv[1]: JSON parameters (default <module>/config/cmd_gate_default.json, robot-neutral: no speed caps; the
+//            robot's file is rendered by tools/profile, apps/<robot>/gen/cmd_gate.json);
+//            chassis_arm_grace_s (default 0.5)
 //   inputs : cmd_vel {"linear":{"x"},"angular":{"z"}} (controller), status {"status":0|2,...} (loc_trust_dora),
 //            estop {"estop":bool} (level: true holds until false; also disarms), arm {"arm":bool},
 //            chassis (optional) {"armed":bool,"reason",...} (tracer_dora_node state: not armed once
@@ -56,7 +58,7 @@ void send(void* ctx, const char* id, const std::string& s) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const std::string cfg = argc > 1 ? argv[1] : std::string(CMD_GATE_DORA_DIR) + "/config/cmd_gate_tracer.json";
+  const std::string cfg = argc > 1 ? argv[1] : std::string(CMD_GATE_DORA_DIR) + "/config/cmd_gate_default.json";
   GateParams params;
   double chassis_arm_grace_s = 0.5;
   if (!loadParams(cfg, params, chassis_arm_grace_s)) {

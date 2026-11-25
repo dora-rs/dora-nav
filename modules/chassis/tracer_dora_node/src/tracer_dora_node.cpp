@@ -1,5 +1,7 @@
 // tracer_dora_node (Plan 7 M5): AgileX Tracer (Mini) chassis over CAN, not armed at power-up (design §4.5).
-//   argv[1]: JSON parameters (default <module>/config/tracer_mini.json): port, cmd_timeout_s, stop_hold_s, max_v, max_w,
+//   argv[1]: JSON parameters (default <module>/config/tracer_agilex_default.json, robot-neutral: no port / caps, the
+//            code defaults then; the robot's file is rendered by tools/profile, apps/<robot>/gen/chassis.json):
+//            port, cmd_timeout_s, stop_hold_s, max_v, max_w,
 //            min_battery_v, base_silent_s, link_fresh_s, can_mode_grace_s
 //   inputs : cmd_vel {"linear":{"x"},"angular":{"z"}} (cmd_gate), arm {"arm":bool}, estop {"estop":bool},
 //            tick (dora/timer/millis/20)
@@ -40,7 +42,7 @@ double wall() { return std::chrono::duration<double>(std::chrono::system_clock::
 }  // namespace
 
 int main(int argc, char** argv) {
-  const std::string cfg = argc > 1 ? argv[1] : std::string(TRACER_DORA_DIR) + "/config/tracer_mini.json";
+  const std::string cfg = argc > 1 ? argv[1] : std::string(TRACER_DORA_DIR) + "/config/tracer_agilex_default.json";
   TracerParams p;
   try {
     std::ifstream f(cfg);

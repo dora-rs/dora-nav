@@ -26,7 +26,7 @@
 
 ## 参数
 
-`argv[1]` = JSON（默认 `config/goal_resume_tracer.json`）：`max_resumes` 2、`settle_s` 1.0、`min_loss_s` 1.5、`pending_timeout_s` 120、`trust_stale_s` 1.0（同 ROS 节点默认和 Tracer launch）。
+`argv[1]` = JSON（默认 `config/goal_resume_default.json`；车上用的 `apps/tracer/gen/goal_resume.json` 由机器人档案生成，见 `docs/ROBOT_PROFILE.md`）：`max_resumes` 2、`settle_s` 1.0、`min_loss_s` 1.5、`pending_timeout_s` 120、`trust_stale_s` 1.0（同 ROS 节点默认和 Tracer launch）。
 
 ## 测试
 

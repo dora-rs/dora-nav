@@ -50,7 +50,11 @@ AgileX Tracer（Mini）底盘节点，走 CAN（USB-CAN `can_usb`，ugv_sdk AGX_
 
 ## 参数
 
-`argv[1]` = JSON（默认 `config/tracer_mini.json`）：`port` `can_usb`、`cmd_timeout_s` 0.5、`stop_hold_s` 0.5、`max_v` 0.2、`max_w` 0.6、`min_battery_v` 22.0、`base_silent_s` 1.0、`link_fresh_s` 0.15、`can_mode_grace_s` 1.0。
+`argv[1]` = JSON：`port` `can_usb`、`cmd_timeout_s` 0.5、`stop_hold_s` 0.5、`max_v` 0.2、`max_w` 0.6、`min_battery_v` 22.0、`base_silent_s` 1.0、`link_fresh_s` 0.15、`can_mode_grace_s` 1.0（这些也是代码默认值）。
+
+- 车上用的配置由机器人档案生成（`tools/profile`，驱动描述 `robots/_drivers/tracer_agilex.yaml`）：`apps/tracer/gen/chassis.json` = `config/tracer_agilex_default.json` + 档案的 `chassis.params`（`port`）+ `max_v` / `max_w`（取自 `kinematics`）。见 `docs/ROBOT_PROFILE.md`。
+- 不带参数运行时读 `config/tracer_agilex_default.json`（不含 `port` 和限速，即用代码默认值）。
+- 档案化以前的手写配置 `tracer_mini.json` 现在只在 `tests/golden/tracer_mini/`，供一致性测试用。
 
 底盘"有反馈"指收到底盘的任何一帧（ugv_sdk 对 `0x211`、`0x221` 等都更新时间戳），所以 `0x211` 里的控制模式、电池等最多比这个时间旧约 0.2 s。
 

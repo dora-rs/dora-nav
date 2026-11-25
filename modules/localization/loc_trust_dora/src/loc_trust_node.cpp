@@ -1,6 +1,7 @@
 // loc_trust_dora_node (Plan 7 M3): one trust status for the map localization (LocTrust) with Super-LIO health
 // (LioHealth), hdl_localization's pose fields mapped by HdlSignals. Every time is a data stamp; one status per odom.
-//   argv[1]: JSON parameters (default <module>/config/loc_trust_tracer.json): "trust", "lio_health", "hdl"
+//   argv[1]: JSON parameters (default <module>/config/loc_trust_default.json; the robot's file is rendered by
+//            tools/profile, apps/<robot>/gen/loc_trust.json): "trust", "lio_health", "hdl"
 //   inputs : initialpose (loc_refine_dora), manual_initialpose (nav_command), odom (super_lio_dora, odom->base), cloud (any point cloud:
 //            only its stamp, scan freshness), map_pose (hdl pose JSON), map_odom (pose_fuser)
 //   output : status  {"timestamp","status":0|2,"reason","lio":{"status","reason"}}, re-judged on every input at
@@ -62,7 +63,7 @@ void send(void* ctx, const char* id, const std::string& s) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const std::string cfg = argc > 1 ? argv[1] : std::string(LOC_TRUST_DORA_DIR) + "/config/loc_trust_tracer.json";
+  const std::string cfg = argc > 1 ? argv[1] : std::string(LOC_TRUST_DORA_DIR) + "/config/loc_trust_default.json";
   TrustParams tp; LioParams lp; HdlSignalParams hp;
   if (!loadParams(cfg, tp, lp, hp)) { std::cerr << "[loc_trust_dora] cannot read parameters from " << cfg << "\n"; return 2; }
   std::cout << "[loc_trust_dora] parameters " << cfg << " | max_std_xy " << tp.max_std_xy << " max_std_yaw_deg "

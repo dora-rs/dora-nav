@@ -223,6 +223,9 @@ def test_viz_bridge_inputs_find_their_sources():
     viz = load_viz_overlay()
     with open(os.path.join(REPO, "apps", "tracer", "viz_bridge.yml.in")) as f:
         overlay = f.read()
+    # autostart.sh fills @CHASSIS@ with CHASSIS_NODE from bringup.env, which is chassis.node_id
+    assert "@CHASSIS@" in overlay
+    overlay = overlay.replace("@CHASSIS@", tracer()["chassis"]["node_id"])
     assert viz.missing_sources(render_dataflow(tracer(), site(), REPO), overlay) == []
 
 

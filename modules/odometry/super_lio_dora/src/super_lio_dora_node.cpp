@@ -9,7 +9,8 @@
 //            cloud_world undistorted scan in the world frame, XYZI binary, every lio.output.pub_step-th frame
 //            cloud_body  the same scan in the robot frame with the odom stamp (map localization input);
 //                        sent only when the environment variable CLOUD_BODY is 1 or true
-//   argv[1]: ROS-format parameter yaml (default: <module>/config/super_lio_tracer.yaml)
+//   argv[1]: ROS-format parameter yaml (default: <module>/config/super_lio_default.yaml, robot-neutral: identity
+//            extrinsics; the robot's file is rendered by tools/profile, apps/<robot>/gen/super_lio.yaml)
 #include <glog/logging.h>
 
 #include <cstdint>
@@ -40,7 +41,7 @@ void send(void* ctx, const char* id, const char* data, size_t len) {
 int main(int argc, char** argv) {
   google::InitGoogleLogging(argv[0]);
   FLAGS_logtostderr = true;
-  const std::string config = argc > 1 ? argv[1] : std::string(ROOT) + "config/super_lio_tracer.yaml";
+  const std::string config = argc > 1 ? argv[1] : std::string(ROOT) + "config/super_lio_default.yaml";
   LI2Sup::DoraParams frames;
   if (!LI2Sup::LoadParamFromYaml(config, &frames)) {
     std::cerr << "[super_lio_dora] cannot load parameters from " << config << "\n";

@@ -1,7 +1,8 @@
 // goal_resume_dora_node (Plan 7 M4): the entry point for navigation goals. Every goal is forwarded (id / source filled
 // in); a user goal that the gate cancelled during a localization loss is sent again once loc_refine is TRACKING and
 // loc_trust has been ok for settle_s (at most max_resumes times). Times are this node's monotonic clock at receipt.
-//   argv[1]: JSON parameters (default <module>/config/goal_resume_tracer.json)
+//   argv[1]: JSON parameters (default <module>/config/goal_resume_default.json; the robot's file is rendered by
+//            tools/profile, apps/<robot>/gen/goal_resume.json)
 //   inputs : goal {"id"?,"source"?:"user"|"bridge","x","y","yaw"?}, goal_status {"id","state",...} (controller),
 //            trust {"status":0|2,...} (loc_trust_dora), refine_state {"state",...} (loc_refine_dora; first word),
 //            gate_cancel {"timestamp","reason"} (cmd_gate cancel; Plan 7 M5b: a reason other than loc_lost -- disarm,
@@ -38,7 +39,7 @@ std::string goalJson(const Goal& g) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const std::string cfg = argc > 1 ? argv[1] : std::string(GOAL_RESUME_DORA_DIR) + "/config/goal_resume_tracer.json";
+  const std::string cfg = argc > 1 ? argv[1] : std::string(GOAL_RESUME_DORA_DIR) + "/config/goal_resume_default.json";
   std::ifstream f(cfg);
   json j;
   try { if (!f) throw std::runtime_error("missing"); f >> j; } catch (const std::exception&) {

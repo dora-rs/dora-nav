@@ -49,7 +49,8 @@ struct Rig {   // robot at map pose `truth` when its odom is the identity; 10 Hz
 
 TEST(DriverConfig, LoadsRosYamlGates) {
   DriverConfig c;
-  ASSERT_TRUE(loc_refine_dora::loadDriverConfig(std::string(LOC_REFINE_DORA_DIR) + "/config/loc_refine_tracer.yaml", c));
+  ASSERT_TRUE(loc_refine_dora::loadDriverConfig(
+      std::string(LOC_REFINE_DORA_DIR) + "/../../../tests/golden/tracer_mini/loc_refine_tracer.yaml", c));
   EXPECT_EQ(c.reloc.min_inliers, 5);
   EXPECT_DOUBLE_EQ(c.reloc.min_overlap, 0.75);
   EXPECT_DOUBLE_EQ(c.reloc.ambiguity_margin, 0.20);

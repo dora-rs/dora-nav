@@ -1,4 +1,5 @@
   # Optional viz bridge (rendered by viz_overlay.py when NAV_VIZ_BRIDGE is set). Read-only consumer: no outputs.
+  # The chassis input's node is CHASSIS_NODE (gen/bringup.env: the robot profile's chassis.node_id).
   - id: viz_bridge
     path: "@BRIDGE@"
     args: "@BRIDGE_CONFIG@"
@@ -14,5 +15,5 @@
       trust: {source: loc_trust/status, queue_size: 2}
       refine_state: {source: loc_refine/state, queue_size: 2}
       gate_state: {source: cmd_gate/state, queue_size: 2}
-      chassis: {source: tracer/state, queue_size: 2}
+      chassis: {source: "@CHASSIS@/state", queue_size: 2}
       costmap: {source: astar_planner/costmap, queue_size: 2}

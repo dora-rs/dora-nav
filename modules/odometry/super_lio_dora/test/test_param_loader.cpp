@@ -18,7 +18,8 @@ std::string tmp_yaml(const std::string& body) {
 
 TEST(ParamLoader, TracerYaml) {
   LI2Sup::DoraParams extra;
-  ASSERT_TRUE(LI2Sup::LoadParamFromYaml(std::string(SUPER_LIO_DORA_DIR) + "/config/super_lio_tracer.yaml", &extra));
+  ASSERT_TRUE(LI2Sup::LoadParamFromYaml(std::string(SUPER_LIO_DORA_DIR) +
+                                        "/../../../tests/golden/tracer_mini/super_lio_tracer.yaml", &extra));
   EXPECT_FLOAT_EQ(LI2Sup::g_blind2, 0.25f);
   EXPECT_FLOAT_EQ(LI2Sup::g_maxrange2, 3600.f);
   EXPECT_EQ(LI2Sup::g_filter_rate, 3);

@@ -1,6 +1,9 @@
 # Plan 7 M4: navigation closed loop in the 2D simulator -- P -> Q -> P5 on the formal Tracer map (sim2d_garage.json:
 # adjust map_yaml / SIM2D_MAP, and the planner's PLANNER_MAP, to where the map is on this machine).
 # goals: sim_mission -> goal_resume -> astar_planner + pure_pursuit -> cmd_gate -> sim2d
+# The four navigation configs are the Tracer's, rendered from its robot profile into apps/sim_gen/ (git-ignored;
+# never the robot's apps/tracer/gen/). Render them first, from apps/:
+#   python3 ../tools/profile/render.py --robot tracer_mini --site garage_20261121 --configs-only --out sim_gen
 # Run from apps/: dora run nav_sim2d.yml   (sim_mission logs to ../out/nav_sim2d when OUT_DIR is set)
 nodes:
   - id: sim2d
@@ -25,7 +28,7 @@ nodes:
     outputs: [goal, trust, refine_state, arm, estop]
   - id: goal_resume
     path: ../build/modules/interface/goal_resume_dora/goal_resume_dora_node
-    args: ../modules/interface/goal_resume_dora/config/goal_resume_tracer.json
+    args: sim_gen/goal_resume.json
     inputs:
       goal: sim_mission/goal
       goal_status: pure_pursuit/goal_status
@@ -36,7 +39,7 @@ nodes:
     outputs: [goal]
   - id: astar_planner
     path: ../build/modules/planner/global_planner/astar_planner_dora/astar_planner_dora_node
-    args: ../modules/planner/global_planner/astar_planner_dora/config/astar_planner_tracer.json
+    args: sim_gen/astar_planner.json
     inputs:
       pose: sim2d/map_base
       goal: goal_resume/goal
@@ -47,7 +50,7 @@ nodes:
     outputs: [path]
   - id: pure_pursuit
     path: ../build/modules/planner/local_planner/pure_pursuit_dora/pure_pursuit_dora_node
-    args: ../modules/planner/local_planner/pure_pursuit_dora/config/pure_pursuit_tracer.json
+    args: sim_gen/pure_pursuit.json
     inputs:
       goal: goal_resume/goal
       path: astar_planner/path
@@ -58,7 +61,7 @@ nodes:
     outputs: [cmd_vel, goal_status]
   - id: cmd_gate
     path: ../build/modules/safety/cmd_gate_dora/cmd_gate_dora_node
-    args: ../modules/safety/cmd_gate_dora/config/cmd_gate_tracer.json
+    args: sim_gen/cmd_gate.json
     inputs:
       cmd_vel: pure_pursuit/cmd_vel
       status: sim_mission/trust

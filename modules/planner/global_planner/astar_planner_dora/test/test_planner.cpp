@@ -12,6 +12,9 @@
 #include "planner_core.h"
 
 using namespace astar_planner;
+
+// The Tracer Mini's planner config of Plan 7 M4 (now rendered by tools/profile; this copy is the golden file).
+static const char* const kTracerPlannerJson = "/../../../../tests/golden/tracer_mini/astar_planner_tracer.json";
 using nav_costmap::OccupancyGrid;
 using nav_costmap::Pose2D;
 
@@ -231,7 +234,7 @@ TEST(PlannerConfig, DefaultKeepsLegacyBehaviour) {
   EXPECT_DOUBLE_EQ(c.robot_radius, 0.2); EXPECT_DOUBLE_EQ(c.inflation_radius, 0.2);
   EXPECT_FALSE(c.unknown_is_lethal); EXPECT_DOUBLE_EQ(c.replan_period_s, 0.0); EXPECT_DOUBLE_EQ(c.resample_m, 0.3);
   PlannerConfig t;
-  ASSERT_TRUE(loadPlannerConfig(std::string(ASTAR_PLANNER_DIR) + "/config/astar_planner_tracer.json", t, err)) << err;
+  ASSERT_TRUE(loadPlannerConfig(std::string(ASTAR_PLANNER_DIR) + kTracerPlannerJson, t, err)) << err;
   EXPECT_EQ(t.footprint.size(), 4u); EXPECT_TRUE(t.unknown_is_lethal); EXPECT_DOUBLE_EQ(t.inflation_radius, 0.55);
   EXPECT_DOUBLE_EQ(t.goal_tolerance, 0.3); EXPECT_DOUBLE_EQ(t.replan_period_s, 1.0); EXPECT_DOUBLE_EQ(t.resample_m, 0.10);
   EXPECT_DOUBLE_EQ(t.clearance_radius, 0.35); EXPECT_DOUBLE_EQ(t.clearance_penalty, 1000);
@@ -241,7 +244,7 @@ TEST(PlannerConfig, DefaultKeepsLegacyBehaviour) {
 // Task 5 step 5: the formal map with the Tracer config (skipped when this machine does not have the map).
 TEST(PlannerGarage, InspectionLegs) {  // garage_20261121 points (user-confirmed 2026-11-21)
   PlannerConfig c; std::string err;
-  ASSERT_TRUE(loadPlannerConfig(std::string(ASTAR_PLANNER_DIR) + "/config/astar_planner_tracer.json", c, err)) << err;
+  ASSERT_TRUE(loadPlannerConfig(std::string(ASTAR_PLANNER_DIR) + kTracerPlannerJson, c, err)) << err;
   OccupancyGrid g;
   if (!nav_costmap::loadMapYaml(c.map_yaml, g, err)) GTEST_SKIP() << "formal map not on this machine: " << err;
   GlobalPlanner p(c, g);

@@ -1,5 +1,7 @@
 // loc_refine_dora_node (Plan 7 M3): automatic global relocalization as a dora node around LocRefineDriver.
-//   argv[1]: ROS-format parameter file (default <module>/config/loc_refine_tracer.yaml); env MAP_PCD overrides map_pcd
+//   argv[1]: ROS-format parameter file (default <module>/config/loc_refine_default.yaml, which has no map_pcd; the
+//            robot's file is rendered by tools/profile, apps/<robot>/gen/loc_refine.yaml);
+//            env MAP_PCD overrides map_pcd
 //   inputs : cloud_body          XYZI, base_footprint, stamped like odom (super_lio_dora/cloud_body, CLOUD_BODY=1)
 //            odom                Odometry JSON odom->base_footprint (super_lio_dora/odom); drives the ticks
 //            trust               loc_trust_dora/status JSON ({"timestamp", "status"}; 0 = ok)
@@ -86,7 +88,7 @@ std::string initialPoseJson(const loc_refine_dora::Publish& p) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const std::string cfg_path = argc > 1 ? argv[1] : std::string(LOC_REFINE_DORA_DIR) + "/config/loc_refine_tracer.yaml";
+  const std::string cfg_path = argc > 1 ? argv[1] : std::string(LOC_REFINE_DORA_DIR) + "/config/loc_refine_default.yaml";
   loc_refine_dora::DriverConfig cfg;
   if (!loc_refine_dora::loadDriverConfig(cfg_path, cfg)) {
     std::cerr << "[loc_refine_dora] cannot read parameters from " << cfg_path << "\n";

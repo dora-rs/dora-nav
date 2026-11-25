@@ -1,7 +1,7 @@
 // pure_pursuit_dora_node: path-following controller (Regulated Pure Pursuit behaviour, rpp_controller.h) that also owns
 // the goal lifecycle (goal_status) like Nav2's controller_server.
-//   argv[1]: JSON parameters (default <module>/config/pure_pursuit_default.json, the original node's numbers; Tracer:
-//            config/pure_pursuit_tracer.json)
+//   argv[1]: JSON parameters (default <module>/config/pure_pursuit_default.json, the original node's numbers; a
+//            robot's file is rendered over it by tools/profile, apps/<robot>/gen/pure_pursuit.json)
 //   inputs : goal {"id"?,"x","y","yaw"?}, path (astar_planner), pose (pose_fuser map_base / hdl pose JSON; twist.linear.x
 //            when present is the measured speed), cancel {"reason"?} (cmd_gate), scan (LaserScan binary, base frame),
 //            tick (timer, 50 ms); legacy: timer (= tick), Odometry (twist.linear.x)

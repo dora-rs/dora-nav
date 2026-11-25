@@ -23,7 +23,7 @@
 
 ## 参数
 
-`argv[1]` = JSON。`config/astar_planner_config.json`（默认）= 旧节点的行为：地图 `../maps/pgm/map.yaml`、0.2 m 膨胀、未知可走、每个目标规划一次。`config/astar_planner_tracer.json` = Tracer（superlio_bringup `nav2_tracer_map.yaml`：轮廓多边形、膨胀 0.55、`cost_scaling` 3.0、容差 0.3 m、未知不可走、障碍层 3.5 / 4.0 m、1 Hz 重规划）+ 净空带；环境变量 `PLANNER_MAP` 覆盖地图路径。
+`argv[1]` = JSON。`config/astar_planner_config.json`（默认）= 旧节点的行为：地图 `../maps/pgm/map.yaml`、0.2 m 膨胀、未知可走、每个目标规划一次。Tracer 用的是由机器人档案生成的 `apps/tracer/gen/astar_planner.json`（以前手写的 `astar_planner_tracer.json` 在 `tests/golden/tracer_mini/`；superlio_bringup `nav2_tracer_map.yaml`：轮廓多边形、膨胀 0.55、`cost_scaling` 3.0、容差 0.3 m、未知不可走、障碍层 3.5 / 4.0 m、1 Hz 重规划）+ 净空带；环境变量 `PLANNER_MAP` 覆盖地图路径。
 
 ## 测试
 

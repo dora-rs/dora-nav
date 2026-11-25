@@ -18,8 +18,10 @@
 
 ## 参数
 
-`argv[1]` 指定 ROS 2 参数文件格式的 YAML（`/**: ros__parameters:`，点分键或嵌套都行），缺省为 `config/super_lio_tracer.yaml`（Tracer Mini + Mid-360，
-与 ROS 版 `superlio_bringup/config/super_lio_tracer.yaml` 相同）。键名、类型、默认值与 Super-LIO ROS 节点完全一致。
+`argv[1]` 指定 ROS 2 参数文件格式的 YAML（`/**: ros__parameters:`，点分键或嵌套都行），缺省为 `config/super_lio_default.yaml`
+（模块的中性默认：调参同 ROS 版 `superlio_bringup/config/super_lio_tracer.yaml`，外参是单位阵）。车上用的 `apps/tracer/gen/super_lio.yaml`
+由机器人档案生成，外参 `lio.extrinsic.lidar_imu` / `odom_robo` 由雷达安装和 IMU 位置派生（`docs/ROBOT_PROFILE.md`）；
+`apps/super_lio.yml` 读 `apps/sim_gen/super_lio.yaml`（先运行它开头注释里的 render.py 命令）。键名、类型、默认值与 Super-LIO ROS 节点完全一致。
 `lio.map.save_map: true` 时，收到 Stop 后合并并保存地图到 `lio.map.save_map_dir`。
 
 ## 编译与测试

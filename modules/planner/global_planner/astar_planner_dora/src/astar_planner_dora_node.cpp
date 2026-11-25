@@ -1,6 +1,7 @@
 // astar_planner_dora_node: global path planner (A* with Nav2 NavFn costs on nav_costmap, see global_planner.h).
-//   argv[1]: JSON config (default <module>/config/astar_planner_config.json, the original node's behaviour; Tracer:
-//            config/astar_planner_tracer.json); env PLANNER_MAP overrides map_yaml
+//   argv[1]: JSON config (default <module>/config/astar_planner_config.json, the original node's behaviour; a robot's
+//            file is rendered over it by tools/profile, apps/<robot>/gen/astar_planner.json); env PLANNER_MAP
+//            overrides map_yaml
 //   inputs : pose (pose_fuser map_base / hdl pose JSON: pose.position, pose.orientation), goal {"id"?,"x","y",...},
 //            cancel (cmd_gate), goal_status {"id","state"} (controller; a terminal state stops replanning),
 //            scan (LaserScan binary, base_footprint: obstacle layer), tick (optional timer: replanning)

@@ -35,7 +35,7 @@ Dora 版比 ROS 版多的（`GateNodeCore`，设计 §4.5）：开机**未武装
 
 ## 参数
 
-`argv[1]` = JSON（默认 `config/cmd_gate_tracer.json`）：`stale_cmd_s` 0.5、`stale_status_s` 0.5、`cancel_after_s` 2.0、`max_vx` 0.2、`max_wz` 0.6（≤ 0 或 null = 不限）、`chassis_arm_grace_s` 0.5（武装后多久才相信底盘的"未武装"）。来源：superlio_bringup `nav_tracer_map.launch.py`。时间用本节点的单调时钟（收到时间，同 ROS 节点）。
+`argv[1]` = JSON（默认 `config/cmd_gate_default.json`，不含限速；车上用的 `apps/tracer/gen/cmd_gate.json` 由机器人档案生成，限速取自 `kinematics`，见 `docs/ROBOT_PROFILE.md`）：`stale_cmd_s` 0.5、`stale_status_s` 0.5、`cancel_after_s` 2.0、`max_vx` 0.2、`max_wz` 0.6（≤ 0、null 或不写 = 不限）、`chassis_arm_grace_s` 0.5（武装后多久才相信底盘的"未武装"）。来源：superlio_bringup `nav_tracer_map.launch.py`。时间用本节点的单调时钟（收到时间，同 ROS 节点）。
 
 ## 测试
 

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """viz_overlay.py <base.yml> <overlay.yml.in> <out.yml>
 
-Append the viz-bridge node (overlay text) to the `nodes:` list of the base dataflow. Text append only: every line of
-the base is kept as is. Replaces @BRIDGE@ (env NAV_VIZ_BRIDGE, the dorobot-nav-bridge binary), @BRIDGE_CONFIG@ (env
-NAV_VIZ_BRIDGE_CONFIG, default <binary dir>/../../config/tracer.json) and @DATAFLOW@ (absolute path of <out.yml>).
+Append the viz-bridge node (overlay text) to the `nodes:` list of the base dataflow (autostart.sh: the generated
+<dataflow_name>.gen.yml, written to <dataflow_name>.viz.yml). Text append only: every line of the base is kept as is.
+Replaces @BRIDGE@ (env NAV_VIZ_BRIDGE, the dorobot-nav-bridge binary), @BRIDGE_CONFIG@ (env NAV_VIZ_BRIDGE_CONFIG,
+default gen/bridge.json next to the base: the bridge config tools/profile/render.py writes), @CHASSIS@ (env
+CHASSIS_NODE, the chassis node's id from gen/bringup.env) and @DATAFLOW@ (absolute path of <out.yml>).
 
 Before it writes anything it refuses (exit 1, one line on stderr, <out.yml> not left behind):
+- CHASSIS_NODE unset or not a node id;
 - a substituted path with a character Dora would split or YAML would mangle (whitespace, quotes, backslashes, ...):
   Dora splits a node's `args` shell-style, so a config path with a space becomes two arguments;
 - an input of the bridge whose source is not an output of a node of the base dataflow: Dora rejects the whole
@@ -22,6 +25,7 @@ import tempfile
 # Characters a substituted path may use: Dora's shell-style split of `args`, YAML double quotes and the template's
 # @NAME@ placeholders leave these alone.
 PATH_OK = re.compile(r"[A-Za-z0-9_./+,:=%~-]+")
+NODE_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")    # a Dora node id (tools/profile render_dataflow.ID_RE)
 HELP_TIMEOUT_S = 5
 
 
@@ -109,14 +113,20 @@ def render(base_p, ov_p, out_p, env):
     bridge = env.get("NAV_VIZ_BRIDGE", "")
     if not bridge:
         raise Refused("NAV_VIZ_BRIDGE is not set")
+    chassis = env.get("CHASSIS_NODE", "")
+    if not chassis:
+        raise Refused("CHASSIS_NODE is not set (the chassis node's id, from gen/bringup.env)")
+    if not NODE_ID.fullmatch(chassis):
+        raise Refused(f"CHASSIS_NODE is not a node id (letters, digits, _ and -): {chassis!r}")
     bridge = os.path.abspath(bridge)
-    config = env.get("NAV_VIZ_BRIDGE_CONFIG") or os.path.join(os.path.dirname(bridge), "..", "..", "config",
-                                                              "tracer.json")
+    config = env.get("NAV_VIZ_BRIDGE_CONFIG") or os.path.join(os.path.dirname(os.path.abspath(base_p)), "gen",
+                                                              "bridge.json")
     config = os.path.abspath(config)
     out_abs = os.path.abspath(out_p)
     values = {"@BRIDGE@": bridge, "@BRIDGE_CONFIG@": config, "@DATAFLOW@": out_abs}
     for k, v in values.items():
         check_path(k, v)
+    values["@CHASSIS@"] = chassis
     if not (os.path.isfile(bridge) and os.access(bridge, os.X_OK)):
         raise Refused(f"bridge binary not found or not executable: {bridge}")
     if not os.path.isfile(config):

@@ -1,11 +1,17 @@
-"""Tests for the optional viz-bridge overlay (NAV_VIZ_BRIDGE) in autostart.sh / viz_overlay.py.
+"""Tests for autostart.sh (render the robot profile, then start the generated dataflow) and for the optional viz-bridge
+overlay (NAV_VIZ_BRIDGE) in autostart.sh / viz_overlay.py.
 
-Everything runs in a scratch copy of the app files. autostart.sh runs with DORA_DRYRUN=1 (all waits skipped) and with
-recording stubs FIRST on PATH for dora, systemctl, timedatectl, ping and ip, HOME in the scratch directory (so
-~/dora-lab/env.sh, which puts the real dora on PATH, is not read): even a broken DORA_DRYRUN guard cannot reach the
-live dataflow, systemd or CAN. Every test checks the stub calls.
+Everything runs in a scratch tree <tmp>/repo/apps/tracer/ holding copies of the app files. autostart.sh runs with
+DORA_DRYRUN=1 (all waits skipped) and with recording stubs:
+- NAV_PROFILE_RENDER is the stub render.py: it copies one real render of the default profiles (made once per session
+  by the real tools/profile/render.py in another scratch copy of the repository) into <tmp>/repo/apps/tracer/, or fails;
+- dora, systemctl, timedatectl, ping and ip are FIRST on PATH, HOME is in the scratch directory (so ~/dora-lab/env.sh,
+  which puts the real dora on PATH, is not read).
+So even a broken DORA_DRYRUN guard cannot reach the live dataflow, systemd, CAN or the repository's apps/tracer/gen/.
+Every test checks the stub calls (render.py and dora, in order).
 """
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -16,32 +22,41 @@ import pytest
 import yaml
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 import viz_overlay  # noqa: E402
 
-FILES = ["autostart.sh", "viz_overlay.py", "viz_bridge.yml.in", "tracer_nav.yml"]
+ROBOT, SITE = "tracer_mini", "garage_20261121"
+FILES = ["autostart.sh", "viz_overlay.py", "viz_bridge.yml.in"]
 INPUTS = {
     "pose": "pose_fuser/map_base", "path": "astar_planner/path", "goal": "goal_resume/goal",
     "goal_status": "pure_pursuit/goal_status", "scan": "cloud_to_scan/scan", "cloud": "super_lio/cloud_body",
     "trust": "loc_trust/status", "refine_state": "loc_refine/state", "gate_state": "cmd_gate/state",
     "chassis": "tracer/state", "costmap": "astar_planner/costmap",
 }
-BASE_NODES = len(yaml.safe_load((HERE / "tracer_nav.yml").read_text())["nodes"])
-PLAIN = "dora start tracer_nav.yml --name tracer-nav --detach"
-VIZ = "dora start tracer_nav.viz.yml --name tracer-nav --detach"
+BASE_NODES = 14                       # the Tracer's dataflow: 14 nodes, 15 with the viz bridge
+FLOW = "tracer-nav.gen.yml"           # bringup.env DATAFLOW_FILE of the default profile
+VIZ_FLOW = "tracer-nav.viz.yml"       # <DATAFLOW_NAME>.viz.yml
+PLAIN = "dora start tracer-nav.gen.yml --name tracer-nav --detach"
+VIZ = "dora start tracer-nav.viz.yml --name tracer-nav --detach"
 STOP = "dora stop --name tracer-nav --grace-duration 10s"
 USAGE = "usage: dorobot-nav-bridge <config.json>  (a node of a Dora dataflow; see README.md)"
+RENDER_ERROR = "render.py: robots/tracer_mini/robot.yaml: kinematics.max_linaer: unknown field"
+LAST_GOOD = re.compile(r"^dora-nav: profile render failed \(" + re.escape(RENDER_ERROR) +
+                       r"\) -- using the last good render from \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$", re.M)
 
-# The stub dora: records "dora <args>" in calls.log next to it. `start tracer_nav.viz.yml` exits STUB_VIZ_RC and,
-# when 0, makes the viz dataflow "run" and (STUB_BRIDGE_LOG=1) writes the bridge's start line where Dora 1.1 puts
-# its log (out/<uuid>/log_viz_bridge.jsonl, relative to the app directory). `list` prints Dora's table: an old
-# finished run, and the viz run as STUB_LIST says (running: Running with STUB_NODES nodes; failed; missing).
+# The stub dora: records "dora <args>" in calls.log next to it. `start <x>.viz.yml` exits STUB_VIZ_RC and, when 0,
+# makes the viz dataflow "run" and (STUB_BRIDGE_LOG=1) writes the bridge's start line where Dora 1.1 puts its log
+# (out/<uuid>/log_viz_bridge.jsonl, relative to the app directory). `list` prints Dora's table: an old finished run,
+# and the viz run (named STUB_NAME, default tracer-nav) as STUB_LIST says (running: Running with STUB_NODES nodes;
+# failed; missing).
 STUB_DORA = r"""#!/usr/bin/env bash
 d=$(dirname "$0")
 echo "dora $*" >> "$d/calls.log"
+name=${STUB_NAME:-tracer-nav}
 case "$1" in
   start)
-    if [ "$2" = tracer_nav.viz.yml ]; then
+    if [[ "$2" == *.viz.yml ]]; then
       [ "${STUB_VIZ_RC:-0}" = 0 ] || { echo "stub: start failed" >&2; exit "$STUB_VIZ_RC"; }
       echo viz > "$d/state"
       mkdir -p out/01a2-viz
@@ -60,19 +75,19 @@ case "$1" in
     ;;
   list)
     echo "UUID       Name        Status    Nodes  CPU    Memory"
-    echo "01a1-old   tracer-nav  Finished  0      0.0%   0.0 MB"
+    echo "01a1-old   $name  Finished  0      0.0%   0.0 MB"
     # STUB_LIST_SEQ="running,missing": the n-th `list` prints the n-th entry (the last one repeats); it overrides the
-    # state below (a viz start that failed but left a half-started tracer-nav behind).
+    # state below (a viz start that failed but left a half-started dataflow behind).
     if [ -n "${STUB_LIST_SEQ:-}" ]; then
       n=$(( $(cat "$d/listn" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/listn"
       IFS=, read -ra seq <<<"$STUB_LIST_SEQ"
-      i=$(( n > ${#seq[@]} ? ${#seq[@]} : n )); [ "${seq[i-1]}" = running ] && echo "01a3-half  tracer-nav  Running   ${STUB_NODES}     1.0%   100 MB"
+      i=$(( n > ${#seq[@]} ? ${#seq[@]} : n )); [ "${seq[i-1]}" = running ] && echo "01a3-half  $name  Running   ${STUB_NODES}     1.0%   100 MB"
       exit 0
     fi
     if [ "$(cat "$d/state" 2>/dev/null)" = viz ]; then
       case "${STUB_LIST:-running}" in
-        running) echo "01a2-viz   tracer-nav  Running   ${STUB_NODES}     65.5%  946 MB" ;;
-        failed)  echo "01a2-viz   tracer-nav  Failed    0      0.0%   0.0 MB" ;;
+        running) echo "01a2-viz   $name  Running   ${STUB_NODES}     65.5%  946 MB" ;;
+        failed)  echo "01a2-viz   $name  Failed    0      0.0%   0.0 MB" ;;
         missing) ;;
       esac
     fi
@@ -85,6 +100,33 @@ STUB_OTHER = """#!/bin/sh
 echo "$(basename "$0") $*" >> "$(dirname "$0")/calls.log"
 exit 1
 """
+# The stub render.py (NAV_PROFILE_RENDER): records "render.py <args>" in calls.log next to it. STUB_RENDER:
+#   ok (default) copies the render in STUB_RENDER_FROM into <--repo>/apps/tracer/ and prints STUB_RENDER_LINE (the real
+#                render.py's success line of that render);
+#   fail         prints a profile error on stderr and exits 2, writing nothing;
+#   elsewhere    prints a success line with another render id and writes nothing (a profile whose apps_dir is not
+#                tracer renders into another apps/ directory).
+STUB_RENDER = r'''#!/usr/bin/env python3
+import os
+import shutil
+import sys
+
+args = sys.argv[1:]
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "calls.log"), "a") as f:
+    f.write("render.py %s\n" % " ".join(args))
+mode = os.environ.get("STUB_RENDER", "ok")
+if mode == "fail":
+    sys.stderr.write("render.py: robots/tracer_mini/robot.yaml: kinematics.max_linaer: unknown field\n")
+    sys.exit(2)
+if mode == "elsewhere":
+    print("render.py: robots/tracer_mini + sites/garage_20261121 -> x-nav.gen.yml + /x/apps/x/gen (13 files), "
+          "render id 0123456789abcdef")
+    sys.exit(0)
+shutil.copytree(os.environ["STUB_RENDER_FROM"], os.path.join(args[args.index("--repo") + 1], "apps", "tracer"),
+                dirs_exist_ok=True)
+print(os.environ["STUB_RENDER_LINE"])
+'''
+RENDERED = {}
 
 
 def write_exe(path, text):
@@ -94,37 +136,88 @@ def write_exe(path, text):
     return path
 
 
+def scratch_repo(root):
+    """What render.py reads, copied: the profiles, the drivers, tools/profile, every module's config/ directory."""
+    ignore = shutil.ignore_patterns("__pycache__", ".pytest_cache")
+    for rel in ("robots", "sites", os.path.join("tools", "profile")):
+        shutil.copytree(REPO / rel, root / rel, ignore=ignore)
+    for dirpath, dirnames, _ in os.walk(REPO / "modules"):
+        if os.path.basename(dirpath) == "config":
+            shutil.copytree(dirpath, root / os.path.relpath(dirpath, REPO))
+            dirnames[:] = []
+    return root
+
+
+@pytest.fixture(scope="session", autouse=True)
+def rendered(tmp_path_factory):
+    """One real render of the default profiles (render.py --robot tracer_mini --site garage_20261121) in a scratch
+    copy of the repository: RENDERED["src"] its apps/tracer/ (tracer-nav.gen.yml, gen/), RENDERED["line"] its output."""
+    root = scratch_repo(tmp_path_factory.mktemp("render") / "repo")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NAV_VIZ_")}
+    r = subprocess.run([sys.executable, str(root / "tools" / "profile" / "render.py"), "--robot", ROBOT, "--site", SITE],
+                       capture_output=True, text=True, env=env, timeout=120)
+    assert r.returncode == 0, r.stderr
+    RENDERED.update(src=root / "apps" / "tracer", line=r.stdout.strip())
+    return RENDERED
+
+
 @pytest.fixture
 def app(tmp_path):
-    d = tmp_path / "app"
-    d.mkdir()
+    d = tmp_path / "repo" / "apps" / "tracer"
+    d.mkdir(parents=True)
     for f in FILES:
         if (HERE / f).exists():
             shutil.copy(HERE / f, d / f)
     bridge = write_exe(tmp_path / "bin" / "target" / "release" / "dorobot-nav-bridge",
                        f"#!/bin/sh\n[ \"$1\" = --help ] && echo '{USAGE}' && exit 0\nexit 1\n")
-    cfg = tmp_path / "bin" / "config" / "tracer.json"
+    cfg = tmp_path / "bin" / "config" / "tracer.json"     # Studio's config next to the binary: no longer the default
     cfg.parent.mkdir()
     cfg.write_text("{}")
     return d, bridge, cfg
 
 
+def render_call(d, robot=ROBOT, site=SITE):
+    """What the stub render.py records for autostart.sh in app directory d."""
+    return f"render.py --robot {robot} --site {site} --repo {d.parents[1]}"
+
+
+def populate(d, src=None):
+    """A previous render in d (the last good one)."""
+    shutil.copytree(src or RENDERED["src"], d, dirs_exist_ok=True)
+
+
+def custom_render(tmp_path, edit):
+    """A copy of the session's render for STUB_RENDER_FROM, changed by edit(dir) (the render id stays consistent)."""
+    src = tmp_path / "custom-render"
+    shutil.copytree(RENDERED["src"], src)
+    edit(src)
+    return src
+
+
+def replace_once(path, old, new):
+    text = path.read_text()
+    assert text.count(old) == 1, (path, old)
+    path.write_text(text.replace(old, new))
+
+
 def run_autostart(app_dir, extra_env=None):
-    """autostart.sh with the stubs first on PATH; returns (result, stub calls)."""
-    stubs = app_dir.parent / "stubs"
+    """autostart.sh with the stubs (render.py, dora first on PATH, ...); returns (result, stub calls)."""
+    stubs = app_dir.parents[2] / "stubs"
     stubs.mkdir(exist_ok=True)
     dora = write_exe(stubs / "dora", STUB_DORA)
+    render = write_exe(stubs / "render.py", STUB_RENDER)
     for name in ("systemctl", "timedatectl", "ping", "ip"):
         write_exe(stubs / name, STUB_OTHER)
-    (stubs / "calls.log").unlink(missing_ok=True)
-    (stubs / "state").unlink(missing_ok=True)
-    (stubs / "listn").unlink(missing_ok=True)
-    home = app_dir.parent / "home"
+    for name in ("calls.log", "state", "listn"):
+        (stubs / name).unlink(missing_ok=True)
+    home = app_dir.parents[2] / "home"
     home.mkdir(exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("NAV_VIZ", "STUB_", "DORA"))}
-    env.update({"PATH": f"{stubs}:{env['PATH']}", "HOME": str(home), "TMPDIR": str(app_dir.parent),
-                "DORA_DRYRUN": "1", "DORA_DRYRUN_DORA": str(dora), "NAV_VIZ_START_WAIT": "2",
-                "STUB_NODES": str(BASE_NODES + 1)})
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("NAV_VIZ", "NAV_PROFILE", "STUB_", "DORA")) and k not in ("ROBOT", "SITE")}
+    env.update({"PATH": f"{stubs}:{env['PATH']}", "HOME": str(home), "TMPDIR": str(app_dir.parents[2]),
+                "DORA_DRYRUN": "1", "DORA_DRYRUN_DORA": str(dora), "NAV_PROFILE_RENDER": str(render),
+                "STUB_RENDER_FROM": str(RENDERED["src"]), "STUB_RENDER_LINE": RENDERED["line"],
+                "NAV_VIZ_START_WAIT": "2", "STUB_NODES": str(BASE_NODES + 1)})
     env.update(extra_env or {})
     r = subprocess.run(["bash", str(app_dir / "autostart.sh")], capture_output=True, text=True, env=env, timeout=60)
     log = stubs / "calls.log"
@@ -136,17 +229,30 @@ def listing(d):
     return sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.parts[len(d.parts)] != "out")
 
 
+def no_dora_call(calls):
+    return not any(c.startswith("dora ") for c in calls)
+
+
 def test_scripts_syntax():
     for s in ("autostart.sh", "autostop.sh", "install_autostart.sh"):
         subprocess.run(["bash", "-n", str(HERE / s)], check=True)
 
 
-def test_overlay_sources_are_outputs_of_the_real_dataflow():
-    """The bridge's 11 inputs exist in the real tracer_nav.yml: a rename there breaks this test, not the car."""
-    base = (HERE / "tracer_nav.yml").read_text()
+def test_the_default_render_has_14_nodes():
+    nodes = yaml.safe_load((RENDERED["src"] / FLOW).read_text())["nodes"]
+    assert len(nodes) == BASE_NODES
+    assert [n["id"] for n in nodes][-2:] == ["tracer", "nav_logger"]
+    assert ", render id " in RENDERED["line"]
+
+
+def test_overlay_sources_are_outputs_of_the_rendered_dataflow():
+    """The bridge's 11 inputs exist in the generated tracer-nav.gen.yml: a rename there breaks this test, not the car."""
+    base = (RENDERED["src"] / FLOW).read_text()
     overlay = (HERE / "viz_bridge.yml.in").read_text()
-    assert viz_overlay.bridge_sources(overlay) == INPUTS
-    assert viz_overlay.missing_sources(base, overlay) == []
+    assert '"@CHASSIS@/state"' in overlay and "tracer" not in overlay   # the chassis node comes from bringup.env
+    filled = overlay.replace("@CHASSIS@", "tracer")
+    assert viz_overlay.bridge_sources(filled) == INPUTS
+    assert viz_overlay.missing_sources(base, filled) == []
     assert set(INPUTS.values()) <= viz_overlay.outputs(base)
 
 
@@ -154,6 +260,12 @@ def test_template_has_costmap_input():
     overlay = (HERE / "viz_bridge.yml.in").read_text()
     assert viz_overlay.bridge_sources(overlay)["costmap"] == "astar_planner/costmap"
     assert "costmap: {source: astar_planner/costmap, queue_size: 2}" in overlay
+
+
+def test_gitignore_covers_the_overlay_old_and_new():
+    for name in (VIZ_FLOW, "tracer_nav.viz.yml"):
+        r = subprocess.run(["git", "-C", str(HERE), "check-ignore", "-q", f"apps/tracer/{name}"], cwd=str(REPO))
+        assert r.returncode == 0, name
 
 
 def test_dry_run_without_a_stub_dora_refuses(app):
@@ -164,39 +276,218 @@ def test_dry_run_without_a_stub_dora_refuses(app):
     assert calls == []
 
 
+def test_dry_run_without_a_stub_render_refuses(app):
+    """A dry run never runs the real renderer (it would rewrite the repository's apps/tracer/gen/)."""
+    d, _, _ = app
+    r, calls = run_autostart(d, {"NAV_PROFILE_RENDER": ""})
+    assert r.returncode == 2
+    assert "needs NAV_PROFILE_RENDER" in r.stderr
+    assert calls == []
+    assert listing(d) == sorted(FILES)
+
+
+# --- the render step ---
+
+def test_autostart_renders_then_starts_generated(app):
+    d, bridge, _ = app
+    r, calls = run_autostart(d)
+    assert r.returncode == 0, r.stderr
+    assert calls == [render_call(d), PLAIN]                # render first, then the generated dataflow
+    assert RENDERED["line"] in r.stdout                    # render.py's line (with its render id) goes to the journal
+    assert (d / FLOW).read_bytes() == (RENDERED["src"] / FLOW).read_bytes()
+    r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge)})
+    assert r.returncode == 0, r.stderr
+    assert calls == [render_call(d), VIZ, "dora list"]     # the overlay of the generated dataflow
+    assert (d / VIZ_FLOW).read_text().startswith((d / FLOW).read_text())
+
+
+def test_robot_and_site_are_passed_to_the_renderer(app):
+    d, _, _ = app
+    r, calls = run_autostart(d, {"ROBOT": "go2_mid360", "SITE": "lab"})
+    assert calls[0] == render_call(d, "go2_mid360", "lab")
+    # the stub's render is the Tracer's: not a render of robots/go2_mid360 + sites/lab, so nothing starts
+    assert r.returncode == 1 and no_dora_call(calls), r.stderr
+    assert "robots/go2_mid360 + sites/lab" in r.stderr
+
+
+def test_dry_run_reports_the_profile_waits(app):
+    """The waits and the unit refusal are skipped in a dry run; their values (from gen/bringup.env) are printed."""
+    d, _, _ = app
+    r, calls = run_autostart(d)
+    assert r.returncode == 0, r.stderr
+    assert ("dora-nav: dry run, skipped: refuse while active: superlio-loc tracer-loc; wait for the clock; "
+            "ping: 192.168.2.158; link up: can_usb; dora up") in r.stdout
+
+
+def test_names_waits_and_units_come_from_bringup_env(app, tmp_path):
+    """Another render (dataflow name and file, chassis node, waits, units changed consistently): autostart.sh uses
+    gen/bringup.env's values, none of its own."""
+    def edit(src):
+        env = src / "gen" / "bringup.env"
+        replace_once(env, "DATAFLOW_NAME=tracer-nav\n", "DATAFLOW_NAME=other-nav\n")
+        replace_once(env, "DATAFLOW_FILE=tracer-nav.gen.yml\n", "DATAFLOW_FILE=other-nav.gen.yml\n")
+        replace_once(env, "CHASSIS_NODE=tracer\n", "CHASSIS_NODE=base\n")
+        replace_once(env, "WAIT_PING=192.168.2.158\n", "WAIT_PING='10.1.2.3 10.1.2.4'\n")
+        replace_once(env, "WAIT_LINK=can_usb\n", "WAIT_LINK=vcan9\n")
+        replace_once(env, "CONFLICTING_USER_UNITS='superlio-loc tracer-loc'\n", "CONFLICTING_USER_UNITS=unit-a\n")
+        flow = src / FLOW
+        replace_once(flow, "  - id: tracer\n", "  - id: base\n")
+        flow.write_text(flow.read_text().replace("tracer/state", "base/state"))
+        flow.rename(src / "other-nav.gen.yml")
+
+    d, bridge, _ = app
+    other = {"STUB_RENDER_FROM": str(custom_render(tmp_path, edit)), "STUB_NAME": "other-nav"}
+    r, calls = run_autostart(d, other)
+    assert r.returncode == 0, r.stderr
+    assert calls == [render_call(d), "dora start other-nav.gen.yml --name other-nav --detach"]
+    r, calls = run_autostart(d, dict(other, NAV_VIZ_BRIDGE=str(bridge)))
+    assert r.returncode == 0, r.stderr
+    assert calls == [render_call(d), "dora start other-nav.viz.yml --name other-nav --detach", "dora list"]
+    assert ("refuse while active: unit-a; wait for the clock; ping: 10.1.2.3 10.1.2.4; link up: vcan9;"
+            in r.stdout), r.stdout
+    bridge_node = yaml.safe_load((d / "other-nav.viz.yml").read_text())["nodes"][-1]
+    assert bridge_node["inputs"]["chassis"] == {"source": "base/state", "queue_size": 2}
+    assert not (d / VIZ_FLOW).exists()
+
+
+def test_chassis_placeholder_filled(app):
+    d, bridge, _ = app
+    r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge)})
+    assert r.returncode == 0, r.stderr
+    nodes = yaml.safe_load((d / VIZ_FLOW).read_text())["nodes"]
+    assert nodes[-1]["id"] == "viz_bridge"
+    assert nodes[-1]["inputs"]["chassis"] == {"source": "tracer/state", "queue_size": 2}
+    assert "@" not in (d / VIZ_FLOW).read_text()
+
+
+@pytest.mark.parametrize("viz", [False, True])
+def test_render_failure_uses_last_good(app, viz):
+    d, bridge, _ = app
+    populate(d)
+    before = {p: (d / p).read_bytes() for p in listing(d) if (d / p).is_file() and p not in FILES}
+    env = {"STUB_RENDER": "fail"}
+    if viz:
+        env["NAV_VIZ_BRIDGE"] = str(bridge)
+    r, calls = run_autostart(d, env)
+    assert r.returncode == 0, r.stderr
+    assert calls == [render_call(d)] + ([VIZ, "dora list"] if viz else [PLAIN])
+    assert "last good render" in r.stderr and LAST_GOOD.search(r.stderr), r.stderr
+    assert {p: (d / p).read_bytes() for p in before} == before
+
+
+def test_render_failure_without_last_good_exits(app):
+    d, bridge, _ = app
+    r, calls = run_autostart(d, {"STUB_RENDER": "fail", "NAV_VIZ_BRIDGE": str(bridge)})
+    assert r.returncode == 1
+    assert calls == [render_call(d)] and no_dora_call(calls)    # no start, no dora command at all
+    assert f"dora-nav: profile render failed ({RENDER_ERROR}) -- no usable last good render" in r.stderr, r.stderr
+    assert "gen/bringup.env" in r.stderr
+    assert listing(d) == sorted(FILES)
+
+
+@pytest.mark.parametrize("case", ["mixed_ids", "no_render_id", "no_dataflow", "no_bringup_env", "incomplete_env",
+                                  "other_robot", "other_site"])
+def test_an_unusable_last_render_is_no_last_good(app, case):
+    """Ruling R9: the last render counts only when gen/bringup.env's RENDER_ID equals the dataflow banner's render id
+    (a crash between the renames leaves two ids); and only when it is a render of robots/$ROBOT + sites/$SITE."""
+    d, _, _ = app
+    populate(d)
+    env = {"STUB_RENDER": "fail"}
+    robot, site = ROBOT, SITE
+    benv = d / "gen" / "bringup.env"
+    if case == "mixed_ids":
+        text = benv.read_text()
+        rid = re.search(r"^RENDER_ID=([0-9a-f]{16})$", text, re.M).group(1)
+        benv.write_text(text.replace(rid, "f" * 16 if rid != "f" * 16 else "e" * 16))
+        reason = "are not one render"
+    elif case == "no_render_id":
+        flow = d / FLOW
+        flow.write_text(re.sub(r"^# render id: .*\n", "", flow.read_text(), flags=re.M))
+        reason = "render id none"
+    elif case == "no_dataflow":
+        (d / FLOW).unlink()
+        reason = f"no {FLOW}"
+    elif case == "no_bringup_env":
+        benv.unlink()
+        reason = "no gen/bringup.env"
+    elif case == "incomplete_env":
+        benv.write_text(re.sub(r"^DATAFLOW_FILE=.*\n", "", benv.read_text(), flags=re.M))
+        reason = "gen/bringup.env lacks"
+    elif case == "other_robot":
+        robot = env["ROBOT"] = "go2_mid360"
+        reason = "not a render of robots/go2_mid360 + sites/garage_20261121"
+    else:
+        site = env["SITE"] = "garage_b"
+        reason = "not a render of robots/tracer_mini + sites/garage_b"
+    r, calls = run_autostart(d, env)
+    assert r.returncode == 1, r.stderr
+    assert calls == [render_call(d, robot, site)] and no_dora_call(calls)
+    assert "no usable last good render" in r.stderr and reason in r.stderr, r.stderr
+
+
+def test_a_render_made_elsewhere_is_refused(app):
+    """render.py succeeded, but the render in this directory is not the one it made (the profile's apps_dir is not
+    this directory): the stale render here is not started."""
+    d, _, _ = app
+    populate(d)
+    r, calls = run_autostart(d, {"STUB_RENDER": "elsewhere"})
+    assert r.returncode == 1, r.stderr
+    assert calls == [render_call(d)] and no_dora_call(calls)
+    assert "0123456789abcdef" in r.stderr and "apps_dir" in r.stderr, r.stderr
+
+
+def test_the_real_renderer_in_a_scratch_repository(tmp_path):
+    """The real render.py (a scratch copy of the repository, NAV_PROFILE_RENDER pointing at its render.py) and
+    autostart.sh agree: its success line carries the render id autostart.sh checks."""
+    root = scratch_repo(tmp_path / "repo")
+    d = root / "apps" / "tracer"
+    d.mkdir(parents=True)
+    for f in FILES:
+        shutil.copy(HERE / f, d / f)
+    r, calls = run_autostart(d, {"NAV_PROFILE_RENDER": str(root / "tools" / "profile" / "render.py")})
+    assert r.returncode == 0, r.stderr
+    assert calls == [PLAIN]                    # the real render.py records nothing
+    assert "render failed" not in r.stderr and ", render id " in r.stdout
+    assert sorted(os.listdir(d / "gen")) == sorted(os.listdir(RENDERED["src"] / "gen"))
+
+
+# --- the viz bridge overlay (behaviour as before the robot profile; only the file names changed) ---
+
 def test_unset_is_unchanged(app):
     d, _, _ = app
     before = listing(d)
     r, calls = run_autostart(d)
     assert r.returncode == 0, r.stderr
-    assert calls == [PLAIN]  # exactly today's command, nothing else (no systemctl, ping, ip, timedatectl, dora up)
-    assert listing(d) == before  # no generated file
+    # today's command (on the generated dataflow) after the render, nothing else (no systemctl, ping, ip, dora up)
+    assert calls == [render_call(d), PLAIN]
+    assert listing(d) == sorted(before + listing(RENDERED["src"]))  # the render, no other generated file
 
 
 def test_empty_is_unchanged(app):
     d, _, _ = app
     r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": ""})
-    assert calls == [PLAIN]
-    assert not (d / "tracer_nav.viz.yml").exists()
+    assert calls == [render_call(d), PLAIN]
+    assert not (d / VIZ_FLOW).exists()
 
 
 def test_overlay_appends_bridge_and_waits_for_it(app):
     d, bridge, cfg = app
     r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge)})
     assert r.returncode == 0, r.stderr
-    assert calls == [VIZ, "dora list"]  # up at the first look; no stop, no plain start
+    assert calls == [render_call(d), VIZ, "dora list"]  # up at the first look; no stop, no plain start
     assert f"Running with the viz bridge ({BASE_NODES + 1} nodes)" in r.stdout
-    out = d / "tracer_nav.viz.yml"
-    base = (d / "tracer_nav.yml").read_text().splitlines()
+    out = d / VIZ_FLOW
+    base = (d / FLOW).read_text().splitlines()
     gen = out.read_text().splitlines()
     assert gen[: len(base)] == base  # every original line, same order
     tail = "\n".join(gen[len(base):])
     assert tail.count("id: viz_bridge") == 1
-    assert str(bridge) in tail and str(cfg) in tail  # default config next to the binary: ../../config/tracer.json
+    assert str(bridge) in tail
+    assert str(d / "gen" / "bridge.json") in tail and str(cfg) not in tail  # default: the rendered gen/bridge.json
     assert str(out) in tail  # NAV_VIZ_DATAFLOW
     assert "@" not in tail
-    for inp, src in INPUTS.items():
-        assert f"{inp}: {{source: {src}, queue_size: 2}}" in tail
+    inputs = yaml.safe_load(out.read_text())["nodes"][-1]["inputs"]
+    assert inputs == {k: {"source": v, "queue_size": 2} for k, v in INPUTS.items()}
     assert tail.count("queue_size: 2") == len(INPUTS)
     assert len(yaml.safe_load(out.read_text())["nodes"]) == BASE_NODES + 1
 
@@ -206,7 +497,7 @@ def test_a_bridge_built_before_the_start_line_counts_as_up(app):
     d, bridge, _ = app
     r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge), "STUB_BRIDGE_LOG": "old"})
     assert r.returncode == 0, r.stderr
-    assert calls == [VIZ, "dora list"]
+    assert calls == [render_call(d), VIZ, "dora list"]
 
 
 def test_config_override(app):
@@ -214,17 +505,18 @@ def test_config_override(app):
     other = d.parent / "other.json"
     other.write_text("{}")
     r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge), "NAV_VIZ_BRIDGE_CONFIG": str(other)})
-    assert calls == [VIZ, "dora list"]
-    assert str(other) in (d / "tracer_nav.viz.yml").read_text()
+    assert calls == [render_call(d), VIZ, "dora list"]
+    text = (d / VIZ_FLOW).read_text()
+    assert str(other) in text and "gen/bridge.json" not in text
 
 
 def fell_back_before_start(d, r, calls, reason):
-    """The overlay refused: plain dataflow only, the reason on stderr, no generated file."""
+    """The overlay refused: plain dataflow only, the reason on stderr, no generated overlay."""
     assert r.returncode == 0, r.stderr
-    assert calls == [PLAIN]
-    assert "viz bridge overlay failed -- starting tracer_nav.yml without the bridge" in r.stderr
+    assert calls == [render_call(d), PLAIN]
+    assert f"viz bridge overlay failed -- starting {FLOW} without the bridge" in r.stderr
     assert reason in r.stderr, r.stderr
-    assert not (d / "tracer_nav.viz.yml").exists()
+    assert not (d / VIZ_FLOW).exists()
 
 
 def test_overlay_failure_falls_back(app):
@@ -234,13 +526,11 @@ def test_overlay_failure_falls_back(app):
     fell_back_before_start(d, r, calls, "viz_bridge.yml.in")
 
 
-def test_a_source_missing_from_the_base_falls_back(app):
+def test_a_source_missing_from_the_base_falls_back(app, tmp_path):
     d, bridge, _ = app
-    base = d / "tracer_nav.yml"
-    text = base.read_text()
-    assert text.count("outputs: [scan]") == 1
-    base.write_text(text.replace("outputs: [scan]", "outputs: [scan_2d]"))  # cloud_to_scan renamed its output
-    r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge)})
+    # cloud_to_scan renamed its output in the render
+    src = custom_render(tmp_path, lambda s: replace_once(s / FLOW, "outputs: [scan]", "outputs: [scan_2d]"))
+    r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge), "STUB_RENDER_FROM": str(src)})
     fell_back_before_start(d, r, calls, "scan: cloud_to_scan/scan")
 
 
@@ -279,7 +569,7 @@ def test_a_bridge_that_cannot_run_falls_back(app, case):
         env["NAV_VIZ_BRIDGE"] = str(d / "nope")
         reason = "not found"
     elif case == "no_config":
-        cfg.unlink()
+        env["NAV_VIZ_BRIDGE_CONFIG"] = str(cfg.parent / "missing.json")
         reason = "config not found"
     else:
         (d / "viz_overlay.py").unlink()
@@ -290,11 +580,11 @@ def test_a_bridge_that_cannot_run_falls_back(app, case):
 
 def test_stale_output_removed_on_failure(app):
     d, bridge, _ = app
-    (d / "tracer_nav.viz.yml").write_text("stale")
+    (d / VIZ_FLOW).write_text("stale")
     (d / "viz_bridge.yml.in").unlink()
     r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge)})
-    assert calls == [PLAIN]
-    assert not (d / "tracer_nav.viz.yml").exists()
+    assert calls == [render_call(d), PLAIN]
+    assert not (d / VIZ_FLOW).exists()
 
 
 def test_viz_start_failing_stops_before_plain(app):
@@ -303,8 +593,8 @@ def test_viz_start_failing_stops_before_plain(app):
     r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge), "STUB_VIZ_RC": "1",
                                  "STUB_LIST_SEQ": "running,missing"})
     assert r.returncode == 0, r.stderr
-    assert calls == [VIZ, STOP, "dora list", "dora list", PLAIN]
-    assert "dora start tracer_nav.viz.yml failed -- starting tracer_nav.yml without the bridge" in r.stderr
+    assert calls == [render_call(d), VIZ, STOP, "dora list", "dora list", PLAIN]
+    assert f"dora start {VIZ_FLOW} failed -- starting {FLOW} without the bridge" in r.stderr
 
 
 @pytest.mark.parametrize("state", ["failed", "missing"])
@@ -312,8 +602,8 @@ def test_viz_dataflow_not_running_is_stopped_and_the_plain_one_started(app, stat
     d, bridge, _ = app
     r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge), "STUB_LIST": state})
     assert r.returncode == 0, r.stderr
-    assert calls == [VIZ, "dora list", STOP, "dora list", PLAIN]
-    assert "is not Running (failed, finished or gone) -- starting tracer_nav.yml without the bridge" in r.stderr
+    assert calls == [render_call(d), VIZ, "dora list", STOP, "dora list", PLAIN]
+    assert f"is not Running (failed, finished or gone) -- starting {FLOW} without the bridge" in r.stderr
 
 
 @pytest.mark.parametrize("case", ["wrong_node_count", "no_bridge_start_line"])
@@ -328,10 +618,10 @@ def test_viz_dataflow_not_up_in_time_is_stopped_and_the_plain_one_started(app, c
         reason = "no start line from the bridge in out/01a2-viz/log_viz_bridge.jsonl"
     r, calls = run_autostart(d, env)
     assert r.returncode == 0, r.stderr
-    assert calls[0] == VIZ
+    assert calls[:2] == [render_call(d), VIZ]
     assert calls[-2:] == ["dora list", PLAIN]
     assert STOP in calls
-    polls = calls[1:calls.index(STOP)]
+    polls = calls[2:calls.index(STOP)]
     assert set(polls) == {"dora list"} and 2 <= len(polls) <= 4, calls  # NAV_VIZ_START_WAIT=2, one look a second
     assert reason in r.stderr, r.stderr
 
@@ -342,5 +632,37 @@ def test_non_integer_start_wait_uses_default(app):
     r, calls = run_autostart(d, {"NAV_VIZ_BRIDGE": str(bridge), "NAV_VIZ_START_WAIT": "30s"})
     assert r.returncode == 0, r.stderr
     assert "NAV_VIZ_START_WAIT" in r.stderr and "not a whole number" in r.stderr
-    assert calls == [VIZ, "dora list"]
+    assert calls == [render_call(d), VIZ, "dora list"]
     assert f"Running with the viz bridge ({BASE_NODES + 1} nodes)" in r.stdout
+
+
+# --- viz_overlay.render directly ---
+
+def overlay_env(bridge, **extra):
+    env = {"NAV_VIZ_BRIDGE": str(bridge), "CHASSIS_NODE": "tracer"}
+    env.update(extra)
+    return {k: v for k, v in env.items() if v is not None}
+
+
+def test_overlay_default_config_is_gen_bridge_json(app):
+    d, bridge, _ = app
+    populate(d)
+    text, count = viz_overlay.render(str(d / FLOW), str(d / "viz_bridge.yml.in"), str(d / VIZ_FLOW),
+                                     overlay_env(bridge))
+    assert count == BASE_NODES + 1
+    assert f'args: "{d / "gen" / "bridge.json"}"' in text
+    (d / "gen" / "bridge.json").unlink()
+    with pytest.raises(viz_overlay.Refused, match="bridge config not found: .*gen/bridge.json"):
+        viz_overlay.render(str(d / FLOW), str(d / "viz_bridge.yml.in"), str(d / VIZ_FLOW), overlay_env(bridge))
+
+
+@pytest.mark.parametrize("chassis,match", [(None, "CHASSIS_NODE is not set"), ("", "CHASSIS_NODE is not set"),
+                                           ("a b", "CHASSIS_NODE .* not a node id"),
+                                           ("base", "chassis: base/state")])
+def test_overlay_chassis_node(app, chassis, match):
+    """@CHASSIS@ is CHASSIS_NODE (gen/bringup.env): required, a node id, and its state must be an output of the base."""
+    d, bridge, _ = app
+    populate(d)
+    with pytest.raises(viz_overlay.Refused, match=match):
+        viz_overlay.render(str(d / FLOW), str(d / "viz_bridge.yml.in"), str(d / VIZ_FLOW),
+                           overlay_env(bridge, CHASSIS_NODE=chassis))
