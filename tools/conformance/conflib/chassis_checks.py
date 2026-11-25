@@ -24,7 +24,6 @@ DISARM_DEADLINE = 2 * TICK_S + MARGIN_S
 EVENT_DEADLINE = EVENT_DETECT_BOUND_S + 2 * TICK_S + MARGIN_S
 EXIT_DEADLINE = 0.3            # C8: upstream gone -> stopped (below the 0.5 s command timeout on purpose)
 RESPONSE_S = 2 * TICK_S + MARGIN_S   # C3: time a new command or an arm needs to show on the base
-STOP_CONFIRM_S = 1.0           # stop_ok: the zero / standby frame may come up to this long after the deadline
 PRE_MOVE_S = 0.5               # stop checks: nonzero motion required within this long before the trigger
 REFUSE_WITHIN_S = 0.5          # C10: arm_refused:... reported within this long after the arm
 REARM_WITHIN_S = 0.3           # C6: an explicit arm after the release moves the base within this long
@@ -88,18 +87,19 @@ def moving_before(events, t, window=PRE_MOVE_S):
 
 
 def stop_ok(events, t_cmd, deadline_s, t_end):
-    """(ok, why): no nonzero motion in (t_cmd + deadline_s, t_end], and a zero-speed or standby frame after the last
-    nonzero frame of (t_cmd, t_end], no later than t_cmd + deadline_s + STOP_CONFIRM_S (and t_end). The second part
-    means the base's last frame is a stop, not a stale command it keeps executing."""
+    """(ok, why): no nonzero motion in (t_cmd + deadline_s, t_end], and a zero-speed or standby frame in
+    (t_cmd, t_cmd + deadline_s] (and before t_end) after the last nonzero frame of (t_cmd, t_end]: within the deadline
+    the hardware receives a stop (design spec C4), and its last frame is that stop, not a stale command it keeps
+    executing."""
     late = nonzero(events, t_cmd + deadline_s + _EPS, t_end)
     if late:
         return False, "nonzero motion %.3f s after the trigger (deadline %.3f s)" % (late[0]["t"] - t_cmd, deadline_s)
     nz = nonzero(events, t_cmd, t_end)
     since = nz[-1]["t"] if nz else t_cmd
-    upto = min(t_cmd + deadline_s + STOP_CONFIRM_S, t_end)
+    upto = min(t_cmd + deadline_s + _EPS, t_end)
     if not any(_is_stop(e) and _in(e, since, upto) for e in events):
         return False, ("no zero-speed or standby frame after the last nonzero one (%.3f s after the trigger) within "
-                       "%.3f s" % (since - t_cmd, upto - t_cmd))
+                       "the deadline %.3f s" % (since - t_cmd, deadline_s))
     return True, "stopped"
 
 

@@ -57,11 +57,24 @@ def test_nonzero_threshold_and_window():
     assert [e["t"] for e in cc.nonzero(ev, 1.1, 1.3)] == [1.2, 1.3]      # (t0, t1]
 
 
-def test_stop_ok_last_nonzero_exactly_at_deadline_passes():
+def test_stop_ok_zero_exactly_at_deadline_passes():
     t, d = 10.0, cc.timeout_deadline({"cmd_timeout_s": 0.5})
-    ev = frames(9.5, 10.6, 0.1) + [mo(t + d, 0.1), mo(t + d + 0.02, 0.0), standby(t + d + 0.5)]
+    ev = frames(9.5, 10.62, 0.1) + [mo(t + d, 0.0), standby(t + d + 0.5)]     # last nonzero 10.60, zero at 10.64
     ok, why = cc.stop_ok(ev, t, d, t + 2.0)
     assert ok, why
+
+
+def test_stop_ok_zero_10ms_after_deadline_fails():                      # R20: the stop must arrive within the deadline
+    t, d = 10.0, cc.timeout_deadline({"cmd_timeout_s": 0.5})
+    ev = frames(9.5, 10.62, 0.1) + [mo(t + d + 0.01, 0.0), standby(t + d + 0.5)]
+    ok, why = cc.stop_ok(ev, t, d, t + 2.0)
+    assert not ok and "zero" in why
+
+
+def test_stop_ok_last_nonzero_exactly_at_deadline_leaves_no_room_for_the_zero():
+    t, d = 10.0, cc.timeout_deadline({"cmd_timeout_s": 0.5})
+    ev = frames(9.5, 10.6, 0.1) + [mo(t + d, 0.1), mo(t + d + 0.02, 0.0)]
+    assert not cc.stop_ok(ev, t, d, t + 2.0)[0]
 
 
 def test_stop_ok_nonzero_10ms_after_deadline_fails():
@@ -86,13 +99,13 @@ def test_stop_ok_zero_must_follow_the_last_nonzero():
     assert not ok and "zero" in why
 
 
-def test_stop_ok_zero_window_is_deadline_plus_1s_clipped_at_t_end():
+def test_stop_ok_zero_window_is_the_deadline_clipped_at_t_end():
     t = 10.0
-    late_zero = frames(9.5, 10.02, 0.1) + [mo(t + DL + 0.9, 0.0)]
-    assert cc.stop_ok(late_zero, t, DL, t + 2.0)[0]
-    assert not cc.stop_ok(late_zero, t, DL, t + 0.8)[0]                  # after t_end: next step's business
-    too_late = frames(9.5, 10.02, 0.1) + [mo(t + DL + 1.1, 0.0)]
-    assert not cc.stop_ok(too_late, t, DL, t + 3.0)[0]
+    in_time = frames(9.5, 10.02, 0.1) + [mo(t + 0.1, 0.0)]
+    assert cc.stop_ok(in_time, t, DL, t + 2.0)[0]
+    assert not cc.stop_ok(in_time, t, DL, t + 0.05)[0]                   # after t_end: next step's business
+    silent_then_zero = frames(9.5, 10.02, 0.1) + [mo(t + DL + 0.9, 0.0)]  # silent past the deadline, zero later
+    assert not cc.stop_ok(silent_then_zero, t, DL, t + 2.0)[0]
 
 
 def test_state_gaps():
