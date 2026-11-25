@@ -70,10 +70,61 @@ def test_level0_does_not_run_l1(tmp_path, monkeypatch):
     assert _check(tmp_path, 0) == 0
 
 
-def test_level2_not_implemented_runs_nothing(tmp_path, monkeypatch, capsys):
-    monkeypatch.setitem(runmod.GROUPS, 0, lambda *a: pytest.fail("nothing may run"))
-    monkeypatch.setitem(runmod.GROUPS, 1, lambda *a: pytest.fail("nothing may run"))
+def test_level2_is_the_sim_suite():
+    from conflib.sim_suite import run_sim
+    assert runmod.GROUPS[2] is run_sim
+
+
+def _l1_pass(*a):
+    return [CheckResult("C1.boot_disarmed", 1, "rule 1", "PASS", {})]
+
+
+def test_level2_runs_l0_l1_l2_in_order_exit0(tmp_path, monkeypatch, capsys):
+    seen = []
+    for lv, fn in ((0, _l0_pass), (1, _l1_pass),
+                   (2, lambda *a: [CheckResult("S1.streams", 2, "L2 S1", "PASS", {})])):
+        monkeypatch.setitem(runmod.GROUPS, lv, lambda repo, robot, site, work, lv=lv, fn=fn:
+                            seen.append((lv, robot, site, work)) or fn())
+    assert _check(tmp_path, 2) == 0
+    w = str(tmp_path / "w")
+    assert seen == [(0, "tracer_mini", "garage_20261121", w), (1, "tracer_mini", "garage_20261121", w),
+                    (2, "tracer_mini", "garage_20261121", w)]
+    assert json.load(open(str(tmp_path / "r.json")))["level"] == 2
+    assert "level: L2" in capsys.readouterr().out
+
+
+def test_level2_env_error_exit2(tmp_path, monkeypatch, capsys):
+    def l2(*a):
+        raise EnvError("Studio binary: /s/examples/dviz_cmd missing")
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, _l1_pass)
+    monkeypatch.setitem(runmod.GROUPS, 2, l2)
     assert _check(tmp_path, 2) == 2
+    err = capsys.readouterr().err
+    assert "dviz_cmd missing" in err and "Traceback" not in err
+    assert not (tmp_path / "r.json").exists()
+
+
+def test_level2_skip_is_not_reached_exit1(tmp_path, monkeypatch):     # a site without test_goals
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, _l1_pass)
+    monkeypatch.setitem(runmod.GROUPS, 2, lambda *a: [CheckResult("S1.streams", 2, "L2 S1", "PASS", {}),
+                                                      CheckResult("S2.goal", 2, "L2 S2", "SKIP", "no test_goals")])
+    assert _check(tmp_path, 2) == 1
+    assert json.load(open(str(tmp_path / "r.json")))["level"] == 1
+
+
+def test_level1_does_not_run_l2(tmp_path, monkeypatch):
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, _l1_pass)
+    monkeypatch.setitem(runmod.GROUPS, 2, lambda *a: pytest.fail("L2 must not run for --level 1"))
+    assert _check(tmp_path, 1) == 0
+
+
+def test_level4_not_implemented_runs_nothing(tmp_path, monkeypatch, capsys):
+    for lv in (0, 1, 2):
+        monkeypatch.setitem(runmod.GROUPS, lv, lambda *a: pytest.fail("nothing may run"))
+    assert _check(tmp_path, 4) == 2
     assert "not implemented yet" in capsys.readouterr().err
 
 

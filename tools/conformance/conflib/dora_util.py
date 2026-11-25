@@ -92,12 +92,15 @@ def log_dir(cwd, uuid):
 
 
 def ports_free(tcp, udp):
-    """EnvError listing every port of tcp / udp that cannot be bound on 127.0.0.1 (someone has it)."""
+    """EnvError listing every port of tcp / udp that cannot be bound on 127.0.0.1 (someone has it). TCP is tried with
+    SO_REUSEADDR: a listener still refuses the bind, a previous run's connection in TIME_WAIT does not."""
     busy = []
     for kind, ports in (("tcp", tcp), ("udp", udp)):
         for p in ports:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM if kind == "tcp" else socket.SOCK_DGRAM)
             try:
+                if kind == "tcp":
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 s.bind(("127.0.0.1", p))
             except OSError:
                 busy.append("%s %d" % (kind, p))

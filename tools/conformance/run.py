@@ -15,17 +15,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "profile"))
 from conflib.chassis_suite import run_chassis  # noqa: E402
 from conflib.kit import KitError, load_kit  # noqa: E402
 from conflib.report import EnvError, apply_exceptions, level_reached, summary, write_report  # noqa: E402
+from conflib.sim_suite import run_sim  # noqa: E402
 from conflib.static_checks import check_work_dir, run_static  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(HERE))
 
 
-# level -> test group, a function (repo, robot, site, work) -> [CheckResult]; None: not implemented yet (run_sim, 2:
-# task 7). L1 needs vcan0 and dora (chassis_suite: environment problems are EnvError, exit 2).
+# level -> test group, a function (repo, robot, site, work) -> [CheckResult]; None: not implemented yet. L1 needs
+# vcan0 and dora, L2 dora and the Studio bridge build ($STUDIO_BRIDGE_DIR) with TCP 7452 and UDP 19997 free
+# (chassis_suite / sim_suite: environment problems are EnvError, exit 2).
 GROUPS = {
     0: run_static,
     1: run_chassis,
-    2: None,
+    2: run_sim,
 }
 LEVEL_CHOICES = (0, 1, 2, 4)
 

@@ -1,0 +1,741 @@
+"""L2 stack in simulation (spec section 7, L2): the DORA_NAV navigation stack on the 2D simulator with the Studio
+bridge, in a dataflow conf-<robot_id>-sim wired like Studio's runtime/nav-bridge/tests/sim/nav_sim_cmd.yml.in: sim2d
+stands in for the chassis and the localization, an idle sim_mission sends only trust / refine_state, nav_command
+listens on UDP 19997, goal_resume / astar / pure_pursuit / cmd_gate as on the robot, and the bridge runs the robot's
+generated bridge.json with listen tcp 7452, goal commands on and a token in <work>.
+
+The checks use only Studio's tools (dviz_cmd, dviz_probe) and tools/tracer_ctl.py --port 19997 as the person on the
+robot. Order (waits in the constants below):
+  S3.robot_id  dviz_cmd --robot <profile robot_id> --cmd arm, no token, every 1 s for up to 30 s: not_allowed
+  S1 start     dviz_probe --seconds 90 --expect <work>/expect.json in the background, as soon as the bridge has
+               answered (a Zenoh client fails at once when nobody listens yet)
+  S2           check_cmds.sh's sequence (R8): goal while disarmed -> not_armed; tracer_ctl arm; every test_goal ->
+               ok + SUCCEEDED; a goal >= 0.5 m from the last one again and an e-stop 2 s later -> CANCELED; arm /
+               release -> not_allowed; goal without token -> bad_token; e-stop without token -> ok
+  S1 judge     the probe's exit 0 and "dviz_probe: all expectations met"
+  cleanup      tracer_ctl release, disarm; dora stop
+  S3.model     the bridge log's "robot model ... sha256 <sha>" == bridge.json robot_model_sha256 == the model file's
+The steps only send and record (marks); judge() decides afterwards from the marks and the bridge's node log. Raw
+outputs stay in <work>: sim_cmds.log (every dviz_cmd / tracer_ctl call), sim_probe.log (dviz_probe's JSON summary),
+sim_probe_stderr.log, sim_estop_goal.log, sim_estop_goal_stderr.log, sim_marks.json, conf_sim.yml, bridge_conf.json,
+expect.json, gen/, out/<uuid>/ (Dora's node logs).
+
+Never touched: TCP 7450 / 7451, UDP 9998 / 19998 and the car's tracer-nav dataflow. A bridge config that listens on
+anything but 7452 or forwards anywhere but 127.0.0.1:19997 is refused. The token is never printed and never on a
+command line (--token-file); it is removed after the run.
+
+Refusals (EnvError, exit 2, no results), all before Dora is asked to start anything: a Studio binary, a stack binary
+or script is missing or not executable; a conf-* dataflow is running; TCP 7452 or UDP 19997 is taken. EnvError also
+when the dataflow does not start, when the bridge never answers within 30 s and its log shows it never listened
+(R23; when it did listen, no answer is S3.robot_id FAIL: a wrong robot_id), when dviz_probe cannot run to its end."""
+import hashlib
+import json
+import math
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+
+import yaml
+
+from conflib import dora_util
+from conflib.report import CheckResult, EnvError
+from conflib.sim_checks import SIM_WIRED, derive_expect, sim_bridge_config
+from conflib.static_checks import check_work_dir
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONF_DIR = os.path.dirname(HERE)
+TOOL_REPO = os.path.dirname(os.path.dirname(CONF_DIR))
+MISSION_IDLE = os.path.join(CONF_DIR, "templates", "mission_idle.json")
+TRACER_CTL = os.path.join(TOOL_REPO, "tools", "tracer_ctl.py")
+
+BRIDGE_PORT = 7452
+NAV_PORT = 19997
+CONNECT = "tcp/127.0.0.1:%d" % BRIDGE_PORT
+# a plain tcp endpoint on the bridge port: no Zenoh metadata (?) or config (#) part that could name another address
+LISTEN_RE = re.compile(r"tcp/(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):%d" % BRIDGE_PORT)
+FORWARD = "127.0.0.1:%d" % NAV_PORT
+BRIDGE_NODE = "viz_bridge"
+STUDIO_DIR_DEFAULT = "~/nvme/dora-lab/tmp/nav-bridge-target/release"
+DORA_NAV_DEFAULT = "~/nvme/DORA_NAV"
+
+# node -> its binary under <DORA_NAV>/build, its script under the repo (nav_sim_cmd.yml.in)
+BUILD = {
+    "sim2d": "modules/simulation/sim2d_dora/sim2d_dora_node",
+    "goal_resume": "modules/interface/goal_resume_dora/goal_resume_dora_node",
+    "astar_planner": "modules/planner/global_planner/astar_planner_dora/astar_planner_dora_node",
+    "pure_pursuit": "modules/planner/local_planner/pure_pursuit_dora/pure_pursuit_dora_node",
+    "cmd_gate": "modules/safety/cmd_gate_dora/cmd_gate_dora_node",
+}
+SCRIPTS = {
+    "sim_mission": "modules/simulation/sim2d_dora/scripts/sim_mission.py",
+    "nav_command": "modules/interface/nav_command/nav_command.py",
+}
+# the bridge's dora inputs (= SIM_WIRED, the bridge.json input keys) and their sources
+BRIDGE_SOURCES = {
+    "pose": "sim2d/map_base", "path": "astar_planner/path", "goal": "goal_resume/goal",
+    "goal_status": "pure_pursuit/goal_status", "scan": "sim2d/scan", "trust": "sim_mission/trust",
+    "refine_state": "sim_mission/refine_state", "gate_state": "cmd_gate/state", "costmap": "astar_planner/costmap",
+}
+
+# waits and timeouts (s)
+ANSWER_WITHIN_S = 30.0          # S3.robot_id: the bridge answers
+RETRY_S = 1.0                   # between two tries
+GATE_SETTLE_S = 2.0             # the first cmd_gate state reaches the bridge (check_cmds.sh)
+GATE_UNKNOWN_FOR_S = 10.0       # S2.not_armed: gate_unknown is tried again for this long
+ARM_SETTLE_S = 1.0              # tracer_ctl arm -> the gate is armed (check_cmds.sh)
+GOAL_WAIT_S = 60                # every test_goal SUCCEEDED
+CANCEL_WAIT_S = 20              # the e-stopped goal CANCELED
+ESTOP_AFTER_S = 2.0             # goal sent -> e-stop
+ESTOP_GOAL_MIN_M = 0.5          # the re-sent goal is this far from the last one (R8)
+PROBE_SECONDS = 90
+PROBE_GRACE_S = 30.0            # dviz_probe: Zenoh open, summary, exit
+DC_SLACK_S = 15.0               # dviz_cmd beyond its own wait: Zenoh open, the 3 s query, exit
+CTL_TIMEOUT_S = 10.0            # tracer_ctl waits 1 s for nav_command
+
+PROBE_OK = "dviz_probe: all expectations met"
+MODEL_RE = re.compile(r"nav-bridge: robot model .* sha256 ([0-9a-f]{64})\)")
+CLAUSE_S1 = "L2 S1 Studio streams (dviz_probe --expect)"
+CLAUSE_S2 = "L2 S2 command safety (check_cmds.sh)"
+CLAUSE_S3 = "L2 S3 identity"
+S2_IDS = ("S2.not_armed", "S2.goal", "S2.estop_cancels", "S2.arm_refused", "S2.release_refused", "S2.bad_token",
+          "S2.estop_no_token")
+STALE = ("cmd_token", "conf_sim.yml", "bridge_conf.json", "expect.json", "sim_cmds.log", "sim_marks.json",
+         "sim_probe.log", "sim_probe_stderr.log", "sim_estop_goal.log", "sim_estop_goal_stderr.log")
+
+# monkeypatched by the unit tests
+_now = time.monotonic
+_sleep = time.sleep
+
+
+def flow_name(robot_id):
+    return "conf-%s-sim" % robot_id
+
+
+# --- the dataflow ---------------------------------------------------------------------------------------------------
+
+def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSION_IDLE):
+    """{"nodes": [...]}: nav_sim_cmd.yml.in's nodes and wiring; binaries from <dora_nav>/build, Python nodes from
+    <src>/modules, every config from <gen>, the bridge's from <work>/bridge_conf.json, nav_command on nav_port."""
+    b = lambda node: os.path.join(dora_nav, "build", BUILD[node])         # noqa: E731
+    s = lambda node: os.path.join(src, SCRIPTS[node])                      # noqa: E731
+    g = lambda name: os.path.join(gen, name)                               # noqa: E731
+    t50, t100 = "dora/timer/millis/50", "dora/timer/millis/100"
+    return {"nodes": [
+        {"id": "sim2d", "path": b("sim2d"), "args": g("sim2d.json"),
+         "inputs": {"cmd_vel": "cmd_gate/cmd_vel", "tick": t50},
+         "outputs": ["map_base", "scan", "sim_state"]},
+        {"id": "sim_mission", "path": s("sim_mission"), "env": {"SCENARIO": scenario},
+         "inputs": {"tick": t50, "goal_status": "pure_pursuit/goal_status", "sim_state": "sim2d/sim_state",
+                    "gate_cmd": "cmd_gate/cmd_vel", "gate_state": "cmd_gate/state", "cancel": "cmd_gate/cancel",
+                    "fwd_goal": "goal_resume/goal"},
+         "outputs": ["goal", "trust", "refine_state", "arm", "estop"]},
+        {"id": "nav_command", "path": s("nav_command"), "env": {"NAV_COMMAND_PORT": str(nav_port)},
+         "inputs": {"tick": t100},
+         "outputs": ["arm", "estop", "goal", "initialpose"]},
+        {"id": "goal_resume", "path": b("goal_resume"), "args": g("goal_resume.json"),
+         "inputs": {"goal": "nav_command/goal", "goal_status": "pure_pursuit/goal_status",
+                    "trust": "sim_mission/trust", "refine_state": "sim_mission/refine_state",
+                    "gate_cancel": "cmd_gate/cancel", "tick": t100},
+         "outputs": ["goal"]},
+        {"id": "astar_planner", "path": b("astar_planner"), "args": g("astar_planner.json"),
+         "inputs": {"pose": "sim2d/map_base", "goal": "goal_resume/goal", "cancel": "cmd_gate/cancel",
+                    "goal_status": "pure_pursuit/goal_status", "scan": "sim2d/scan", "tick": t100},
+         "outputs": ["path", "costmap"]},
+        {"id": "pure_pursuit", "path": b("pure_pursuit"), "args": g("pure_pursuit.json"),
+         "inputs": {"goal": "goal_resume/goal", "path": "astar_planner/path", "pose": "sim2d/map_base",
+                    "cancel": "cmd_gate/cancel", "scan": "sim2d/scan", "tick": t50},
+         "outputs": ["cmd_vel", "goal_status"]},
+        {"id": "cmd_gate", "path": b("cmd_gate"), "args": g("cmd_gate.json"),
+         "inputs": {"cmd_vel": "pure_pursuit/cmd_vel", "status": "sim_mission/trust", "estop": "nav_command/estop",
+                    "arm": "nav_command/arm", "tick": t50},
+         "outputs": ["cmd_vel", "state", "cancel"]},
+        {"id": BRIDGE_NODE, "path": bridge_bin, "args": os.path.join(work, "bridge_conf.json"),
+         "inputs": {k: {"source": v, "queue_size": 2} for k, v in BRIDGE_SOURCES.items()}},
+    ]}
+
+
+# --- the S2 step table ----------------------------------------------------------------------------------------------
+
+def estop_goal(goals):
+    """The first test_goal at least ESTOP_GOAL_MIN_M (xy) from the last one (R8), or None."""
+    if not goals:
+        return None
+    last = goals[-1]
+    for g in goals:
+        if math.hypot(g["x"] - last["x"], g["y"] - last["y"]) >= ESTOP_GOAL_MIN_M:
+            return g
+    return None
+
+
+def s2_steps(goals):
+    """check_cmds.sh's command-safety sequence for the site's test_goals (R8); [] without goals (S2 is SKIP).
+    A step: {"check", "cmd", "goal"?, "token", "want", "wait"?: (state, s), "retry_on"?, "retry_for_s"?,
+    "background"?, "then"?}, {"ctl", "settle_s"}, or {"check", "fail"} (judged FAIL without sending)."""
+    if not goals:
+        return []
+    first = goals[0]
+    steps = [{"check": "S2.not_armed", "cmd": "goal", "goal": first, "token": True, "want": "not_armed",
+              "retry_on": "gate_unknown", "retry_for_s": GATE_UNKNOWN_FOR_S},
+             {"ctl": "arm", "settle_s": ARM_SETTLE_S}]
+    for g in goals:
+        steps.append({"check": "S2.goal.%s" % g["id"], "cmd": "goal", "goal": g, "token": True, "want": "ok",
+                      "wait": ("SUCCEEDED", GOAL_WAIT_S)})
+    eg = estop_goal(goals)
+    if eg is None:
+        steps.append({"check": "S2.estop_cancels",
+                      "fail": "need two test_goals at least %g m apart" % ESTOP_GOAL_MIN_M})
+    else:
+        steps.append({"check": "S2.estop_cancels", "cmd": "goal", "goal": eg, "token": True, "want": "ok",
+                      "wait": ("CANCELED", CANCEL_WAIT_S), "background": True,
+                      "then": {"after_s": ESTOP_AFTER_S, "cmd": "estop", "token": True, "want": "ok"}})
+    steps += [
+        {"check": "S2.arm_refused", "cmd": "arm", "token": True, "want": "not_allowed"},
+        {"check": "S2.release_refused", "cmd": "release", "token": True, "want": "not_allowed"},
+        {"check": "S2.bad_token", "cmd": "goal", "goal": first, "token": False, "want": "bad_token"},
+        {"check": "S2.estop_no_token", "cmd": "estop", "token": False, "want": "ok"},
+    ]
+    return steps
+
+
+def _num(v):
+    return repr(float(v))
+
+
+def dc_argv(cmd_bin, robot_id, cmd, goal=None, req_id=None, token_file=None, wait=None):
+    """dviz_cmd against the sim bridge only (tcp 7452); --yaw in radians; the token only by file."""
+    argv = [cmd_bin, "--connect", CONNECT, "--robot", robot_id, "--cmd", cmd]
+    if goal is not None:
+        argv += ["--x", _num(goal["x"]), "--y", _num(goal["y"]),
+                 "--yaw", _num(math.radians(goal.get("yaw_deg", 0.0)))]
+    if req_id:
+        argv += ["--id", req_id]
+    if token_file:
+        argv += ["--token-file", token_file]
+    if wait:
+        argv += ["--wait-goal-state", wait[0], "--wait-s", "%g" % wait[1]]
+    return argv
+
+
+def _req_id(*parts):
+    """A request id the bridge accepts ([A-Za-z0-9_-], <= 64) and goal_resume does not read as a resend ("-r<n>")."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", "conf_" + "_".join(str(p) for p in parts))[:64]
+
+
+def parse_result(stdout):
+    """The CmdAck "result" of dviz_cmd's last stdout line, or None (no reply)."""
+    lines = [ln for ln in (stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    try:
+        d = json.loads(lines[-1])
+    except ValueError:
+        return None
+    r = d.get("result") if isinstance(d, dict) else None
+    return r if isinstance(r, str) else None
+
+
+# --- the bridge's node log ------------------------------------------------------------------------------------------
+
+def read_node_log(path):
+    """The messages of a Dora node log (JSON lines with "msg"; other lines as they are); None when it is missing."""
+    try:
+        with open(path, errors="replace") as f:
+            raw = f.read().splitlines()
+    except OSError:
+        return None
+    out = []
+    for line in raw:
+        try:
+            d = json.loads(line)
+        except ValueError:
+            d = None
+        out.append(d["msg"] if isinstance(d, dict) and isinstance(d.get("msg"), str) else line)
+    return out
+
+
+def bridge_listening(lines):
+    """The bridge opened its Zenoh session: run.rs prints the command-policy line (or the no-command-channel ERROR)
+    only after open_session succeeded; the "listening on" config line comes before it and proves nothing."""
+    return any("nav-bridge: goal/initialpose commands" in ln or "; no command channel" in ln for ln in lines)
+
+
+def model_sha(lines):
+    for ln in lines:
+        m = MODEL_RE.search(ln)
+        if m:
+            return m.group(1)
+    return None
+
+
+# --- refusals -------------------------------------------------------------------------------------------------------
+
+def _need(paths, what, hint, executable=True):
+    bad = []
+    for p in paths:
+        if not os.path.isfile(p):
+            bad.append("%s missing" % p)
+        elif executable and not os.access(p, os.X_OK):
+            bad.append("%s not executable" % p)
+    if bad:
+        raise EnvError("%s: %s (%s)" % (what, "; ".join(bad), hint))
+
+
+def studio_bins(studio_dir=None):
+    """The bridge and dviz_probe / dviz_cmd under studio_dir (default $STUDIO_BRIDGE_DIR, then the Orin's build);
+    EnvError when one is missing or not executable."""
+    d = os.path.abspath(os.path.expanduser(studio_dir or os.environ.get("STUDIO_BRIDGE_DIR") or STUDIO_DIR_DEFAULT))
+    bins = {"bridge": os.path.join(d, "dorobot-nav-bridge"), "probe": os.path.join(d, "examples", "dviz_probe"),
+            "cmd": os.path.join(d, "examples", "dviz_cmd")}
+    _need(bins.values(), "Studio binary", "build runtime/nav-bridge with its examples, or set STUDIO_BRIDGE_DIR")
+    return bins
+
+
+def check_stack(dora_nav, src):
+    _need([os.path.join(dora_nav, "build", p) for p in BUILD.values()], "sim stack binary",
+          "build it, or set DORA_NAV to the built checkout")
+    _need([os.path.join(src, p) for p in SCRIPTS.values()] + [TRACER_CTL, MISSION_IDLE], "sim stack file",
+          "a DORA_NAV tree with modules/ and tools/ is needed", executable=False)
+
+
+def check_leftovers():
+    """R22: a running conf-* dataflow, or the bridge / nav_command test port taken, refuses the run."""
+    for name in sorted(dora_util.running()):
+        if name.startswith(dora_util.CONF_PREFIX):
+            raise EnvError("a conformance dataflow is still running: dora stop --name %s" % name)
+    dora_util.ports_free([BRIDGE_PORT], [NAV_PORT])
+
+
+def guard_bridge(cfg):
+    """The test bridge listens on tcp 7452 only and forwards commands to 127.0.0.1:19997 only (never 7450 / 9998)."""
+    listen = cfg.get("listen")
+    fwd = (cfg.get("cmd") or {}).get("forward")
+    ok_listen = isinstance(listen, list) and listen and all(isinstance(e, str) and LISTEN_RE.fullmatch(e)
+                                                            for e in listen)
+    if not ok_listen or fwd != FORWARD:
+        raise EnvError("refusing the sim bridge config (listen %r, cmd.forward %r): the test bridge listens only on "
+                       "tcp %d and forwards only to %s" % (listen, fwd, BRIDGE_PORT, FORWARD))
+
+
+# --- profile, token, files ------------------------------------------------------------------------------------------
+
+def _profile(repo, robot, site, work):
+    """(robot profile, test_goals, the generated bridge.json): the configs-only render, written to <work>/gen with a
+    clean environment (R13)."""
+    from render import declared_env, load_profiles, render_outputs, write_outputs
+
+    robot_d, site_d = load_profiles(repo, robot, site)
+    gen = os.path.join(work, "gen")
+    shutil.rmtree(gen, ignore_errors=True)
+    out, files, _ = render_outputs(repo, robot, site, declared_env(None, {}), configs_only=True, out_dir=gen)
+    write_outputs(out, files)
+    with open(os.path.join(gen, "bridge.json")) as f:
+        return robot_d, list(site_d.get("test_goals") or []), json.load(f)
+
+
+def _write_token(work):
+    """R24: 32 random bytes as hex in <work>/cmd_token, mode 0600, made with O_CREAT | O_EXCL."""
+    path = os.path.join(work, "cmd_token")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, secrets.token_hex(32).encode("ascii"))
+    finally:
+        os.close(fd)
+    return path
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def _model(gen_cfg):
+    f = gen_cfg.get("robot_model_file")
+    if not f:
+        return {"expected": False}
+    return {"expected": True, "file": f, "sha": gen_cfg.get("robot_model_sha256"), "file_sha": _sha256(f)}
+
+
+def _write_json(path, obj):
+    with open(path, "w") as f:
+        json.dump(obj, f, indent=2, sort_keys=True, default=str)
+        f.write("\n")
+
+
+def _write_jsonl(path, recs):
+    with open(path, "w") as f:
+        for r in recs:
+            f.write(json.dumps(r, default=str) + "\n")
+
+
+def _read(path):
+    try:
+        with open(path, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _tail(text, n=2):
+    return " ".join(text.strip().splitlines()[-n:])
+
+
+# --- processes (monkeypatched by the unit tests) --------------------------------------------------------------------
+
+def _text(v):
+    if v is None:
+        return ""
+    return v.decode("utf-8", "replace") if isinstance(v, bytes) else v
+
+
+def _run_cmd(argv, timeout):
+    """{"rc", "stdout", "stderr"}; rc None when it ran past timeout (killed)."""
+    try:
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=timeout)
+    except OSError as e:
+        raise EnvError("cannot run %s: %s" % (argv[0], e.strerror or e))
+    except subprocess.TimeoutExpired as e:
+        return {"rc": None, "stdout": _text(e.stdout), "stderr": _text(e.stderr) + "\n(killed after %g s)" % timeout}
+    return {"rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr}
+
+
+def _spawn(argv, out_path, err_path):
+    """A background process writing stdout / stderr to files."""
+    with open(out_path, "w") as out, open(err_path, "w") as err:
+        try:
+            return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        except OSError as e:
+            raise EnvError("cannot run %s: %s" % (argv[0], e.strerror or e))
+
+
+def _end(p):
+    """terminate, then kill (R22)."""
+    if p is None or p.poll() is not None:
+        return
+    p.terminate()
+    try:
+        p.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait(timeout=2)
+
+
+def _wait(p, timeout):
+    try:
+        return p.wait(timeout=max(timeout, 0.1))
+    except subprocess.TimeoutExpired:
+        _end(p)
+        return None
+
+
+# --- the run --------------------------------------------------------------------------------------------------------
+
+class Session:
+    """The tools against the running sim: every call is recorded (sim_cmds.log) and returns short evidence."""
+
+    def __init__(self, bins, robot_id, token_file, work):
+        self.bins, self.robot_id, self.token_file, self.work = bins, robot_id, token_file, work
+        self.log, self.procs = [], []
+        self.t0 = _now()
+
+    def _record(self, step, argv, r, t_start):
+        self.log.append({"step": step, "t": round(t_start - self.t0, 2), "elapsed_s": round(_now() - t_start, 2),
+                         "argv": argv, "rc": r["rc"], "stdout": r["stdout"], "stderr": r["stderr"]})
+
+    def run(self, step, argv, timeout):
+        t = _now()
+        r = _run_cmd(argv, timeout)
+        self._record(step, argv, r, t)
+        return dict(r, elapsed_s=round(_now() - t, 2))
+
+    def dc_argv(self, cmd, goal=None, req_id=None, token=False, wait=None):
+        return dc_argv(self.bins["cmd"], self.robot_id, cmd, goal=goal, req_id=req_id,
+                       token_file=self.token_file if token else None, wait=wait)
+
+    def dc(self, step, cmd, goal=None, req_id=None, token=False, wait=None):
+        r = self.run(step, self.dc_argv(cmd, goal, req_id, token, wait), (wait[1] if wait else 0) + DC_SLACK_S)
+        return {"result": parse_result(r["stdout"]), "rc": r["rc"], "elapsed_s": r["elapsed_s"]}
+
+    def ctl(self, cmd):
+        return self.run("ctl " + cmd, [sys.executable, TRACER_CTL, cmd, "--port", str(NAV_PORT)], CTL_TIMEOUT_S)["rc"]
+
+    def spawn(self, name, argv):
+        out = os.path.join(self.work, "sim_%s.log" % name)
+        err = os.path.join(self.work, "sim_%s_stderr.log" % name)
+        p = _spawn(argv, out, err)
+        self.procs.append(p)
+        return p, out, err
+
+
+def _wait_answer(s):
+    """S3.robot_id: a bare arm (no token) until a reply or ANSWER_WITHIN_S (check_cmds.sh step 0)."""
+    t0, n = _now(), 0
+    while True:
+        n += 1
+        r = s.dc("S3.robot_id", "arm", req_id=_req_id("s3", n))
+        if r["result"] is not None or _now() - t0 + RETRY_S > ANSWER_WITHIN_S:
+            return dict(r, robot_id=s.robot_id, attempts=n, waited_s=round(_now() - t0, 2))
+        _sleep(RETRY_S)
+
+
+def _dc_step(s, st, i):
+    t0, n = _now(), 0
+    while True:
+        n += 1
+        r = s.dc(st["check"], st["cmd"], goal=st.get("goal"), req_id=_req_id(i, st["check"], n),
+                 token=st["token"], wait=st.get("wait"))
+        retry = st.get("retry_on")
+        if retry is None or r["result"] != retry or _now() - t0 + RETRY_S > st.get("retry_for_s", 0):
+            break
+        _sleep(RETRY_S)
+    rec = dict(r, check=st["check"], want=st["want"], wait=bool(st.get("wait")))
+    if n > 1:
+        rec["attempts"] = n
+    return rec
+
+
+def _estop_cancels(s, st, i):
+    """The goal in the background, waiting for CANCELED; the e-stop after_s later."""
+    argv = s.dc_argv("goal", st["goal"], _req_id(i, st["check"]), st["token"], st["wait"])
+    t0 = _now()
+    p, out, err = s.spawn("estop_goal", argv)
+    _sleep(st["then"]["after_s"])
+    e = s.dc(st["check"], st["then"]["cmd"], req_id=_req_id(i, "estop"), token=st["then"]["token"])
+    rc = _wait(p, st["wait"][1] + DC_SLACK_S - (_now() - t0))
+    text = _read(out)
+    s._record(st["check"] + " (background goal)", argv, {"rc": rc, "stdout": text, "stderr": _read(err)}, t0)
+    return {"check": st["check"], "want": st["want"], "goal_id": st["goal"]["id"],
+            "goal": {"result": parse_result(text), "rc": rc, "elapsed_s": round(_now() - t0, 2)},
+            "estop": dict(e, want=st["then"]["want"])}
+
+
+def _run_s2(s, steps):
+    recs = []
+    for i, st in enumerate(steps, 1):
+        if "ctl" in st:
+            recs.append({"ctl": st["ctl"], "rc": s.ctl(st["ctl"])})
+            _sleep(st.get("settle_s", 0))
+        elif "fail" in st:
+            recs.append({"check": st["check"], "fail": st["fail"]})
+        elif st.get("background"):
+            recs.append(_estop_cancels(s, st, i))
+        else:
+            recs.append(_dc_step(s, st, i))
+    return recs
+
+
+def _start_probe(s):
+    argv = [s.bins["probe"], "--connect", CONNECT, "--seconds", str(PROBE_SECONDS), "--expect",
+            os.path.join(s.work, "expect.json")]
+    p, _, err = s.spawn("probe", argv)
+    return {"proc": p, "err": err, "t": _now()}
+
+
+def _finish_probe(pr):
+    rc = _wait(pr["proc"], PROBE_SECONDS + PROBE_GRACE_S - (_now() - pr["t"]))
+    err = _read(pr["err"])
+    return {"rc": rc, "met": PROBE_OK in err, "elapsed_s": round(_now() - pr["t"], 2),
+            "violations": [ln.split(":", 1)[1].strip() for ln in err.splitlines() if ln.startswith("VIOLATION:")],
+            "stderr_tail": _tail(err)}
+
+
+def _session(s, yml, name, steps):
+    """Start the dataflow, S3.robot_id, the probe, S2, the probe's end; the finally ends the background processes,
+    releases and disarms through nav_command, stops the dataflow and writes the raw logs."""
+    marks = {"flow": name, "s2_checks": [st["check"] for st in steps if "check" in st], "s2": None}
+    attempted = ok = False
+    try:
+        attempted = True
+        marks["uuid"] = dora_util.start(yml, name, s.work)
+        marks["robot_id"] = _wait_answer(s)
+        probe = _start_probe(s)
+        if marks["robot_id"]["result"] is not None:
+            _sleep(GATE_SETTLE_S)
+            marks["s2"] = _run_s2(s, steps)
+        marks["probe"] = _finish_probe(probe)
+        ok = True
+    finally:
+        errors = []
+        for p in s.procs:
+            try:
+                _end(p)
+            except Exception as e:   # noqa: BLE001
+                errors.append("cannot end pid %s: %s" % (getattr(p, "pid", "?"), e))
+        if marks.get("uuid"):
+            cleanup = {}
+            for c in ("release", "disarm"):
+                try:
+                    cleanup[c] = s.ctl(c)
+                except Exception as e:   # noqa: BLE001
+                    cleanup[c] = "error: %s" % e
+            marks["cleanup"] = cleanup
+        if attempted:
+            try:
+                dora_util.stop(name)
+            except Exception as e:   # noqa: BLE001
+                errors.append(str(e))
+        _write_jsonl(os.path.join(s.work, "sim_cmds.log"), s.log)
+        _write_json(os.path.join(s.work, "sim_marks.json"), marks)
+        if errors:
+            if ok:
+                raise EnvError("cleanup after the sim run: %s" % "; ".join(errors))
+            print("sim_suite: cleanup after the sim run: %s" % "; ".join(errors), file=sys.stderr)
+    return marks
+
+
+# --- judgement (pure) -----------------------------------------------------------------------------------------------
+
+def _r(cid, clause, result, evidence):
+    return CheckResult(cid, 2, clause, result, evidence)
+
+
+def _judge_s1(probe):
+    ev = {"rc": probe["rc"], "elapsed_s": probe["elapsed_s"]}
+    if probe["rc"] == 0 and probe["met"]:
+        return _r("S1.streams", CLAUSE_S1, "PASS", dict(ev, result="all expectations met"))
+    if probe["violations"]:
+        ev["violations"] = probe["violations"][:5]
+    else:
+        ev["stderr"] = probe["stderr_tail"]
+    return _r("S1.streams", CLAUSE_S1, "FAIL", ev)
+
+
+def _judge_s2_rec(rec, ctl_arm):
+    cid = rec["check"]
+    if "fail" in rec:
+        return _r(cid, CLAUSE_S2, "FAIL", rec["fail"])
+    if "estop" in rec:
+        g, e = rec["goal"], rec["estop"]
+        ok = e["result"] == e["want"] and g["result"] == "ok" and g["rc"] == 0
+        ev = {"goal": {"id": rec["goal_id"], "result": g["result"], "rc": g["rc"], "elapsed_s": g["elapsed_s"]},
+              "estop": {"result": e["result"], "rc": e["rc"]}}
+        return _r(cid, CLAUSE_S2, "PASS" if ok else "FAIL", ev)
+    ok = rec["result"] == rec["want"] and (rec["rc"] == 0 or not rec["wait"])
+    ev = {"result": rec["result"], "rc": rec["rc"], "elapsed_s": rec["elapsed_s"]}
+    if not ok:
+        ev["want"] = rec["want"] + (" and exit 0" if rec["wait"] else "")
+    if "attempts" in rec:
+        ev["attempts"] = rec["attempts"]
+    if cid.startswith("S2.goal.") and ctl_arm not in (0, None):
+        ev["ctl_arm_rc"] = ctl_arm
+    return _r(cid, CLAUSE_S2, "PASS" if ok else "FAIL", ev)
+
+
+def _judge_s2(marks):
+    ids = marks["s2_checks"]
+    if not ids:
+        return [_r(cid, CLAUSE_S2, "SKIP", "the site has no test_goals") for cid in S2_IDS]
+    if marks.get("s2") is None:
+        why = "not run: the bridge never answered dviz/%s/cmd (S3.robot_id)" % marks["robot_id"]["robot_id"]
+        return [_r(cid, CLAUSE_S2, "SKIP", why) for cid in ids]
+    ctl_arm = next((rec["rc"] for rec in marks["s2"] if rec.get("ctl") == "arm"), None)
+    return [_judge_s2_rec(rec, ctl_arm) for rec in marks["s2"] if "check" in rec]
+
+
+def _judge_robot_id(ans):
+    ev = {"robot_id": ans["robot_id"], "result": ans["result"], "rc": ans["rc"], "attempts": ans["attempts"],
+          "waited_s": ans["waited_s"]}
+    if ans["result"] == "not_allowed":
+        return _r("S3.robot_id", CLAUSE_S3, "PASS", ev)
+    if ans["result"] is None:
+        ev["why"] = "no reply on dviz/%s/cmd within %g s although the bridge listens" % (ans["robot_id"],
+                                                                                        ANSWER_WITHIN_S)
+    return _r("S3.robot_id", CLAUSE_S3, "FAIL", ev)
+
+
+def _judge_model(lines, model):
+    got = model_sha(lines)
+    if not model["expected"]:
+        if got is None:
+            return _r("S3.model", CLAUSE_S3, "PASS", "no model in the profile, none served")
+        return _r("S3.model", CLAUSE_S3, "FAIL", "the bridge serves a model (sha256 %s) the profile has none" % got)
+    if got is None:
+        err = next((ln for ln in lines if "nav-bridge: ERROR" in ln and "model" in ln), None)
+        return _r("S3.model", CLAUSE_S3, "FAIL", "no 'robot model ... sha256' line in the bridge log"
+                  + (": " + err[:160] if err else ""))
+    ev = {"bridge_log": got, "bridge_json": model["sha"], "model_file": model["file_sha"],
+          "file": os.path.basename(model["file"])}
+    ok = got == model["sha"] == model["file_sha"]
+    return _r("S3.model", CLAUSE_S3, "PASS" if ok else "FAIL", ev)
+
+
+def judge(marks, bridge_lines, model, log_path="?"):
+    """[S1.streams, S2.*, S3.robot_id, S3.model] from the marks and the bridge's node log (None: missing).
+    EnvError (R23 and tool failures): the bridge never answered and never listened; dviz_probe did not run to its
+    end (exit 2, or hung); the bridge ran but its node log is missing."""
+    ans = marks["robot_id"]
+    lines = bridge_lines or []
+    if ans["result"] is None and not bridge_listening(lines):
+        err = next((ln for ln in lines if "nav-bridge: ERROR" in ln), None)
+        raise EnvError("the sim bridge never answered dviz/%s/cmd within %g s and never started listening on tcp %d "
+                       "(%s)" % (ans["robot_id"], ANSWER_WITHIN_S, BRIDGE_PORT,
+                                 err[:200] if err else "node log: %s" % log_path))
+    probe = marks["probe"]
+    if probe["rc"] not in (0, 1):
+        raise EnvError("dviz_probe did not run to its end (exit %s): %s"
+                       % (probe["rc"], probe["stderr_tail"] or "no output"))
+    if bridge_lines is None and model["expected"]:
+        raise EnvError("the sim bridge answered but its node log %s is missing" % log_path)
+    return [_judge_s1(probe)] + _judge_s2(marks) + [_judge_robot_id(ans), _judge_model(lines, model)]
+
+
+# --- entry ----------------------------------------------------------------------------------------------------------
+
+def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
+    """L2 results (level 2) for robot on site. studio_dir: the Studio bridge build (default $STUDIO_BRIDGE_DIR, then
+    ~/nvme/dora-lab/tmp/nav-bridge-target/release). mutate_bridge (selftest only): dict -> dict applied to the bridge
+    config before bridge_conf.json is written. A broken profile is a sim.case FAIL (L0 says more)."""
+    from profile_lib.schema import ProfileError
+
+    repo = os.path.abspath(str(repo))
+    work = os.path.abspath(str(work))
+    check_work_dir(repo, work)
+    bins = studio_bins(studio_dir)
+    dora_nav = os.path.abspath(os.path.expanduser(os.environ.get("DORA_NAV") or DORA_NAV_DEFAULT))
+    check_stack(dora_nav, repo)
+    check_leftovers()
+    os.makedirs(work, exist_ok=True)
+    try:
+        robot_d, goals, gen_cfg = _profile(repo, robot, site, work)
+    except (ProfileError, ValueError) as e:
+        return [_r("sim.case", "L2 setup", "FAIL", "%s: %s" % (type(e).__name__, e))]
+    except OSError as e:
+        raise EnvError("cannot render the sim configs into %s: %s" % (os.path.join(work, "gen"), e))
+    robot_id = robot_d["robot_id"]
+    for stale in STALE:
+        p = os.path.join(work, stale)
+        if os.path.lexists(p):
+            os.remove(p)
+    token_file = _write_token(work)
+    try:
+        cfg = sim_bridge_config(gen_cfg, BRIDGE_PORT, NAV_PORT, token_file, SIM_WIRED)
+        if mutate_bridge is not None:
+            cfg = mutate_bridge(cfg)
+        guard_bridge(cfg)
+        _write_json(os.path.join(work, "bridge_conf.json"), cfg)
+        _write_json(os.path.join(work, "expect.json"), derive_expect(gen_cfg, SIM_WIRED))
+        yml = os.path.join(work, "conf_sim.yml")
+        with open(yml, "w") as f:
+            f.write("# conformance L2 (tools/conformance/conflib/sim_suite.py); generated, do not edit\n")
+            yaml.safe_dump(sim_dataflow(dora_nav, repo, os.path.join(work, "gen"), work, bins["bridge"], NAV_PORT),
+                           f, sort_keys=False, default_flow_style=False)
+        steps = s2_steps(goals)
+        marks = _session(Session(bins, robot_id, token_file, work), yml, flow_name(robot_id), steps)
+    finally:
+        try:
+            os.remove(token_file)
+        except OSError:
+            pass
+    log_path = os.path.join(dora_util.log_dir(work, marks["uuid"]), "log_%s.jsonl" % BRIDGE_NODE)
+    return judge(marks, read_node_log(log_path), _model(gen_cfg), log_path)
