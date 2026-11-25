@@ -1,0 +1,258 @@
+"""Selftest (design spec §8): evidence that the conformance checks can be trusted. Every case runs through the real
+suites and must come out the way the table says.
+
+Cases, in this order (ORDER), each a CheckResult selftest.<case> (level 0):
+  guard              the Tracer case with chassis port can_usb (the robot's real link): chassis_suite.guard must
+                     raise EnvError (pure: refused before any /sys read)
+  good               tools/conformance/selftest/minimal_tracer_driver.py, the reference driver: every C check PASS
+                     (a SKIP is a FAIL: it declares every event), all groups C1-C11 present
+  B1 .. B8           the same driver with env BAD=Bn, each breaking one contract rule: at least one check of its
+                     SELFTEST group FAILs (other groups may fail too)
+  tracer_timeout_5s  the real tracer_dora_node with cmd_timeout_s 5.0: a C4 check FAILs
+  sim_robot_id       L2 with the sim bridge's robot_id changed to conf_wrong: S3.robot_id FAILs
+
+The L1 cases are case_from_profile(repo, tracer_mini, garage_20261121) with the node block's path replaced (args,
+inputs, outputs unchanged), named selftest-<case> (dataflow conf-selftest-<case>-chassis), each in
+<work>/selftest/<case>/ (its L1 results in report.json there). The minimal driver logs to minimal_driver.jsonl next
+to its config: a case whose driver never started, ran another variant, failed or did not exit cleanly is a FAIL --
+a crash must not pass for a caught violation.
+
+Any EnvError (vcan0, dora, leftovers, the Studio bridge...) ends the whole selftest (exit 2): a broken environment is
+never reported as "the selftest caught it"."""
+import dataclasses
+import json
+import os
+
+from conflib.chassis_suite import case_from_profile, guard, run_case
+from conflib.kit import KitError
+from conflib.report import CheckResult, EnvError, write_report
+from conflib.sim_suite import run_sim
+from conflib.static_checks import check_work_dir
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DRIVER_PATH = os.path.join(os.path.dirname(HERE), "selftest", "minimal_tracer_driver.py")
+DRIVER_LOG = "minimal_driver.jsonl"          # minimal_tracer_driver.LOG_NAME
+ROBOT, SITE = "tracer_mini", "garage_20261121"
+REAL_PORT = "can_usb"                        # R29
+WRONG_ROBOT_ID = "conf_wrong"
+TIMEOUT_5S = 5.0
+
+# case -> the check groups (id prefix "C<n>.") of which at least one check must FAIL; good: none, all PASS
+SELFTEST = {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"}, "B5": {"C8"}, "B6": {"C2"},
+            "B7": {"C9"}, "B8": {"C3"}, "tracer_timeout_5s": {"C4"}}
+L1_CASES = ("good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "tracer_timeout_5s")
+ORDER = ("guard",) + L1_CASES + ("sim_robot_id",)
+C_GROUPS = tuple("C%d" % n for n in range(1, 12))
+
+WHAT = {
+    "guard": "the chassis case refuses the robot's real link (port can_usb)",
+    "good": "the reference driver passes every C check",
+    "B1": "boots armed (contract rule 1)",
+    "B2": "never applies cmd_timeout_s (rule 2: command timeout)",
+    "B3": "disarm / e-stop: silent at once, no zeros, no standby (rule 2)",
+    "B4": "honours arm while the e-stop holds (rules 2, 6)",
+    "B5": "ignores InputClosed (rule 4)",
+    "B6": "state only every 1.0 s (output state: at least every 0.2 s)",
+    "B7": "exits at once on Stop, no zeros, no standby (rule 5)",
+    "B8": "no clamp to max_v / max_w (input cmd_vel)",
+    "tracer_timeout_5s": "the real Tracer driver with cmd_timeout_s 5.0 (rule 2: <= 0.5 s)",
+    "sim_robot_id": "the sim bridge with a wrong robot_id (S3)",
+}
+
+
+def _clause(name):
+    if name in ("guard", "good", "sim_robot_id"):
+        return "selftest: " + WHAT[name]
+    return "selftest: %s -- %s must FAIL" % (WHAT[name], ", ".join(sorted(SELFTEST[name])))
+
+
+def _res(name, ok, evidence):
+    return CheckResult("selftest." + name, 0, _clause(name), "PASS" if ok else "FAIL", evidence)
+
+
+def _group(cid):
+    return cid.split(".", 1)[0]
+
+
+def selftest_verdict(case_name, results, driver_problem=None):
+    """selftest.<case_name> from that case's L1 results (R28). good: every result PASS and every group C1-C11 present;
+    Bn / tracer_timeout_5s: every SELFTEST group has a FAIL among the results whose id starts with "<group>.".
+    driver_problem (driver_problem()): the minimal driver did not run as intended -> FAIL whatever the results."""
+    if case_name not in SELFTEST:
+        raise ValueError("no selftest case %r (cases: %s)" % (case_name, ", ".join(SELFTEST)))
+    if case_name == "good":
+        non_pass = ["%s=%s" % (r.id, r.result) for r in results if r.result != "PASS"]
+        missing = [g for g in C_GROUPS if not any(_group(r.id) == g for r in results)]
+        ev = {"non_pass": non_pass, "missing_groups": missing, "n_checks": len(results)}
+        ok = not non_pass and not missing
+    else:
+        targets = sorted(SELFTEST[case_name])
+        caught = [r.id for r in results if r.result == "FAIL" and any(r.id.startswith(g + ".") for g in targets)]
+        ev = {"target": targets, "caught_by": caught, "failing": [r.id for r in results if r.result == "FAIL"]}
+        ok = all(any(c.startswith(g + ".") for c in caught) for g in targets)
+    if driver_problem:
+        ev["driver"] = driver_problem
+        ok = False
+    return _res(case_name, ok, ev)
+
+
+def _write_json(path, obj):
+    with open(path, "w") as f:
+        json.dump(obj, f, indent=2, sort_keys=True)
+        f.write("\n")
+
+
+def _read_jsonl(path):
+    out = []
+    with open(path) as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict):
+                out.append(d)
+    return out
+
+
+def driver_problem(log_path, bad):
+    """None when the minimal driver's log shows only clean runs of variant bad (None = the reference driver): at least
+    one start, every start with that BAD, no error, as many clean exits as starts, no failed CAN send. Otherwise why
+    not."""
+    try:
+        recs = _read_jsonl(log_path)
+    except OSError:
+        recs = []
+    starts = [r for r in recs if r.get("kind") == "start"]
+    if not starts:
+        return "the minimal driver never started (no start record in %s)" % log_path
+    ran = sorted({str(r.get("bad")) for r in starts if (r.get("bad") or None) != (bad or None)})
+    if ran:
+        return "the minimal driver ran with BAD=%s, not BAD=%s (%s)" % ("/".join(ran), bad, log_path)
+    errors = [r for r in recs if r.get("kind") == "error"]
+    if errors:
+        return "the minimal driver failed: %s (%s)" % (str(errors[0].get("error"))[:200], log_path)
+    exits = [r for r in recs if r.get("kind") == "exit"]
+    if len(exits) != len(starts):
+        return "the minimal driver started %d times but exited cleanly %d times (crashed or killed; %s)" % (
+            len(starts), len(exits), log_path)
+    failed = sum(r.get("send_failed") or 0 for r in exits if isinstance(r.get("send_failed"), int))
+    if failed:
+        return "the minimal driver could not send %d CAN frames (%s)" % (failed, log_path)
+    return None
+
+
+def _profile_case(repo, work):
+    """The Tracer's L1 case; a broken profile or driver description is an EnvError here: the selftest tests the checks,
+    not the profile (L0 does)."""
+    from profile_lib.schema import ProfileError
+    try:
+        return case_from_profile(repo, ROBOT, SITE, work)
+    except (KitError, ProfileError, ValueError, OSError) as e:
+        raise EnvError("cannot build the chassis case from %s / %s: %s: %s" % (ROBOT, SITE, type(e).__name__, e))
+
+
+def selftest_case(repo, name, work):
+    """The ChassisCase of an L1 selftest case (R27), its config in <work>/chassis_test.json."""
+    if name not in L1_CASES:
+        raise ValueError("no L1 selftest case %r" % name)
+    case = _profile_case(repo, work)
+    case = dataclasses.replace(case, name="selftest-" + name)
+    if name == "tracer_timeout_5s":
+        cfg = dict(case.chassis_cfg, cmd_timeout_s=TIMEOUT_5S)
+        _write_json(case.node_block["args"], cfg)
+        return dataclasses.replace(case, chassis_cfg=cfg)
+    node = dict(case.node_block, path=DRIVER_PATH)
+    node.pop("env", None)
+    if name != "good":
+        node["env"] = {"BAD": name}
+    return dataclasses.replace(case, node_block=node)
+
+
+def guard_result(repo, work):
+    """selftest.guard (R29): the Tracer case with chassis port can_usb -> guard raises EnvError."""
+    try:
+        case = _profile_case(repo, os.path.join(str(work), "selftest", "guard"))
+    except EnvError as e:
+        raise EnvError("selftest guard: %s" % e)
+    case = dataclasses.replace(case, name="selftest-guard", chassis_cfg=dict(case.chassis_cfg, port=REAL_PORT))
+    try:
+        guard(case)
+    except EnvError as e:
+        return _res("guard", True, {"port": REAL_PORT, "real_link": case.real_link, "refused": str(e)})
+    return _res("guard", False, {"port": REAL_PORT, "real_link": case.real_link,
+                                 "why": "guard accepted a chassis config carrying the robot's real link"})
+
+
+def wrong_robot_id(bridge_cfg):
+    """R30's mutation: the sim bridge config with robot_id conf_wrong (a copy)."""
+    return dict(bridge_cfg, robot_id=WRONG_ROBOT_ID)
+
+
+def sim_verdict(results):
+    """selftest.sim_robot_id: PASS iff S3.robot_id is among the results and FAILs."""
+    s3 = [r for r in results if r.id == "S3.robot_id"]
+    ok = bool(s3) and all(r.result == "FAIL" for r in s3)
+    return _res("sim_robot_id", ok, {"robot_id": WRONG_ROBOT_ID,
+                                     "S3.robot_id": s3[0].result if s3 else "absent",
+                                     "results": ["%s=%s" % (r.id, r.result) for r in results]})
+
+
+_LINE_KEYS = ("caught_by", "non_pass", "missing_groups", "driver", "why", "S3.robot_id", "refused")
+
+
+def _line(r):
+    ev = r.evidence
+    if isinstance(ev, dict):
+        ev = {k: v for k, v in ev.items() if k in _LINE_KEYS}
+    s = " ".join(json.dumps(ev, ensure_ascii=False, default=str).split())
+    return "%s %s — %s" % (r.result, r.id, s if len(s) <= 160 else s[:157] + "...")
+
+
+def print_progress(r):
+    print(_line(r), flush=True)
+
+
+def _l1(repo, name, work):
+    cwork = os.path.join(work, "selftest", name)
+    log = os.path.join(cwork, DRIVER_LOG)
+    try:
+        os.makedirs(cwork, exist_ok=True)
+        if os.path.lexists(log):
+            os.remove(log)
+        case = selftest_case(repo, name, cwork)
+        results = run_case(case, cwork)
+    except EnvError as e:
+        raise EnvError("selftest %s: %s" % (name, e))
+    except OSError as e:
+        raise EnvError("selftest %s: %s" % (name, e))
+    write_report(os.path.join(cwork, "report.json"), {"selftest_case": name, "dataflow": "conf-%s-chassis" % case.name,
+                                                      "node": case.node_block}, results)
+    problem = None
+    if name != "tracer_timeout_5s":
+        problem = driver_problem(log, None if name == "good" else name)
+    return selftest_verdict(name, results, driver_problem=problem)
+
+
+def run_selftest(repo, work, progress=print_progress):
+    """[selftest.<case> for case in ORDER] (level 0); progress(result) as each case ends. EnvError from any case
+    propagates (exit 2), naming the case."""
+    repo, work = os.path.abspath(str(repo)), os.path.abspath(str(work))
+    check_work_dir(repo, work)
+    progress = progress or (lambda r: None)
+    results = []
+
+    def done(r):
+        results.append(r)
+        progress(r)
+
+    done(guard_result(repo, work))
+    for name in L1_CASES:
+        done(_l1(repo, name, work))
+    swork = os.path.join(work, "selftest", "sim_robot_id")
+    try:
+        sim = run_sim(repo, ROBOT, SITE, swork, mutate_bridge=wrong_robot_id)
+    except EnvError as e:
+        raise EnvError("selftest sim_robot_id: %s" % e)
+    done(sim_verdict(sim))
+    return results

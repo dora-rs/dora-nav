@@ -128,9 +128,72 @@ def test_level4_not_implemented_runs_nothing(tmp_path, monkeypatch, capsys):
     assert "not implemented yet" in capsys.readouterr().err
 
 
-def test_selftest_live_exit2():
-    assert run("selftest").returncode == 2
+def test_live_exit2():
     assert run("live").returncode == 2
+
+
+def _selftest(tmp_path, *extra):
+    return runmod.main(["selftest", "--work", str(tmp_path / "w")] + list(extra))
+
+
+def _st(name, result="PASS"):
+    return CheckResult("selftest." + name, 0, "selftest", result, {})
+
+
+def test_selftest_all_pass_exit0(tmp_path, monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(runmod, "run_selftest", lambda repo, work, progress=None: seen.append((repo, work)) or
+                        [_st("guard"), _st("good"), _st("B1")])
+    assert _selftest(tmp_path) == 0
+    assert seen == [(runmod.REPO, str(tmp_path / "w"))]
+    d = json.load(open(str(tmp_path / "w" / "selftest_report.json")))
+    assert [x["id"] for x in d["results"]] == ["selftest.guard", "selftest.good", "selftest.B1"]
+    assert d["meta"]["kind"] == "selftest"
+    assert "selftest: 3/3 PASS" in capsys.readouterr().out
+
+
+def test_selftest_prints_one_line_per_case_as_it_ends(tmp_path, monkeypatch, capsys):
+    def fake(repo, work, progress=None):
+        rs = [_st("guard"), _st("good", "FAIL")]
+        for x in rs:
+            progress(x)
+        return rs
+    monkeypatch.setattr(runmod, "run_selftest", fake)
+    assert _selftest(tmp_path) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("PASS selftest.guard") and out[1].startswith("FAIL selftest.good")
+
+
+def test_selftest_a_fail_exit1(tmp_path, monkeypatch):
+    monkeypatch.setattr(runmod, "run_selftest", lambda *a, **k: [_st("guard"), _st("B5", "FAIL")])
+    assert _selftest(tmp_path, "--report", str(tmp_path / "r.json")) == 1
+    assert json.load(open(str(tmp_path / "r.json")))["results"][1]["result"] == "FAIL"
+
+
+def test_selftest_no_results_is_not_a_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(runmod, "run_selftest", lambda *a, **k: [])
+    assert _selftest(tmp_path) == 1
+
+
+def test_selftest_env_error_exit2(tmp_path, monkeypatch, capsys):
+    def fake(*a, **k):
+        raise EnvError("selftest B3: vcan0 does not exist")
+    monkeypatch.setattr(runmod, "run_selftest", fake)
+    assert _selftest(tmp_path) == 2
+    err = capsys.readouterr().err
+    assert "vcan0 does not exist" in err and "Traceback" not in err
+    assert not (tmp_path / "w" / "selftest_report.json").exists()
+
+
+def test_selftest_work_under_apps_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(runmod, "run_selftest", lambda *a, **k: pytest.fail("nothing may run"))
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+    assert runmod.main(["selftest", "--work", os.path.join(repo, "apps", "tracer")]) == 2
+
+
+def test_selftest_is_wired_to_the_selftest_module():
+    from conflib.selftest import run_selftest
+    assert runmod.run_selftest is run_selftest
 
 
 def test_unknown_robot_is_fail_not_crash(tmp_path):

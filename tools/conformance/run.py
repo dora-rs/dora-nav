@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """run.py check --robot R --site S --level N [--work DIR] [--report FILE] [--repo DIR]
-   run.py selftest | live      (not implemented yet)
+   run.py selftest [--work DIR] [--report FILE] [--repo DIR]
+   run.py live      (not implemented yet)
 
-Exit status: 0 the requested level was reached; 1 a FAIL, or the level was not reached; 2 usage or environment
-error (one line on stderr)."""
+check exit status: 0 the requested level was reached; 1 a FAIL, or the level was not reached; 2 usage or environment
+error (one line on stderr).
+selftest (conflib/selftest.py; needs vcan0, dora, the built tracer_dora_node and the Studio bridge; about 10 min):
+one line per case as it ends, the report in <work>/selftest_report.json; exit 0 every selftest.* PASS, 1 otherwise,
+2 usage or environment error (no report)."""
 import argparse
 import os
 import sys
@@ -15,6 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "profile"))
 from conflib.chassis_suite import run_chassis  # noqa: E402
 from conflib.kit import KitError, load_kit  # noqa: E402
 from conflib.report import EnvError, apply_exceptions, level_reached, summary, write_report  # noqa: E402
+from conflib.selftest import print_progress, run_selftest  # noqa: E402
 from conflib.sim_suite import run_sim  # noqa: E402
 from conflib.static_checks import check_work_dir, run_static  # noqa: E402
 
@@ -70,6 +75,28 @@ def cmd_check(args):
     return 0 if ok else 1
 
 
+def cmd_selftest(args):
+    repo = os.path.abspath(args.repo)
+    work = os.path.abspath(args.work or os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance", "selftest"))
+    if not os.path.isdir(os.path.join(repo, "robots")):
+        raise EnvError("--repo %s: no robots/ directory, not a DORA_NAV tree" % repo)
+    check_work_dir(repo, work)
+    try:
+        os.makedirs(work, exist_ok=True)
+    except OSError as e:
+        raise EnvError("cannot create the work directory %s: %s" % (work, e.strerror or e))
+    results = run_selftest(repo, work, progress=print_progress)
+    n_pass = sum(1 for r in results if r.result == "PASS")
+    print("selftest: %d/%d PASS" % (n_pass, len(results)))
+    report = args.report or os.path.join(work, "selftest_report.json")
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(report)), exist_ok=True)
+        write_report(report, {"kind": "selftest", "repo": repo, "work": work}, results)
+    except OSError as e:
+        raise EnvError("cannot write the report %s: %s" % (report, e.strerror or e))
+    return 0 if results and n_pass == len(results) else 1
+
+
 def cmd_not_yet(args):
     raise EnvError("%s: not implemented yet" % args.cmd)
 
@@ -85,8 +112,13 @@ def main(argv=None):
     c.add_argument("--report", help="report file (default: <work>/report.json)")
     c.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
     c.set_defaults(fn=cmd_check)
-    for name in ("selftest", "live"):
-        sub.add_parser(name, help="not implemented yet").set_defaults(fn=cmd_not_yet)
+    s = sub.add_parser("selftest", help="the checks' own test: a reference driver, eight bad drivers, the Tracer "
+                       "with a 5 s timeout, the guard, a wrong sim robot_id (about 10 min)")
+    s.add_argument("--work", help="work directory (default: $TMPDIR/conformance/selftest)")
+    s.add_argument("--report", help="report file (default: <work>/selftest_report.json)")
+    s.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
+    s.set_defaults(fn=cmd_selftest)
+    sub.add_parser("live", help="not implemented yet").set_defaults(fn=cmd_not_yet)
     args = ap.parse_args(argv)
     try:
         return args.fn(args)
