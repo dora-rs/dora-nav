@@ -150,7 +150,7 @@ if mode == "fail":
     sys.stderr.write("render.py: robots/tracer_mini/robot.yaml: kinematics.max_linaer: unknown field\n")
     sys.exit(2)
 if mode == "elsewhere":
-    print("render.py: robots/tracer_mini + sites/garage_20261121 -> x-nav.gen.yml + /x/apps/x/gen (13 files), "
+    print("render.py: robots/tracer_mini + sites/garage_20261121 -> x-nav.gen.yml + /x/apps/x/gen (14 files), "
           "render id 0123456789abcdef")
     sys.exit(0)
 shutil.copytree(os.environ["STUB_RENDER_FROM"], os.path.join(args[args.index("--repo") + 1], "apps", "tracer"),
