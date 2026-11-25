@@ -1,0 +1,21 @@
+# Chassis driver: Unitree Go2 through a twist bridge -- DRAFT, NOT implemented. Planned (Go2 reference, the DDDMR run
+# of 2026-09-16): a node that turns cmd_vel into Unitree sport requests (API 1008) over CycloneDDS with certificates,
+# DDS domain 0, on a given NIC, and publishes odom from the sport state. Interface: docs/CHASSIS_CONTRACT.md. For a
+# legged robot estop means "stop walking and stand", not motors off; killing the process does not stop the robot, so
+# the node itself must send zero velocity on disarm, estop and command timeout.
+# While implemented is false, render.py refuses a dataflow for a robot with this driver; --configs-only renders every
+# other node config (no chassis.json: there is no config section yet; an implemented driver needs one).
+name: go2_twist
+kind: chassis
+implemented: false
+node:                             # the planned node block (neither checked nor used while implemented is false)
+  path: ../../build/modules/chassis/go2_twist_dora/go2_twist_dora_node
+  restart_policy: on-failure      # restarts disarmed (docs/CHASSIS_CONTRACT.md)
+  restart_delay: 1.0
+  max_restart_delay: 10.0
+  inputs:
+    cmd_vel: cmd_gate/cmd_vel
+    arm: navcmd/arm
+    estop: navcmd/estop
+    tick: dora/timer/millis/20
+  outputs: [odom, state]

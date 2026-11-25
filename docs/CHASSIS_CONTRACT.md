@@ -1,0 +1,51 @@
+# 底盘接口约定
+
+DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点**接到数据流里，它和其他节点之间只有下面这几路数据。换一台车时，只要新的底盘节点守这份约定，安全门、规划、控制和 Studio 都不用改。
+
+- 节点 id 由机器人档案的 `chassis.node_id` 给出（Tracer 是 `tracer`）。
+- 节点块（可执行文件、输入、输出、重启策略）写在驱动描述 `robots/_drivers/<驱动>.yaml` 的 `node:` 里，见 `docs/ROBOT_PROFILE.md`。
+- 生成器检查数据流：别的节点要用的 `<底盘节点>/state` 必须是底盘节点的输出，否则报错，指明驱动描述文件。
+
+现有的实现：`tracer_agilex`（`modules/chassis/tracer_dora_node`，AgileX Tracer / Tracer Mini，走 CAN），已经符合本约定。`go2_twist`（Unitree Go2）只有草稿描述，还没实现。
+
+## 输入
+
+| 输入 | 来源（生成的数据流） | 内容 |
+|---|---|---|
+| `cmd_vel` | `cmd_gate/cmd_vel` | `{"linear":{"x","y","z"},"angular":{"x","y","z"}}`，m/s 和 rad/s，机体系（`base_footprint`）。缺的字段按 0。差速车只用 `linear.x` 和 `angular.z`，其余忽略。安全门已经限过速，底盘节点仍要按自己的上限再限一次（Tracer：v ∈ [0, `max_v`]、\|w\| ≤ `max_w`，不倒车） |
+| `arm` | `navcmd/arm` | `{"arm":true}` 请求武装，`{"arm":false}` 撤防。武装前底盘节点自己检查能不能动（Tracer：底盘有反馈、无故障、不在遥控模式、电量够、没有急停），不满足就拒绝，在 `state` 里报理由 |
+| `estop` | `navcmd/estop` | `{"estop":bool}`，**电平信号**：`true` 一直有效，直到收到 `false`。急停同时撤防；松开以后仍是撤防，要重新 `arm` |
+| `tick` | `dora/timer/millis/20` | 定时器。底盘节点在 tick 里发指令、判断超时、发 `odom` 和 `state` |
+
+## 输出
+
+| 输出 | 内容 |
+|---|---|
+| `odom`（可选） | 里程计 JSON：`{"header":{"timestamp","seq","frame_id","child_frame_id"},"pose":{"position":{x,y,z},"orientation":{x,y,z,w}},"twist":{"linear":{...},"angular":{...}}}`。坐标系名不要和 Super-LIO 的 `odom` → `base_footprint` 重名（Tracer 用 `wheel_odom` → `wheel_base_footprint`）。现在的数据流不用它，只是留给以后 |
+| `state` | `{"armed":bool,"reason":str, ...}`，状态变化时立即发，平时至少每 0.2 s 一次。安全门（`cmd_gate` 的 `chassis` 输入）和黑匣子（`nav_logger`）读它。可以多带字段，比如 Tracer 的 `timestamp`、`mode`、`estop`、`control_mode`、`vehicle_state`、`error_code`、`battery_v` |
+
+`reason` 是一个短词，说明为什么是现在这个状态，比如 `disarm`、`estop`、`rc_override`、`base_fault`、`base_silent`、`upstream_lost`、`arm_refused:<原因>`。安全门在底盘撤防时发取消，理由写成 `chassis:<reason>`，目标续行节点不会再重发这个目标。
+
+## 必须做到
+
+1. **启动时撤防。** 节点启动后只听、不让车动，直到收到显式的 `arm`。节点崩溃重启后（数据流里配 `restart_policy: on-failure`）也是撤防状态。
+2. **三种情况下车必须停住：撤防、急停、命令超时。**
+   - 命令超时：武装状态下，最新的 `cmd_vel` 比 `cmd_timeout_s`（Tracer 0.5 s）旧，就每个 tick 向硬件发零速度。
+   - 撤防和急停：持续向硬件发零速度；或者像 Tracer 那样，先发 `stop_hold_s`（0.5 s）零速，再把底盘切到不接受运动指令的状态（待机），之后不再发帧。
+   - 链路不可靠时（比如 USB-CAN 适配器会把发不出去的帧排队，接回后一起补发），要保证硬件最后收到的是零速度。Tracer 的做法：底盘反馈超过 `link_fresh_s` 没更新就改发零速。
+3. **底盘自己撤防时报出来。** 遥控接管、底盘故障、底盘失联等，节点自己转到撤防，并在 `state` 里发 `armed:false` 和理由。安全门在武装满 `chassis_arm_grace_s`（0.5 s）以后看到底盘未武装，就跟着撤防、取消目标。
+4. **上游没了就停。** `cmd_vel`、`arm`、`estop` 的来源节点退出或崩溃（Dora 的 InputClosed / NodeFailed）时，武装中的节点按撤防处理。
+5. **正常退出前停车。** 收到 Dora 的 Stop、SIGTERM 或 SIGINT 时，武装中的节点先按撤防停车，再退出。
+6. **重新武装必须显式。** 任何撤防（包括急停松开、底盘自己撤防、节点重启）之后，都要再收到 `arm` 才能动。
+
+## 腿式机器人
+
+- **急停**的意思是"停止行走、原地站稳"，不是断电机。断电机会让机器人摔倒。
+- **杀掉进程不等于停车。** Go2 的运动服务会继续执行最后一条请求，所以底盘节点必须在撤防、急停、命令超时时主动发零速度；机器人一侧也要有命令超时保护。
+- 现在只按差速使用：`linear.y` 不发。
+
+## 和档案的关系
+
+- 底盘节点的配置文件由驱动描述的 `config:` 生成：先取驱动的默认配置，再并入档案的 `chassis.params`，最后写入派生值（比如 Tracer 的 `max_v` / `max_w` 取自 `kinematics.max_linear` / `max_angular`）。
+- 底盘要等一条链路起来才能用时（Tracer 的 CAN 口），驱动描述写 `bringup_link_param: <参数名>`，开机脚本就会等 `chassis.params.<参数名>` 这条链路 UP。
+- 驱动描述写 `implemented: false` 时，生成器拒绝生成数据流（"not implemented"），但 `--configs-only` 照样生成其他节点的配置。
