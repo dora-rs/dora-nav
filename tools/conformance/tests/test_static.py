@@ -94,3 +94,13 @@ def test_bridge_identity():
     moved = [list(p) for p in BRIDGE["footprint"]]
     moved[0][0] = 0.1
     assert _check_bridge_identity(dict(BRIDGE, footprint=moved), ROBOT).result == "FAIL"
+
+
+def test_run_static_refuses_work_under_apps():
+    from conflib.report import EnvError
+    gen = os.path.join(REPO, "apps", "tracer", "gen")
+    before = sorted(os.listdir(gen)) if os.path.isdir(gen) else None
+    for w in (os.path.join(REPO, "apps", "tracer"), os.path.join(REPO, "apps")):
+        with pytest.raises(EnvError):
+            run_static(REPO, "tracer_mini", "garage_20261121", w)
+    assert (sorted(os.listdir(gen)) if os.path.isdir(gen) else None) == before

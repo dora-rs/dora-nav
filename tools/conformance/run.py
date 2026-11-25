@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "profile"))
 
 from conflib.kit import KitError, load_kit  # noqa: E402
 from conflib.report import EnvError, apply_exceptions, level_reached, summary, write_report  # noqa: E402
-from conflib.static_checks import run_static  # noqa: E402
+from conflib.static_checks import check_work_dir, run_static  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(HERE))
 
@@ -36,6 +36,9 @@ LEVEL_CHOICES = (0, 1, 2, 4)
 def cmd_check(args):
     repo = os.path.abspath(args.repo)
     work = args.work or os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance", args.robot)
+    if not os.path.isdir(os.path.join(repo, "robots")):
+        raise EnvError("--repo %s: no robots/ directory, not a DORA_NAV tree" % repo)
+    check_work_dir(repo, work)
     if args.level == 4:
         raise EnvError("level 4: not implemented yet (use the live subcommand)")
     for lv in sorted(GROUPS):          # fail early, before anything runs
@@ -43,6 +46,10 @@ def cmd_check(args):
             break
         if GROUPS[lv] is not run_static:
             GROUPS[lv](repo, args.robot, args.site, work)   # raises EnvError until wired in
+    try:
+        os.makedirs(work, exist_ok=True)
+    except OSError as e:
+        raise EnvError("cannot create the work directory %s: %s" % (work, e.strerror or e))
     results = []
     for lv in sorted(GROUPS):
         if lv <= args.level:
@@ -56,8 +63,11 @@ def cmd_check(args):
     meta = {"robot": args.robot, "site": args.site, "requested_level": args.level, "repo": repo,
             "exceptions": exceptions}
     report = args.report or os.path.join(work, "report.json")
-    os.makedirs(os.path.dirname(os.path.abspath(report)), exist_ok=True)
-    write_report(report, meta, results)
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(report)), exist_ok=True)
+        write_report(report, meta, results)
+    except OSError as e:
+        raise EnvError("cannot write the report %s: %s" % (report, e.strerror or e))
     reached = level_reached(results)
     ok = reached is not None and reached >= args.level and not any(r.result == "FAIL" for r in results)
     return 0 if ok else 1

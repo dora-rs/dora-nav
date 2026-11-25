@@ -9,12 +9,20 @@ import subprocess
 import sys
 
 from conflib.kit import KitError, load_double, load_kit, missing_events
-from conflib.report import CheckResult
+from conflib.report import CheckResult, EnvError
 
 MODEL_MAX_BYTES = 4 * 1024 * 1024
 MODEL_EXTS = (".stl", ".obj", ".glb")
 STOP_ZONE_MIN_POINTS = 3
 GOLDEN_TESTS = ("tools/profile/tests/test_golden_configs.py", "tools/profile/tests/test_golden_dataflow.py")
+
+
+def check_work_dir(repo, work):
+    """EnvError when work is <repo>/apps or inside it: run_static clears <work>/gen and must never touch apps/."""
+    apps = os.path.realpath(os.path.join(str(repo), "apps"))
+    w = os.path.realpath(str(work))
+    if w == apps or w.startswith(apps + os.sep):
+        raise EnvError("--work %s is inside %s: the conformance run never writes into apps/" % (work, apps))
 
 
 def _r(cid, result, evidence=None, clause="L0"):
@@ -97,6 +105,7 @@ def run_static(repo, robot, site, work):
     from render import declared_env, load_profiles, render_outputs, write_outputs
 
     repo = os.path.abspath(str(repo))
+    check_work_dir(repo, work)
     env = declared_env(None, {})   # clean: L0 never depends on the caller's shell
     results = []
     try:

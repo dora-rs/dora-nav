@@ -35,3 +35,35 @@ def test_selftest_live_exit2():
 def test_unknown_robot_is_fail_not_crash(tmp_path):
     p = run("check", "--robot", "nope", "--site", "garage_20261121", "--level", "0", "--work", str(tmp_path / "w"))
     assert p.returncode == 1 and "static.profile" in p.stdout
+
+
+def test_work_under_apps_refused(tmp_path):
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+    gen = os.path.join(repo, "apps", "tracer", "gen")
+    before = sorted(os.listdir(gen)) if os.path.isdir(gen) else None
+    p = run("check", "--robot", "tracer_mini", "--site", "garage_20261121", "--level", "0",
+            "--work", os.path.join(repo, "apps", "tracer"), "--report", str(tmp_path / "r.json"))
+    assert p.returncode == 2 and "apps" in p.stderr and "Traceback" not in p.stderr
+    assert (sorted(os.listdir(gen)) if os.path.isdir(gen) else None) == before
+
+
+def test_unwritable_report_exit2(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    p = run("check", "--robot", "tracer_mini", "--site", "garage_20261121", "--level", "0",
+            "--work", str(tmp_path / "w"), "--report", str(blocker / "r.json"))
+    assert p.returncode == 2 and "Traceback" not in p.stderr and "report" in p.stderr
+
+
+def test_unwritable_work_exit2(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    p = run("check", "--robot", "tracer_mini", "--site", "garage_20261121", "--level", "0",
+            "--work", str(blocker / "w"), "--report", str(tmp_path / "r.json"))
+    assert p.returncode == 2 and "Traceback" not in p.stderr
+
+
+def test_missing_repo_exit2(tmp_path):
+    p = run("check", "--robot", "tracer_mini", "--site", "garage_20261121", "--level", "0",
+            "--repo", str(tmp_path / "nope"), "--work", str(tmp_path / "w"))
+    assert p.returncode == 2 and "robots" in p.stderr
