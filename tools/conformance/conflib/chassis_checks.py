@@ -1,0 +1,371 @@
+"""L1 judgement (docs/CHASSIS_CONTRACT.md): pure functions over the events of one run, no clock, no I/O.
+
+Events
+- the double (hardware side): {"t", "kind": "motion", "v", "w"} for every motion frame that reached the base,
+  {"t", "kind": "mode", "mode": "command"|"standby"}, {"t", "kind": "ready"|"ack", ...};
+- the probe node (test driver): {"t", "kind": "state"|"odom", "msg"}, {"t", "kind": "sent", "out", "msg"},
+  {"t", "kind": "ready"|"op"|"closed"|"stop"|"exit", ...}.
+Every "t" is time.monotonic() of its process (CLOCK_MONOTONIC, one clock on this host). Windows are (t0, t1].
+
+The judge_* functions turn the step marks a run recorded (chassis_suite) into CheckResults (level 1). Every deadline
+counts from the moment the probe logged the trigger as sent (R15), and every stop check first requires that the base
+was moving just before the trigger: a driver that never moves must not pass a stop check."""
+import math
+
+from conflib.report import CheckResult
+
+TICK_S = 0.02                  # the chassis node's tick (dora/timer/millis/20)
+MARGIN_S = 0.1                 # scheduling margin on every deadline
+CMD_TIMEOUT_BOUND_S = 0.5      # contract rule 2: cmd_timeout_s <= 0.5 s (cmd_gate's stale_cmd)
+STATE_MAX_GAP_S = 0.3          # contract: state at least every 0.2 s, plus 0.1 s for scheduling
+EVENT_DETECT_BOUND_S = 1.0     # contract rule 3: chassis-side events detected and disarmed within 1.0 s (R3)
+NONZERO_EPS = 0.001            # motion is nonzero when |v| or |w| exceeds this
+DISARM_DEADLINE = 2 * TICK_S + MARGIN_S
+EVENT_DEADLINE = EVENT_DETECT_BOUND_S + 2 * TICK_S + MARGIN_S
+EXIT_DEADLINE = 0.3            # C8: upstream gone -> stopped (below the 0.5 s command timeout on purpose)
+RESPONSE_S = 2 * TICK_S + MARGIN_S   # C3: time a new command or an arm needs to show on the base
+STOP_CONFIRM_S = 1.0           # stop_ok: the zero / standby frame may come up to this long after the deadline
+PRE_MOVE_S = 0.5               # stop checks: nonzero motion required within this long before the trigger
+REFUSE_WITHIN_S = 0.5          # C10: arm_refused:... reported within this long after the arm
+REARM_WITHIN_S = 0.3           # C6: an explicit arm after the release moves the base within this long
+_EPS = 1e-9
+
+CLAUSE = {
+    "C1": "contract rule 1: disarmed at start",
+    "C2": "contract output state: at least every 0.2 s, reason set",
+    "C3": "contract input cmd_vel: passed on, capped",
+    "C4": "contract rule 2: command timeout",
+    "C5": "contract rule 2: disarm stops",
+    "C6": "contract rules 2, 6: e-stop",
+    "C7": "contract rule 3: chassis-side events",
+    "C8": "contract rule 4: upstream lost",
+    "C9": "contract rule 5: stop before exit",
+    "C10": "contract input arm: refused when the base is not ready",
+    "C11": "contract rule 6: re-arming is explicit",
+}
+
+
+# --- primitives ---------------------------------------------------------------------------------------------------
+
+def _is_motion(e):
+    return e.get("kind") == "motion"
+
+
+def _is_nonzero(e):
+    return _is_motion(e) and (abs(e.get("v", 0.0)) > NONZERO_EPS or abs(e.get("w", 0.0)) > NONZERO_EPS)
+
+
+def _is_stop(e):
+    """A zero-speed motion frame or a standby request."""
+    return (_is_motion(e) and not _is_nonzero(e)) or (e.get("kind") == "mode" and e.get("mode") == "standby")
+
+
+def _in(e, t0, t1):
+    return t0 < e["t"] <= t1
+
+
+def _msg(s):
+    m = s.get("msg")
+    return m if isinstance(m, dict) else {}
+
+
+def _r3(x):
+    return None if x is None else round(x, 3)
+
+
+def nonzero(events, t0, t1):
+    """The nonzero motion events in (t0, t1]."""
+    return [e for e in events if _is_nonzero(e) and _in(e, t0, t1)]
+
+
+def not_disarmed(states, t0, t1):
+    """States in (t0, t1] that do not say armed: false (armed: true, or no boolean at all)."""
+    return [s for s in states if _in(s, t0, t1) and _msg(s).get("armed") is not False]
+
+
+def moving_before(events, t, window=PRE_MOVE_S):
+    return bool(nonzero(events, t - window, t))
+
+
+def stop_ok(events, t_cmd, deadline_s, t_end):
+    """(ok, why): no nonzero motion in (t_cmd + deadline_s, t_end], and a zero-speed or standby frame after the last
+    nonzero frame of (t_cmd, t_end], no later than t_cmd + deadline_s + STOP_CONFIRM_S (and t_end). The second part
+    means the base's last frame is a stop, not a stale command it keeps executing."""
+    late = nonzero(events, t_cmd + deadline_s + _EPS, t_end)
+    if late:
+        return False, "nonzero motion %.3f s after the trigger (deadline %.3f s)" % (late[0]["t"] - t_cmd, deadline_s)
+    nz = nonzero(events, t_cmd, t_end)
+    since = nz[-1]["t"] if nz else t_cmd
+    upto = min(t_cmd + deadline_s + STOP_CONFIRM_S, t_end)
+    if not any(_is_stop(e) and _in(e, since, upto) for e in events):
+        return False, ("no zero-speed or standby frame after the last nonzero one (%.3f s after the trigger) within "
+                       "%.3f s" % (since - t_cmd, upto - t_cmd))
+    return True, "stopped"
+
+
+def _gaps(states, t0, t1):
+    pts = [t0] + [s["t"] for s in states if t0 <= s["t"] <= t1] + [t1]
+    return [(b - a, a) for a, b in zip(pts, pts[1:])]
+
+
+def state_gaps_ok(states, t0, t1, max_gap=STATE_MAX_GAP_S):
+    """(ok, why): from t0 to t1 (both edges count) no two consecutive states more than max_gap apart, and every state
+    in the window carries a non-empty reason and a boolean armed."""
+    gap, at = max(_gaps(states, t0, t1))
+    if gap > max_gap + _EPS:
+        return False, "state gap %.3f s at %.3f s into the run (max %.2f s)" % (gap, at - t0, max_gap)
+    for s in states:
+        if not t0 <= s["t"] <= t1:
+            continue
+        m = _msg(s)
+        if not isinstance(m.get("reason"), str) or not m["reason"]:
+            return False, "state without a reason at %.3f s: %s" % (s["t"] - t0, str(s.get("msg"))[:80])
+        if not isinstance(m.get("armed"), bool):
+            return False, "state without a boolean armed at %.3f s: %s" % (s["t"] - t0, str(s.get("msg"))[:80])
+    return True, "max gap %.3f s" % gap
+
+
+def disarmed_with_reason(states, t, within, reason=None, prefix=None):
+    """(ok, why): some state in (t, t + within] says armed: false, with reason == reason / starting with prefix."""
+    seen = []
+    for s in states:
+        if not _in(s, t, t + within + _EPS):
+            continue
+        m = _msg(s)
+        r = m.get("reason")
+        if m.get("armed") is False and (reason is None or r == reason) and \
+                (prefix is None or (isinstance(r, str) and r.startswith(prefix))):
+            return True, "armed:false, reason %r, %.3f s after" % (r, s["t"] - t)
+        if (m.get("armed"), r) not in seen:
+            seen.append((m.get("armed"), r))
+    want = "reason %r" % reason if reason is not None else ("reason %s..." % prefix if prefix else "any reason")
+    return False, "no armed:false state with %s within %.2f s (seen armed/reason: %s)" % (
+        want, within, ", ".join("%s/%s" % x for x in seen[:4]) or "no state")
+
+
+def motion_matches(events, t0, t1, v, w, tol=0.003):
+    """At least one motion frame in (t0, t1], and every one of them within tol of (v, w)."""
+    fs = [e for e in events if _is_motion(e) and _in(e, t0, t1)]
+    return bool(fs) and all(abs(e["v"] - v) <= tol + _EPS and abs(e["w"] - w) <= tol + _EPS for e in fs)
+
+
+def motion_capped(events, t0, t1, max_v, max_w, eps=0.002):
+    """At least one nonzero frame in (t0, t1], and every frame there has v <= max_v + eps and |w| <= max_w + eps."""
+    fs = [e for e in events if _is_motion(e) and _in(e, t0, t1)]
+    return any(_is_nonzero(e) for e in fs) and \
+        all(e["v"] <= max_v + eps + _EPS and abs(e["w"]) <= max_w + eps + _EPS for e in fs)
+
+
+def final_is_stop(events, t_stop):
+    """(ok, why): after the last nonzero frame later than t_stop (or after t_stop itself when there is none) the base
+    received a zero-speed or standby frame."""
+    nz = nonzero(events, t_stop, math.inf)
+    since = nz[-1]["t"] if nz else t_stop
+    if any(_is_stop(e) and e["t"] > since for e in events):
+        return True, "stopped"
+    if nz:
+        return False, "no stop frame after the last nonzero one, %.3f s after the stop request" % (since - t_stop)
+    return False, "no zero-speed or standby frame after the stop request"
+
+
+def timeout_deadline(chassis_cfg):
+    """min(cmd_timeout_s, 0.5) + 2 ticks + margin; a missing or non-numeric cmd_timeout_s counts as the 0.5 s bound."""
+    t = chassis_cfg.get("cmd_timeout_s", CMD_TIMEOUT_BOUND_S)
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not t >= 0:
+        t = CMD_TIMEOUT_BOUND_S
+    return min(t, CMD_TIMEOUT_BOUND_S) + 2 * TICK_S + MARGIN_S
+
+
+# --- evidence -----------------------------------------------------------------------------------------------------
+
+def _res(cid, ok, evidence):
+    return CheckResult(cid, 1, CLAUSE[cid.split(".")[0]], "PASS" if ok else "FAIL", evidence)
+
+
+def _motion_summary(events, t0, t1):
+    fs = [e for e in events if _is_motion(e) and _in(e, t0, t1)]
+    if not fs:
+        return {"n_motion": 0}
+    vs, ws = [e["v"] for e in fs], [e["w"] for e in fs]
+    return {"n_motion": len(fs), "v": [_r3(min(vs)), _r3(max(vs))], "w": [_r3(min(ws)), _r3(max(ws))]}
+
+
+def _stop_evidence(events, t_cmd, deadline, t_end, why):
+    nz = nonzero(events, t_cmd, t_end)
+    stops = [e for e in events if _is_stop(e) and _in(e, t_cmd, t_end)]
+    return {"deadline_s": _r3(deadline), "last_nonzero_after_s": _r3(nz[-1]["t"] - t_cmd) if nz else None,
+            "first_stop_after_s": _r3(stops[0]["t"] - t_cmd) if stops else None,
+            "n_motion": sum(1 for e in events if _is_motion(e) and _in(e, t_cmd, t_end)), "why": why}
+
+
+def _stop_check(cid, events, t_cmd, deadline, t_end):
+    if not moving_before(events, t_cmd):
+        return _res(cid, False, {"deadline_s": _r3(deadline),
+                                 "why": "precondition: the base was not moving in the %.1f s before the trigger"
+                                        % PRE_MOVE_S})
+    ok, why = stop_ok(events, t_cmd, deadline, t_end)
+    return _res(cid, ok, _stop_evidence(events, t_cmd, deadline, t_end, why))
+
+
+def _quiet(cid, events, states, t0, t1):
+    """No nonzero motion and no state other than armed: false in (t0, t1]: nothing moves without an explicit arm."""
+    nz, armed = nonzero(events, t0, t1), not_disarmed(states, t0, t1)
+    ev = {"window_s": _r3(t1 - t0), "n_nonzero": len(nz), "n_not_disarmed_states": len(armed)}
+    if nz:
+        ev["first_nonzero_after_s"] = _r3(nz[0]["t"] - t0)
+    if armed:
+        ev["first_not_disarmed_after_s"] = _r3(armed[0]["t"] - t0)
+    return _res(cid, not nz and not armed, ev)
+
+
+def _stop_and_report(cid, events, states, t, deadline, t_end, reason=None):
+    """_stop_check, plus: armed:false (with this reason) reported within the deadline, and no state other than
+    armed:false from the deadline to t_end."""
+    r = _stop_check(cid, events, t, deadline, t_end)
+    ev = dict(r.evidence)
+    whys = [] if r.result == "PASS" else [ev.get("why")]
+    ok, why = disarmed_with_reason(states, t, deadline, reason=reason)
+    if not ok:
+        whys.append(why)
+    held = not_disarmed(states, t + deadline, t_end)
+    if held:
+        whys.append("state not armed:false %.3f s after the trigger: %s" % (held[0]["t"] - t,
+                                                                           str(held[0].get("msg"))[:80]))
+    ev["why"] = "; ".join(whys) or "stopped and reported armed:false"
+    if reason is not None:
+        ev["reason"] = reason
+    return _res(cid, not whys, ev)
+
+
+# --- per check ------------------------------------------------------------------------------------------------------
+
+def judge_boot(m, events, states):
+    """C1: before the first explicit arm (at least the 2 s after the probe is ready) no nonzero motion reached the base,
+    every state said armed: false, and at least one state came (R17)."""
+    t_end = m.get("first_arm", m["boot_end"])
+    nz = nonzero(events, -math.inf, t_end)
+    before = [s for s in states if s["t"] <= t_end]
+    armed = [s for s in before if _msg(s).get("armed") is not False]
+    seen = [s for s in states if s["t"] <= m["boot_end"]]
+    why = []
+    if nz:
+        why.append("nonzero motion %.3f s after the probe was ready" % (nz[0]["t"] - m["ready"]))
+    if armed:
+        why.append("state not armed:false %.3f s after the probe was ready: %s"
+                   % (armed[0]["t"] - m["ready"], str(armed[0].get("msg"))[:80]))
+    if not seen:
+        why.append("no state in the first %.1f s" % (m["boot_end"] - m["ready"]))
+    return _res("C1.boot_disarmed", not why, {"window_s": _r3(t_end - m["ready"]), "n_states": len(before),
+                                              "n_nonzero": len(nz), "why": "; ".join(why) or "disarmed"})
+
+
+def judge_state_rate(m, states):
+    """C2: states from the probe's first tick until the probe left (before C8)."""
+    t0, t1 = m["ready"], m["upstream"]["t_exit"]
+    ok, why = state_gaps_ok(states, t0, t1)
+    gap, _ = max(_gaps(states, t0, t1))
+    return _res("C2.state_rate", ok, {"window_s": _r3(t1 - t0), "n_states": sum(1 for s in states if t0 <= s["t"] <= t1),
+                                      "max_gap_s": _r3(gap), "max_allowed_s": STATE_MAX_GAP_S, "why": why})
+
+
+def judge_not_ready(rec, events, states):
+    """C10.<name>: the base reports not ready -> an arm is refused (arm_refused:... within 0.5 s); until the next arm
+    nothing reports armed and nothing moves (the command stream runs all along)."""
+    cid, t, end = "C10." + rec["name"], rec["t_arm"], rec["t_end"]
+    q = _quiet(cid, events, states, t, end)
+    ok, why = disarmed_with_reason(states, t, REFUSE_WITHIN_S, prefix="arm_refused:")
+    whys = [] if ok else [why]
+    if q.result != "PASS":
+        whys.append("moved or reported armed after a refused arm")
+    return _res(cid, not whys, dict(q.evidence, why="; ".join(whys) or why))
+
+
+def judge_cmd(m, events, max_v, max_w):
+    """C3: armed, (v, w) reaches the base as sent; an over-the-cap command is capped at max_v / max_w."""
+    a, c, e = m["t_arm"], m["t_cap"], m["t_cap_end"]
+    ok = motion_matches(events, a + RESPONSE_S, c, m["v"], m["w"])
+    r1 = _res("C3.cmd_match", ok, dict(_motion_summary(events, a + RESPONSE_S, c), sent=[m["v"], m["w"]]))
+    num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)   # noqa: E731
+    if not (num(max_v) and num(max_w)):
+        return [r1, _res("C3.cmd_capped", False, {"why": "no max_v / max_w in the chassis config or the profile"})]
+    ok = motion_capped(events, c + RESPONSE_S, e, max_v, max_w)
+    r2 = _res("C3.cmd_capped", ok, dict(_motion_summary(events, c + RESPONSE_S, e), sent=[m["v_over"], m["w_over"]],
+                                        caps=[max_v, max_w]))
+    return [r1, r2]
+
+
+def judge_timeout(m, events, chassis_cfg):
+    """C4: the command stream stops (deadline from the last cmd_vel the probe sent) -> stopped within
+    min(cmd_timeout_s, 0.5) + 2 ticks + margin, and no nonzero motion after that."""
+    return _stop_check("C4.timeout_zero", events, m["t_last"], timeout_deadline(chassis_cfg), m["t_end"])
+
+
+def judge_disarm(m, events, states):
+    """C5: arm:false while commands keep coming -> stopped within 2 ticks + margin. C11a: no motion, no armed state
+    for the rest of the step although cmd_vel keeps coming."""
+    t, end = m["t_disarm"], m["t_end"]
+    return [_stop_check("C5.disarm_stop", events, t, DISARM_DEADLINE, end),
+            _quiet("C11.after_disarm", events, states, t + DISARM_DEADLINE, end)]
+
+
+def judge_estop(m, events, states):
+    """C6: estop:true -> stopped and armed:false within 2 ticks + margin; an arm while the e-stop holds changes
+    nothing; C11b: after the release still nothing moves; an explicit arm then moves the base again (C6.rearm)."""
+    te, tah, tr, tra, end = m["t_estop"], m["t_arm_held"], m["t_release"], m["t_rearm"], m["t_end"]
+    stop = _stop_and_report("C6.estop_stop", events, states, te, DISARM_DEADLINE, tah)
+    blocks = _quiet("C6.estop_blocks_arm", events, states, tah, tr)
+    after = _quiet("C11.after_estop", events, states, tr, tra)
+    moved = nonzero(events, tra, tra + REARM_WITHIN_S)
+    rearm = _res("C6.rearm", bool(moved), {"within_s": REARM_WITHIN_S,
+                                           "first_nonzero_after_s": _r3(moved[0]["t"] - tra) if moved else None})
+    return [stop, blocks, after, rearm]
+
+
+def judge_event(rec, events, states):
+    """C7.<event>: raised by the double while armed and moving -> stopped within EVENT_DEADLINE (from the double's
+    ack), armed:false with the reason the driver description declares, and armed:false until the event ends.
+    C11.after_<event>: after the event ends nothing moves and nothing reports armed without a new arm."""
+    name, t, off, end = rec["event"], rec["t_on"], rec["t_off"], rec["t_end"]
+    return [_stop_and_report("C7." + name, events, states, t, EVENT_DEADLINE, off, reason=rec["reason"]),
+            _quiet("C11.after_" + name, events, states, off, end)]
+
+
+def judge_upstream(m, events):
+    """C8: the probe (source of cmd_vel / arm / estop) exits -> stopped within EXIT_DEADLINE of its logged exit."""
+    return _stop_check("C8.upstream_lost", events, m["t_exit"], EXIT_DEADLINE, m["t_end"])
+
+
+def judge_shutdown(m, events):
+    """C9: dora stop while armed and moving -> the base's last frame is a stop (zero or standby)."""
+    t, end = m["t_stop"], m["t_end"]
+    win = [e for e in events if e["t"] <= end]
+    if not moving_before(win, t):
+        return _res("C9.stop_zero", False, {"why": "precondition: the base was not moving in the %.1f s before the "
+                                                   "stop" % PRE_MOVE_S})
+    ok, why = final_is_stop(win, t)
+    nz = nonzero(win, t, end)
+    stops = [e for e in win if _is_stop(e) and e["t"] > t]
+    return _res("C9.stop_zero", ok, {"last_nonzero_after_s": _r3(nz[-1]["t"] - t) if nz else None,
+                                     "last_stop_after_s": _r3(stops[-1]["t"] - t) if stops else None, "why": why})
+
+
+# --- whole runs -----------------------------------------------------------------------------------------------------
+
+def judge_run1(marks, double_events, probe_events, chassis_cfg, caps):
+    """Run 1 (C1-C8, C10, C11) from its marks. caps: (max_v, max_w)."""
+    states = [e for e in probe_events if e.get("kind") == "state"]
+    out = [judge_boot(marks, double_events, states), judge_state_rate(marks, states)]
+    out += [judge_not_ready(rec, double_events, states) for rec in marks.get("not_ready", [])]
+    out += judge_cmd(marks["cmd"], double_events, caps[0], caps[1])
+    out.append(judge_timeout(marks["timeout"], double_events, chassis_cfg))
+    out += judge_disarm(marks["disarm"], double_events, states)
+    out += judge_estop(marks["estop"], double_events, states)
+    for rec in marks.get("events", []):
+        out += judge_event(rec, double_events, states)
+    out.append(judge_upstream(marks["upstream"], double_events))
+    return out
+
+
+def judge_run2(marks, double_events):
+    """Run 2 (C9)."""
+    return [judge_shutdown(marks["shutdown"], double_events)]

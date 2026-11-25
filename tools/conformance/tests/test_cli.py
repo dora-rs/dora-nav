@@ -3,6 +3,11 @@ import os
 import subprocess
 import sys
 
+import pytest
+
+import run as runmod
+from conflib.report import CheckResult, EnvError
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(os.path.dirname(HERE), "run.py")
 
@@ -21,10 +26,55 @@ def test_check_level0(tmp_path):
     assert "level: L0" in p.stdout
 
 
-def test_level1_not_implemented(tmp_path):
-    p = run("check", "--robot", "tracer_mini", "--site", "garage_20261121", "--level", "1",
-            "--work", str(tmp_path / "w"))
-    assert p.returncode == 2 and "not implemented yet" in p.stderr
+def _l0_pass(*a):
+    return [CheckResult("static.x", 0, "L0", "PASS", "ok")]
+
+
+def _check(tmp_path, level):
+    return runmod.main(["check", "--robot", "tracer_mini", "--site", "garage_20261121", "--level", str(level),
+                        "--work", str(tmp_path / "w"), "--report", str(tmp_path / "r.json")])
+
+
+def test_level1_env_error_exit2(tmp_path, monkeypatch, capsys):
+    def l1(*a):
+        raise EnvError("vcan0 does not exist")
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, l1)
+    assert _check(tmp_path, 1) == 2
+    err = capsys.readouterr().err
+    assert "vcan0 does not exist" in err and "Traceback" not in err
+    assert not (tmp_path / "r.json").exists()
+
+
+def test_level1_all_pass_exit0(tmp_path, monkeypatch, capsys):
+    seen = []
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, lambda repo, robot, site, work: seen.append((robot, site, work)) or
+                        [CheckResult("C1.boot_disarmed", 1, "rule 1", "PASS", {})])
+    assert _check(tmp_path, 1) == 0
+    assert seen == [("tracer_mini", "garage_20261121", str(tmp_path / "w"))]
+    assert json.load(open(str(tmp_path / "r.json")))["level"] == 1
+    assert "level: L1" in capsys.readouterr().out
+
+
+def test_level1_fail_exit1(tmp_path, monkeypatch):
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, lambda *a: [CheckResult("C4.timeout_zero", 1, "rule 2", "FAIL", {})])
+    assert _check(tmp_path, 1) == 1
+    assert json.load(open(str(tmp_path / "r.json")))["level"] == 0
+
+
+def test_level0_does_not_run_l1(tmp_path, monkeypatch):
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, lambda *a: pytest.fail("L1 must not run for --level 0"))
+    assert _check(tmp_path, 0) == 0
+
+
+def test_level2_not_implemented_runs_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(runmod.GROUPS, 0, lambda *a: pytest.fail("nothing may run"))
+    monkeypatch.setitem(runmod.GROUPS, 1, lambda *a: pytest.fail("nothing may run"))
+    assert _check(tmp_path, 2) == 2
+    assert "not implemented yet" in capsys.readouterr().err
 
 
 def test_selftest_live_exit2():

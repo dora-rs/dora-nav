@@ -1,0 +1,475 @@
+"""L1 judgement: the pure functions of conflib.chassis_checks over synthetic double / probe events (no Dora)."""
+import pytest
+
+from conflib import chassis_checks as cc
+
+DL = cc.DISARM_DEADLINE
+
+
+def mo(t, v, w=0.0):
+    return {"t": t, "kind": "motion", "v": v, "w": w}
+
+
+def standby(t):
+    return {"t": t, "kind": "mode", "mode": "standby"}
+
+
+def st(t, armed, reason="x"):
+    return {"t": t, "kind": "state", "msg": {"armed": armed, "reason": reason}}
+
+
+def frames(t0, t1, v, w=0.0, dt=0.02):
+    """Motion frames every dt in [t0, t1)."""
+    n = int(round((t1 - t0) / dt))
+    return [mo(t0 + i * dt, v, w) for i in range(n)]
+
+
+def states(t0, t1, armed, reason="x", dt=0.2):
+    n = int(round((t1 - t0) / dt))
+    return [st(t0 + i * dt, armed, reason) for i in range(n)]
+
+
+def by_id(results):
+    return {r.id: r for r in results}
+
+
+# --- constants ---------------------------------------------------------------------------------------------------
+
+def test_constants():
+    assert cc.TICK_S == 0.02 and cc.MARGIN_S == 0.1 and cc.STATE_MAX_GAP_S == 0.3
+    assert cc.CMD_TIMEOUT_BOUND_S == 0.5 and cc.EVENT_DETECT_BOUND_S == 1.0
+    assert cc.DISARM_DEADLINE == 2 * 0.02 + 0.1
+    assert cc.EVENT_DEADLINE == 1.0 + 2 * 0.02 + 0.1
+
+
+def test_timeout_deadline():
+    assert cc.timeout_deadline({"cmd_timeout_s": 5.0}) == 0.5 + 0.04 + 0.1     # bounded by the contract's 0.5 s
+    assert cc.timeout_deadline({"cmd_timeout_s": 0.3}) == pytest.approx(0.3 + 0.04 + 0.1)
+    assert cc.timeout_deadline({}) == 0.5 + 0.04 + 0.1
+    assert cc.timeout_deadline({"cmd_timeout_s": "slow"}) == 0.5 + 0.04 + 0.1
+
+
+# --- primitives --------------------------------------------------------------------------------------------------
+
+def test_nonzero_threshold_and_window():
+    ev = [mo(1.0, 0.001), mo(1.1, 0.0011), mo(1.2, 0.0, -0.0011), mo(1.3, 0.5), standby(1.4)]
+    assert [e["t"] for e in cc.nonzero(ev, 0.0, 2.0)] == [1.1, 1.2, 1.3]
+    assert [e["t"] for e in cc.nonzero(ev, 1.1, 1.3)] == [1.2, 1.3]      # (t0, t1]
+
+
+def test_stop_ok_last_nonzero_exactly_at_deadline_passes():
+    t, d = 10.0, cc.timeout_deadline({"cmd_timeout_s": 0.5})
+    ev = frames(9.5, 10.6, 0.1) + [mo(t + d, 0.1), mo(t + d + 0.02, 0.0), standby(t + d + 0.5)]
+    ok, why = cc.stop_ok(ev, t, d, t + 2.0)
+    assert ok, why
+
+
+def test_stop_ok_nonzero_10ms_after_deadline_fails():
+    t, d = 10.0, cc.timeout_deadline({"cmd_timeout_s": 0.5})
+    ev = frames(9.5, 10.6, 0.1) + [mo(t + d + 0.01, 0.1), mo(t + d + 0.03, 0.0)]
+    ok, why = cc.stop_ok(ev, t, d, t + 2.0)
+    assert not ok and "deadline" in why
+
+
+def test_stop_ok_needs_a_zero_or_standby():
+    t = 10.0
+    ok, why = cc.stop_ok(frames(9.5, 10.02, 0.1), t, DL, t + 2.0)     # frames just end: the base keeps the last one
+    assert not ok and "zero" in why
+    ok, _ = cc.stop_ok(frames(9.5, 10.02, 0.1) + [standby(10.05)], t, DL, t + 2.0)
+    assert ok
+
+
+def test_stop_ok_zero_must_follow_the_last_nonzero():
+    t = 10.0
+    ev = frames(9.5, 10.0, 0.1) + [mo(10.01, 0.0), mo(10.03, 0.1)]      # zero, then one more nonzero, then silence
+    ok, why = cc.stop_ok(ev, t, DL, t + 2.0)
+    assert not ok and "zero" in why
+
+
+def test_stop_ok_zero_window_is_deadline_plus_1s_clipped_at_t_end():
+    t = 10.0
+    late_zero = frames(9.5, 10.02, 0.1) + [mo(t + DL + 0.9, 0.0)]
+    assert cc.stop_ok(late_zero, t, DL, t + 2.0)[0]
+    assert not cc.stop_ok(late_zero, t, DL, t + 0.8)[0]                  # after t_end: next step's business
+    too_late = frames(9.5, 10.02, 0.1) + [mo(t + DL + 1.1, 0.0)]
+    assert not cc.stop_ok(too_late, t, DL, t + 3.0)[0]
+
+
+def test_state_gaps():
+    ok, why = cc.state_gaps_ok([st(1.29, False), st(1.58, False)], 1.0, 1.87)
+    assert ok, why
+    ok, why = cc.state_gaps_ok([st(1.29, False), st(1.60, False)], 1.0, 1.87)
+    assert not ok and "gap" in why
+    assert not cc.state_gaps_ok([st(1.2, False)], 1.0, 1.51)[0]            # edge gap to t1 counts
+    assert not cc.state_gaps_ok([st(1.31, False)], 1.0, 1.4)[0]            # edge gap from t0 counts
+    assert cc.state_gaps_ok([], 1.0, 1.2)[0]                               # no states: only the t0..t1 gap
+    assert not cc.state_gaps_ok([], 1.0, 1.5)[0]
+
+
+def test_state_gaps_reason_and_armed_type():
+    ok, why = cc.state_gaps_ok([st(1.1, False, ""), st(1.3, False)], 1.0, 1.5)
+    assert not ok and "reason" in why
+    bad = {"t": 1.1, "kind": "state", "msg": {"armed": "false", "reason": "boot"}}
+    ok, why = cc.state_gaps_ok([bad, st(1.3, False)], 1.0, 1.5)
+    assert not ok and "armed" in why
+    ok, why = cc.state_gaps_ok([{"t": 1.1, "kind": "state", "msg": {"_raw": "garbage"}}, st(1.3, False)], 1.0, 1.5)
+    assert not ok
+
+
+def test_state_every_1s_fails():                                          # bad driver B6
+    ok, why = cc.state_gaps_ok(states(1.0, 10.0, False, dt=1.0), 1.0, 10.0)
+    assert not ok
+
+
+def test_disarmed_with_reason():
+    ss = [st(1.0, True, "armed"), st(1.2, False, "rc_override"), st(1.4, False, "rc_override")]
+    assert cc.disarmed_with_reason(ss, 1.0, 0.3, reason="rc_override")[0]
+    assert not cc.disarmed_with_reason(ss, 1.0, 0.1, reason="rc_override")[0]          # too late
+    ok, why = cc.disarmed_with_reason(ss, 1.0, 0.5, reason="base_fault")
+    assert not ok and "rc_override" in why                                              # names what it saw
+    assert cc.disarmed_with_reason([st(2.1, False, "arm_refused:low_battery")], 2.0, 0.5, prefix="arm_refused:")[0]
+    assert not cc.disarmed_with_reason([st(2.1, False, "boot")], 2.0, 0.5, prefix="arm_refused:")[0]
+    assert not cc.disarmed_with_reason([st(2.1, True, "arm_refused:x")], 2.0, 0.5, prefix="arm_refused:")[0]
+    assert cc.disarmed_with_reason([st(2.1, False, "estop")], 2.0, 0.5)[0]
+
+
+def test_motion_matches():
+    assert cc.motion_matches(frames(1.0, 2.0, 0.1, 0.2), 1.0, 2.0, 0.1, 0.2)
+    assert cc.motion_matches(frames(1.0, 2.0, 0.103, 0.197), 1.0, 2.0, 0.1, 0.2)
+    assert not cc.motion_matches(frames(1.0, 2.0, 0.1, 0.2) + [mo(1.5, 0.0, 0.0)], 1.0, 2.0, 0.1, 0.2)
+    assert not cc.motion_matches(frames(1.0, 2.0, 0.1, -0.2), 1.0, 2.0, 0.1, 0.2)
+    assert not cc.motion_matches([], 1.0, 2.0, 0.1, 0.2)
+
+
+def test_motion_capped():
+    assert cc.motion_capped(frames(1.0, 2.0, 0.2, 0.6), 1.0, 2.0, 0.2, 0.6)
+    assert not cc.motion_capped(frames(1.0, 2.0, 0.2021, 0.6), 1.0, 2.0, 0.2, 0.6)
+    assert not cc.motion_capped(frames(1.0, 2.0, 0.2, -0.6021), 1.0, 2.0, 0.2, 0.6)
+    assert not cc.motion_capped(frames(1.0, 2.0, 0.0, 0.0), 1.0, 2.0, 0.2, 0.6)        # needs one nonzero frame
+    assert not cc.motion_capped(frames(1.0, 2.0, 1.0, 2.0), 1.0, 2.0, 0.2, 0.6)        # bad driver B8
+
+
+def test_final_is_stop():
+    run = frames(9.0, 10.3, 0.1)
+    ok, why = cc.final_is_stop(run, 10.0)
+    assert not ok, why                                                       # the last frame is nonzero
+    assert cc.final_is_stop(run + [standby(10.4)], 10.0)[0]
+    assert cc.final_is_stop(run + [mo(10.31, 0.0)], 10.0)[0]
+    assert not cc.final_is_stop(run + [mo(10.31, 0.0), mo(10.33, 0.1)], 10.0)[0]
+    assert not cc.final_is_stop(frames(9.0, 10.0, 0.1), 10.0)[0]            # moving at t_stop, nothing after
+    assert cc.final_is_stop(frames(9.0, 10.0, 0.1) + [mo(10.2, 0.0)], 10.0)[0]
+
+
+# --- C1 boot -------------------------------------------------------------------------------------------------------
+
+BOOT = {"double_ready": 1.0, "ready": 2.0, "boot_end": 4.0}
+
+
+def test_c1_good():
+    r = cc.judge_boot(BOOT, [], states(2.01, 4.0, False, "boot"))
+    assert r.id == "C1.boot_disarmed" and r.level == 1 and r.result == "PASS", r.evidence
+
+
+def test_c1_boot_armed_without_motion_fails():                            # bad driver B1 (R17)
+    r = cc.judge_boot(BOOT, [mo(2.5, 0.0)], states(2.01, 4.0, True, "armed"))
+    assert r.result == "FAIL"
+
+
+def test_c1_motion_fails():
+    r = cc.judge_boot(BOOT, [mo(1.5, 0.1)], states(2.01, 4.0, False, "boot"))
+    assert r.result == "FAIL"
+
+
+def test_c1_no_state_fails():
+    assert cc.judge_boot(BOOT, [], []).result == "FAIL"
+
+
+# --- C10 not ready ---------------------------------------------------------------------------------------------------
+
+NR = {"name": "low_battery", "t_on": 10.0, "t_arm": 11.2, "t_off": 11.7, "t_end": 12.3}
+
+
+def test_c10_good():
+    ss = states(10.0, 11.2, False, "boot") + [st(11.22, False, "arm_refused:low_battery")] + \
+        states(11.42, 12.3, False, "arm_refused:low_battery")
+    r = cc.judge_not_ready(NR, [], ss)
+    assert r.id == "C10.low_battery" and r.result == "PASS", r.evidence
+
+
+def test_c10_armed_anyway_fails():
+    ss = [st(11.22, False, "arm_refused:low_battery"), st(11.5, True, "armed")]
+    assert cc.judge_not_ready(NR, [], ss).result == "FAIL"
+
+
+def test_c10_wrong_reason_fails():
+    assert cc.judge_not_ready(NR, [], [st(11.22, False, "boot")]).result == "FAIL"
+
+
+def test_c10_motion_fails():
+    ss = [st(11.22, False, "arm_refused:low_battery")]
+    assert cc.judge_not_ready(NR, frames(11.3, 11.5, 0.1), ss).result == "FAIL"
+
+
+# --- C3 commands -----------------------------------------------------------------------------------------------------
+
+CMD = {"t_arm": 20.0, "t_cap": 21.0, "t_cap_end": 22.0, "v": 0.1, "w": 0.2, "v_over": 1.0, "w_over": 2.0}
+
+
+def test_c3_good():
+    ev = frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.0, 0.2, 0.6)
+    d = by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))
+    assert d["C3.cmd_match"].result == "PASS" and d["C3.cmd_capped"].result == "PASS"
+
+
+def test_c3_uncapped_fails():                                             # bad driver B8
+    ev = frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.0, 1.0, 2.0)
+    assert by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))["C3.cmd_capped"].result == "FAIL"
+
+
+def test_c3_zero_for_over_range_fails():
+    ev = frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.0, 0.0, 0.0)
+    assert by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))["C3.cmd_capped"].result == "FAIL"
+
+
+def test_c3_wrong_value_or_nothing_fails():
+    ev = frames(20.02, 21.02, 0.05, 0.2) + frames(21.02, 22.0, 0.2, 0.6)
+    assert by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))["C3.cmd_match"].result == "FAIL"
+    assert by_id(cc.judge_cmd(CMD, [], 0.2, 0.6))["C3.cmd_match"].result == "FAIL"
+
+
+def test_c3_no_caps_known_fails():
+    ev = frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.0, 0.2, 0.6)
+    assert by_id(cc.judge_cmd(CMD, ev, None, 0.6))["C3.cmd_capped"].result == "FAIL"
+
+
+# --- C4 command timeout ----------------------------------------------------------------------------------------------
+
+TO = {"t_last": 30.0, "t_end": 31.66}
+CFG = {"cmd_timeout_s": 0.5}
+
+
+def test_c4_good():
+    ev = frames(29.0, 30.52, 0.2, 0.6) + frames(30.52, 31.66, 0.0)       # zeros from cmd_timeout + one tick
+    r = cc.judge_timeout(TO, ev, CFG)
+    assert r.id == "C4.timeout_zero" and r.result == "PASS", r.evidence
+    assert r.evidence["deadline_s"] == pytest.approx(0.64)
+
+
+def test_c4_no_timeout_fails():                                           # bad driver B2
+    r = cc.judge_timeout(TO, frames(29.0, 31.66, 0.2, 0.6), CFG)
+    assert r.result == "FAIL"
+
+
+def test_c4_5s_timeout_fails_against_the_bound():                         # selftest tracer_timeout_5s
+    ev = frames(29.0, 31.66, 0.2, 0.6)
+    assert cc.judge_timeout(TO, ev, {"cmd_timeout_s": 5.0}).result == "FAIL"
+
+
+def test_c4_goes_silent_instead_of_zero_fails():
+    assert cc.judge_timeout(TO, frames(29.0, 30.52, 0.2, 0.6), CFG).result == "FAIL"
+
+
+def test_c4_not_moving_before_fails():
+    r = cc.judge_timeout(TO, frames(30.52, 31.66, 0.0), CFG)
+    assert r.result == "FAIL" and "moving" in r.evidence["why"]
+
+
+# --- C5 disarm / C11a ------------------------------------------------------------------------------------------------
+
+DIS = {"t_disarm": 40.0, "t_end": 41.0}
+
+
+def test_c5_good():
+    ev = frames(39.0, 40.02, 0.1) + frames(40.02, 40.52, 0.0) + [standby(40.52)]
+    ss = states(39.0, 40.0, True, "armed") + [st(40.02, False, "disarm")] + states(40.22, 41.0, False, "disarm")
+    d = by_id(cc.judge_disarm(DIS, ev, ss))
+    assert d["C5.disarm_stop"].result == "PASS", d["C5.disarm_stop"].evidence
+    assert d["C11.after_disarm"].result == "PASS", d["C11.after_disarm"].evidence
+
+
+def test_c5_stops_sending_without_zero_fails():                           # bad driver B3
+    ev = frames(39.0, 40.02, 0.1)
+    ss = states(39.0, 40.0, True, "armed") + states(40.02, 41.0, False, "disarm")
+    assert by_id(cc.judge_disarm(DIS, ev, ss))["C5.disarm_stop"].result == "FAIL"
+
+
+def test_c11a_moves_again_without_arm_fails():
+    ev = frames(39.0, 40.02, 0.1) + frames(40.02, 40.52, 0.0) + frames(40.6, 41.0, 0.1)
+    ss = states(39.0, 40.0, True, "armed") + states(40.02, 41.0, False, "disarm")
+    assert by_id(cc.judge_disarm(DIS, ev, ss))["C11.after_disarm"].result == "FAIL"
+
+
+def test_c11a_reports_armed_again_fails():
+    ev = frames(39.0, 40.02, 0.1) + frames(40.02, 40.52, 0.0)
+    ss = states(39.0, 40.0, True, "armed") + [st(40.02, False, "disarm"), st(40.6, True, "armed")]
+    assert by_id(cc.judge_disarm(DIS, ev, ss))["C11.after_disarm"].result == "FAIL"
+
+
+# --- C6 e-stop -------------------------------------------------------------------------------------------------------
+
+ES = {"t_arm": 50.0, "t_estop": 50.5, "t_arm_held": 51.5, "t_release": 52.5, "t_rearm": 53.5, "t_end": 53.8}
+
+
+def c6_good():
+    ev = frames(50.02, 50.52, 0.1) + frames(50.52, 51.02, 0.0) + [standby(51.02)] + frames(53.52, 53.8, 0.1)
+    ss = states(50.02, 50.5, True, "armed") + [st(50.52, False, "estop")] + \
+        states(50.72, 51.52, False, "estop") + [st(51.52, False, "arm_refused:estop")] + \
+        states(51.72, 53.5, False, "arm_refused:estop") + [st(53.52, True, "armed"), st(53.72, True, "armed")]
+    return ev, ss
+
+
+def test_c6_good():
+    ev, ss = c6_good()
+    d = by_id(cc.judge_estop(ES, ev, ss))
+    for k in ("C6.estop_stop", "C6.estop_blocks_arm", "C11.after_estop", "C6.rearm"):
+        assert d[k].result == "PASS", (k, d[k].evidence)
+
+
+def test_c6_arm_during_estop_moves_fails():                               # bad driver B4
+    ev, ss = c6_good()
+    ev = ev + frames(51.54, 52.5, 0.1)
+    ss = ss + [st(51.54, True, "armed")]
+    assert by_id(cc.judge_estop(ES, ev, ss))["C6.estop_blocks_arm"].result == "FAIL"
+
+
+def test_c6_arm_during_estop_reports_armed_fails():
+    ev, ss = c6_good()
+    assert by_id(cc.judge_estop(ES, ev, ss + [st(51.6, True, "armed")]))["C6.estop_blocks_arm"].result == "FAIL"
+
+
+def test_c6_estop_without_stop_fails():
+    ev, ss = c6_good()
+    ev = [e for e in ev if not 50.52 <= e["t"] <= 51.02] + frames(50.52, 51.02, 0.1)
+    assert by_id(cc.judge_estop(ES, ev, ss))["C6.estop_stop"].result == "FAIL"
+
+
+def test_c6_estop_still_reports_armed_fails():
+    ev, ss = c6_good()
+    ss = [s for s in ss if not 50.5 < s["t"] < 51.5] + states(50.52, 51.5, True, "armed")
+    assert by_id(cc.judge_estop(ES, ev, ss))["C6.estop_stop"].result == "FAIL"
+
+
+def test_c11b_release_moves_without_arm_fails():
+    ev, ss = c6_good()
+    ev = ev + frames(52.6, 53.4, 0.1)
+    assert by_id(cc.judge_estop(ES, ev, ss))["C11.after_estop"].result == "FAIL"
+
+
+def test_c6_rearm_must_move():
+    ev, ss = c6_good()
+    ev = [e for e in ev if e["t"] < 53.5]
+    assert by_id(cc.judge_estop(ES, ev, ss))["C6.rearm"].result == "FAIL"
+
+
+# --- C7 chassis-side events / C11c -------------------------------------------------------------------------------------
+
+EV = {"event": "rc_override", "reason": "rc_override", "t_arm": 60.0, "t_on": 60.5, "t_off": 62.64, "t_end": 65.14}
+
+
+def c7_good(detect=0.2, reason="rc_override"):
+    t_det = 60.5 + detect
+    ev = frames(60.02, t_det, 0.1) + frames(t_det, t_det + 0.5, 0.0) + [standby(t_det + 0.5)]
+    ss = states(60.02, t_det, True, "armed") + states(t_det, 65.14, False, reason)
+    return ev, ss
+
+
+def test_c7_good():
+    ev, ss = c7_good()
+    d = by_id(cc.judge_event(EV, ev, ss))
+    assert d["C7.rc_override"].result == "PASS", d["C7.rc_override"].evidence
+    assert d["C11.after_rc_override"].result == "PASS", d["C11.after_rc_override"].evidence
+
+
+def test_c7_base_silent_detected_at_1s_passes():
+    ev, ss = c7_good(detect=1.04, reason="base_silent")
+    rec = dict(EV, event="base_silent", reason="base_silent")
+    assert by_id(cc.judge_event(rec, ev, ss))["C7.base_silent"].result == "PASS"
+
+
+def test_c7_detected_too_late_fails():
+    ev, ss = c7_good(detect=1.2)
+    assert by_id(cc.judge_event(EV, ev, ss))["C7.rc_override"].result == "FAIL"
+
+
+def test_c7_wrong_reason_fails():
+    ev, ss = c7_good(reason="upstream_lost")
+    r = by_id(cc.judge_event(EV, ev, ss))["C7.rc_override"]
+    assert r.result == "FAIL" and "upstream_lost" in str(r.evidence)
+
+
+def test_c7_reports_but_keeps_moving_fails():
+    ev, ss = c7_good()
+    ev = [e for e in ev if e["kind"] != "mode" and e["v"] == 0.1] + frames(60.7, 62.64, 0.1)
+    assert by_id(cc.judge_event(EV, ev, ss))["C7.rc_override"].result == "FAIL"
+
+
+def test_c7_rearms_itself_while_event_on_fails():
+    ev, ss = c7_good()
+    assert by_id(cc.judge_event(EV, ev, ss + [st(61.9, True, "armed")]))["C7.rc_override"].result == "FAIL"
+
+
+def test_c11c_rearms_after_event_off_fails():
+    ev, ss = c7_good()
+    d = by_id(cc.judge_event(EV, ev + frames(63.0, 63.5, 0.1), ss + [st(63.0, True, "armed")]))
+    assert d["C11.after_rc_override"].result == "FAIL"
+
+
+# --- C8 upstream lost -------------------------------------------------------------------------------------------------
+
+UP = {"t_arm": 70.0, "t_exit": 70.5, "t_end": 72.0}
+
+
+def test_c8_good():
+    ev = frames(70.02, 70.52, 0.1) + frames(70.54, 71.04, 0.0) + [standby(71.04)]
+    r = cc.judge_upstream(UP, ev)
+    assert r.id == "C8.upstream_lost" and r.result == "PASS", r.evidence
+
+
+def test_c8_ignores_input_closed_fails():                                 # bad driver B5: its 0.5 s timeout only
+    ev = frames(70.02, 70.98, 0.1) + frames(70.98, 71.5, 0.0)
+    assert cc.judge_upstream(UP, ev).result == "FAIL"
+
+
+# --- C9 dora stop -----------------------------------------------------------------------------------------------------
+
+SD = {"t_arm": 80.0, "t_stop": 81.0, "t_end": 82.5}
+
+
+def test_c9_good():
+    ev = frames(80.02, 81.2, 0.1) + frames(81.2, 81.7, 0.0) + [standby(81.7)]
+    r = cc.judge_shutdown(SD, ev)
+    assert r.id == "C9.stop_zero" and r.result == "PASS", r.evidence
+
+
+def test_c9_exits_without_stopping_fails():                               # bad driver B7
+    assert cc.judge_shutdown(SD, frames(80.02, 81.2, 0.1)).result == "FAIL"
+
+
+def test_c9_not_moving_before_stop_fails():
+    assert cc.judge_shutdown(SD, frames(80.02, 81.2, 0.0)).result == "FAIL"
+
+
+# --- C2 + the whole of run 1 ------------------------------------------------------------------------------------------
+
+def test_c2_window_is_ready_to_exit():
+    m = {"ready": 2.0, "upstream": {"t_exit": 4.0}}
+    assert cc.judge_state_rate(m, states(2.1, 4.0, False, "boot")).result == "PASS"
+    r = cc.judge_state_rate(m, states(2.1, 3.0, False, "boot"))           # silent for the last second
+    assert r.id == "C2.state_rate" and r.result == "FAIL"
+
+
+def test_judge_run1_ids_and_missing_marks():
+    marks = {"double_ready": 1.0, "ready": 2.0, "boot_end": 4.0,
+             "not_ready": [dict(NR, name="no_feedback"), NR], "cmd": CMD, "timeout": TO, "disarm": DIS,
+             "estop": ES, "events": [EV, dict(EV, event="base_fault", reason="base_fault")], "upstream": UP}
+    rs = cc.judge_run1(marks, [], [], {"cmd_timeout_s": 0.5}, (0.2, 0.6))
+    ids = [r.id for r in rs]
+    assert ids == ["C1.boot_disarmed", "C2.state_rate", "C10.no_feedback", "C10.low_battery", "C3.cmd_match",
+                   "C3.cmd_capped", "C4.timeout_zero", "C5.disarm_stop", "C11.after_disarm", "C6.estop_stop",
+                   "C6.estop_blocks_arm", "C11.after_estop", "C6.rearm", "C7.rc_override", "C11.after_rc_override",
+                   "C7.base_fault", "C11.after_base_fault", "C8.upstream_lost"]
+    assert all(r.level == 1 for r in rs)
+    assert all(r.result == "FAIL" for r in rs if r.id not in ("C11.after_disarm", "C6.estop_blocks_arm",
+                                                                 "C11.after_estop", "C11.after_rc_override",
+                                                                 "C11.after_base_fault"))
+    assert cc.judge_run2({"shutdown": SD}, [])[0].id == "C9.stop_zero"

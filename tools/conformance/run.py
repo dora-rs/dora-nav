@@ -12,6 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "profile"))
 
+from conflib.chassis_suite import run_chassis  # noqa: E402
 from conflib.kit import KitError, load_kit  # noqa: E402
 from conflib.report import EnvError, apply_exceptions, level_reached, summary, write_report  # noqa: E402
 from conflib.static_checks import check_work_dir, run_static  # noqa: E402
@@ -19,16 +20,12 @@ from conflib.static_checks import check_work_dir, run_static  # noqa: E402
 REPO = os.path.dirname(os.path.dirname(HERE))
 
 
-def _suite(name):
-    """The L1 / L2 groups plug in here (tasks 5, 7): a function (repo, robot, site, work) -> [CheckResult]."""
-    raise EnvError("level %s: not implemented yet" % name)
-
-
-# level -> test group; add run_chassis (1) and run_sim (2) here.
+# level -> test group, a function (repo, robot, site, work) -> [CheckResult]; None: not implemented yet (run_sim, 2:
+# task 7). L1 needs vcan0 and dora (chassis_suite: environment problems are EnvError, exit 2).
 GROUPS = {
     0: run_static,
-    1: lambda *a: _suite("1"),
-    2: lambda *a: _suite("2"),
+    1: run_chassis,
+    2: None,
 }
 LEVEL_CHOICES = (0, 1, 2, 4)
 
@@ -42,10 +39,8 @@ def cmd_check(args):
     if args.level == 4:
         raise EnvError("level 4: not implemented yet (use the live subcommand)")
     for lv in sorted(GROUPS):          # fail early, before anything runs
-        if lv > args.level:
-            break
-        if GROUPS[lv] is not run_static:
-            GROUPS[lv](repo, args.robot, args.site, work)   # raises EnvError until wired in
+        if lv <= args.level and GROUPS[lv] is None:
+            raise EnvError("level %d: not implemented yet" % lv)
     try:
         os.makedirs(work, exist_ok=True)
     except OSError as e:

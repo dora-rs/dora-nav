@@ -1,0 +1,669 @@
+"""L1 chassis contract (docs/CHASSIS_CONTRACT.md): the chassis node under test, black box, in a two-node dataflow
+conf-<robot>-chassis with the probe node (nodes/contract_probe.py), talking to the hardware double (the driver
+description's double:, e.g. the fake Tracer base on vcan0) that runs outside the dataflow.
+
+run_case makes two runs, each with a fresh double and dataflow: run 1 covers C1-C8, C10, C11; run 2 covers C9 (dora
+stop). The timeline only sends, waits and records marks; chassis_checks judges afterwards from the double's events
+and the probe's log, so the judgement is pure. Raw logs stay in <work>: run<N>_double.jsonl, run<N>_probe.jsonl,
+run<N>_marks.json, double_run<N>.err, conf_chassis_run<N>.yml, out/<uuid>/ (dora's node logs).
+
+Refusals (EnvError, exit 2, no C results): the test config uses the robot's real link (guard), a required interface
+(vcan0) is missing or down, a conf-* dataflow or a double process is left over, the probe port is taken, the driver
+binary is missing, the double exits or stops answering, the probe does not come up or stops answering."""
+import dataclasses
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+
+import yaml
+
+from conflib import dora_util
+from conflib.chassis_checks import (EVENT_DEADLINE, EXIT_DEADLINE, PRE_MOVE_S, REARM_WITHIN_S, REFUSE_WITHIN_S,
+                                    judge_run1, judge_run2, timeout_deadline)
+from conflib.kit import EVENTS, KitError, load_double
+from conflib.report import CheckResult, EnvError
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROBE_PATH = os.path.join(os.path.dirname(HERE), "nodes", "contract_probe.py")
+PROBE_PORT = 19995
+DORA_NAV_DEFAULT = "~/nvme/DORA_NAV"
+VCAN_SETUP = ("sudo modprobe vcan", "sudo ip link add dev vcan0 type vcan", "sudo ip link set up vcan0")
+RESTART_KEYS = ("restart_policy", "restart_delay", "max_restart_delay")
+CONTRACT_INPUTS = ("cmd_vel", "arm", "estop")
+
+# waits (s); the judgement windows are in chassis_checks
+DOUBLE_READY_TIMEOUT_S = 5.0
+DOUBLE_ACK_TIMEOUT_S = 2.0
+DOUBLE_QUIT_WAIT_S = 2.0
+PROBE_READY_TIMEOUT_S = 30.0       # python node start-up on a loaded Orin
+PROBE_REPLY_TIMEOUT_S = 2.0
+BOOT_WAIT_S = 2.0                  # C1: after the probe is ready
+NOT_READY_WAIT_S = 1.2             # C10: not-ready raised -> arm (Tracer: base silent after 1.0 s)
+NOT_READY_SETTLE_S = 0.6           # C10: not-ready cleared -> the base reports ready again (0x211 at 5 Hz)
+CMD_WINDOW_S = 1.0                 # C3: each command level
+RESUME_S = 0.5                     # C4: commands again after the timeout
+DISARM_WAIT_S = 1.0                # C5: commands keep coming after arm:false
+MOVE_S = 0.5                       # armed and moving before a stop trigger (>= PRE_MOVE_S)
+ESTOP_WAIT_S = 1.0                 # C6: e-stop -> arm (after a 0.5 s stop hold) -> release -> arm
+EVENT_OFF_WAIT_S = 2.5             # C7: event cleared -> next arm (the brief's 1.5 s + 1 s check, all checked)
+UPSTREAM_WAIT_S = EXIT_DEADLINE + 1.0 + 0.2
+RUN2_SETTLE_S = 1.0                # C9: probe ready -> arm
+C9_STREAM_S = 1.0
+POST_STOP_S = 1.0                  # C9: dora stop returned -> stop listening
+
+CMD_V, CMD_W = 0.1, 0.2            # C1 / C10 / C3 command (streamed from the start, disarmed or not)
+MOVE_V, MOVE_W = 0.1, 0.0          # C4 onwards
+
+# monkeypatched by the unit tests
+_now = time.monotonic
+_sleep = time.sleep
+
+
+@dataclass
+class ChassisCase:
+    name: str                      # dataflow conf-<name>-chassis
+    node_block: dict               # dataflow node: id (= chassis.node_id), absolute path, args, inputs, outputs
+    chassis_cfg: dict              # the chassis node's config, already bound to the double
+    double: dict                   # load_double() with an absolute program
+    real_link: dict                # the profile's chassis.params: values the test config must never carry
+    limits: dict = field(default_factory=dict)   # max_v / max_w from the profile's kinematics (C3 fallback)
+
+
+def flow_name(case):
+    return "conf-%s-chassis" % case.name
+
+
+# --- host readers (monkeypatched in tests) --------------------------------------------------------------------------
+
+def _read_operstate(iface):
+    try:
+        with open("/sys/class/net/%s/operstate" % iface) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def _proc_cmdlines():
+    out = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % d, "rb") as f:
+                raw = f.read()
+        except OSError:
+            continue
+        args = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+        if args:
+            out[int(d)] = args
+    return out
+
+
+# --- refusals -------------------------------------------------------------------------------------------------------
+
+def guard(case):
+    """EnvError when the test config carries a value of the robot's real link (e.g. port: can_usb), or a required
+    interface is missing or down (vcan reports operstate unknown when up)."""
+    for k, v in case.real_link.items():
+        if k in case.chassis_cfg and case.chassis_cfg[k] == v:
+            raise EnvError("chassis test config has %s: %r, the robot's real link (chassis.params); the test runs "
+                           "only on the double (double.bind.params)" % (k, v))
+    for iface in case.double.get("requires", []):
+        state = _read_operstate(iface)
+        if state is None:
+            raise EnvError("%s does not exist; create it: %s" % (iface, "; ".join(VCAN_SETUP)))
+        if state not in ("unknown", "up"):
+            raise EnvError("%s is %s, not up; set it up: %s" % (iface, state, "; ".join(VCAN_SETUP)))
+
+
+def _runs_program(argv, prog):
+    """argv runs prog: prog itself, or a python running a file of prog's name (this checkout or another one: both
+    would fight over the same vcan0). An editor or a grep with the path in its arguments does not count."""
+    base = os.path.basename(prog)
+    args = argv if os.path.basename(argv[0]).startswith("python") else argv[:1]
+    return any(a == prog or os.path.basename(a) == base for a in args)
+
+
+def check_leftovers(case, probe_port=PROBE_PORT):
+    """EnvError on what a crashed earlier run may have left: a running conf-* dataflow, a process running the double,
+    the probe's UDP port in use (R14)."""
+    for name in sorted(dora_util.running()):
+        if name.startswith(dora_util.CONF_PREFIX):
+            raise EnvError("a conformance dataflow is still running: dora stop --name %s" % name)
+    prog = case.double["program"]
+    for pid, argv in sorted(_proc_cmdlines().items()):
+        if pid != os.getpid() and _runs_program(argv, prog):
+            raise EnvError("the double already runs as pid %d (%s), probably left over: kill %d"
+                           % (pid, " ".join(argv)[:120], pid))
+    dora_util.ports_free([], [probe_port])
+
+
+# --- the case -------------------------------------------------------------------------------------------------------
+
+def _resolve_node_path(repo, apps_dir, path):
+    """A driver node path is relative to apps/<apps_dir>/: build/ binaries come from $DORA_NAV (default
+    ~/nvme/DORA_NAV, the built checkout), everything else (Python nodes in modules/) from this repo."""
+    if os.path.isabs(path):
+        return path
+    rel = os.path.normpath(os.path.join("apps", apps_dir, path))
+    if rel == "build" or rel.startswith("build" + os.sep):
+        root = os.path.expanduser(os.environ.get("DORA_NAV") or DORA_NAV_DEFAULT)
+    else:
+        root = repo
+    return os.path.join(os.path.abspath(root), rel)
+
+
+def case_from_profile(repo, robot, site, work):
+    """The robot's chassis case: the configs-only chassis.json with double.bind.params over it, written to
+    <work>/chassis_test.json; the driver's node block (R4); real_link = the profile's chassis.params."""
+    from profile_lib.render_dataflow import GEN_DIR, _node_block, check_names, load_drivers
+    from render import declared_env, load_profiles, render_outputs
+
+    repo = os.path.abspath(str(repo))
+    robot_d, _ = load_profiles(repo, robot, site)
+    check_names(robot_d)
+    drivers = load_drivers(robot_d, repo)
+    d, dfile = drivers["chassis"]
+    double = load_double(d, dfile)
+    _, files, _ = render_outputs(repo, robot, site, declared_env(None, {}), configs_only=True,
+                                 out_dir=os.path.join(str(work), "l1_gen"))
+    texts = {os.path.basename(p): text for p, text in files}
+    if "chassis.json" not in texts:
+        raise KitError("%s: the chassis driver renders no chassis.json" % dfile)
+    cfg = json.loads(texts["chassis.json"])
+    cfg.update(double["bind"]["params"])
+    os.makedirs(str(work), exist_ok=True)
+    cfg_path = os.path.join(os.path.abspath(str(work)), "chassis_test.json")
+    _write_json(cfg_path, cfg)
+    node_id = robot_d["chassis"]["node_id"]
+    lidar_id = drivers["lidar"][0]["node"].get("id", "lidar")
+    node = _node_block("chassis", d, dfile, node_id, {"@GEN@": GEN_DIR, "@LIDAR@": lidar_id, "@CHASSIS@": node_id})
+    node["path"] = _resolve_node_path(repo, robot_d["apps_dir"], node["path"])
+    node["args"] = cfg_path
+    for k in RESTART_KEYS:
+        node.pop(k, None)
+    double["program"] = os.path.join(repo, double["program"])
+    kin = robot_d["kinematics"]
+    return ChassisCase(robot, node, cfg, double, dict(robot_d["chassis"]["params"]),
+                       {"max_v": kin["max_linear"], "max_w": kin["max_angular"]})
+
+
+def chassis_dataflow(case, probe_path, probe_log, probe_port):
+    """{"nodes": [probe, chassis node]}: the chassis node's cmd_vel / arm / estop come from the probe, its other
+    inputs (the tick) stay; no restart policy (a restart would hide a crash under test)."""
+    node = json.loads(json.dumps(case.node_block))
+    for k in RESTART_KEYS:
+        node.pop(k, None)
+    cid = node["id"]
+    inputs = dict(node.get("inputs") or {})
+    for k in CONTRACT_INPUTS:
+        inputs[k] = "probe/%s" % k
+    node["inputs"] = inputs
+    outs = node.get("outputs") or []
+    probe_in = {k: "%s/%s" % (cid, k) for k in ("state", "odom") if k in outs}
+    probe_in["tick"] = "dora/timer/millis/20"
+    probe = {"id": "probe", "path": probe_path, "inputs": probe_in, "outputs": list(CONTRACT_INPUTS),
+             "env": {"PROBE_CTL_PORT": str(probe_port), "PROBE_LOG": probe_log}}
+    return {"nodes": [probe, node]}
+
+
+def _caps(case):
+    pick = lambda k: case.chassis_cfg.get(k, case.limits.get(k))   # noqa: E731
+    return pick("max_v"), pick("max_w")
+
+
+# --- the double and the probe ---------------------------------------------------------------------------------------
+
+class Double:
+    """The hardware double as a child process: JSON-line commands on stdin, events on stdout (read by a thread)."""
+
+    def __init__(self, argv, err_path, cwd):
+        self.argv, self.err_path = argv, err_path
+        self._err = open(err_path, "w")
+        try:
+            self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._err,
+                                         cwd=cwd, universal_newlines=True, bufsize=1)
+        except OSError as e:
+            self._err.close()
+            raise EnvError("cannot start the double %s: %s" % (argv[-1], e.strerror or e))
+        self._events, self._acks, self._ready, self._eof = [], 0, None, False
+        self._cv = threading.Condition()
+        self._thread = threading.Thread(target=self._read, daemon=True)
+        self._thread.start()
+
+    def _read(self):
+        try:
+            for line in self.proc.stdout:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(ev, dict) or not isinstance(ev.get("t"), (int, float)):
+                    continue
+                with self._cv:
+                    self._events.append(ev)
+                    if ev.get("kind") == "ready" and self._ready is None:
+                        self._ready = float(ev["t"])
+                    elif ev.get("kind") == "ack":
+                        self._acks += 1
+                    self._cv.notify_all()
+        except (OSError, ValueError):
+            pass
+        finally:
+            with self._cv:
+                self._eof = True
+                self._cv.notify_all()
+
+    def alive(self):
+        return self.proc.poll() is None
+
+    def why_dead(self):
+        try:
+            with open(self.err_path) as f:
+                tail = " ".join(f.read().strip().splitlines()[-2:])
+        except OSError:
+            tail = ""
+        return "the double exited with code %s (stderr: %s)" % (self.proc.poll(), tail or "empty")
+
+    def _wait(self, cond, timeout):
+        deadline = _now() + timeout
+        with self._cv:
+            while not cond():
+                if self._eof or self.proc.poll() is not None:
+                    return cond()
+                left = deadline - _now()
+                if left <= 0:
+                    return False
+                self._cv.wait(min(left, 0.1))
+            return True
+
+    def wait_ready(self, timeout=DOUBLE_READY_TIMEOUT_S):
+        if self._wait(lambda: self._ready is not None, timeout):
+            return self._ready
+        if not self.alive():
+            raise EnvError(self.why_dead() + " before it was ready")
+        raise EnvError("the double %s did not report ready within %g s" % (self.argv[-1], timeout))
+
+    def command(self, cmd, timeout=DOUBLE_ACK_TIMEOUT_S):
+        """Send one command; returns its ack event (with the double's "t" after the command took effect)."""
+        with self._cv:
+            n = self._acks
+        try:
+            self.proc.stdin.write(json.dumps(cmd) + "\n")
+            self.proc.stdin.flush()
+        except (OSError, ValueError):
+            raise EnvError(self.why_dead() if not self.alive() else "cannot write to the double")
+        if not self._wait(lambda: self._acks > n, timeout):
+            if not self.alive():
+                raise EnvError(self.why_dead() + " during the run")
+            raise EnvError("the double did not acknowledge %s within %g s" % (json.dumps(cmd), timeout))
+        with self._cv:
+            return [e for e in self._events if e.get("kind") == "ack"][n]
+
+    def events(self):
+        with self._cv:
+            return list(self._events)
+
+    def close(self):
+        """quit -> wait -> terminate -> kill (R19)."""
+        try:
+            if self.proc.poll() is None:
+                try:
+                    self.proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                    self.proc.stdin.flush()
+                except (OSError, ValueError):
+                    pass
+                try:
+                    self.proc.wait(timeout=DOUBLE_QUIT_WAIT_S)
+                except subprocess.TimeoutExpired:
+                    pass
+                if self.proc.poll() is None:
+                    self.proc.terminate()
+                    try:
+                        self.proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        self.proc.kill()
+                        self.proc.wait(timeout=2)
+        finally:
+            try:
+                self.proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+            self._thread.join(timeout=1)
+            self._err.close()
+
+
+class ProbeClient:
+    """Requests to the probe node's control port (127.0.0.1), one at a time, answered after the op took effect."""
+
+    def __init__(self, port):
+        self.addr = ("127.0.0.1", port)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self._id = 0
+
+    def request(self, op, timeout=PROBE_REPLY_TIMEOUT_S):
+        self._id += 1
+        rid = self._id
+        try:
+            self.sock.sendto(json.dumps(dict(op, id=rid)).encode(), self.addr)
+        except OSError as e:
+            raise EnvError("cannot reach the probe on udp %d: %s" % (self.addr[1], e))
+        deadline = _now() + timeout
+        while True:
+            left = deadline - _now()
+            if left <= 0:
+                raise EnvError("the probe did not answer %s within %g s" % (op.get("op"), timeout))
+            self.sock.settimeout(left)
+            try:
+                data, _ = self.sock.recvfrom(65536)
+            except ConnectionRefusedError:
+                raise EnvError("the probe did not answer %s: nothing on udp %d" % (op.get("op"), self.addr[1]))
+            except OSError:          # socket.timeout
+                continue
+            try:
+                rep = json.loads(data)
+            except ValueError:
+                continue
+            if not isinstance(rep, dict) or rep.get("id") != rid:
+                continue                                      # a late answer to an earlier ping
+            if not rep.get("ok"):
+                raise EnvError("the probe refused %s: %s" % (json.dumps(op), rep.get("error")))
+            return rep
+
+    def wait_ready(self, timeout=PROBE_READY_TIMEOUT_S, hint=""):
+        """The probe's first tick (it answers only from its tick handler, so an answer means the dataflow runs)."""
+        deadline = _now() + timeout
+        while _now() < deadline:
+            try:
+                return self.request({"op": "ping"}, timeout=min(0.5, max(0.05, deadline - _now())))["t_ready"]
+            except EnvError:
+                _sleep(0.2)
+        raise EnvError("the probe node did not come up within %g s (node logs: %s)" % (timeout, hint or "?"))
+
+    def close(self):
+        self.sock.close()
+
+
+# --- the timeline ---------------------------------------------------------------------------------------------------
+
+class Session:
+    """Step helpers: each sends one thing and returns the time it took effect (the probe's send time, the double's
+    ack time). The double must be alive at every step."""
+
+    def __init__(self, probe, double):
+        self.probe, self.double = probe, double
+
+    def now(self):
+        return _now()
+
+    def wait(self, s):
+        _sleep(s)
+
+    def _alive(self):
+        if not self.double.alive():
+            raise EnvError(self.double.why_dead() + " during the run")
+
+    def _op(self, op, **kw):
+        self._alive()
+        return self.probe.request(dict(op=op, **kw))
+
+    def arm(self, value=True):
+        return self._op("arm", value=bool(value))["t"]
+
+    def estop(self, value):
+        return self._op("estop", value=bool(value))["t"]
+
+    def stream(self, v, w):
+        return self._op("stream", v=v, w=w)["t"]
+
+    def stream_off(self):
+        rep = self._op("stream_off")
+        return rep.get("t_last") if rep.get("t_last") is not None else rep["t"]
+
+    def exit_probe(self):
+        return self._op("exit")["t"]
+
+    def event(self, name, on):
+        self._alive()
+        return self.double.command({"cmd": "event", "name": name, "on": on})["t"]
+
+    def not_ready(self, name, on):
+        self._alive()
+        return self.double.command({"cmd": "not_ready", "name": name, "on": on})["t"]
+
+
+def timeline_run1(s, case, events, t_double_ready, t_ready):
+    """Run 1 (about 35 s on the Tracer). Returns the marks chassis_checks.judge_run1 reads. The command stream runs
+    from the start to the probe's exit, so a driver that moves when it must not has something to move with."""
+    m = {"double_ready": t_double_ready, "ready": t_ready}
+    s.stream(CMD_V, CMD_W)
+    s.wait(BOOT_WAIT_S)
+    m["boot_end"] = s.now()
+
+    # C10: each not-ready state -> the arm is refused; a record's window runs to the next arm
+    m["not_ready"], prev = [], None
+    for name in case.double.get("not_ready", []):
+        t_on = s.not_ready(name, True)
+        s.wait(NOT_READY_WAIT_S)
+        if prev is not None:
+            prev["t_end"] = s.now()
+        rec = {"name": name, "t_on": t_on, "t_arm": s.arm(True)}
+        m.setdefault("first_arm", rec["t_arm"])
+        s.wait(REFUSE_WITHIN_S)
+        rec["t_off"] = s.not_ready(name, False)
+        s.wait(NOT_READY_SETTLE_S)
+        m["not_ready"].append(rec)
+        prev = rec
+    if prev is not None:
+        prev["t_end"] = s.now()
+
+    # C3: commands pass, over-the-cap commands are capped
+    max_v, max_w = _caps(case)
+    num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)   # noqa: E731
+    v_over = max(1.0, 2 * max_v) if num(max_v) else 1.0
+    w_over = max(2.0, 2 * max_w) if num(max_w) else 2.0
+    t_arm = s.arm(True)
+    m.setdefault("first_arm", t_arm)
+    s.wait(CMD_WINDOW_S)
+    t_cap = s.stream(v_over, w_over)
+    s.wait(CMD_WINDOW_S)
+    m["cmd"] = {"t_arm": t_arm, "t_cap": t_cap, "t_cap_end": s.now(), "v": CMD_V, "w": CMD_W,
+                "v_over": v_over, "w_over": w_over}
+
+    # C4: the command stream stops; then commands again (arm again in case the driver disarms on a timeout)
+    t_last = s.stream_off()
+    s.wait(timeout_deadline(case.chassis_cfg) + 1.0)
+    m["timeout"] = {"t_last": t_last, "t_end": s.now()}
+    s.arm(True)
+    s.stream(MOVE_V, MOVE_W)
+    s.wait(RESUME_S)
+
+    # C5 / C11a: arm:false while commands keep coming
+    t_dis = s.arm(False)
+    s.wait(DISARM_WAIT_S)
+    m["disarm"] = {"t_disarm": t_dis, "t_end": s.now()}
+
+    # C6 / C11b: e-stop, an arm while it holds, release, an explicit arm
+    e = {"t_arm": s.arm(True)}
+    s.wait(MOVE_S)
+    e["t_estop"] = s.estop(True)
+    s.wait(ESTOP_WAIT_S)
+    e["t_arm_held"] = s.arm(True)
+    s.wait(ESTOP_WAIT_S)
+    e["t_release"] = s.estop(False)
+    s.wait(ESTOP_WAIT_S)
+    e["t_rearm"] = s.arm(True)
+    s.wait(REARM_WITHIN_S)
+    e["t_end"] = s.now()
+    m["estop"] = e
+
+    # C7 / C11c: each chassis-side event while armed and moving
+    m["events"] = []
+    for name in events:
+        rec = {"event": name, "reason": case.double["events"][name], "t_arm": s.arm(True)}
+        s.wait(MOVE_S)
+        rec["t_on"] = s.event(name, True)
+        s.wait(EVENT_DEADLINE + 1.0)
+        rec["t_off"] = s.event(name, False)
+        s.wait(EVENT_OFF_WAIT_S)
+        rec["t_end"] = s.now()
+        m["events"].append(rec)
+
+    # C8: the probe leaves while armed and moving
+    u = {"t_arm": s.arm(True)}
+    s.wait(MOVE_S)
+    u["t_exit"] = s.exit_probe()
+    s.wait(UPSTREAM_WAIT_S)
+    u["t_end"] = s.now()
+    m["upstream"] = u
+    return m
+
+
+def timeline_run2(s, t_ready, stop_flow):
+    """Run 2: armed and moving, then dora stop (C9)."""
+    s.wait(RUN2_SETTLE_S)
+    s.stream(MOVE_V, MOVE_W)
+    t_arm = s.arm(True)
+    s.wait(C9_STREAM_S)
+    t_stop = s.now()
+    stop_flow()
+    s.wait(POST_STOP_S)
+    s._alive()
+    return {"ready": t_ready, "shutdown": {"t_arm": t_arm, "t_stop": t_stop, "t_end": s.now()}}
+
+
+# --- runs -----------------------------------------------------------------------------------------------------------
+
+def _write_json(path, obj):
+    with open(path, "w") as f:
+        json.dump(obj, f, indent=2, sort_keys=True)
+        f.write("\n")
+
+
+def _write_jsonl(path, events):
+    with open(path, "w") as f:
+        for e in events:
+            f.write(json.dumps(e) + "\n")
+
+
+def _read_jsonl(path):
+    out = []
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and isinstance(d.get("t"), (int, float)):
+                    out.append(d)
+    except OSError:
+        pass
+    return out
+
+
+def _double_argv(case):
+    prog = case.double["program"]
+    return ([sys.executable, prog] if prog.endswith(".py") else [prog]) + list(case.double.get("args", []))
+
+
+def _run(case, work, n, timeline):
+    """One run: fresh double, dataflow and probe; timeline(session, t_double_ready, t_ready, stop_flow) -> marks.
+    The finally always stops the dataflow, ends the double and closes the probe socket."""
+    check_leftovers(case)
+    name = flow_name(case)
+    probe_log = os.path.join(work, "run%d_probe.jsonl" % n)
+    for stale in (probe_log, os.path.join(work, "run%d_double.jsonl" % n), os.path.join(work, "run%d_marks.json" % n)):
+        if os.path.exists(stale):
+            os.remove(stale)
+    yml = os.path.join(work, "conf_chassis_run%d.yml" % n)
+    with open(yml, "w") as f:
+        f.write("# conformance L1 run %d (tools/conformance/conflib/chassis_suite.py); generated, do not edit\n" % n)
+        yaml.safe_dump(chassis_dataflow(case, PROBE_PATH, probe_log, PROBE_PORT), f, sort_keys=False,
+                       default_flow_style=False)
+    double = probe = None
+    marks, attempted, ok = None, False, False
+    try:
+        double = Double(_double_argv(case), os.path.join(work, "double_run%d.err" % n), work)
+        t_double = double.wait_ready()
+        attempted = True
+        uuid = dora_util.start(yml, name, work)
+        probe = ProbeClient(PROBE_PORT)
+        t_ready = probe.wait_ready(hint=dora_util.log_dir(work, uuid))
+        session = Session(probe, double)
+        marks = timeline(session, t_double, t_ready, lambda: dora_util.stop(name))
+        session._alive()
+        ok = True
+    finally:
+        errors = []
+        if attempted:
+            try:
+                dora_util.stop(name)
+            except Exception as e:   # noqa: BLE001
+                errors.append(str(e))
+        if probe is not None:
+            probe.close()
+        if double is not None:
+            try:
+                double.close()
+            except Exception as e:   # noqa: BLE001
+                errors.append("cannot end the double: %s" % e)
+            _write_jsonl(os.path.join(work, "run%d_double.jsonl" % n), double.events())
+        if marks is not None:
+            _write_json(os.path.join(work, "run%d_marks.json" % n), marks)
+        if errors:
+            if ok:
+                raise EnvError("cleanup after run %d: %s" % (n, "; ".join(errors)))
+            print("chassis_suite: cleanup after run %d: %s" % (n, "; ".join(errors)), file=sys.stderr)
+    return marks, double.events(), _read_jsonl(probe_log)
+
+
+def run_case(case, work, events=None):
+    """L1 results for one chassis case. events: the double.events names C7 exercises (None = all declared, and a
+    SKIP for each contract event the double cannot raise)."""
+    declared = case.double.get("events") or {}
+    names = list(declared) if events is None else list(events)
+    unknown = [e for e in names if e not in declared]
+    if unknown:
+        raise EnvError("the double declares no event %s (declared: %s)" % (", ".join(unknown), ", ".join(declared)))
+    work = os.path.abspath(str(work))
+    os.makedirs(work, exist_ok=True)
+    guard(case)
+    if not os.path.isfile(case.node_block["path"]):
+        raise EnvError("chassis node program missing: %s (build it, or set DORA_NAV to the built checkout)"
+                       % case.node_block["path"])
+    if not os.path.isfile(case.double["program"]):
+        raise EnvError("double program missing: %s" % case.double["program"])
+    cfg_path = os.path.join(work, "chassis_test.json")
+    _write_json(cfg_path, case.chassis_cfg)
+    case = dataclasses.replace(case, node_block=dict(case.node_block, args=cfg_path))
+
+    m1, d1, p1 = _run(case, work, 1, lambda s, td, tr, stop: timeline_run1(s, case, names, td, tr))
+    m2, d2, _ = _run(case, work, 2, lambda s, td, tr, stop: timeline_run2(s, tr, stop))
+    results = judge_run1(m1, d1, p1, case.chassis_cfg, _caps(case)) + judge_run2(m2, d2)
+    if events is None:
+        for ev in EVENTS:
+            if ev not in declared:
+                results.append(CheckResult("C7." + ev, 1, "contract rule 3: chassis-side events", "SKIP",
+                                           "the double cannot raise %s (an approved exception makes it EXEMPT)" % ev))
+    if not case.double.get("not_ready"):
+        results.append(CheckResult("C10.not_ready", 1, "contract input arm: refused when the base is not ready", "SKIP",
+                                   "the double declares no not_ready state"))
+    return results
+
+
+def run_chassis(repo, robot, site, work):
+    """L1 for robot (run.py check --level >= 1). A broken profile or driver description is a FAIL (L0 says more)."""
+    from profile_lib.schema import ProfileError
+    try:
+        case = case_from_profile(repo, robot, site, work)
+    except (ProfileError, KitError, ValueError) as e:
+        return [CheckResult("chassis.case", 1, "L1 setup", "FAIL", "%s: %s" % (type(e).__name__, e))]
+    return run_case(case, work)
+
