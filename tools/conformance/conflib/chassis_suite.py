@@ -1,15 +1,18 @@
-"""L1 chassis contract (docs/CHASSIS_CONTRACT.md): the chassis node under test, black box, in a two-node dataflow
-conf-<robot>-chassis with the probe node (nodes/contract_probe.py), talking to the hardware double (the driver
-description's double:, e.g. the fake Tracer base on vcan0) that runs outside the dataflow.
+"""L1 chassis contract (docs/CHASSIS_CONTRACT.md): the chassis node under test, black box, in a dataflow
+conf-<robot>-chassis with the probe node (nodes/contract_probe.py: sends cmd_vel / arm / estop, logs state) and the
+state monitor (nodes/state_monitor.py: logs state only and outlives the probe, for C8), talking to the hardware double
+(the driver description's double:, e.g. the fake Tracer base on vcan0) that runs outside the dataflow.
 
 run_case makes two runs, each with a fresh double and dataflow: run 1 covers C1-C8, C10, C11; run 2 covers C9 (dora
 stop). The timeline only sends, waits and records marks; chassis_checks judges afterwards from the double's events
-and the probe's log, so the judgement is pure. Raw logs stay in <work>: run<N>_double.jsonl, run<N>_probe.jsonl,
-run<N>_marks.json, double_run<N>.err, conf_chassis_run<N>.yml, out/<uuid>/ (dora's node logs).
+and the probe's and monitor's logs, so the judgement is pure. Raw logs stay in <work>: run<N>_double.jsonl,
+run<N>_probe.jsonl, run<N>_monitor.jsonl, run<N>_marks.json, double_run<N>.err, conf_chassis_run<N>.yml,
+out/<uuid>/ (dora's node logs).
 
 Refusals (EnvError, exit 2, no C results): the test config uses the robot's real link (guard), a required interface
 (vcan0) is missing or down, a conf-* dataflow or a double process is left over, the probe port is taken, the driver
-binary is missing, the double exits or stops answering, the probe does not come up or stops answering."""
+binary is missing, the double exits or stops answering, the probe does not come up or stops answering, the probe's
+log has no ready record, the monitor logged no state although the probe did (mis-wired)."""
 import dataclasses
 import json
 import os
@@ -23,13 +26,14 @@ from dataclasses import dataclass, field
 import yaml
 
 from conflib import dora_util
-from conflib.chassis_checks import (EVENT_DEADLINE, EXIT_DEADLINE, PRE_MOVE_S, REARM_WITHIN_S, REFUSE_WITHIN_S,
+from conflib.chassis_checks import (EVENT_DEADLINE, REARM_WITHIN_S, REFUSE_WITHIN_S, UPSTREAM_DEADLINE_S,
                                     judge_run1, judge_run2, timeout_deadline)
 from conflib.kit import EVENTS, KitError, load_double
 from conflib.report import CheckResult, EnvError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROBE_PATH = os.path.join(os.path.dirname(HERE), "nodes", "contract_probe.py")
+MONITOR_PATH = os.path.join(os.path.dirname(HERE), "nodes", "state_monitor.py")
 PROBE_PORT = 19995
 DORA_NAV_DEFAULT = "~/nvme/DORA_NAV"
 VCAN_SETUP = ("sudo modprobe vcan", "sudo ip link add dev vcan0 type vcan", "sudo ip link set up vcan0")
@@ -51,7 +55,7 @@ DISARM_WAIT_S = 1.0                # C5: commands keep coming after arm:false
 MOVE_S = 0.5                       # armed and moving before a stop trigger (>= PRE_MOVE_S)
 ESTOP_WAIT_S = 1.0                 # C6: e-stop -> arm (after a 0.5 s stop hold) -> release -> arm
 EVENT_OFF_WAIT_S = 2.5             # C7: event cleared -> next arm (the brief's 1.5 s + 1 s check, all checked)
-UPSTREAM_WAIT_S = EXIT_DEADLINE + 1.0 + 0.2
+UPSTREAM_WAIT_S = UPSTREAM_DEADLINE_S + 1.0   # C8: watch a second past the deadline
 RUN2_SETTLE_S = 1.0                # C9: probe ready -> arm
 C9_STREAM_S = 1.0
 POST_STOP_S = 1.0                  # C9: dora stop returned -> stop listening
@@ -193,9 +197,10 @@ def case_from_profile(repo, robot, site, work):
                        {"max_v": kin["max_linear"], "max_w": kin["max_angular"]})
 
 
-def chassis_dataflow(case, probe_path, probe_log, probe_port):
-    """{"nodes": [probe, chassis node]}: the chassis node's cmd_vel / arm / estop come from the probe, its other
-    inputs (the tick) stay; no restart policy (a restart would hide a crash under test)."""
+def chassis_dataflow(case, probe_path, probe_log, probe_port, monitor_path=MONITOR_PATH, monitor_log=None):
+    """{"nodes": [probe, monitor, chassis node]}: the chassis node's cmd_vel / arm / estop come from the probe, its
+    other inputs (the tick) stay; no restart policy (a restart would hide a crash under test). The monitor only logs
+    the chassis node's state and outlives the probe's exit (C8, R21). monitor_log: default next to probe_log."""
     node = json.loads(json.dumps(case.node_block))
     for k in RESTART_KEYS:
         node.pop(k, None)
@@ -209,7 +214,11 @@ def chassis_dataflow(case, probe_path, probe_log, probe_port):
     probe_in["tick"] = "dora/timer/millis/20"
     probe = {"id": "probe", "path": probe_path, "inputs": probe_in, "outputs": list(CONTRACT_INPUTS),
              "env": {"PROBE_CTL_PORT": str(probe_port), "PROBE_LOG": probe_log}}
-    return {"nodes": [probe, node]}
+    if monitor_log is None:
+        monitor_log = os.path.splitext(probe_log)[0] + "_monitor.jsonl"
+    monitor = {"id": "monitor", "path": monitor_path, "inputs": {"state": "%s/state" % cid},
+               "env": {"MONITOR_LOG": monitor_log}}
+    return {"nodes": [probe, monitor, node]}
 
 
 def _caps(case):
@@ -579,15 +588,17 @@ def _run(case, work, n, timeline):
     check_leftovers(case)
     name = flow_name(case)
     probe_log = os.path.join(work, "run%d_probe.jsonl" % n)
-    for stale in (probe_log, os.path.join(work, "run%d_double.jsonl" % n), os.path.join(work, "run%d_marks.json" % n)):
+    monitor_log = os.path.join(work, "run%d_monitor.jsonl" % n)
+    for stale in (probe_log, monitor_log, os.path.join(work, "run%d_double.jsonl" % n),
+                  os.path.join(work, "run%d_marks.json" % n)):
         if os.path.exists(stale):
             os.remove(stale)
     yml = os.path.join(work, "conf_chassis_run%d.yml" % n)
     with open(yml, "w") as f:
         f.write("# conformance L1 run %d (tools/conformance/conflib/chassis_suite.py); generated, do not edit\n" % n)
-        yaml.safe_dump(chassis_dataflow(case, PROBE_PATH, probe_log, PROBE_PORT), f, sort_keys=False,
-                       default_flow_style=False)
-    double = probe = None
+        yaml.safe_dump(chassis_dataflow(case, PROBE_PATH, probe_log, PROBE_PORT, monitor_log=monitor_log), f,
+                       sort_keys=False, default_flow_style=False)
+    double = probe = uuid = None
     marks, attempted, ok = None, False, False
     try:
         double = Double(_double_argv(case), os.path.join(work, "double_run%d.err" % n), work)
@@ -621,17 +632,34 @@ def _run(case, work, n, timeline):
             if ok:
                 raise EnvError("cleanup after run %d: %s" % (n, "; ".join(errors)))
             print("chassis_suite: cleanup after run %d: %s" % (n, "; ".join(errors)), file=sys.stderr)
-    return marks, double.events(), _read_jsonl(probe_log)
+    probe_events = _read_jsonl(probe_log)
+    if not any(e.get("kind") == "ready" for e in probe_events):
+        # the probe answered pings, so it ran: its log is missing or unreadable -- a tool problem, not the driver's
+        raise EnvError("run %d: the probe log %s has no ready record (node logs: %s)"
+                       % (n, probe_log, dora_util.log_dir(work, uuid) if uuid else "?"))
+    return marks, double.events(), probe_events, _read_jsonl(monitor_log)
+
+
+def _check_monitor(probe_events, monitor_events, t_exit, work):
+    """M5: the probe saw states before C8 but the monitor saw none -> the monitor is not wired or not logging (an
+    environment problem). When neither saw a state the driver published none: C1 / C2 FAIL, not an EnvError."""
+    seen = lambda evs: any(e.get("kind") == "state" and e["t"] <= t_exit for e in evs)   # noqa: E731
+    if seen(probe_events) and not seen(monitor_events):
+        raise EnvError("run 1: the state monitor logged no state although the probe did (see %s and the node logs "
+                       "in %s)" % (os.path.join(work, "run1_monitor.jsonl"), os.path.join(work, "out")))
 
 
 def run_case(case, work, events=None):
-    """L1 results for one chassis case. events: the double.events names C7 exercises (None = all declared, and a
-    SKIP for each contract event the double cannot raise)."""
+    """L1 results for one chassis case. events: the double.events names C7 exercises (None = all declared). Every
+    contract event not exercised is a SKIP: the double cannot raise it, or it was left out of events."""
     declared = case.double.get("events") or {}
     names = list(declared) if events is None else list(events)
     unknown = [e for e in names if e not in declared]
     if unknown:
         raise EnvError("the double declares no event %s (declared: %s)" % (", ".join(unknown), ", ".join(declared)))
+    if "state" not in (case.node_block.get("outputs") or []):
+        return [CheckResult("chassis.case", 1, "L1 setup", "FAIL",
+                            "the chassis node has no state output (docs/CHASSIS_CONTRACT.md requires one)")]
     work = os.path.abspath(str(work))
     os.makedirs(work, exist_ok=True)
     guard(case)
@@ -644,14 +672,17 @@ def run_case(case, work, events=None):
     _write_json(cfg_path, case.chassis_cfg)
     case = dataclasses.replace(case, node_block=dict(case.node_block, args=cfg_path))
 
-    m1, d1, p1 = _run(case, work, 1, lambda s, td, tr, stop: timeline_run1(s, case, names, td, tr))
-    m2, d2, _ = _run(case, work, 2, lambda s, td, tr, stop: timeline_run2(s, tr, stop))
-    results = judge_run1(m1, d1, p1, case.chassis_cfg, _caps(case)) + judge_run2(m2, d2)
-    if events is None:
-        for ev in EVENTS:
-            if ev not in declared:
-                results.append(CheckResult("C7." + ev, 1, "contract rule 3: chassis-side events", "SKIP",
-                                           "the double cannot raise %s (an approved exception makes it EXEMPT)" % ev))
+    m1, d1, p1, mon1 = _run(case, work, 1, lambda s, td, tr, stop: timeline_run1(s, case, names, td, tr))
+    _check_monitor(p1, mon1, m1["upstream"]["t_exit"], work)
+    m2, d2, _, _ = _run(case, work, 2, lambda s, td, tr, stop: timeline_run2(s, tr, stop))
+    results = judge_run1(m1, d1, p1, case.chassis_cfg, _caps(case), monitor_events=mon1) + judge_run2(m2, d2)
+    clause = "contract rule 3: chassis-side events"
+    for ev in list(EVENTS) + [e for e in declared if e not in EVENTS]:
+        if ev not in declared:
+            results.append(CheckResult("C7." + ev, 1, clause, "SKIP",
+                                       "the double cannot raise %s (an approved exception makes it EXEMPT)" % ev))
+        elif ev not in names:
+            results.append(CheckResult("C7." + ev, 1, clause, "SKIP", "not exercised (left out of events)"))
     if not case.double.get("not_ready"):
         results.append(CheckResult("C10.not_ready", 1, "contract input arm: refused when the base is not ready", "SKIP",
                                    "the double declares no not_ready state"))

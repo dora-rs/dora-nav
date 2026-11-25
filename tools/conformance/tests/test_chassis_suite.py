@@ -78,10 +78,11 @@ def test_read_operstate_missing_interface():
 def test_chassis_dataflow_wiring():
     case = make_case()
     before = json.dumps(case.node_block, sort_keys=True)
-    flow = cs.chassis_dataflow(case, "/p/contract_probe.py", "/w/run1_probe.jsonl", 19995)
+    flow = cs.chassis_dataflow(case, "/p/contract_probe.py", "/w/run1_probe.jsonl", 19995,
+                               monitor_log="/w/run1_monitor.jsonl")
     assert json.dumps(case.node_block, sort_keys=True) == before          # the case is not modified
     nodes = {n["id"]: n for n in flow["nodes"]}
-    assert list(nodes) == ["probe", "tracer"]
+    assert list(nodes) == ["probe", "monitor", "tracer"]
     tr = nodes["tracer"]
     assert tr["path"] == "/opt/x/tracer_dora_node" and tr["args"] == "/w/chassis_test.json"
     assert tr["inputs"] == {"cmd_vel": "probe/cmd_vel", "arm": "probe/arm", "estop": "probe/estop",
@@ -94,6 +95,10 @@ def test_chassis_dataflow_wiring():
     assert pr["inputs"] == {"state": "tracer/state", "odom": "tracer/odom", "tick": "dora/timer/millis/20"}
     assert pr["outputs"] == ["cmd_vel", "arm", "estop"]
     assert pr["env"] == {"PROBE_CTL_PORT": "19995", "PROBE_LOG": "/w/run1_probe.jsonl"}
+    mon = nodes["monitor"]                                                 # R21: outlives the probe (C8)
+    assert mon["path"] == cs.MONITOR_PATH and os.path.isfile(mon["path"])
+    assert mon["inputs"] == {"state": "tracer/state"} and "outputs" not in mon
+    assert mon["env"] == {"MONITOR_LOG": "/w/run1_monitor.jsonl"}
     assert yaml.safe_load(yaml.safe_dump(flow)) == flow
 
 
@@ -504,8 +509,24 @@ def faked(monkeypatch, tmp_path):
     monkeypatch.setattr(dora_util, "running", lambda: {"tracer-nav": "Running"})
     monkeypatch.setattr(dora_util, "ports_free", lambda tcp, udp: None)
     counter = itertools.count(1)
-    monkeypatch.setattr(dora_util, "start", lambda yml, name, cwd: rec["start"].append((yml, name, cwd)) or
-                        "uuid-%d" % next(counter))
+    rec["logs"] = {"probe_ready": True, "probe_state": True, "monitor_state": True}
+
+    def start(yml, name, cwd):
+        """Stands in for dora: the probe and the monitor write their logs as the real nodes would."""
+        rec["start"].append((yml, name, cwd))
+        env = {n["id"]: n.get("env", {}) for n in yaml.safe_load(open(yml))["nodes"]}
+        state = {"t": CLOCK.now() + 0.01, "kind": "state", "msg": {"armed": False, "reason": "boot"}}
+        with open(env["probe"]["PROBE_LOG"], "w") as f:
+            if rec["logs"]["probe_ready"]:
+                f.write(json.dumps({"t": CLOCK.now(), "kind": "ready"}) + "\n")
+            if rec["logs"]["probe_state"]:
+                f.write(json.dumps(state) + "\n")
+        with open(env["monitor"]["MONITOR_LOG"], "w") as f:
+            f.write(json.dumps({"t": CLOCK.now(), "kind": "start"}) + "\n")
+            if rec["logs"]["monitor_state"]:
+                f.write(json.dumps(state) + "\n")
+        return "uuid-%d" % next(counter)
+    monkeypatch.setattr(dora_util, "start", start)
     monkeypatch.setattr(dora_util, "stop", lambda name, grace_s=10: rec["stop"].append(name))
     monkeypatch.setattr(cs.subprocess, "Popen", lambda argv, **kw: FakeProc(argv, **rec["popen"]))
     monkeypatch.setattr(cs, "ProbeClient", FakeProbe)
@@ -584,13 +605,17 @@ def test_run_case_full_flow_ids(faked):
         assert "C7." + ev in ids and "C11.after_" + ev in ids
     assert "C10.no_feedback" in ids and "C10.low_battery" in ids and "C9.stop_zero" in ids
     assert all(r.level == 1 for r in rs)
-    assert all(r.result == "FAIL" for r in rs if r.id in ("C1.boot_disarmed", "C3.cmd_match", "C4.timeout_zero"))
+    d = {r.id: r for r in rs}
+    assert d["C1.boot_disarmed"].result == "PASS"                     # one disarmed state, nothing moved
+    for k in ("C3.cmd_match", "C4.timeout_zero", "C8.upstream_lost", "C9.stop_zero"):
+        assert d[k].result == "FAIL", k                                # the fake base never moves
     names = [n for _, n, _ in faked["start"]]
     assert names == ["conf-tracer_mini-chassis"] * 2                     # run 1 and run 2
     assert faked["stop"].count("conf-tracer_mini-chassis") >= 2
     assert len(FakeProc.instances) == 2 and all(p.poll() is not None for p in FakeProc.instances)
     for n in (1, 2):
-        for f in ("run%d_double.jsonl" % n, "double_run%d.err" % n, "conf_chassis_run%d.yml" % n):
+        for f in ("run%d_double.jsonl" % n, "double_run%d.err" % n, "conf_chassis_run%d.yml" % n,
+                  "run%d_probe.jsonl" % n, "run%d_monitor.jsonl" % n):
             assert os.path.isfile(os.path.join(faked["work"], f)), f
     flow = yaml.safe_load(open(os.path.join(faked["work"], "conf_chassis_run1.yml")))
     tr = {n["id"]: n for n in flow["nodes"]}["tracer"]
@@ -610,9 +635,42 @@ def test_run_case_skips_events_the_double_cannot_raise(faked):
     assert "C7.base_silent" in d
 
 
-def test_run_case_event_subset(faked):
-    ids = [r.id for r in cs.run_case(faked["case"], faked["work"], events=["base_silent"])]
-    assert [i for i in ids if i.startswith("C7.")] == ["C7.base_silent"]
+def test_run_case_event_subset(faked):                                   # M3: unexercised events are SKIP
+    rs = cs.run_case(faked["case"], faked["work"], events=["base_silent"])
+    c7 = {r.id: r for r in rs if r.id.startswith("C7.")}
+    assert sorted(c7) == ["C7.base_fault", "C7.base_silent", "C7.rc_override"]
+    assert c7["C7.base_silent"].result != "SKIP"
+    for k in ("C7.base_fault", "C7.rc_override"):
+        assert c7[k].result == "SKIP" and "not exercised" in c7[k].evidence
+    assert [FakeProc.instances[0].cmds.count({"cmd": "event", "name": n, "on": True})
+            for n in ("base_silent", "rc_override", "base_fault")] == [1, 0, 0]
+
+
+def test_run_case_probe_log_without_ready_is_env_error(faked):          # M5
+    faked["logs"]["probe_ready"] = False
+    with pytest.raises(EnvError, match="ready"):
+        cs.run_case(faked["case"], faked["work"])
+    assert faked["stop"] == ["conf-tracer_mini-chassis"] and FakeProc.instances[0].poll() is not None
+
+
+def test_run_case_monitor_without_states_is_env_error(faked):           # M5: the monitor is mis-wired
+    faked["logs"]["monitor_state"] = False
+    with pytest.raises(EnvError, match="monitor"):
+        cs.run_case(faked["case"], faked["work"])
+
+
+def test_run_case_no_state_anywhere_is_the_drivers_fail(faked):
+    faked["logs"]["probe_state"] = faked["logs"]["monitor_state"] = False
+    d = {r.id: r for r in cs.run_case(faked["case"], faked["work"])}
+    assert d["C1.boot_disarmed"].result == "FAIL" and d["C2.state_rate"].result == "FAIL"
+
+
+def test_run_case_chassis_without_state_output_fails_without_running(faked):
+    case = make_case(path=faked["case"].node_block["path"])
+    case.node_block["outputs"] = ["odom"]
+    rs = cs.run_case(case, faked["work"])
+    assert [(r.id, r.result) for r in rs] == [("chassis.case", "FAIL")] and "state" in rs[0].evidence
+    assert FakeProc.instances == [] and faked["start"] == []
 
 
 def test_run_case_unknown_event_refused(faked):

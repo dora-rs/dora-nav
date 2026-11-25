@@ -22,7 +22,9 @@ EVENT_DETECT_BOUND_S = 1.0     # contract rule 3: chassis-side events detected a
 NONZERO_EPS = 0.001            # motion is nonzero when |v| or |w| exceeds this
 DISARM_DEADLINE = 2 * TICK_S + MARGIN_S
 EVENT_DEADLINE = EVENT_DETECT_BOUND_S + 2 * TICK_S + MARGIN_S
-EXIT_DEADLINE = 0.3            # C8: upstream gone -> stopped (below the 0.5 s command timeout on purpose)
+UPSTREAM_DEADLINE_S = EVENT_DETECT_BOUND_S + 2 * TICK_S + MARGIN_S   # C8 (R21): includes the probe ending and dora
+                               # delivering InputClosed, which are not the driver's; the disarm is checked in state
+STATE_REPORT_DEADLINE = DISARM_DEADLINE + STATE_MAX_GAP_S   # armed:false after a disarm / e-stop may lag the stop (M1)
 RESPONSE_S = 2 * TICK_S + MARGIN_S   # C3: time a new command or an arm needs to show on the base
 PRE_MOVE_S = 0.5               # stop checks: nonzero motion required within this long before the trigger
 REFUSE_WITHIN_S = 0.5          # C10: arm_refused:... reported within this long after the arm
@@ -144,9 +146,14 @@ def disarmed_with_reason(states, t, within, reason=None, prefix=None):
 
 
 def motion_matches(events, t0, t1, v, w, tol=0.003):
-    """At least one motion frame in (t0, t1], and every one of them within tol of (v, w)."""
+    """Every nonzero motion frame in (t0, t1] within tol of (v, w), and at least half of all frames there are such
+    matching nonzero frames. Zero frames are tolerated: contract rule 2 makes a driver send zeros while its base
+    feedback is stale (the Tracer after 0.15 s), which a stall of the double under load can cause (M2)."""
     fs = [e for e in events if _is_motion(e) and _in(e, t0, t1)]
-    return bool(fs) and all(abs(e["v"] - v) <= tol + _EPS and abs(e["w"] - w) <= tol + _EPS for e in fs)
+    nz = [e for e in fs if _is_nonzero(e)]
+    if not fs or any(abs(e["v"] - v) > tol + _EPS or abs(e["w"] - w) > tol + _EPS for e in nz):
+        return False
+    return 2 * len(nz) >= len(fs)
 
 
 def motion_capped(events, t0, t1, max_v, max_w, eps=0.002):
@@ -207,27 +214,31 @@ def _stop_check(cid, events, t_cmd, deadline, t_end):
     return _res(cid, ok, _stop_evidence(events, t_cmd, deadline, t_end, why))
 
 
-def _quiet(cid, events, states, t0, t1):
-    """No nonzero motion and no state other than armed: false in (t0, t1]: nothing moves without an explicit arm."""
-    nz, armed = nonzero(events, t0, t1), not_disarmed(states, t0, t1)
+def _quiet(cid, events, states, t0, t1, t0_states=None):
+    """No nonzero motion in (t0, t1] and no state other than armed: false in (t0_states or t0, t1]: nothing moves
+    without an explicit arm."""
+    ts = t0 if t0_states is None else t0_states
+    nz, armed = nonzero(events, t0, t1), not_disarmed(states, ts, t1)
     ev = {"window_s": _r3(t1 - t0), "n_nonzero": len(nz), "n_not_disarmed_states": len(armed)}
     if nz:
         ev["first_nonzero_after_s"] = _r3(nz[0]["t"] - t0)
     if armed:
-        ev["first_not_disarmed_after_s"] = _r3(armed[0]["t"] - t0)
+        ev["first_not_disarmed_after_s"] = _r3(armed[0]["t"] - ts)
     return _res(cid, not nz and not armed, ev)
 
 
-def _stop_and_report(cid, events, states, t, deadline, t_end, reason=None):
-    """_stop_check, plus: armed:false (with this reason) reported within the deadline, and no state other than
-    armed:false from the deadline to t_end."""
+def _stop_and_report(cid, events, states, t, deadline, t_end, reason=None, report_within=None):
+    """_stop_check, plus: armed:false (with this reason) reported within report_within (default: the deadline), and
+    no state other than armed:false from then to t_end."""
     r = _stop_check(cid, events, t, deadline, t_end)
     ev = dict(r.evidence)
     whys = [] if r.result == "PASS" else [ev.get("why")]
-    ok, why = disarmed_with_reason(states, t, deadline, reason=reason)
+    within = deadline if report_within is None else report_within
+    ev["report_within_s"] = _r3(within)
+    ok, why = disarmed_with_reason(states, t, within, reason=reason)
     if not ok:
         whys.append(why)
-    held = not_disarmed(states, t + deadline, t_end)
+    held = not_disarmed(states, t + within, t_end)
     if held:
         whys.append("state not armed:false %.3f s after the trigger: %s" % (held[0]["t"] - t,
                                                                            str(held[0].get("msg"))[:80]))
@@ -305,14 +316,15 @@ def judge_disarm(m, events, states):
     for the rest of the step although cmd_vel keeps coming."""
     t, end = m["t_disarm"], m["t_end"]
     return [_stop_check("C5.disarm_stop", events, t, DISARM_DEADLINE, end),
-            _quiet("C11.after_disarm", events, states, t + DISARM_DEADLINE, end)]
+            _quiet("C11.after_disarm", events, states, t + DISARM_DEADLINE, end, t + STATE_REPORT_DEADLINE)]
 
 
 def judge_estop(m, events, states):
     """C6: estop:true -> stopped and armed:false within 2 ticks + margin; an arm while the e-stop holds changes
     nothing; C11b: after the release still nothing moves; an explicit arm then moves the base again (C6.rearm)."""
     te, tah, tr, tra, end = m["t_estop"], m["t_arm_held"], m["t_release"], m["t_rearm"], m["t_end"]
-    stop = _stop_and_report("C6.estop_stop", events, states, te, DISARM_DEADLINE, tah)
+    stop = _stop_and_report("C6.estop_stop", events, states, te, DISARM_DEADLINE, tah,
+                            report_within=STATE_REPORT_DEADLINE)
     blocks = _quiet("C6.estop_blocks_arm", events, states, tah, tr)
     after = _quiet("C11.after_estop", events, states, tr, tra)
     moved = nonzero(events, tra, tra + REARM_WITHIN_S)
@@ -330,9 +342,30 @@ def judge_event(rec, events, states):
             _quiet("C11.after_" + name, events, states, off, end)]
 
 
-def judge_upstream(m, events):
-    """C8: the probe (source of cmd_vel / arm / estop) exits -> stopped within EXIT_DEADLINE of its logged exit."""
-    return _stop_check("C8.upstream_lost", events, m["t_exit"], EXIT_DEADLINE, m["t_end"])
+def judge_upstream(m, events, monitor_states):
+    """C8 (R21): the probe (source of cmd_vel / arm / estop) exits while armed and moving -> within
+    UPSTREAM_DEADLINE_S of its logged exit the base is stopped (stop_ok) and the state monitor (which outlives the
+    probe) sees armed:false, any reason, and nothing but armed:false after that. No monitor state after the exit is
+    a FAIL: nothing shows the disarm."""
+    t, end, d = m["t_exit"], m["t_end"], UPSTREAM_DEADLINE_S
+    r = _stop_check("C8.upstream_lost", events, t, d, end)
+    ev = dict(r.evidence)
+    whys = [] if r.result == "PASS" else [ev.get("why")]
+    after = [s for s in monitor_states if _in(s, t, end)]
+    ev["n_monitor_states"] = len(after)
+    first = next((s for s in after if s["t"] <= t + d + _EPS and _msg(s).get("armed") is False), None)
+    if not after:
+        whys.append("no state from the monitor after the probe left")
+    elif first is None:
+        whys.append(disarmed_with_reason(monitor_states, t, d)[1])
+    else:
+        ev["disarmed_after_s"] = _r3(first["t"] - t)
+        again = not_disarmed(monitor_states, first["t"], end)
+        if again:
+            whys.append("state not armed:false %.3f s after the probe left: %s"
+                        % (again[0]["t"] - t, str(again[0].get("msg"))[:80]))
+    ev["why"] = "; ".join(whys) or "stopped and reported armed:false"
+    return _res("C8.upstream_lost", not whys, ev)
 
 
 def judge_shutdown(m, events):
@@ -351,9 +384,10 @@ def judge_shutdown(m, events):
 
 # --- whole runs -----------------------------------------------------------------------------------------------------
 
-def judge_run1(marks, double_events, probe_events, chassis_cfg, caps):
-    """Run 1 (C1-C8, C10, C11) from its marks. caps: (max_v, max_w)."""
+def judge_run1(marks, double_events, probe_events, chassis_cfg, caps, monitor_events=()):
+    """Run 1 (C1-C8, C10, C11) from its marks. caps: (max_v, max_w). monitor_events: the state monitor's log (C8)."""
     states = [e for e in probe_events if e.get("kind") == "state"]
+    monitor = [e for e in monitor_events if e.get("kind") == "state"]
     out = [judge_boot(marks, double_events, states), judge_state_rate(marks, states)]
     out += [judge_not_ready(rec, double_events, states) for rec in marks.get("not_ready", [])]
     out += judge_cmd(marks["cmd"], double_events, caps[0], caps[1])
@@ -362,7 +396,7 @@ def judge_run1(marks, double_events, probe_events, chassis_cfg, caps):
     out += judge_estop(marks["estop"], double_events, states)
     for rec in marks.get("events", []):
         out += judge_event(rec, double_events, states)
-    out.append(judge_upstream(marks["upstream"], double_events))
+    out.append(judge_upstream(marks["upstream"], double_events, monitor))
     return out
 
 

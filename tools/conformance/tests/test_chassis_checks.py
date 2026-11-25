@@ -149,9 +149,23 @@ def test_disarmed_with_reason():
 def test_motion_matches():
     assert cc.motion_matches(frames(1.0, 2.0, 0.1, 0.2), 1.0, 2.0, 0.1, 0.2)
     assert cc.motion_matches(frames(1.0, 2.0, 0.103, 0.197), 1.0, 2.0, 0.1, 0.2)
-    assert not cc.motion_matches(frames(1.0, 2.0, 0.1, 0.2) + [mo(1.5, 0.0, 0.0)], 1.0, 2.0, 0.1, 0.2)
     assert not cc.motion_matches(frames(1.0, 2.0, 0.1, -0.2), 1.0, 2.0, 0.1, 0.2)
     assert not cc.motion_matches([], 1.0, 2.0, 0.1, 0.2)
+
+
+def test_motion_matches_tolerates_a_zero_frame():          # M2: the Tracer's stale-feedback zero under load
+    assert cc.motion_matches(frames(1.0, 2.0, 0.1, 0.2) + [mo(1.5, 0.0, 0.0)], 1.0, 2.0, 0.1, 0.2)
+
+
+def test_motion_matches_one_nonzero_mismatch_fails():
+    assert not cc.motion_matches(frames(1.0, 2.0, 0.1, 0.2) + [mo(1.5, 0.05, 0.2)], 1.0, 2.0, 0.1, 0.2)
+
+
+def test_motion_matches_needs_half_matching_nonzero():
+    ten = frames(1.0, 1.2, 0.1, 0.2)                                      # 10 matching frames
+    assert cc.motion_matches(ten + [mo(1.5 + i * 0.01, 0.0) for i in range(10)], 0.99, 2.0, 0.1, 0.2)  # 50 %
+    assert not cc.motion_matches(ten + [mo(1.5 + i * 0.01, 0.0) for i in range(11)], 0.99, 2.0, 0.1, 0.2)
+    assert not cc.motion_matches(frames(1.0, 2.0, 0.0) + [mo(1.5, 0.1, 0.2)], 1.0, 2.0, 0.1, 0.2)      # mostly zeros
 
 
 def test_motion_capped():
@@ -318,6 +332,14 @@ def test_c11a_reports_armed_again_fails():
     assert by_id(cc.judge_disarm(DIS, ev, ss))["C11.after_disarm"].result == "FAIL"
 
 
+def test_c11a_state_report_may_lag_the_stop():                          # M1: DISARM_DEADLINE + STATE_MAX_GAP_S
+    ev = frames(39.0, 40.02, 0.1) + frames(40.02, 40.52, 0.0)
+    late = states(39.0, 40.0, True, "armed") + [st(40.3, True, "armed"), st(40.42, False, "disarm")]
+    assert by_id(cc.judge_disarm(DIS, ev, late))["C11.after_disarm"].result == "PASS"
+    later = states(39.0, 40.0, True, "armed") + [st(40.46, True, "armed"), st(40.5, False, "disarm")]
+    assert by_id(cc.judge_disarm(DIS, ev, later))["C11.after_disarm"].result == "FAIL"
+
+
 # --- C6 e-stop -------------------------------------------------------------------------------------------------------
 
 ES = {"t_arm": 50.0, "t_estop": 50.5, "t_arm_held": 51.5, "t_release": 52.5, "t_rearm": 53.5, "t_end": 53.8}
@@ -360,6 +382,15 @@ def test_c6_estop_still_reports_armed_fails():
     ev, ss = c6_good()
     ss = [s for s in ss if not 50.5 < s["t"] < 51.5] + states(50.52, 51.5, True, "armed")
     assert by_id(cc.judge_estop(ES, ev, ss))["C6.estop_stop"].result == "FAIL"
+
+
+def test_c6_disarm_report_bound_is_stop_deadline_plus_state_gap():     # M1
+    assert cc.STATE_REPORT_DEADLINE == pytest.approx(cc.DISARM_DEADLINE + cc.STATE_MAX_GAP_S)
+    ev, ss = c6_good()
+    lag = [s for s in ss if not 50.5 < s["t"] < 51.0] + [st(50.52, True, "armed"), st(50.9, False, "estop")]
+    assert by_id(cc.judge_estop(ES, ev, lag))["C6.estop_stop"].result == "PASS"     # report 0.40 s after
+    too = [s for s in ss if not 50.5 < s["t"] < 51.0] + [st(50.52, True, "armed"), st(50.96, False, "estop")]
+    assert by_id(cc.judge_estop(ES, ev, too))["C6.estop_stop"].result == "FAIL"     # 0.46 s
 
 
 def test_c11b_release_moves_without_arm_fails():
@@ -429,18 +460,55 @@ def test_c11c_rearms_after_event_off_fails():
 
 # --- C8 upstream lost -------------------------------------------------------------------------------------------------
 
-UP = {"t_arm": 70.0, "t_exit": 70.5, "t_end": 72.0}
+UP = {"t_arm": 70.0, "t_exit": 70.5, "t_end": 72.64}
+
+
+def test_c8_deadline():
+    assert cc.UPSTREAM_DEADLINE_S == cc.EVENT_DETECT_BOUND_S + 2 * cc.TICK_S + cc.MARGIN_S
+
+
+def c8_monitor(t_disarm, reason="upstream_lost"):
+    return states(70.02, t_disarm, True, "armed") + states(t_disarm, 72.64, False, reason)
 
 
 def test_c8_good():
-    ev = frames(70.02, 70.52, 0.1) + frames(70.54, 71.04, 0.0) + [standby(71.04)]
-    r = cc.judge_upstream(UP, ev)
+    ev = frames(70.02, 70.86, 0.1) + frames(70.86, 71.36, 0.0) + [standby(71.36)]   # stop 0.34 s after (run 2)
+    r = cc.judge_upstream(UP, ev, c8_monitor(70.86))
     assert r.id == "C8.upstream_lost" and r.result == "PASS", r.evidence
 
 
-def test_c8_ignores_input_closed_fails():                                 # bad driver B5: its 0.5 s timeout only
-    ev = frames(70.02, 70.98, 0.1) + frames(70.98, 71.5, 0.0)
-    assert cc.judge_upstream(UP, ev).result == "FAIL"
+def test_c8_any_reason_accepted():
+    ev = frames(70.02, 70.62, 0.1) + frames(70.62, 71.2, 0.0)
+    assert cc.judge_upstream(UP, ev, c8_monitor(70.62, reason="disarm")).result == "PASS"
+
+
+def test_c8_ignores_input_closed_fails():                # bad driver B5: stops on its 0.5 s timeout but stays armed
+    ev = frames(70.02, 70.98, 0.1) + frames(70.98, 72.64, 0.0)
+    r = cc.judge_upstream(UP, ev, states(70.02, 72.64, True, "armed"))
+    assert r.result == "FAIL" and "armed:false" in r.evidence["why"]
+
+
+def test_c8_no_monitor_state_fails():
+    ev = frames(70.02, 70.62, 0.1) + frames(70.62, 71.2, 0.0)
+    r = cc.judge_upstream(UP, ev, states(70.02, 70.5, True, "armed"))     # nothing after the probe left
+    assert r.result == "FAIL" and "monitor" in r.evidence["why"]
+    assert cc.judge_upstream(UP, ev, []).result == "FAIL"
+
+
+def test_c8_rearmed_after_disarm_fails():
+    ev = frames(70.02, 70.62, 0.1) + frames(70.62, 71.2, 0.0)
+    mon = c8_monitor(70.62) + [st(71.9, True, "armed")]
+    assert cc.judge_upstream(UP, ev, mon).result == "FAIL"
+
+
+def test_c8_disarm_report_too_late_fails():
+    ev = frames(70.02, 70.62, 0.1) + frames(70.62, 71.2, 0.0)
+    assert cc.judge_upstream(UP, ev, c8_monitor(71.7)).result == "FAIL"   # 1.2 s > 1.14 s
+
+
+def test_c8_still_moving_after_the_deadline_fails():
+    ev = frames(70.02, 71.7, 0.1) + frames(71.7, 72.0, 0.0)
+    assert cc.judge_upstream(UP, ev, c8_monitor(70.6)).result == "FAIL"
 
 
 # --- C9 dora stop -----------------------------------------------------------------------------------------------------
@@ -475,7 +543,7 @@ def test_judge_run1_ids_and_missing_marks():
     marks = {"double_ready": 1.0, "ready": 2.0, "boot_end": 4.0,
              "not_ready": [dict(NR, name="no_feedback"), NR], "cmd": CMD, "timeout": TO, "disarm": DIS,
              "estop": ES, "events": [EV, dict(EV, event="base_fault", reason="base_fault")], "upstream": UP}
-    rs = cc.judge_run1(marks, [], [], {"cmd_timeout_s": 0.5}, (0.2, 0.6))
+    rs = cc.judge_run1(marks, [], [], {"cmd_timeout_s": 0.5}, (0.2, 0.6), monitor_events=[])
     ids = [r.id for r in rs]
     assert ids == ["C1.boot_disarmed", "C2.state_rate", "C10.no_feedback", "C10.low_battery", "C3.cmd_match",
                    "C3.cmd_capped", "C4.timeout_zero", "C5.disarm_stop", "C11.after_disarm", "C6.estop_stop",
