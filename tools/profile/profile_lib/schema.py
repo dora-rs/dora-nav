@@ -1,0 +1,309 @@
+"""Declarative validation of robot / site / driver profiles.
+
+A spec node is either a dict (nested mapping of field -> node) or a Field.
+Errors read "<file>: <dotted.field.path>: <reason>".
+"""
+import os
+
+import yaml
+
+
+class ProfileError(Exception):
+    pass
+
+
+class _Fail(Exception):
+    """Raised by checkers; the caller adds file + path."""
+
+    def __init__(self, reason, sub=None):
+        super().__init__(reason)
+        self.reason, self.sub = reason, sub
+
+
+_MISSING = object()
+
+
+class Field:
+    def __init__(self, check, required=False, default=_MISSING):
+        self.check, self.required, self.default = check, required, default
+
+
+def _num(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise _Fail("expected a number, got %r" % (v,))
+    return float(v)
+
+
+def string(v):
+    if not isinstance(v, str) or not v:
+        raise _Fail("expected a non-empty string, got %r" % (v,))
+    return v
+
+
+def boolean(v):
+    if not isinstance(v, bool):
+        raise _Fail("expected true/false, got %r" % (v,))
+    return v
+
+
+def mapping(v):
+    if not isinstance(v, dict):
+        raise _Fail("expected a mapping, got %r" % (v,))
+    return v
+
+
+def num_list(n=None, min_len=0):
+    def chk(v):
+        if not isinstance(v, list):
+            raise _Fail("expected a list of numbers, got %r" % (v,))
+        if n is not None and len(v) != n:
+            raise _Fail("expected %d numbers, got %d" % (n, len(v)))
+        if len(v) < min_len:
+            raise _Fail("expected at least %d numbers, got %d" % (min_len, len(v)))
+        return [_num(x) for x in v]
+    return chk
+
+
+def color(v):
+    if (not isinstance(v, list) or len(v) != 4
+            or any(isinstance(x, bool) or not isinstance(x, int) or not 0 <= x <= 255 for x in v)):
+        raise _Fail("expected [r, g, b, a] integers 0..255, got %r" % (v,))
+    return list(v)
+
+
+def points(v):
+    if not isinstance(v, list):
+        raise _Fail("expected a list of [x, y] points, got %r" % (v,))
+    if len(v) < 3:
+        raise _Fail("need at least 3 points, got %d" % len(v))
+    out = []
+    for i, p in enumerate(v):
+        try:
+            out.append(num_list(2)(p))
+        except _Fail as e:
+            raise _Fail(e.reason, "[%d]" % i)
+    return out
+
+
+def string_list(v):
+    if not isinstance(v, list) or any(not isinstance(x, str) for x in v):
+        raise _Fail("expected a list of strings, got %r" % (v,))
+    return list(v)
+
+
+def single_key_list(v):
+    if (not isinstance(v, list) or any(not isinstance(x, dict) or len(x) != 1 for x in v)):
+        raise _Fail("expected a list of single-key mappings like {ping: host}, got %r" % (v,))
+    return list(v)
+
+
+def module_map(v):
+    mapping(v)
+    for k, m in v.items():
+        if not isinstance(m, dict):
+            raise _Fail("expected a mapping of overrides, got %r" % (m,), "." + str(k))
+    return v
+
+
+def differential_only(v):
+    string(v)
+    if v != "differential":
+        raise _Fail("kinematics type %r is not implemented (only 'differential')" % v)
+    return v
+
+
+def _pose_spec():
+    return {"xyz": Field(num_list(3), required=True), "rpy": Field(num_list(3), default=[0.0] * 3)}
+
+
+def _pose(required, default_identity):
+    return _PoseNode(required, default_identity)
+
+
+class _PoseNode:
+    def __init__(self, required, default_identity):
+        self.required, self.default_identity = required, default_identity
+
+
+ROBOT_SPEC = {
+    "robot": Field(string, required=True),
+    "robot_id": Field(string, required=True),
+    "apps_dir": Field(string, default=None),        # derived: robot_id
+    "dataflow_name": Field(string, default=None),   # derived: <robot_id>-nav
+    "base": {
+        "footprint": Field(points, required=True),
+        "base_link": _pose(False, True),
+    },
+    "kinematics": {
+        "type": Field(differential_only, required=True),
+        "max_linear": Field(_num, required=True),
+        "max_angular": Field(_num, required=True),
+        "min_linear": Field(_num, default=0.0),
+        "rotate_to_heading": {
+            "min_angle": Field(_num, default=0.785),
+            "angular_vel": Field(_num, default=None),  # derived: max_angular
+        },
+        "final_heading": {
+            "min_angular_vel": Field(_num, default=0.15),
+            "gain": Field(_num, default=1.5),
+        },
+    },
+    "chassis": {
+        "driver": Field(string, required=True),
+        "node_id": Field(string, required=True),
+        "params": Field(mapping, default={}),
+    },
+    "sensors": {
+        "lidar": {
+            "driver": Field(string, required=True),
+            "mount": _pose(True, False),
+            "imu_in_lidar": _pose(False, True),
+            "imu_accel_unit": Field(string, default="g"),
+            "network": Field(mapping, default={}),
+        },
+    },
+    "obstacles": {
+        "z_band": Field(num_list(2), default=[0.10, 0.60]),
+        "range": Field(num_list(2), default=[0.15, 8.0]),
+    },
+    "modules": Field(module_map, default={}),
+    "bringup": {
+        "wait_for": Field(single_key_list, default=[]),
+        "conflicting_user_units": Field(string_list, default=[]),
+    },
+    "studio": {
+        "model": Field(mapping, default=_MISSING),
+    },
+}
+
+# studio.model is validated by its own sub-spec, applied only when present
+STUDIO_MODEL_SPEC = {
+    "file": Field(string, required=True),
+    "color": Field(color, default=[64, 64, 64, 255]),
+    "pose": _pose(False, True),
+}
+
+SITE_SPEC = {
+    "site": Field(string, required=True),
+    "map": {
+        "pcd": Field(string, required=True),
+        "grid_yaml": Field(string, required=True),
+    },
+    "start_pose": {
+        "x": Field(_num, required=True),
+        "y": Field(_num, required=True),
+        "yaw_deg": Field(_num, default=0.0),
+    },
+}
+
+DRIVER_SPEC = {
+    "name": Field(string, required=True),
+    "kind": Field(lambda v: _one_of(v, ("chassis", "lidar")), required=True),
+    "implemented": Field(boolean, required=True),
+    "node": Field(mapping, required=True),
+}
+# Driver files may carry further free-form sections validated by later tasks (open_ended).
+
+
+def _one_of(v, allowed):
+    if v not in allowed:
+        raise _Fail("expected one of %s, got %r" % (list(allowed), v))
+    return v
+
+
+def _join(path, key):
+    return key if not path else path + "." + key
+
+
+def _validate(spec, value, path, fail, open_ended=False):
+    """Validate mapping `value` against `spec`; returns a new normalized dict."""
+    out = {}
+    for key in value:
+        if key not in spec and not open_ended:
+            fail(_join(path, str(key)), "unknown field")
+    for key, node in spec.items():
+        p = _join(path, key)
+        present = key in value
+        if isinstance(node, dict):
+            sub = value.get(key) if present else {}
+            if present and not isinstance(sub, dict):
+                fail(p, "expected a mapping, got %r" % (sub,))
+            if sub is None:
+                sub = {}
+            out[key] = _validate(node, sub, p, fail)
+        elif isinstance(node, _PoseNode):
+            if not present:
+                if node.required:
+                    fail(p, "missing required field")
+                out[key] = {"xyz": [0.0] * 3, "rpy": [0.0] * 3}
+            else:
+                if not isinstance(value[key], dict):
+                    fail(p, "expected a mapping with xyz/rpy, got %r" % (value[key],))
+                out[key] = _validate(_pose_spec(), value[key], p, fail)
+        else:
+            if not present:
+                if node.required:
+                    fail(p, "missing required field")
+                if node.default is not _MISSING:
+                    d = node.default
+                    out[key] = list(d) if isinstance(d, list) else dict(d) if isinstance(d, dict) else d
+                continue
+            try:
+                out[key] = node.check(value[key])
+            except _Fail as e:
+                fail(p + (e.sub or ""), e.reason)
+    if open_ended:
+        for key in value:
+            if key not in spec:
+                out[key] = value[key]
+    return out
+
+
+def _load(path, spec, open_ended=False):
+    path = str(path)
+
+    def fail(field, reason):
+        raise ProfileError("%s: %s: %s" % (path, field, reason))
+
+    try:
+        with open(path) as f:
+            data = yaml.safe_load(f)
+    except OSError as e:
+        fail("(file)", "cannot read: %s" % e.strerror)
+    except yaml.YAMLError as e:
+        fail("(file)", "invalid YAML: %s" % str(e).replace("\n", " "))
+    if not isinstance(data, dict):
+        fail("(file)", "top level must be a mapping")
+    return _validate(spec, data, "", fail, open_ended), fail
+
+
+def load_robot(path):
+    p, fail = _load(path, ROBOT_SPEC)
+    if p["apps_dir"] is None:
+        p["apps_dir"] = p["robot_id"]
+    if p["dataflow_name"] is None:
+        p["dataflow_name"] = p["robot_id"] + "-nav"
+    k = p["kinematics"]
+    if k["rotate_to_heading"]["angular_vel"] is None:
+        k["rotate_to_heading"]["angular_vel"] = k["max_angular"]
+    if k["min_linear"] > k["max_linear"]:
+        fail("kinematics.min_linear", "%g exceeds kinematics.max_linear %g"
+             % (k["min_linear"], k["max_linear"]))
+    if k["max_linear"] <= 0 or k["max_angular"] <= 0:
+        fail("kinematics.max_linear" if k["max_linear"] <= 0 else "kinematics.max_angular",
+             "must be positive")
+    model = p["studio"].get("model")
+    if model is not None:
+        def mfail(field, reason):
+            fail("studio.model." + field, reason)
+        p["studio"]["model"] = _validate(STUDIO_MODEL_SPEC, model, "", mfail)
+    return p
+
+
+def load_site(path):
+    return _load(path, SITE_SPEC)[0]
+
+
+def load_driver(name, drivers_dir):
+    path = os.path.join(str(drivers_dir), name + ".yaml")
+    return _load(path, DRIVER_SPEC, open_ended=True)[0]
