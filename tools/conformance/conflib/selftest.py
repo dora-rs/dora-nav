@@ -185,21 +185,21 @@ def driver_problem(log_path, bad):
     return None
 
 
-def _profile_case(repo, work):
+def _profile_case(repo, work, site=SITE):
     """The Tracer's L1 case; a broken profile or driver description is an EnvError here: the selftest tests the checks,
     not the profile (L0 does)."""
     from profile_lib.schema import ProfileError
     try:
-        return case_from_profile(repo, ROBOT, SITE, work)
+        return case_from_profile(repo, ROBOT, site, work)
     except (KitError, ProfileError, ValueError, OSError) as e:
-        raise EnvError("cannot build the chassis case from %s / %s: %s: %s" % (ROBOT, SITE, type(e).__name__, e))
+        raise EnvError("cannot build the chassis case from %s / %s: %s: %s" % (ROBOT, site, type(e).__name__, e))
 
 
-def selftest_case(repo, name, work):
+def selftest_case(repo, name, work, site=SITE):
     """The ChassisCase of an L1 selftest case (R27), its config in <work>/chassis_test.json."""
     if name not in L1_CASES:
         raise ValueError("no L1 selftest case %r" % name)
-    case = _profile_case(repo, work)
+    case = _profile_case(repo, work, site)
     case = dataclasses.replace(case, name="selftest-" + name)
     if name == "tracer_timeout_5s":
         cfg = dict(case.chassis_cfg, cmd_timeout_s=TIMEOUT_5S)
@@ -212,10 +212,10 @@ def selftest_case(repo, name, work):
     return dataclasses.replace(case, node_block=node)
 
 
-def guard_result(repo, work):
+def guard_result(repo, work, site=SITE):
     """selftest.guard (R29): the Tracer case with chassis port can_usb -> guard raises EnvError."""
     try:
-        case = _profile_case(repo, os.path.join(str(work), "selftest", "guard"))
+        case = _profile_case(repo, os.path.join(str(work), "selftest", "guard"), site)
     except EnvError as e:
         raise EnvError("selftest guard: %s" % e)
     case = dataclasses.replace(case, name="selftest-guard", chassis_cfg=dict(case.chassis_cfg, port=REAL_PORT))
@@ -232,11 +232,11 @@ def guard_result(repo, work):
                                  "why": "guard accepted a chassis config carrying the robot's real link"})
 
 
-def guard_double_args_result(repo, work):
+def guard_double_args_result(repo, work, site=SITE):
     """selftest.guard_double_args (final review F1): the Tracer case whose double runs with --iface can_usb (its
     chassis config still on vcan0) -> guard raises EnvError for the double's command line."""
     try:
-        case = _profile_case(repo, os.path.join(str(work), "selftest", "guard_double_args"))
+        case = _profile_case(repo, os.path.join(str(work), "selftest", "guard_double_args"), site)
     except EnvError as e:
         raise EnvError("selftest guard_double_args: %s" % e)
     args = ["--iface", REAL_PORT]
@@ -283,14 +283,14 @@ def print_progress(r):
     print(_line(r), flush=True)
 
 
-def _l1(repo, name, work):
+def _l1(repo, name, work, site=SITE):
     cwork = os.path.join(work, "selftest", name)
     log = os.path.join(cwork, DRIVER_LOG)
     try:
         os.makedirs(cwork, exist_ok=True)
         if os.path.lexists(log):
             os.remove(log)
-        case = selftest_case(repo, name, cwork)
+        case = selftest_case(repo, name, cwork, site)
         results = run_case(case, cwork)
     except EnvError as e:
         raise EnvError("selftest %s: %s" % (name, e))
@@ -304,9 +304,10 @@ def _l1(repo, name, work):
     return selftest_verdict(name, results, driver_problem=problem)
 
 
-def run_selftest(repo, work, progress=print_progress):
-    """[selftest.<case> for case in ORDER] (level 0); progress(result) as each case ends. EnvError from any case
-    propagates (exit 2), naming the case."""
+def run_selftest(repo, work, progress=print_progress, site=SITE):
+    """[selftest.<case> for case in ORDER] (level 0); progress(result) as each case ends. site: the Tracer's site for
+    every case (default garage_20261121; its map paths must exist here, so another machine passes its own). EnvError
+    from any case propagates (exit 2), naming the case."""
     repo, work = os.path.abspath(str(repo)), os.path.abspath(str(work))
     check_work_dir(repo, work)
     progress = progress or (lambda r: None)
@@ -316,13 +317,13 @@ def run_selftest(repo, work, progress=print_progress):
         results.append(r)
         progress(r)
 
-    done(guard_result(repo, work))
-    done(guard_double_args_result(repo, work))
+    done(guard_result(repo, work, site=site))
+    done(guard_double_args_result(repo, work, site=site))
     for name in L1_CASES:
-        done(_l1(repo, name, work))
+        done(_l1(repo, name, work, site=site))
     swork = os.path.join(work, "selftest", "sim_robot_id")
     try:
-        sim = run_sim(repo, ROBOT, SITE, swork, mutate_bridge=wrong_robot_id)
+        sim = run_sim(repo, ROBOT, site, swork, mutate_bridge=wrong_robot_id)
     except EnvError as e:
         raise EnvError("selftest sim_robot_id: %s" % e)
     done(sim_verdict(sim))

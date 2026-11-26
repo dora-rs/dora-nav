@@ -9,7 +9,7 @@
 ```bash
 python3 tools/conformance/new_kit.py <车> [--new-driver <驱动>] [--repo DIR]
 python3 tools/conformance/run.py check --robot R --site S --level {0,1,2} [--work DIR] [--report FILE] [--repo DIR]
-python3 tools/conformance/run.py selftest [--work DIR] [--report FILE] [--repo DIR]
+python3 tools/conformance/run.py selftest [--site SITE] [--work DIR] [--report FILE] [--repo DIR]
 python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|report} [...]
 ```
 
@@ -17,7 +17,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 |---|---|
 | `new_kit.py` | 生成 `robots/<车>/robot.yaml`（物理量是 `TODO`）和 `kit.yaml`（`claims: 0`）。带 `--new-driver` 再生成驱动描述（`implemented: false`）、`modules/chassis/<驱动>_dora/README.md` 和替身骨架 `double/fake_<驱动>.py`。目标已存在就什么也不写，退出码 2 |
 | `run.py check` | 跑到 `--level` 为止的所有等级，打印每个检查一行和 `level: L<n>`，报告写到 `<work>/report.json`（`--report` 可改）。工作目录默认 `$TMPDIR/conformance/<车>`，不许在仓库的 `apps/` 里。等级 4 在这里被拒绝，用 `live` |
-| `run.py selftest` | 17 个用例：`guard`、`guard_double_args`、`good`、`B1`–`B12`、`tracer_timeout_5s`、`sim_robot_id`。证明检查抓得住 12 种坏驱动、不会误伤好驱动。约 14 分钟，报告 `<work>/selftest_report.json` |
+| `run.py selftest` | 17 个用例：`guard`、`guard_double_args`、`good`、`B1`–`B12`、`tracer_timeout_5s`、`sim_robot_id`。证明检查抓得住 12 种坏驱动、不会误伤好驱动。约 14 分钟，报告 `<work>/selftest_report.json`。`--site` 是所有用例用的 Tracer 场地，默认 `garage_20261121`（Orin 的地图路径）；别的机器用自己的场地，比如 opt5 用 `garage_20261121_opt5` |
 | `run.py live` | L4 实车清单，一次一步，只在用户说 go 之后运行。参数见 `run.py live --help` 和 `live <步骤> --help` |
 
 `live` 的步骤：`preflight`（只读，查定位可信、重定位跟踪、底盘未武装无故障）、`arm`、`goal --x --y --yaw-deg [--id]`（一个目标，距离不超过 `kit.yaml` 的 `live.max_goal_dist_m`；被打断或目标 ABORTED / CANCELED 时先撤防）、`disarm`、`estop`（车要静止：`chassis_state` 未武装且 1 s 内收到，1 s 内 `map_base` 散布 < 5 cm、至少 2 个位姿；定位静止时也抖 2–3 cm）、`release`、`report --robot R --site S`（把 `live.json` 合进检查报告，写 `report_l4.json`）。它们默认连 UDP 9998，读 `$NAV_LOG_DIR`（默认 `~/nvme/tracer_nav/dora_logs`）里的 `nav_logger` 记录。
@@ -45,7 +45,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | `live` | 这一步 PASS | 这一步 FAIL | 被拒绝（什么也没发）、环境问题或工具内部错误；**不一定什么也没发**，见下 |
 | `new_kit.py` | 写好了 | 不用 | 目标已存在、名字不合法、`--repo` 不对（什么也没写） |
 
-退出码 2 是环境或工具问题，**不是判定**：`vcan0` 不存在或没起来、`dora` 找不到或连不上、Studio 二进制缺失、替身中途退出、探针不应答、有残留的 `conf-*` 数据流或替身进程、端口被占、运行被 Ctrl-C / SIGTERM / SIGHUP 打断（清理照样做完，只有 finally 开头切换处理函数之前的几条字节码不在保护之内。清理进行中到达的这三个信号先记下，不会打断清理，清理做完以后再停止运行；`run.py` 启动时已被忽略的信号，比如 `nohup` 下的 SIGHUP、后台作业的 SIGINT，仍然忽略）。其中"替身中途退出"和"探针不应答"可能是驱动引起的（崩溃或发了坏帧）：数据流启动以后的退出码 2，原因那一行会给出底盘节点日志 `<work>/l1/out/<uuid>/log_<底盘节点>.jsonl`。
+退出码 2 是环境或工具问题，**不是判定**：`vcan0` 不存在或没起来、`dora` 找不到或连不上、Studio 二进制缺失、替身中途退出、探针不应答、有残留的 `conf-*` 数据流或替身进程、端口被占、L2 场地的地图文件在本机不存在（场地里是绝对路径，换机器要用这台机器的场地）、运行被 Ctrl-C / SIGTERM / SIGHUP 打断（清理照样做完，只有 finally 开头切换处理函数之前的几条字节码不在保护之内。清理进行中到达的这三个信号先记下，不会打断清理，清理做完以后再停止运行；`run.py` 启动时已被忽略的信号，比如 `nohup` 下的 SIGHUP、后台作业的 SIGINT，仍然忽略）。其中"替身中途退出"和"探针不应答"可能是驱动引起的（崩溃或发了坏帧）：数据流启动以后的退出码 2，原因那一行会给出底盘节点日志 `<work>/l1/out/<uuid>/log_<底盘节点>.jsonl`。
 
 `live` 的退出码 2 不一定表示什么也没发（每种情况 stderr 都会说明）：
 - `goal` 发出目标以后、交出那一次撤防之前出了工具内部错误（stderr 是 `internal error (not a verdict)`）：退出之前 `cmd_live` 的兜底已经发了那一次撤防，并在 `live.json` 记下 `L4.goal` FAIL（`backstop: true`；`live.json` 写不进去时改为在 stderr 说明）；

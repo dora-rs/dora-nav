@@ -38,6 +38,7 @@ from conflib.live import _STOP_SIGNALS, _quiet, _set_handler, _stop_handler  # n
 from conflib.live import add_parser as add_live_parser  # noqa: E402
 from conflib.report import (EnvError, apply_exceptions, level_reached, provenance, summary,  # noqa: E402
                             write_report)
+from conflib.selftest import SITE as SELFTEST_SITE  # noqa: E402
 from conflib.selftest import print_progress, run_selftest  # noqa: E402
 from conflib.sim_suite import run_sim  # noqa: E402
 from conflib.static_checks import check_work_dir, run_static  # noqa: E402
@@ -105,13 +106,13 @@ def cmd_selftest(args):
         os.makedirs(work, exist_ok=True)
     except OSError as e:
         raise EnvError("cannot create the work directory %s: %s" % (work, e.strerror or e))
-    results = run_selftest(repo, work, progress=print_progress)
+    results = run_selftest(repo, work, progress=print_progress, site=args.site)
     n_pass = sum(1 for r in results if r.result == "PASS")
     print("selftest: %d/%d PASS" % (n_pass, len(results)))
     report = args.report or os.path.join(work, "selftest_report.json")
     try:
         os.makedirs(os.path.dirname(os.path.abspath(report)), exist_ok=True)
-        write_report(report, {"kind": "selftest", "repo": repo, "work": work, "time": time.time(),
+        write_report(report, {"kind": "selftest", "repo": repo, "work": work, "site": args.site, "time": time.time(),
                               "provenance": provenance(repo)}, results, level=None)
     except OSError as e:
         raise EnvError("cannot write the report %s: %s" % (report, e.strerror or e))
@@ -131,6 +132,8 @@ def main(argv=None):
     c.set_defaults(fn=cmd_check)
     s = sub.add_parser("selftest", help="the checks' own test: two guard cases, a reference driver, twelve bad "
                        "drivers, the Tracer with a 5 s timeout, a wrong sim robot_id (17 cases, about 14 min)")
+    s.add_argument("--site", default=SELFTEST_SITE, help="the Tracer's site for every case; its map paths must exist "
+                   "on this machine (default: %(default)s, the Orin's)")
     s.add_argument("--work", help="work directory (default: $TMPDIR/conformance/selftest)")
     s.add_argument("--report", help="report file (default: <work>/selftest_report.json)")
     s.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")

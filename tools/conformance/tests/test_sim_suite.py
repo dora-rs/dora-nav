@@ -504,6 +504,7 @@ def faked(tmp_path, monkeypatch):
     monkeypatch.setattr(ss, "_now", lambda: st.clock)
     monkeypatch.setattr(ss, "_wall", st.wall)
     monkeypatch.setattr(ss, "_sleep", st.sleep)
+    monkeypatch.setattr(ss, "_map_exists", lambda path: True)   # the site's maps live on the car's checkout
     return st
 
 
@@ -923,3 +924,17 @@ def test_run_sim_a_signal_mid_run_still_interrupts_and_cleans_up(faked, monkeypa
     assert not os.path.exists(os.path.join(faked.work, "cmd_token"))
     h = stop_handlers["handler"]
     assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == {s: h for s in STOP_SIGNALS}
+
+
+# --- task 0 of phase 2: a site whose map files are missing on this machine (garage_20261121 on opt5) -----------------
+
+@pytest.mark.parametrize("missing", ["map.pcd", "map.yaml"])
+def test_run_sim_missing_site_map_is_env_error_before_start(faked, monkeypatch, missing):
+    """The site's map files must exist before anything starts: else sim2d / the planner exit at once, dora tears the
+    dataflow down and the run looks like "the bridge never answered"."""
+    monkeypatch.setattr(ss, "_map_exists", lambda path: not path.endswith(missing))
+    with pytest.raises(EnvError) as e:
+        go(faked)
+    msg = str(e.value)
+    assert missing in msg and "garage_20261121" in msg and "--site" in msg
+    assert faked.started is None and faked.stops == []

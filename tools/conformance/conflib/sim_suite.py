@@ -359,12 +359,29 @@ def guard_bridge(cfg):
 
 # --- profile, token, files ------------------------------------------------------------------------------------------
 
+_map_exists = os.path.isfile     # a seam: the tests' sites point at maps on the car's checkout
+
+
+def check_site_maps(site_d, site):
+    """EnvError when a map file of the site (map.pcd for the bridge, map.grid_yaml for the bridge, sim2d and the
+    planner) is missing on this machine: those nodes would exit at once and dora would tear the dataflow down, which
+    then looks like "the bridge never answered". A site is per machine (its paths are absolute)."""
+    m = site_d.get("map") or {}
+    for key in ("pcd", "grid_yaml"):
+        path = m.get(key)
+        if path and not _map_exists(path):
+            raise EnvError("site %s: map.%s %s does not exist on this machine (a site's map paths are absolute: "
+                           "use --site with a site for this machine, e.g. garage_20261121_opt5 on opt5)"
+                           % (site, key, path))
+
+
 def _profile(repo, robot, site, work):
     """(robot profile, test_goals, the generated bridge.json): the configs-only render, written to <work>/gen with a
-    clean environment (R13)."""
+    clean environment (R13). EnvError when the site's maps are missing (check_site_maps)."""
     from render import declared_env, load_profiles, render_outputs, write_outputs
 
     robot_d, site_d = load_profiles(repo, robot, site)
+    check_site_maps(site_d, site)
     gen = os.path.join(work, "gen")
     shutil.rmtree(gen, ignore_errors=True)
     out, files, _ = render_outputs(repo, robot, site, declared_env(None, {}), configs_only=True, out_dir=gen)

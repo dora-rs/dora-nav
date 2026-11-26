@@ -189,10 +189,10 @@ def _st(name, result="PASS"):
 
 def test_selftest_all_pass_exit0(tmp_path, monkeypatch, capsys):
     seen = []
-    monkeypatch.setattr(runmod, "run_selftest", lambda repo, work, progress=None: seen.append((repo, work)) or
-                        [_st("guard"), _st("good"), _st("B1")])
+    monkeypatch.setattr(runmod, "run_selftest", lambda repo, work, progress=None, site=None:
+                        seen.append((repo, work, site)) or [_st("guard"), _st("good"), _st("B1")])
     assert _selftest(tmp_path) == 0
-    assert seen == [(runmod.REPO, str(tmp_path / "w"))]
+    assert seen == [(runmod.REPO, str(tmp_path / "w"), "garage_20261121")]
     d = json.load(open(str(tmp_path / "w" / "selftest_report.json")))
     assert [x["id"] for x in d["results"]] == ["selftest.guard", "selftest.good", "selftest.B1"]
     assert d["meta"]["kind"] == "selftest"
@@ -200,7 +200,7 @@ def test_selftest_all_pass_exit0(tmp_path, monkeypatch, capsys):
 
 
 def test_selftest_prints_one_line_per_case_as_it_ends(tmp_path, monkeypatch, capsys):
-    def fake(repo, work, progress=None):
+    def fake(repo, work, progress=None, site=None):
         rs = [_st("guard"), _st("good", "FAIL")]
         for x in rs:
             progress(x)
@@ -525,3 +525,13 @@ def test_sigterm_still_interrupts_under_nohup(tmp_path, monkeypatch, capsys, saf
     assert "no KeyboardInterrupt" not in seen and cleaned == [signal.SIGTERM] and safety_handlers["hits"] == []
     assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
     assert "interrupted" in capsys.readouterr().err
+
+
+def test_selftest_site_option(tmp_path, monkeypatch):
+    """Task 0 of phase 2: --site picks the site (the Orin's garage_20261121 by default); it goes into the report."""
+    seen = []
+    monkeypatch.setattr(runmod, "run_selftest", lambda repo, work, progress=None, site=None:
+                        seen.append(site) or [_st("guard")])
+    assert _selftest(tmp_path, "--site", "garage_20261121_opt5") == 0
+    assert seen == ["garage_20261121_opt5"]
+    assert json.load(open(str(tmp_path / "w" / "selftest_report.json")))["meta"]["site"] == "garage_20261121_opt5"

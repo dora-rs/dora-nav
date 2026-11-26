@@ -500,3 +500,27 @@ def test_guard_case_needs_the_real_link_refusal(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "guard", other)
     v = st.guard_result(REPO, str(tmp_path))
     assert v.result == "FAIL" and "not for the real link" in v.evidence["why"] and "vcan0" in v.evidence["refused"]
+
+
+# --- task 0 of phase 2: the selftest runs on a given site (default garage_20261121, the Orin's) -----------------------
+
+def test_run_selftest_uses_the_given_site_everywhere(tmp_path, monkeypatch):
+    seen = []
+
+    def rec(kind):
+        def f(*a, **k):
+            seen.append((kind, k.get("site")))
+            return st._res(kind, True, {})
+        return f
+    monkeypatch.setattr(st, "guard_result", rec("guard"))
+    monkeypatch.setattr(st, "guard_double_args_result", rec("guard_double_args"))
+    monkeypatch.setattr(st, "_l1", lambda repo, name, work, site=None:
+                        seen.append((name, site)) or st._res(name, True, {}))
+    monkeypatch.setattr(st, "run_sim", lambda repo, robot, site, work, **k: seen.append(("sim", site)) or [])
+    monkeypatch.setattr(st, "sim_verdict", lambda results: st._res("sim_robot_id", True, {}))
+    st.run_selftest(REPO, str(tmp_path / "w"), progress=None, site="garage_20261121_opt5")
+    assert seen and all(s == "garage_20261121_opt5" for _, s in seen)
+    assert {k for k, _ in seen} == set(st.ORDER) - {"sim_robot_id"} | {"sim"}
+    seen.clear()
+    st.run_selftest(REPO, str(tmp_path / "w2"), progress=None)
+    assert all(s == "garage_20261121" for _, s in seen)
