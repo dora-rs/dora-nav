@@ -15,7 +15,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `tools/profile/templates/` | 数据流模板 `dataflow_common.yml`（雷达和底盘以外的全部节点）、桥配置模板 `bridge.json` |
 | `tests/golden/tracer_mini/` | 档案化以前 Tracer 手写的配置和数据流（06fac01 的原样拷贝）和车上装的桥配置。只给一致性测试用 |
 
-现有档案：`robots/tracer_mini`（AgileX Tracer Mini + Mid-360，车上在用）、`robots/go2_mid360`（Unitree Go2 + Mid-360，**草稿**：底盘驱动没实现，只能 `--configs-only`）。现有场地：`sites/garage_20261121`。
+现有档案：`robots/tracer_mini`（AgileX Tracer Mini + Mid-360，车上在用）、`robots/go2_mid360`（Unitree Go2 + Mid-360，第二期做成的套件：替身和仿真上过了 L0–L2，L4 还没做，开机脚本还不支持）。现有场地：`sites/garage_20261121`（Orin 上的路径）、`sites/garage_20261121_opt5`（同一张地图，opt5 上的路径）。
 
 ## 约定（不进档案）
 
@@ -155,10 +155,10 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
 
 **一台新车要交一整套"套件"（档案、驱动、硬件替身、场地目标点），并通过一致性测试。步骤、规则、"做完"的定义和审查员检查表见 `docs/ROBOT_KIT.md`；脚手架：`python3 tools/conformance/new_kit.py <车> [--new-driver <驱动>]`；测试工具：`tools/conformance/README.md`。** 下面是档案本身的要点，`ROBOT_KIT.md` 以它们为基础。
 
-1. **机器人档案。** 复制 `robots/tracer_mini/robot.yaml`（或草稿 `robots/go2_mid360/robot.yaml`）到 `robots/<新档案名>/robot.yaml`，改 `robot`、`robot_id` 和物理量：
+1. **机器人档案。** 复制 `robots/tracer_mini/robot.yaml`（或 `robots/go2_mid360/robot.yaml`）到 `robots/<新档案名>/robot.yaml`，改 `robot`、`robot_id` 和物理量：
    - 选好 `base_footprint` 参考点，所有车体量都相对它；
    - 雷达安装量的是雷达坐标系的原点和朝向。资料给的是相对 `base_link` 的值时，先换算到 `base_footprint`（Go2 档案的注释里有算法）；
-   - **`modules` 至少写 `pure_pursuit` 的安全项。** 模块的中性默认值是给仿真和单元测试用的：`pure_pursuit_default.json` 不做碰撞检查（`use_collision_detection: false`，也就没有停车区），也不检查路径和激光是否过期（`path_timeout_s`、`scan_timeout_s` 是 0）。照抄 Tracer 生成的 `pure_pursuit.json` 里的这几项（Go2 草稿就是这么写的）：
+   - **`modules` 至少写 `pure_pursuit` 的安全项。** 模块的中性默认值是给仿真和单元测试用的：`pure_pursuit_default.json` 不做碰撞检查（`use_collision_detection: false`，也就没有停车区），也不检查路径和激光是否过期（`path_timeout_s`、`scan_timeout_s` 是 0）。照抄 Tracer 生成的 `pure_pursuit.json` 里的这几项（Go2 的档案就是这么写的）：
      ```yaml
      modules:
        pure_pursuit:
@@ -184,7 +184,7 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
 ## 一致性测试
 
 ```bash
-python3 -m pytest -q tools/profile/tests                    # 档案、生成器、Go2 草稿、切换
+python3 -m pytest -q tools/profile/tests                    # 档案、生成器、Go2 档案、切换
 cd apps/tracer && python3 -m pytest -q test_viz_overlay.py  # 开机脚本（干跑）和可视化桥叠加
 ctest --test-dir <构建目录>                                  # 节点单元测试；4 个读 tests/golden/tracer_mini/
 ```

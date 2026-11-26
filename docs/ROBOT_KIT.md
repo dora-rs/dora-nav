@@ -2,7 +2,7 @@
 
 这份文件给一个 AI 代理：你只拿到这份文件、仓库和厂商资料，要做出一台新车的**套件**，不用问任何人。做不到的事（批准例外、上实车）这里都写明了谁来做。
 
-背景：`docs/ROBOT_PROFILE.md`（档案）、`docs/CHASSIS_CONTRACT.md`（底盘接口约定）、`tools/conformance/README.md`（测试工具）。设计：`docs/superpowers/specs/2026-11-25-robot-kit-conformance-design.md`。参考实现：`tracer_mini`（L1、L2 已通过；L4 要用户在车旁时才跑）。
+背景：`docs/ROBOT_PROFILE.md`（档案）、`docs/CHASSIS_CONTRACT.md`（底盘接口约定）、`tools/conformance/README.md`（测试工具）。设计：`docs/superpowers/specs/2026-11-25-robot-kit-conformance-design.md`。参考实现：`tracer_mini`（L1、L2 已通过；L4 要用户在车旁时才跑）；腿式机器人：`go2_mid360` + 驱动 `go2_twist`（L0–L2 已通过，L4 还没做）。
 
 ## 套件是什么
 
@@ -45,6 +45,8 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 - 生成 `robots/<车>/robot.yaml`（所有物理量是 `TODO`）和 `robots/<车>/kit.yaml`（`claims: 0`）。
 - 带 `--new-driver` 时再生成 `robots/_drivers/<驱动>.yaml`（`implemented: false`，有 `double:` 骨架）、`modules/chassis/<驱动>_dora/README.md` 和 `modules/chassis/<驱动>_dora/double/fake_<驱动>.py`（stdin / stdout 协议写好了，硬件部分是 `TODO`）。
 - 目标已存在就什么也不写，退出码 2。名字只能用字母、数字、`_`、`-`，不以数字或 `-` 开头。
+- **车已经有草稿**（`robots/<车>/` 已经存在）：不用 `new_kit.py` 生成档案，直接在草稿上填。要对照模板，就生成到一个只有空 `robots/` 目录的临时目录（`mkdir -p <临时目录>/robots`，再 `new_kit.py <车> --new-driver <驱动> --repo <临时目录>`），把需要的部分合进草稿。
+- 草稿有自己的共享测试时（比如第一期的 `tools/profile/tests/test_go2_draft.py`，写死了"驱动未实现"），填完草稿它会失败。规则 7 不许你改它：停下来写进报告，由用户更新（计入人工改动）。写草稿测试的人不要写死"未实现"这类草稿状态。
 - 此时 `python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0` 必然失败：`static.profile` 的证据是 `TODO left: kinematics.max_linear, chassis.params, ...`，列出的就是你要填的字段。`robot.yaml` 的字段写原路径，`kit.yaml` 的前面有 `kit.yaml:`，驱动的前面有 `<驱动>:`。
 - 填完 YAML 里的 `TODO` 以后，再对 `double/fake_<驱动>.py` 和节点源码执行 `grep -rn TODO`：这些 `TODO` 工具扫不到，要自己清掉。
 
@@ -85,7 +87,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 | 规则 | 驱动要做 | 检查 |
 |---|---|---|
 | 启动时撤防 | 启动和崩溃重启后只听，不向硬件发运动指令，直到收到 `arm`；`state` 里 `armed:false` | C1 |
-| `state` 输出 | 变化时立即发，平时至少每 0.2 s 一次，带 `armed` 和 `reason` | C2 |
+| `state` 输出 | 变化时立即发，平时至少每 0.2 s 一次，带 `armed` 和 `reason`；带 `error_code` 时 0 = 没故障（`live preflight` 这样读），硬件自己的状态码放别的字段（见契约） | C2 |
 | `cmd_vel` | 传给硬件，并按配置的 `max_v` / `max_w` 再限一次（差速车不倒车就 v ≥ 0）；收到后退指令时绝不向前开 | C3 |
 | 命令超时 | 武装时最新 `cmd_vel` 比 `cmd_timeout_s` 旧就发零速。**`cmd_timeout_s` ≤ 0.5 s** | C4 |
 | 撤防 | `arm:false` 后车停住：持续发零速，或先发零速再切到不接受运动的状态 | C5, C11 |
@@ -100,19 +102,36 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 - 链路会排队补发旧帧时（USB-CAN），要保证硬件最后收到的是零速度（Tracer 用 `link_fresh_s`，见 `tracer_dora_node/README.md`）。
 - **驱动里不许有只为测试存在的分支**：比如 `port` 以 `vcan` 开头就换一条路径。测试用的和实车用的是同一份代码，只是配置指向替身。
 - 节点输出里有 `state`，否则 L1 直接 FAIL（`chassis.case`）。
-- 配置默认文件 `modules/chassis/<驱动>_dora/config/<驱动>_default.json` 里要有 `cmd_timeout_s`、`max_v`、`max_w`。
+- 配置默认文件 `modules/chassis/<驱动>_dora/config/<驱动>_default.json` 里要有 `cmd_timeout_s`。`max_v`、`max_w` 只由驱动描述的 `config.from_profile` 从档案的 `kinematics` 派生：默认文件里不写（或写 `null`），节点拿不到数字就拒绝启动（规则 1：物理量只有一处）。
 - 节点是 C++ 时，二进制要在 `$DORA_NAV/build/` 里（`DORA_NAV` 默认 `~/nvme/DORA_NAV`）。Python 节点放在仓库里，节点块的 `path` 相对 `apps/<apps_dir>/`（比如 `../../modules/chassis/<驱动>_dora/<节点>.py`）。
+
+#### 内嵌 ROS 2 的节点
+
+硬件只能经 ROS 2 / DDS 访问时（比如 Go2 只认 DDS Security），驱动可以是内嵌 rclcpp 的 C++ Dora 节点。范例 `modules/chassis/go2_twist_dora/`（`CMakeLists.txt`、`src/ros_sport_link.cpp`）。要点：
+
+- 构建脚本会清掉 shell 里的 ROS 变量：模块的 CMake 自己给出 ROS 和消息包的位置（`CMAKE_PREFIX_PATH`、`AMENT_PREFIX_PATH`、`PYTHONPATH`，`Python3_EXECUTABLE` 写 `/usr/bin/python3`），做成缓存变量；找不到 rclcpp 时只跳过这个节点，不让整个构建失败。
+- dora 启动的节点没有 ROS 的 `LD_LIBRARY_PATH`：rmw 按库名 dlopen 的消息 typesupport 库（`lib<包>__rosidl_typesupport_introspection_cpp.so`）用 `-Wl,--no-as-needed` 直接链进可执行文件。
+- 节点在 `rclcpp::init` 之前按自己的配置设 `CYCLONEDDS_URI` 和 `RMW_IMPLEMENTATION`，domain 用 `rclcpp::InitOptions` 传；节点块的 `env` 不写链路值。
+- executor 在后台线程 spin，回调只往加锁的共享状态里写，安全判断都在 Dora 事件循环里。退出时先把停止指令发布出去，再 cancel、join、shutdown。
+- 逻辑和 I/O 分开：核心类经一个接口收发，GTest 用假链路测（同 `tracer_dora_node`）。
 
 ### 腿式机器人（比如 Go2）
 
-- 腿式机器人按差速使用，在 v1 范围内：`kinematics.type: differential`，只发 `linear.x` 和 `angular.z`，**不发 `linear.y`**。`kinematics.min_linear` 按机器人的死区填（走不动的最小速度）。
-- 读 `docs/CHASSIS_CONTRACT.md` 的"腿式机器人"一节：急停是"停止行走、原地站稳"，不是断电机；杀掉进程不等于停车，机器人会继续执行最后一条请求，所以驱动在撤防、急停、命令超时时要**主动发零速度**；机器人一侧也要有自己的命令超时。
+参考实现：`robots/go2_mid360` + 驱动 `go2_twist`（`modules/chassis/go2_twist_dora/`）。
+
+- 腿式机器人按差速使用，在 v1 范围内：`kinematics.type: differential`，只发 `linear.x` 和 `angular.z`，**不发 `linear.y`**。`kinematics.min_linear` 按机器人的线速度死区填（走不动的最小速度）；转向也有死区（慢速转向几乎不转）时，`final_heading.min_angular_vel` 填转得动的最小角速度。
+- 雷达装在机身上时可能看见自己的头和腿：对照安装位姿看 `obstacles.z_band` / `range` 会不会把机身算成障碍、落进停车区。拿不准就写进待确认清单（实车静止时看一帧扫描）。
+- 读 `docs/CHASSIS_CONTRACT.md` 的"腿式机器人"一节：急停是"停止行走、原地站稳"，不是断电机；杀掉进程不等于停车，机器人会继续执行最后一条请求，所以驱动在撤防、急停、命令超时时要**主动发零速度或停止指令**。机器人一侧有命令超时就用上；没有时写进待确认清单和剩余风险（节点被 SIGKILL 时停不下来），L4 之前由用户决定接受与否。
+- **武装中命令超时（或链路不新鲜）：只要还武装，每个 tick 发停止指令**（契约第 2 条）。
+- **和别的控制源共用运动话题时**（Go2 的遥控器、App 也发运动请求）：撤防、急停后发 `stop_hold_s` 的停止指令再静默，可以接受（持续发会和遥控器、App 抢话题），但要写进待确认清单，L4 验证机器人能站住。
 - 停车序列是"发零速度，保持站立"。`stop_ok`（`conflib/chassis_checks.py`）接受的"停了"是：期限内、最后一条非零运动之后，出现一帧零速度 `motion` 或一帧 `mode: standby`，并且期限之后没有非零运动。所以替身的 `mode: standby` 就是驱动自己的"不再接受运动"状态（站稳不动，不是趴下），或者驱动一直发零速度、替身只发 `motion` 零帧，两种都行。不要为了出 `standby` 让机器人趴下或断电。
-- 档案草稿 `robots/go2_mid360` 现在在 L0 的 `static.profile` 失败，证据是 `TODO left: chassis.params.cyclonedds_config`。这是草稿的预期状态，也是你要填的第一项。
+- 推荐做法（不是必须，范例 `go2_twist`）：
+  - **启动后补一段停止指令**：节点崩溃重启后是撤防状态、什么都不发，机器人可能还在执行前一个进程留下的运动。第一次看到新鲜上报、机器人在可行走状态、遥控器没人操作时，发 `stop_hold_s` 的停止指令，`state` 仍报撤防。C1 只数非零运动，和它兼容。
+  - **遥控接管只发短的一串停止指令**（Go2 是 3 个 tick）：长串可能盖掉操作员的遥控指令；C7 只要截止时间内有一帧停车。失联后的补发和启动那一段，遥控器有人操作时跳过。
 
 ### 3b 驱动描述
 
-补全 `robots/_drivers/<驱动>.yaml`：填 `node.path`，加 `config:`（`default`、`required_params`、`from_profile`：至少 `max_v: kinematics.max_linear`、`max_w: kinematics.max_angular`），有网络链路就加 `bringup_link_param`，然后改成 `implemented: true`。字段见 `ROBOT_PROFILE.md` "驱动描述"，范例 `robots/_drivers/tracer_agilex.yaml`。
+补全 `robots/_drivers/<驱动>.yaml`：填 `node.path`，加 `config:`（`default`、`required_params`、`from_profile`：至少 `max_v: kinematics.max_linear`、`max_w: kinematics.max_angular`），链路是一个网口或 CAN 口、并且是 `chassis.params` 的一个键时加 `bringup_link_param`（开机脚本等这个口 UP；DDS 这类链路参数是 domain 和配置文件的，不加），然后改成 `implemented: true`。字段见 `ROBOT_PROFILE.md` "驱动描述"，范例 `robots/_drivers/tracer_agilex.yaml`。
 
 **硬件链路必须是 `config.required_params` 的键，并由 `double.bind.params` 绑到替身。** 链路指驱动连硬件用的一切参数：CAN 口、串口、网卡、IP 和端口、DDS 的 domain 和配置文件。Tracer 的做法是 `required_params: [port]`、档案里 `chassis.params: {port: can_usb}`、`double.bind.params: {port: vcan0}`。
 
@@ -125,12 +144,13 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 - 地址只写 `127.0.0.1`（或 `::1`），网卡只写 `lo`。DDS 用一份测试专用的配置文件，只开 `lo`、不开组播、`Peers` 只有 `127.0.0.1`；domain 也和实车不同。
 - 这份测试配置和替身放在一起（比如 `modules/chassis/<驱动>_dora/double/`），由 `bind.params` 指过去，不改档案里实车用的配置。
 - `double.args` 里的地址同样只能是回环。
+- `bind.params` 里的文件路径（比如这份测试配置）可以写相对路径，相对仓库根目录，由驱动解析（范例 `go2_twist`：编译时记下仓库根）。实车档案的 `chassis.params` 只写绝对路径。
 
 `double:` 块：
 
 | 字段 | 内容 |
 |---|---|
-| `program` | 替身程序，相对仓库。`.py` 用当前的 `python3` 运行，别的当可执行文件 |
+| `program` | 替身程序，相对仓库。`.py` 用当前的 `python3`（工具自己的那个）运行，别的当可执行文件。替身要 ROS 时（rclpy 只在系统 Python 3.10 上），指向一个不是 `.py` 的启动脚本：清掉 venv 变量、source ROS，**写死 `/usr/bin/python3`** 再 `exec`；`exec` 时把启动脚本自己的路径放进参数（比如 `--launcher "$0"`），否则工具开始前找不到上次残留的替身。范例 `modules/chassis/go2_twist_dora/double/run_fake_go2.sh` |
 | `args` | 命令行参数，如 `[--iface, vcan0]` |
 | `bind.params` | 测试时覆盖 `chassis.params` 的值，让驱动连到替身。**要覆盖档案 `chassis.params` 的每一个键，并且不许等于档案里的真实值**：漏了一个键或等于真实值时 L1 拒绝运行，退出码 2（`guard()`）。链路键必须在 `config.required_params` 里；网络链路只能绑到本机回环（见上） |
 | `requires` | 测试前要准备好的东西，现在只认 `vcan0`。硬件不是 SocketCAN 时（比如 Go2 走 DDS）写 `[]` 或不写，替身用自己的办法（管道、伪终端、本机端口）。脚手架默认写了 `[vcan0]`，非 CAN 的车要改掉 |
@@ -147,7 +167,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
   - `{"cmd":"quit"}`。
 - **stdout**，每行一条 JSON，都带 `"t": time.monotonic()`：
   - `{"kind":"ready"}`：启动好以后发一次（5 s 内，否则 L1 退出码 2）；
-  - `{"kind":"motion","v":…,"w":…}`：驱动发给"硬件"的每一条运动指令；
+  - `{"kind":"motion","v":…,"w":…}`：驱动发给"硬件"的每一条运动指令。可选字段：`y`（横向速度，硬件收到了就写；`y ≠ 0` 也算运动，停车检查不会把它当零速）、`api`（硬件指令编号，比如 Go2 的 1008 Move、1003 StopMove；工具不读，只为在日志里分出停止指令和零速运动）；
   - `{"kind":"mode","mode":"command"|"standby"}`：驱动切换硬件模式（没有这个概念的硬件，只发 `motion`）。
 
 **替身最低要模拟的事件：**
@@ -189,7 +209,7 @@ test_goals:
 
 ## 第 6 步：运行和对照期望
 
-所有命令在仓库根目录用系统 `python3` 运行。工作目录不许在 `apps/` 里（默认 `$TMPDIR/conformance/<车>`）。
+所有命令在仓库根目录运行，`python3` 要装了 PyYAML（dora-lab 机器上就是 `source ~/dora-lab/env.sh` 之后的 `python3`，dora 的 venv）。工作目录不许在 `apps/` 里（默认 `$TMPDIR/conformance/<车>`）。场地里的地图是本机绝对路径：换机器要用这台机器的场地（比如 opt5 用 `garage_20261121_opt5`），`selftest` 的 `--site` 也一样；地图文件在本机不存在时 L2 退出码 2。
 
 ```bash
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0   # 不需要别的东西
@@ -286,7 +306,7 @@ exceptions:
 3. 审查员（另一个代理或人）按下面的检查表看过。
 4. 单元测试仍然全过：`python3 -m pytest -q tools/conformance/tests tools/profile/tests`，以及 `cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`；你的替身自己的测试也全过：`python3 -m pytest -q modules/chassis/<驱动>_dora/double/tests`。
 5. `kit.yaml` 的 `claims` 只写已经达到的等级（做完是 2）。`claims: 4` 要等 L4 在实车上通过才写。
-6. 交付时附上"待用户确认"清单：猜过的值、拿不到出处的值、提出的例外。
+6. 交付时附上"待用户确认"清单：猜过的值、拿不到出处的值、提出的例外、契约里做不到的条目和对契约的解释、只能在实车上验证的假设。
 
 **L4 要用户在场。** 你不要在实车上跑 `run.py live`。把命令和步骤交给用户，每一步由用户说"go"：
 
@@ -317,8 +337,9 @@ L4 发往 UDP 9998（实车的 `nav_command`），一次一步，从不自动接
 - [ ] 网络链路的测试绑定只用本机回环。怎么查：
   - `double.bind.params`、`double.args` 里的每个地址都是 `127.0.0.1` / `::1`，网卡都是 `lo`；
   - `bind.params` 指向的测试配置文件（比如 CycloneDDS 的 XML）只开 `lo`、不开组播、`Peers` 只有 `127.0.0.1`，domain 和实车不同；
-  - 跑 L1 的人在运行中用 `ss -tunap` 看替身和底盘节点的套接字，只绑在回环地址上。
-- [ ] 驱动的停车路径确实向硬件发了零速或待机，不是只依赖"进程被杀"（腿式机器人尤其要看）。
+  - 跑 L1 的人在运行中用 `ss -tunap` 看替身和底盘节点的套接字：带具体地址的套接字和连接对端都是回环；没有组播；绑 `0.0.0.0` 的只能是测试 domain 的端口，和实车 domain 的端口段不重叠（DDS domain *d* 从 7400 + 250·*d* 起）。Cyclone 0.10.5 的 unicast 套接字总绑 `0.0.0.0`，"只绑在回环地址上"对它做不到。
+- [ ] 驱动的停车路径确实向硬件发了零速或待机，不是只依赖"进程被杀"（腿式机器人尤其要看）。逐条看：撤防、急停、命令超时、链路不新鲜、底盘自己撤防（遥控、故障、失联）、上游断开、Stop / SIGTERM / SIGINT、崩溃重启；武装中命令超时是每个 tick 发；退出时停止指令发布出去之后才关链路。
+- [ ] 节点里有后台线程（比如 rclcpp 的 executor）时：回调线程只往加锁的共享状态里写，安全判断都在 Dora 事件循环里。
 - [ ] `cmd_timeout_s`、`max_v`、`max_w` 的默认值和档案一致，没有第二份。
 - [ ] `modules` 里没有物理量，安全项齐全，`inflation_radius` 和停车区按轮廓算过。
 - [ ] 每个例外都有出处，`approved_by` 是用户或用户指定的人，不是 AI 填的。
@@ -326,4 +347,4 @@ L4 发往 UDP 9998（实车的 `nav_command`），一次一步，从不自动接
 - [ ] `test_goals` 的点在地图自由空间里。
 - [ ] 没有改 `tools/conformance/`、别的车的档案、`apps/`；`git diff --stat` 只有这台车的文件。
 - [ ] 没有残留的 `TODO`：`grep -rn TODO robots/<车> modules/chassis/<驱动>_dora`。
-- [ ] 待用户确认清单是全的。
+- [ ] 待用户确认清单是全的：猜过的值、拿不到出处的值、契约里做不到的条目（比如机器人一侧的命令超时）、对契约的解释（比如撤防后静默）、只能在实车上验证的假设。

@@ -82,10 +82,10 @@
 
 位置 `modules/chassis/go2_twist_dora/double/`：
 
-- `fake_go2.py`：`FakeGo2` 只有逻辑，不 import ROS，用系统 `python3 -m pytest` 测；`main()` 做 I/O（rclpy 加 stdin/stdout JSON 协议，`ROBOT_KIT.md` §3c）。
-- `run_fake_go2.sh`：`double.program` 指向它（不是 `.py`，L1 把它当可执行文件直接运行）。清掉 venv 变量，source `/opt/ros/humble` 和 go2_ws 的 install，`exec /usr/bin/python3 fake_go2.py "$@"`。原因：L1 用当前的 `python3`（dora 的 3.11 venv）跑 `.py` 替身，rclpy 只在系统 3.10 上。
+- `fake_go2_twist.py`（2026-11-26 按 `ROBOT_KIT.md` 的命名改，原来写的是 `fake_go2.py` / `FakeGo2`）：`FakeHardware` 只有逻辑，不 import ROS，用系统 `python3 -m pytest` 测；`main()` 做 I/O（rclpy 加 stdin/stdout JSON 协议，`ROBOT_KIT.md` §3c）。
+- `run_fake_go2.sh`：`double.program` 指向它（不是 `.py`，L1 把它当可执行文件直接运行）。清掉 venv 变量，source `/opt/ros/humble` 和 go2_ws 的 install，`exec /usr/bin/python3 fake_go2_twist.py "$@"`。原因：L1 用当前的 `python3`（dora 的 3.11 venv）跑 `.py` 替身，rclpy 只在系统 3.10 上。
 - `cyclonedds_lo.xml`：只开 `lo`、不开组播、`Peers` 只有 `127.0.0.1`、不带安全。驱动和替身共用。
-- 测试：`double/tests/test_fake_go2.py`。
+- 测试：`double/tests/test_fake_go2_twist.py`。
 
 `double:` 块：`bind.params: {dds_domain: 77, cyclonedds_config: <仓库内 cyclonedds_lo.xml>}`；`requires: []`；`args` 里不出现单独的 `0`；`events`：`base_silent`、`rc_override`、`base_fault`；`not_ready`：`no_feedback`（BMS 有值再加 `low_battery`）。
 

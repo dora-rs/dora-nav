@@ -2,7 +2,7 @@
 
 给一台车的套件（档案、驱动、替身、场地目标点）做分级检查，并检查检查本身。怎么做一个新套件：`docs/ROBOT_KIT.md`。底盘要守的接口：`docs/CHASSIS_CONTRACT.md`。设计：`docs/superpowers/specs/2026-11-25-robot-kit-conformance-design.md`。
 
-只用 Python 标准库和 PyYAML。所有命令在仓库根目录用系统 `python3` 运行。
+只用 Python 标准库和 PyYAML。所有命令在仓库根目录运行，`python3` 要装了 PyYAML（dora-lab 机器上就是 `source ~/dora-lab/env.sh` 之后的 `python3`，dora 的 venv）。
 
 ## 命令
 
