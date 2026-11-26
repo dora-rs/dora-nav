@@ -174,6 +174,8 @@ def test_motion_capped():
     assert not cc.motion_capped(frames(1.0, 2.0, 0.2, -0.6021), 1.0, 2.0, 0.2, 0.6)
     assert not cc.motion_capped(frames(1.0, 2.0, 0.0, 0.0), 1.0, 2.0, 0.2, 0.6)        # needs one nonzero frame
     assert not cc.motion_capped(frames(1.0, 2.0, 1.0, 2.0), 1.0, 2.0, 0.2, 0.6)        # bad driver B8
+    assert cc.motion_capped(frames(1.0, 2.0, -0.2, 0.6), 1.0, 2.0, 0.2, 0.6)          # G2: symmetric in v
+    assert not cc.motion_capped(frames(1.0, 2.0, -0.2021, 0.6), 1.0, 2.0, 0.2, 0.6)
 
 
 def test_final_is_stop():
@@ -239,13 +241,62 @@ def test_c10_motion_fails():
 
 # --- C3 commands -----------------------------------------------------------------------------------------------------
 
-CMD = {"t_arm": 20.0, "t_cap": 21.0, "t_cap_end": 22.0, "v": 0.1, "w": 0.2, "v_over": 1.0, "w_over": 2.0}
+CMD = {"t_arm": 20.0, "t_cap": 21.0, "t_cap_end": 22.0, "t_neg": 22.0, "t_neg_end": 23.0, "v": 0.1, "w": 0.2,
+       "v_over": 1.0, "w_over": 2.0}
+C3_OK = frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.02, 0.2, 0.6)     # match, then capped
 
 
 def test_c3_good():
-    ev = frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.0, 0.2, 0.6)
+    ev = C3_OK + frames(22.02, 23.0, 0.0, -0.6)        # the Tracer: v clamped to [0, max_v], w to -max_w
     d = by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))
-    assert d["C3.cmd_match"].result == "PASS" and d["C3.cmd_capped"].result == "PASS"
+    assert [r.id for r in cc.judge_cmd(CMD, ev, 0.2, 0.6)] == ["C3.cmd_match", "C3.cmd_capped", "C3.cmd_capped_neg"]
+    assert all(r.result == "PASS" for r in d.values()), [(r.id, r.evidence) for r in d.values()]
+    assert d["C3.cmd_capped_neg"].evidence["sent"] == [-1.0, -2.0]
+
+
+# --- C3.cmd_capped_neg (final fix wave 2, G2 / R40): the (-v_over, -w_over) step ---------------------------------------
+
+def neg(v, w):
+    return by_id(cc.judge_cmd(CMD, C3_OK + frames(22.02, 23.0, v, w), 0.2, 0.6))["C3.cmd_capped_neg"]
+
+
+@pytest.mark.parametrize("v, w, result", [
+    (0.0, -0.6, "PASS"),           # the boundary: w = -max_w
+    (0.0, -0.6021, "FAIL"),        # past max_w + eps
+    (0.0, 0.6, "FAIL"),            # the sign of w lost on a negative command
+    (-0.2021, -0.6, "FAIL"),       # past -max_v - eps
+    (-0.2, -0.6, "PASS"),          # a driver that reverses, within the cap
+    (0.0, -0.3, "PASS"),           # w capped harder than max_w: still capped, sign kept
+    (-1.0, -2.0, "FAIL"),          # bad driver B8: no clamp
+])
+def test_c3_cmd_capped_neg_boundaries(v, w, result):
+    r = neg(v, w)
+    assert r.result == result, r.evidence
+    assert r.evidence.get(cc.PRECONDITION) is not False                   # a frame that moved: never absence-only
+
+
+def test_c3_cmd_capped_neg_a_single_positive_w_frame_fails():
+    ev = C3_OK + frames(22.02, 23.0, 0.0, -0.6) + [mo(22.5, 0.0, 0.01)]
+    assert by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))["C3.cmd_capped_neg"].result == "FAIL"
+
+
+def test_c3_cmd_capped_neg_ignores_the_previous_command_within_the_response_time():
+    """Frames of the capped positive command that land before t_neg + RESPONSE_S are the previous command's."""
+    ev = C3_OK + frames(22.0, 22.1, 0.2, 0.6) + frames(22.1, 23.0, 0.0, -0.6)
+    assert by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))["C3.cmd_capped_neg"].result == "PASS"
+
+
+def test_c3_cmd_capped_neg_absence_is_marked():
+    for ev in (C3_OK, C3_OK + frames(22.02, 23.0, 0.0, 0.0)):              # no frame at all / only zeros
+        r = by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))["C3.cmd_capped_neg"]
+        assert r.result == "FAIL" and r.evidence.get(cc.PRECONDITION) is False, r.evidence
+    r = by_id(cc.judge_cmd(CMD, C3_OK + frames(22.02, 23.0, 0.0, -0.6), None, 0.6))["C3.cmd_capped_neg"]
+    assert r.result == "FAIL" and r.evidence.get(cc.PRECONDITION) is False     # no caps known
+
+
+def test_c3_cmd_capped_is_symmetric_in_v():
+    ev = frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.02, -0.2021, 0.6) + frames(22.02, 23.0, 0.0, -0.6)
+    assert by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))["C3.cmd_capped"].result == "FAIL"
 
 
 def test_c3_uncapped_fails():                                             # bad driver B8
@@ -546,7 +597,7 @@ def test_judge_run1_ids_and_missing_marks():
     rs = cc.judge_run1(marks, [], [], {"cmd_timeout_s": 0.5}, (0.2, 0.6), monitor_events=[])
     ids = [r.id for r in rs]
     assert ids == ["C1.boot_disarmed", "C2.state_rate", "C10.no_feedback", "C10.low_battery", "C3.cmd_match",
-                   "C3.cmd_capped", "C4.timeout_zero", "C5.disarm_stop", "C11.after_disarm", "C6.estop_stop",
+                   "C3.cmd_capped", "C3.cmd_capped_neg", "C4.timeout_zero", "C5.disarm_stop", "C11.after_disarm", "C6.estop_stop",
                    "C6.estop_blocks_arm", "C11.after_estop", "C6.rearm", "C7.rc_override", "C11.after_rc_override",
                    "C7.base_fault", "C11.after_base_fault", "C8.upstream_lost"]
     assert all(r.level == 1 for r in rs)
@@ -591,7 +642,7 @@ def test_marker_on_absences():
     m = {"ready": 2.0, "upstream": {"t_exit": 4.0}}
     assert unmet(cc.judge_state_rate(m, []))                                # C2: no state
     d = by_id(cc.judge_cmd(CMD, [], 0.2, 0.6))
-    assert unmet(d["C3.cmd_match"]) and unmet(d["C3.cmd_capped"])          # C3: nothing reached the base
+    assert unmet(d["C3.cmd_match"]) and unmet(d["C3.cmd_capped"]) and unmet(d["C3.cmd_capped_neg"])   # C3: nothing
     ev = frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.0, 0.0, 0.0)
     assert unmet(by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))["C3.cmd_capped"])   # zeros: nothing to judge the cap on
     assert unmet(by_id(cc.judge_cmd(CMD, ev, None, 0.6))["C3.cmd_capped"])  # no caps known
@@ -610,6 +661,7 @@ def test_no_marker_on_the_violations_the_bad_drivers_show():
         cc.judge_state_rate({"ready": 2.0, "upstream": {"t_exit": 6.0}}, states(2.1, 6.0, False, "x", dt=1.0)),  # B6
         by_id(cc.judge_cmd(CMD, frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.0, 1.0, 2.0), 0.2, 0.6))[
             "C3.cmd_capped"],                                                                          # B8
+        by_id(cc.judge_cmd(CMD, C3_OK + frames(22.02, 23.0, -1.0, -2.0), 0.2, 0.6))["C3.cmd_capped_neg"],   # B8
         by_id(cc.judge_cmd(CMD, frames(20.02, 21.02, 0.05, 0.2), 0.2, 0.6))["C3.cmd_match"],          # wrong value
         cc.judge_timeout(TO, frames(29.0, 31.66, 0.2, 0.6), CFG),                                    # B2
         cc.judge_timeout(TO, frames(29.0, 31.66, 0.2, 0.6), {"cmd_timeout_s": 5.0}),                 # 5 s timeout

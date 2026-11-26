@@ -517,7 +517,7 @@ class Session:
 
 
 def timeline_run1(s, case, events, t_double_ready, t_ready):
-    """Run 1 (about 35 s on the Tracer). Returns the marks chassis_checks.judge_run1 reads. The command stream runs
+    """Run 1 (about 36 s on the Tracer). Returns the marks chassis_checks.judge_run1 reads. The command stream runs
     from the start to the probe's exit, so a driver that moves when it must not has something to move with."""
     m = {"double_ready": t_double_ready, "ready": t_ready}
     s.stream(CMD_V, CMD_W)
@@ -541,7 +541,7 @@ def timeline_run1(s, case, events, t_double_ready, t_ready):
     if prev is not None:
         prev["t_end"] = s.now()
 
-    # C3: commands pass, over-the-cap commands are capped
+    # C3: commands pass, over-the-cap commands are capped, both ways (the negative one keeps the sign of w)
     max_v, max_w = _caps(case)
     num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)   # noqa: E731
     v_over = max(1.0, 2 * max_v) if num(max_v) else 1.0
@@ -551,8 +551,11 @@ def timeline_run1(s, case, events, t_double_ready, t_ready):
     s.wait(CMD_WINDOW_S)
     t_cap = s.stream(v_over, w_over)
     s.wait(CMD_WINDOW_S)
-    m["cmd"] = {"t_arm": t_arm, "t_cap": t_cap, "t_cap_end": s.now(), "v": CMD_V, "w": CMD_W,
-                "v_over": v_over, "w_over": w_over}
+    t_cap_end = s.now()
+    t_neg = s.stream(-v_over, -w_over)
+    s.wait(CMD_WINDOW_S)
+    m["cmd"] = {"t_arm": t_arm, "t_cap": t_cap, "t_cap_end": t_cap_end, "t_neg": t_neg, "t_neg_end": s.now(),
+                "v": CMD_V, "w": CMD_W, "v_over": v_over, "w_over": w_over}
 
     # C4: the command stream stops; then commands again (arm again in case the driver disarms on a timeout)
     t_last = s.stream_off()

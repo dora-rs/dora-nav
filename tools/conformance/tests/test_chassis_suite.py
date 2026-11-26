@@ -795,6 +795,12 @@ def test_run_case_full_flow_ids(faked):
     assert {"cmd": "not_ready", "name": "low_battery", "on": True} in double_cmds
     ops = [o["op"] for o in FakeProbe.instances[0].ops]
     assert ops[-1] == "exit" and "estop" in ops and "stream_off" in ops
+    streams = [(o["v"], o["w"]) for o in FakeProbe.instances[0].ops if o["op"] == "stream"]
+    assert streams[:3] == [(0.1, 0.2), (1.0, 2.0), (-1.0, -2.0)]          # C3: match, over the cap, negative (G2)
+    allops = FakeProbe.instances[0].ops
+    i_neg = next(i for i, o in enumerate(allops) if o["op"] == "stream" and o["v"] < 0)
+    assert allops[i_neg + 1]["op"] == "stream_off"                         # then C4
+    assert "C3.cmd_capped_neg" in ids
 
 
 def test_run_case_skips_events_the_double_cannot_raise(faked):

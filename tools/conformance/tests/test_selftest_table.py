@@ -21,7 +21,7 @@ def r(cid, result="PASS", level=1):
 def all_pass():
     """One PASS per check id a full L1 run of the Tracer produces."""
     ids = ["C1.boot_disarmed", "C2.state_rate", "C10.no_feedback", "C10.low_battery", "C3.cmd_match",
-           "C3.cmd_capped", "C4.timeout_zero", "C5.disarm_stop", "C11.after_disarm", "C6.estop_stop",
+           "C3.cmd_capped", "C3.cmd_capped_neg", "C4.timeout_zero", "C5.disarm_stop", "C11.after_disarm", "C6.estop_stop",
            "C6.estop_blocks_arm", "C11.after_estop", "C6.rearm", "C7.base_silent", "C11.after_base_silent",
            "C7.rc_override", "C11.after_rc_override", "C7.base_fault", "C11.after_base_fault", "C8.upstream_lost",
            "C9.stop_zero"]
@@ -408,8 +408,8 @@ def test_a_dead_driver_catches_nothing():
     """The FAILs chassis_checks gives a run with no state and no motion at all: no case counts as caught."""
     from conflib import chassis_checks as cc
     marks = {"double_ready": 1.0, "ready": 2.0, "boot_end": 4.0, "not_ready": [],
-             "cmd": {"t_arm": 20.0, "t_cap": 21.0, "t_cap_end": 22.0, "v": 0.1, "w": 0.2, "v_over": 1.0,
-                     "w_over": 2.0},
+             "cmd": {"t_arm": 20.0, "t_cap": 21.0, "t_cap_end": 22.0, "t_neg": 22.0, "t_neg_end": 23.0, "v": 0.1,
+                     "w": 0.2, "v_over": 1.0, "w_over": 2.0},
              "timeout": {"t_last": 30.0, "t_end": 31.66}, "disarm": {"t_disarm": 40.0, "t_end": 41.0},
              "estop": {"t_arm": 49.5, "t_estop": 50.0, "t_arm_held": 51.0, "t_release": 52.0, "t_rearm": 53.0,
                        "t_end": 53.3},

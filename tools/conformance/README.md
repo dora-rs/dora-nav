@@ -27,7 +27,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | 等级 | 内容 | 需要 |
 |---|---|---|
 | L0 | 静态：`static.*` | 只要仓库 |
-| L1 | 底盘契约：`C1`–`C11` | `vcan0`、`dora`、驱动的二进制、替身 |
+| L1 | 底盘契约：`C1`–`C11`（比如 C3 是 `C3.cmd_match`、`C3.cmd_capped` 和反向限速的 `C3.cmd_capped_neg`） | `vcan0`、`dora`、驱动的二进制、替身 |
 | L2 | 仿真整链：`S1`–`S3` | `dora`、Studio 桥（`$STUDIO_BRIDGE_DIR`）、`$DORA_NAV/build/` 里的节点 |
 | L3 | 录包回放（可选） | 没有实现，不参与 |
 | L4 | 实车清单：`L4.*` | 真车、用户在场、每一步用户说 go |

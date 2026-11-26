@@ -164,10 +164,22 @@ def motion_matches(events, t0, t1, v, w, tol=0.003):
 
 
 def motion_capped(events, t0, t1, max_v, max_w, eps=0.002):
-    """At least one nonzero frame in (t0, t1], and every frame there has v <= max_v + eps and |w| <= max_w + eps."""
+    """At least one nonzero frame in (t0, t1], and every frame there has -max_v - eps <= v <= max_v + eps and
+    |w| <= max_w + eps."""
     fs = [e for e in events if _is_motion(e) and _in(e, t0, t1)]
     return any(_is_nonzero(e) for e in fs) and \
-        all(e["v"] <= max_v + eps + _EPS and abs(e["w"]) <= max_w + eps + _EPS for e in fs)
+        all(abs(e["v"]) <= max_v + eps + _EPS and abs(e["w"]) <= max_w + eps + _EPS for e in fs)
+
+
+def wrong_sign_w(events, t0, t1):
+    """Frames in (t0, t1] with a nonzero w that is not negative (the answer to a negative angular command)."""
+    return [e for e in events if _is_motion(e) and _in(e, t0, t1) and e["w"] > -NONZERO_EPS and
+            abs(e["w"]) > NONZERO_EPS]
+
+
+def motion_capped_neg(events, t0, t1, max_v, max_w, eps=0.002):
+    """motion_capped, and every frame with a nonzero w has w < 0: a negative command is capped, not mirrored."""
+    return motion_capped(events, t0, t1, max_v, max_w, eps) and not wrong_sign_w(events, t0, t1)
 
 
 def final_is_stop(events, t_stop):
@@ -314,8 +326,11 @@ def judge_not_ready(rec, events, states):
 
 
 def judge_cmd(m, events, max_v, max_w):
-    """C3: armed, (v, w) reaches the base as sent; an over-the-cap command is capped at max_v / max_w."""
+    """C3: armed, (v, w) reaches the base as sent; an over-the-cap command is capped at max_v / max_w in both
+    directions: C3.cmd_capped for (v_over, w_over), C3.cmd_capped_neg for (-v_over, -w_over), whose nonzero w must
+    stay negative (R40). A driver that never reverses sends v = 0 there (the Tracer clamps v to [0, max_v])."""
     a, c, e = m["t_arm"], m["t_cap"], m["t_cap_end"]
+    n, ne = m["t_neg"], m["t_neg_end"]
     ok = motion_matches(events, a + RESPONSE_S, c, m["v"], m["w"])
     ev = dict(_motion_summary(events, a + RESPONSE_S, c), sent=[m["v"], m["w"]])
     if not ok and not nonzero(events, a + RESPONSE_S, c):
@@ -323,13 +338,27 @@ def judge_cmd(m, events, max_v, max_w):
     r1 = _res("C3.cmd_match", ok, ev)
     num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)   # noqa: E731
     if not (num(max_v) and num(max_w)):
-        return [r1, _res("C3.cmd_capped", False,
-                         _unmet({"why": "no max_v / max_w in the chassis config or the profile"}))]
+        return [r1] + [_res(cid, False, _unmet({"why": "no max_v / max_w in the chassis config or the profile"}))
+                       for cid in ("C3.cmd_capped", "C3.cmd_capped_neg")]
     ok = motion_capped(events, c + RESPONSE_S, e, max_v, max_w)
     ev = dict(_motion_summary(events, c + RESPONSE_S, e), sent=[m["v_over"], m["w_over"]], caps=[max_v, max_w])
     if not ok and not nonzero(events, c + RESPONSE_S, e):
         _unmet(ev)                     # nothing moved: no cap to judge
-    return [r1, _res("C3.cmd_capped", ok, ev)]
+    r2 = _res("C3.cmd_capped", ok, ev)
+    t0 = n + RESPONSE_S
+    ok = motion_capped_neg(events, t0, ne, max_v, max_w)
+    ev = dict(_motion_summary(events, t0, ne), sent=[-m["v_over"], -m["w_over"]], caps=[max_v, max_w])
+    if ok:
+        ev["why"] = "capped, w keeps its sign"
+    elif not nonzero(events, t0, ne):
+        ev["why"] = "no nonzero frame for the negative command"
+        _unmet(ev)                     # nothing moved (or nothing at all): no cap to judge
+    else:
+        sign = wrong_sign_w(events, t0, ne)
+        ev["why"] = "; ".join(x for x in (
+            "outside the caps" if not motion_capped(events, t0, ne, max_v, max_w) else "",
+            "%d frame(s) with w >= 0 on a negative command" % len(sign) if sign else "") if x)
+    return [r1, r2, _res("C3.cmd_capped_neg", ok, ev)]
 
 
 def judge_timeout(m, events, chassis_cfg):

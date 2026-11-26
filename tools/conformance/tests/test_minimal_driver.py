@@ -726,6 +726,24 @@ def test_simulated_l1_the_good_driver_passes_every_check(tracer_case):
     rs = simulated_l1(tracer_case, None)
     assert {r.id.split(".")[0] for r in rs} == {"C%d" % n for n in range(1, 12)}
     assert [(r.id, r.evidence) for r in rs if r.result != "PASS"] == []
+    assert [r.id for r in rs if r.id.startswith("C3.")] == ["C3.cmd_match", "C3.cmd_capped", "C3.cmd_capped_neg"]
+
+
+def test_simulated_l1_the_negative_over_cap_step(tracer_case):
+    """Final fix wave 2, G2: run 1 streams (-v_over, -w_over) for CMD_WINDOW_S after the positive over-cap step. The
+    good driver (as the Tracer) clamps v to [0, max_v] and keeps the sign of w: (0, -max_w) reaches the base."""
+    b = Bench(None)
+    m = cs.timeline_run1(b, tracer_case, list(tracer_case.double["events"]), 0.0, b.t_ready)["cmd"]
+    assert m["t_cap"] < m["t_cap_end"] <= m["t_neg"] < m["t_neg_end"]
+    assert abs(m["t_neg_end"] - m["t_neg"] - cs.CMD_WINDOW_S) < 0.01
+    sent = {(e["v"], e["w"]) for e in b.double if e.get("kind") == "motion" and m["t_neg"] + 0.05 < e["t"] <= m["t_neg_end"]}
+    assert sent == {(0.0, -CFG["max_w"])}, sent
+
+
+def test_simulated_l1_b8_fails_the_negative_cap_too(tracer_case):
+    r = {x.id: x for x in simulated_l1(tracer_case, "B8")}["C3.cmd_capped_neg"]
+    assert r.result == "FAIL" and r.evidence.get("precondition") is not False, r.evidence
+    assert r.evidence["v"][0] < -CFG["max_v"], r.evidence
 
 
 # each variant's own catch: the check whose FAIL is the violation (not an absence-only FAIL of its group)

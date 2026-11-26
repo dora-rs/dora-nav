@@ -206,7 +206,7 @@ python3 tools/conformance/run.py selftest                                      #
 |---|---|
 | `C1.boot_disarmed` | 启动后不动、不报武装 |
 | `C2.state_rate` | `state` 间隔 ≤ 0.3 s（契约 0.2 s 加 0.1 s 调度余量） |
-| `C3.cmd_match`、`C3.cmd_capped` | 指令传到硬件；超过 `max_v` / `max_w` 的被限住 |
+| `C3.cmd_match`、`C3.cmd_capped`、`C3.cmd_capped_neg` | 指令传到硬件；超过 `max_v` / `max_w` 的被限住，正反两个方向都限：反向超限指令 `(-v, -w)` 到硬件时 `-max_v ≤ v ≤ max_v`、`|w| ≤ max_w`，非零的 `w` 仍是负的（不倒车的车发 `v = 0`） |
 | `C4.timeout_zero` | 指令停发后在 `min(cmd_timeout_s, 0.5)` 加余量内停车 |
 | `C5.disarm_stop` | 撤防后停车 |
 | `C6.estop_stop`、`C6.estop_blocks_arm`、`C6.rearm` | 急停停车；急停期间 `arm` 不动；松开后显式 `arm` 才动 |
