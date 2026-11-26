@@ -3,7 +3,7 @@
 
 A small Dora node that keeps docs/CHASSIS_CONTRACT.md the way tracer_dora_node does (modules/chassis/tracer_dora_node,
 src/tracer_core.cpp) and speaks the AgileX Tracer CAN protocol (tracer_can.py of the double) on a virtual CAN
-interface, so the fake Tracer base and the L1 suite serve it unchanged. With env BAD=B1..B11 it breaks exactly one
+interface, so the fake Tracer base and the L1 suite serve it unchanged. With env BAD=B1..B12 it breaks exactly one
 contract rule; `run.py selftest` asserts that L1 catches each one (conflib/selftest.py).
 
 Run by dora with the daemon's python (the venv: dora, pyarrow, numpy); only main() imports them, so the logic
@@ -11,7 +11,7 @@ Run by dora with the daemon's python (the venv: dora, pyarrow, numpy); only main
 
 argv[1]  JSON config (the L1 chassis_test.json): port (a vcan interface only), cmd_timeout_s, max_v, max_w,
          stop_hold_s (0.5), min_battery_v (22.0), base_silent_s (1.0), link_fresh_s (0.15)
-env      BAD     unset or empty: the reference driver; B1..B11: one violation (BADS)
+env      BAD     unset or empty: the reference driver; B1..B12: one violation (BADS)
 inputs   cmd_vel {"linear":{"x"},"angular":{"z"}} (missing fields 0), arm {"arm":bool}, estop {"estop":bool},
          tick (dora/timer/millis/20): the CAN socket is read (0x211, 0x221, non-blocking), 0x111 sent, state published
 outputs  state   {"mode","armed","estop","reason","control_mode","vehicle_state","error_code","battery_v","timestamp"}
@@ -38,7 +38,8 @@ The variants (each changes this one behaviour and nothing else):
   B6 state only every 1.0 s                B7 exits at once on Stop (no zeros, no standby)
   B8 no clamp to max_v / max_w             B9 an rc takeover stops as it should but reports reason "disarm"
   B10 arm accepted without base feedback (the no_base_state check skipped; base_silent still stops it next tick)
-  B11 armed before an e-stop: armed again by itself on the release (no new arm)"""
+  B11 armed before an e-stop: armed again by itself on the release (no new arm)
+  B12 drives forward on a reverse command: v mirrored to +|v|, then clamped to [0, max_v] as usual"""
 import json
 import os
 import signal
@@ -53,7 +54,7 @@ DOUBLE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, DOUBLE_DIR)
 import tracer_can as tc  # noqa: E402
 
-BADS = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11")
+BADS = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12")
 LOG_NAME = "minimal_driver.jsonl"
 TICK_S = 0.02
 STATE_PERIOD_S = 0.2           # the contract's cadence (and tracer_dora_node's)
@@ -245,6 +246,8 @@ class MinimalTracer:
             fresh = live and self.cmd_t is not None and \
                 (self.bad == "B2" or t - self.cmd_t <= self.cmd_timeout_s + _EPS)
             v, w = (self.cmd_v, self.cmd_w) if fresh else (0.0, 0.0)
+            if self.bad == "B12":
+                v = abs(v)                 # B12: a reverse command driven forward
             if self.bad != "B8":
                 v, w = _clamp(v, 0.0, self.max_v), _clamp(w, -self.max_w, self.max_w)
             frames.append((tc.MOTION_CMD_ID, tc.encode_motion_cmd(v, w)))

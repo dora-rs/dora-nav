@@ -37,22 +37,23 @@ def with_result(results, cid, result):
 def test_selftest_table_is_the_plans():
     assert st.SELFTEST == {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"}, "B5": {"C8"},
                            "B6": {"C2"}, "B7": {"C9"}, "B8": {"C3"}, "B9": {"C7"}, "B10": {"C10"}, "B11": {"C11"},
-                           "tracer_timeout_5s": {"C4"}}
+                           "B12": {"C3"}, "tracer_timeout_5s": {"C4"}}
 
 
 def test_every_bad_driver_targets_one_group_of_c1_to_c11():
     bads = [k for k in st.SELFTEST if k.startswith("B")]
-    assert bads == ["B%d" % n for n in range(1, 12)]
+    assert bads == ["B%d" % n for n in range(1, 13)]
     for k in bads:
         assert len(st.SELFTEST[k]) == 1, k
         (g,) = st.SELFTEST[k]
         assert g in {"C%d" % n for n in range(1, 12)}, (k, g)
-    assert len({next(iter(st.SELFTEST[k])) for k in bads}) == 11         # eleven different rules: C1-C11
+    assert {next(iter(st.SELFTEST[k])) for k in bads} == {"C%d" % n for n in range(1, 12)}   # every rule C1-C11
+    assert [k for k in bads if st.SELFTEST[k] == {"C3"}] == ["B8", "B12"]  # C3: no cap; a reverse command driven forward
 
 
 def test_order_is_guard_good_bad_timeout_sim():
     assert st.ORDER == ("guard", "guard_double_args", "good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8",
-                        "B9", "B10", "B11", "tracer_timeout_5s", "sim_robot_id")
+                        "B9", "B10", "B11", "B12", "tracer_timeout_5s", "sim_robot_id")
     assert set(st.L1_CASES) == set(st.SELFTEST)
 
 
@@ -62,7 +63,7 @@ def test_the_driver_exists_and_shares_the_log_name():
     spec = importlib.util.spec_from_file_location("minimal_tracer_driver_t", DRIVER)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    assert m.LOG_NAME == st.DRIVER_LOG and m.BADS == tuple("B%d" % n for n in range(1, 12))
+    assert m.LOG_NAME == st.DRIVER_LOG and m.BADS == tuple("B%d" % n for n in range(1, 13))
 
 
 # --- verdicts -------------------------------------------------------------------------------------------------------
@@ -112,8 +113,8 @@ def test_other_groups_failing_too_do_not_matter():
 
 
 @pytest.mark.parametrize("case, cid", [("B9", "C7.rc_override"), ("B10", "C10.no_feedback"),
-                                       ("B11", "C11.after_estop")])
-def test_b9_to_b11_are_caught_by_their_check(case, cid):                # final review F6
+                                       ("B11", "C11.after_estop"), ("B12", "C3.cmd_capped_neg")])
+def test_b9_to_b12_are_caught_by_their_check(case, cid):                # final review F6; B12: pre-phase-2 P1
     assert st.selftest_verdict(case, all_pass()).result == "FAIL"
     v = st.selftest_verdict(case, with_result(all_pass(), cid, "FAIL"))
     assert v.result == "PASS" and v.evidence["caught_by"] == [cid]
@@ -145,7 +146,7 @@ def test_a_driver_problem_is_never_a_catch():
 
 def test_unknown_case_is_an_error():
     with pytest.raises(ValueError):
-        st.selftest_verdict("B12", all_pass())
+        st.selftest_verdict("B13", all_pass())
 
 
 # --- the driver's own log -------------------------------------------------------------------------------------------
@@ -392,7 +393,8 @@ def replace(results, new):
                                        ("B3", "C5.disarm_stop"), ("B4", "C6.rearm"), ("B5", "C8.upstream_lost"),
                                        ("B6", "C2.state_rate"), ("B7", "C9.stop_zero"), ("B8", "C3.cmd_capped"),
                                        ("B9", "C7.rc_override"), ("B10", "C10.no_feedback"),
-                                       ("B11", "C11.after_estop"), ("tracer_timeout_5s", "C4.timeout_zero")])
+                                       ("B11", "C11.after_estop"), ("B12", "C3.cmd_capped_neg"),
+                                       ("tracer_timeout_5s", "C4.timeout_zero")])
 def test_a_precondition_fail_is_never_a_catch(case, cid):
     v = st.selftest_verdict(case, replace(all_pass(), marked(cid)))
     assert v.result == "FAIL" and v.evidence["caught_by"] == [] and v.evidence["precondition_fails"] == [cid]

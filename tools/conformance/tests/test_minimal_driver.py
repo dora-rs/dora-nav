@@ -97,7 +97,7 @@ def test_parse_bad():
     for b in md.BADS:
         assert md.parse_bad(b) == b
     with pytest.raises(ValueError):
-        md.parse_bad("B12")
+        md.parse_bad("B13")
     with pytest.raises(ValueError):
         md.MinimalTracer(CFG, "B0")
 
@@ -449,6 +449,22 @@ def test_b8_skips_the_clamp():
     assert {motion(f) for _, f in k.run(0.1)} == {(1.0, 2.0)}
 
 
+@pytest.mark.parametrize("cmd, sent", [((-1.0, -2.0), (0.2, -0.6)), ((-0.1, 0.2), (0.1, 0.2)),
+                                       ((-0.15, -0.5), (0.15, -0.5))])
+def test_b12_drives_forward_on_a_reverse_command(cmd, sent):
+    """B12 (pre-phase-2 P1): v mirrored (+|v|), then the usual clamp; w as the good driver."""
+    k = armed("B12", cmd=cmd)
+    assert {motion(f) for _, f in k.run(0.1)} == {sent}
+    good = armed(cmd=cmd)
+    assert {motion(f) for _, f in good.run(0.1)} == {(0.0, sent[1])}       # the good driver: v clamped to 0
+
+
+@pytest.mark.parametrize("cmd", [(1.0, 2.0), (0.15, -0.5), (0.0, -0.3)])
+def test_b12_forward_commands_unchanged(cmd):
+    k, good = armed("B12", cmd=cmd), armed(cmd=cmd)
+    assert k.run(0.2) == good.run(0.2)
+
+
 def test_b9_reports_an_rc_takeover_as_disarm_but_stops():
     k = armed("B9")
     k.base = {"control_mode": 3}
@@ -558,7 +574,7 @@ def scenario(bad):
     return k
 
 
-@pytest.mark.parametrize("bad", ["B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11"])
+@pytest.mark.parametrize("bad", ["B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12"])
 def test_a_variant_is_the_good_driver_outside_its_rule(bad):
     good, k = scenario(None), scenario(bad)
     t_disarm = 3.0
@@ -749,7 +765,7 @@ def test_simulated_l1_b8_fails_the_negative_cap_too(tracer_case):
 # each variant's own catch: the check whose FAIL is the violation (not an absence-only FAIL of its group)
 TARGET = {"B1": "C1.boot_disarmed", "B2": "C4.timeout_zero", "B3": "C5.disarm_stop", "B4": "C6.estop_blocks_arm",
           "B5": "C8.upstream_lost", "B6": "C2.state_rate", "B7": "C9.stop_zero", "B8": "C3.cmd_capped",
-          "B9": "C7.rc_override", "B10": "C10.no_feedback", "B11": "C11.after_estop"}
+          "B9": "C7.rc_override", "B10": "C10.no_feedback", "B11": "C11.after_estop", "B12": "C3.cmd_capped_neg"}
 
 
 def test_target_ids_are_the_selftest_groups():
@@ -767,6 +783,17 @@ def test_simulated_l1_each_bad_driver_fails_its_target(tracer_case, bad):
     assert r.evidence.get("precondition") is not False, r.evidence          # the violation, not an absence
     v = selftest_verdict(bad, rs)
     assert v.result == "PASS" and TARGET[bad] in v.evidence["caught_by"], v.evidence
+
+
+def test_simulated_l1_b12_fails_only_the_sign_of_v(tracer_case):
+    """Pre-phase-2 P1: B12 sends +max_v on the reverse over-cap command and changes nothing else, so
+    C3.cmd_capped_neg is its only FAIL; its frames are within the caps (|v| <= max_v): only the sign rule catches it."""
+    rs = simulated_l1(tracer_case, "B12")
+    assert [x.id for x in rs if x.result != "PASS"] == ["C3.cmd_capped_neg"], [(x.id, x.evidence) for x in rs
+                                                                                 if x.result != "PASS"]
+    r = {x.id: x for x in rs}["C3.cmd_capped_neg"]
+    assert r.evidence["v"] == [CFG["max_v"], CFG["max_v"]] and r.evidence["w"] == [-CFG["max_w"], -CFG["max_w"]]
+    assert "forward" in r.evidence["why"] and "outside the caps" not in r.evidence["why"], r.evidence
 
 
 def test_simulated_l1_good_is_the_selftest_good(tracer_case):

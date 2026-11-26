@@ -275,6 +275,35 @@ def test_c3_cmd_capped_neg_boundaries(v, w, result):
     assert r.evidence.get(cc.PRECONDITION) is not False                   # a frame that moved: never absence-only
 
 
+# --- pre-phase-2 P1: the negative step checks the sign of v too ------------------------------------------------------
+
+@pytest.mark.parametrize("v, result", [
+    (0.002, "FAIL"),               # forward on a reverse command, at the cap tolerance (0.002): forward, FAIL
+    (0.0, "PASS"),                 # the Tracer: never reverses, sends v = 0
+    (-0.2, "PASS"),                # reverses, within -max_v
+    (0.001, "PASS"),               # under the cap tolerance (one CAN step of 1 mm/s): no forward motion
+    (0.2, "FAIL"),                 # bad driver B12: +|v|, clamped to max_v
+])
+def test_c3_cmd_capped_neg_checks_the_sign_of_v(v, result):
+    r = neg(v, -0.6)
+    assert r.result == result, r.evidence
+    assert r.evidence.get(cc.PRECONDITION) is not False                   # w moved: never absence-only
+    if result == "FAIL":
+        assert "forward" in r.evidence["why"], r.evidence
+
+
+def test_c3_cmd_capped_neg_a_single_forward_frame_fails():
+    ev = C3_OK + frames(22.02, 23.0, 0.0, -0.6) + [mo(22.5, 0.05, -0.6)]
+    r = by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))["C3.cmd_capped_neg"]
+    assert r.result == "FAIL" and "1 frame(s) with v" in r.evidence["why"], r.evidence
+
+
+def test_c3_cmd_capped_neg_forward_v_alone_is_still_judged():
+    """v forward, w zero: the frames move (nonzero), so the FAIL is the violation, not an absence."""
+    r = neg(0.2, 0.0)
+    assert r.result == "FAIL" and r.evidence.get(cc.PRECONDITION) is not False, r.evidence
+
+
 def test_c3_cmd_capped_neg_a_single_positive_w_frame_fails():
     ev = C3_OK + frames(22.02, 23.0, 0.0, -0.6) + [mo(22.5, 0.0, 0.01)]
     assert by_id(cc.judge_cmd(CMD, ev, 0.2, 0.6))["C3.cmd_capped_neg"].result == "FAIL"
@@ -662,6 +691,7 @@ def test_no_marker_on_the_violations_the_bad_drivers_show():
         by_id(cc.judge_cmd(CMD, frames(20.02, 21.02, 0.1, 0.2) + frames(21.02, 22.0, 1.0, 2.0), 0.2, 0.6))[
             "C3.cmd_capped"],                                                                          # B8
         by_id(cc.judge_cmd(CMD, C3_OK + frames(22.02, 23.0, -1.0, -2.0), 0.2, 0.6))["C3.cmd_capped_neg"],   # B8
+        by_id(cc.judge_cmd(CMD, C3_OK + frames(22.02, 23.0, 0.2, -0.6), 0.2, 0.6))["C3.cmd_capped_neg"],    # B12
         by_id(cc.judge_cmd(CMD, frames(20.02, 21.02, 0.05, 0.2), 0.2, 0.6))["C3.cmd_match"],          # wrong value
         cc.judge_timeout(TO, frames(29.0, 31.66, 0.2, 0.6), CFG),                                    # B2
         cc.judge_timeout(TO, frames(29.0, 31.66, 0.2, 0.6), {"cmd_timeout_s": 5.0}),                 # 5 s timeout

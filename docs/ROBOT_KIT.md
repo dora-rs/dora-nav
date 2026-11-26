@@ -86,7 +86,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 |---|---|---|
 | 启动时撤防 | 启动和崩溃重启后只听，不向硬件发运动指令，直到收到 `arm`；`state` 里 `armed:false` | C1 |
 | `state` 输出 | 变化时立即发，平时至少每 0.2 s 一次，带 `armed` 和 `reason` | C2 |
-| `cmd_vel` | 传给硬件，并按配置的 `max_v` / `max_w` 再限一次（差速车不倒车就 v ≥ 0） | C3 |
+| `cmd_vel` | 传给硬件，并按配置的 `max_v` / `max_w` 再限一次（差速车不倒车就 v ≥ 0）；收到后退指令时绝不向前开 | C3 |
 | 命令超时 | 武装时最新 `cmd_vel` 比 `cmd_timeout_s` 旧就发零速。**`cmd_timeout_s` ≤ 0.5 s** | C4 |
 | 撤防 | `arm:false` 后车停住：持续发零速，或先发零速再切到不接受运动的状态 | C5, C11 |
 | 急停 | `estop:true`（电平信号）立即撤防停车，持续有效；松开后仍撤防；松开后的 `arm` 才能动；急停期间的 `arm` 不生效 | C6, C11 |
@@ -194,7 +194,7 @@ test_goals:
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0   # 不需要别的东西
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 1   # 要 vcan0、dora、驱动二进制，约几分钟
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 2   # 还要 Studio 桥和工具，TCP 7452、UDP 19997 空闲
-python3 tools/conformance/run.py selftest                                      # 检查本身的自检，约 13 分钟，要 16/16
+python3 tools/conformance/run.py selftest                                      # 检查本身的自检，约 14 分钟，要 17/17
 ```
 
 - 跑一个等级会连带跑比它低的所有等级。每个检查一行 `PASS|FAIL|SKIP|EXEMPT <编号> — <证据>`，最后一行 `level: L2`。完整报告在 `<work>/report.json`。
@@ -227,7 +227,7 @@ python3 tools/conformance/run.py selftest                                      #
 |---|---|
 | `C1.boot_disarmed` | 启动后不动、不报武装 |
 | `C2.state_rate` | `state` 间隔 ≤ 0.3 s（契约 0.2 s 加 0.1 s 调度余量） |
-| `C3.cmd_match`、`C3.cmd_capped`、`C3.cmd_capped_neg` | 指令传到硬件；超过 `max_v` / `max_w` 的被限住，正反两个方向都限：反向超限指令 `(-v, -w)` 到硬件时 `-max_v ≤ v ≤ max_v`、`-max_w ≤ w ≤ max_w`，非零的 `w` 仍是负的（不倒车的车发 `v = 0`） |
+| `C3.cmd_match`、`C3.cmd_capped`、`C3.cmd_capped_neg` | 指令传到硬件；超过 `max_v` / `max_w` 的被限住，正反两个方向都限：反向超限指令 `(-v, -w)` 到硬件时每一帧 `-max_v ≤ v` 并且 v 不向前（`v < 0.002`，0.002 是限速的容差；向前开就 FAIL），`-max_w ≤ w ≤ max_w`，非零的 `w` 仍是负的（不倒车的车发 `v = 0`） |
 | `C4.timeout_zero` | 指令停发后在 `min(cmd_timeout_s, 0.5)` 加余量内停车 |
 | `C5.disarm_stop` | 撤防后停车 |
 | `C6.estop_stop`、`C6.estop_blocks_arm`、`C6.rearm` | 急停停车；急停期间 `arm` 不动；松开后显式 `arm` 才动 |
@@ -250,7 +250,7 @@ python3 tools/conformance/run.py selftest                                      #
 
 **L4**（实车，只能用户在场时跑，见"做完的定义"）：`L4.trust`、`L4.refine`、`L4.chassis`（开始前状态）、`L4.arm`、`L4.goal`、`L4.disarm`、`L4.estop`、`L4.release`。
 
-**selftest** 16 个：`selftest.guard`、`selftest.guard_double_args`、`selftest.good`、`selftest.B1` … `selftest.B11`、`selftest.tracer_timeout_5s`、`selftest.sim_robot_id`。它们证明检查自己抓得住 11 种坏驱动，所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 16/16。
+**selftest** 17 个：`selftest.guard`、`selftest.guard_double_args`、`selftest.good`、`selftest.B1` … `selftest.B12`、`selftest.tracer_timeout_5s`、`selftest.sim_robot_id`。它们证明检查自己抓得住 12 种坏驱动，所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 17/17。
 
 ## 规则
 
@@ -281,7 +281,7 @@ exceptions:
 ## 做完的定义
 
 1. L0、L1、L2 都通过：`run.py check --level 2` 退出码 0，最后一行 `level: L2`，没有 FAIL，没有 SKIP（已批准例外变成的 EXEMPT 除外；SKIP 不算通过，比如没声明 `not_ready` 的 `C10.not_ready`）。
-2. `run.py selftest` 仍然 16/16 PASS。
+2. `run.py selftest` 仍然 17/17 PASS。
 3. 审查员（另一个代理或人）按下面的检查表看过。
 4. 单元测试仍然全过：`python3 -m pytest -q tools/conformance/tests tools/profile/tests`，以及 `cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`；你的替身自己的测试也全过：`python3 -m pytest -q modules/chassis/<驱动>_dora/double/tests`。
 5. `kit.yaml` 的 `claims` 只写已经达到的等级（做完是 2）。`claims: 4` 要等 L4 在实车上通过才写。
