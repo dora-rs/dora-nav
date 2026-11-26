@@ -44,8 +44,8 @@
 | 0 修 Tracer `selftest.sim_robot_id` | **完成** | 原因：selftest 写死 Orin 的场地，地图路径在 opt5 不存在 → sim2d / 规划器立刻退出 → dora 拆掉数据流 → 看起来像"桥没应答"。修复 `6de1b24`。opt5 上 `selftest --site garage_20261121_opt5` **17/17** |
 | 1 小试验：Dora 启动的 C++ 节点里的 rclcpp | **完成** | 通过（`lo`、domain 77、rclpy 收到 Request，Stop 后干净退出）。4 个坑和解法写在简报 §5 |
 | 2 Go2 只读观察 | **完成** | 用户在场操作遥控器。结果在简报 §4；原始记录 `~/Public/go2_project/context/go2-observe-2026-11-26.jsonl`（+ `-markers.txt`，脚本 `go2-observe-2026-11-26.py`） |
-| 3 写简报 | **已写，等用户过目** | `~/Public/go2_project/docs/go2-hardware-link-brief.md`（sha256 开头 `c33372844c45e246`） |
-| 4 生成代理 | 未开始 | 等用户说"开始任务 4" |
+| 3 写简报 | **完成** | `~/Public/go2_project/docs/go2-hardware-link-brief.md`（sha256 开头 `c33372844c45e246`）；用户 2026-11-26 过目通过 |
+| 4 生成代理 | **进行中** | 用户 2026-11-26 说"开始任务 4"。worktree、构建、提示词、问答见第 10 节 |
 | 5 审查代理 | 未开始 | |
 | 6 复核和记录 | 未开始 | 人工改动记录写进本文件新加的一节 |
 | 7 收尾 | 未开始 | |
@@ -72,7 +72,7 @@
 |---|---|---|
 | `vcan0` | 已建、UP | opt5 重启后消失：按 `tools/conformance/README.md` 的三条命令重建（`sudo -S` 读 `~/sudo.txt`，已获同意） |
 | dora | `dora up` 起的 coordinator + daemon（1.1.0，`~/dora-lab/.venv`），没有运行中的数据流；`dora list` 里留着几条 `Failed` 的 `conf-*` 记录（不影响检查） | 重启后 `source ~/dora-lab/env.sh; dora up` |
-| `superlio-loc.service` | active，在等 Tracer 的雷达（192.168.2.158），几乎不占 CPU | **不要动**；停它要先问用户 |
+| `superlio-loc.service` | 用户级服务（`systemctl --user`），active、enabled，在等 Tracer 的雷达（192.168.2.158），几乎不占 CPU | **不要动**；停它要先问用户 |
 | Go2 | 观察结束时站立、`error_code` 100（能走） | 每次 Go2 开机先 `bash ~/dora-lab/go2_check.sh`，再刷证书（README 的命令），并确认真有 `/lf/sportmodestate` 数据 |
 | Go2 证书 | 2026-11-25 21:25 刷过 | Go2 重启后要重刷 |
 | 网卡 | `enP4p65s0`（Go2）、`enP3p49s0`（Mid-360）都 UP；Mid-360 在发数据 | |
@@ -113,3 +113,77 @@ L0、L1、L2 用 `--site garage_20261121_opt5` 连跑 5 次，都到 L2、全部
 - Claude 的记忆目录（`~/.claude/projects/-home-demo-nvme-DORA-NAV/memory/`）里有两条指向这些文件的记录；换了用户账号就看不到，以本文件为准。
 - 临时目录（`/tmp/claude-1000/...`）里的东西会被清掉：有用的都已经拷到上面列的位置。
 - 每做完一个任务，更新本文件第 3 节，和代码一起提交。
+
+## 10. 任务 4 记录（生成代理）
+
+### 10.1 准备（主控，2026-11-26）
+
+- opt5 当天早上重启过：`vcan0` 按 README 的三条命令重建（`sudo -S` 读 `~/sudo.txt`），`dora up`（1.1.0）。`superlio-loc` 没动。
+- `git worktree add ~/nvme/dora-lab/tmp/DORA_NAV-go2-gen -b feature/go2-kit-gen feature/go2-kit`（从 `82fff74` 开）。
+- 在 gen worktree 编 `build/`（`build_nav.sh` 的参数，`-S/-B` 指向 gen worktree，`-j4`）：cmake rc=0（6 s），build rc=0（459 s），SoC 结束时约 81 °C。现有模块全部编过。
+- 主控在代理工作期间不跑任何检查。
+
+### 10.2 给生成代理的提示词（原文）
+
+照计划任务 4 Step 2：任务、输入、环境、规则（Global Constraints 四条原文）、交付。**比计划多给的**（都是操作规则，不是方案提示）：提交身份和 trailer、不打印凭据、`pgrep -f` / `pkill -f` 的禁令、文档和注释的语言、另外两个检出只读、"每条命令用绝对路径"。**没给**设计和计划之外的提示；但代理能在仓库里读到设计（`docs/superpowers/specs/2026-11-26-phase2-go2-kit-design.md`）和本计划（含预期交付的文件清单），这一点在评估"代理是否只靠 ROBOT_KIT 做出来"时要算进去。
+
+~~~~markdown
+## 任务
+
+按 `docs/ROBOT_KIT.md` 为 Unitree Go2 + Mid-360 做套件，车名 `go2_mid360`，驱动 `go2_twist`，场地 `garage_20261121_opt5`。
+
+## 输入
+
+- 仓库：你的 worktree `/home/demo/nvme/dora-lab/tmp/DORA_NAV-go2-gen`（分支 `feature/go2-kit-gen`）。
+- Go2 资料：`/home/demo/Public/go2_project/`，**只读**，其中有《Go2 硬件链路简报》`docs/go2-hardware-link-brief.md`。
+
+## 环境
+
+- 机器 opt5（Ubuntu 22.04，aarch64）。只在你的 worktree 里改文件、提交。`/home/demo/nvme/DORA_NAV` 和 `/home/demo/nvme/dora-lab/tmp/DORA_NAV-go2` 是别的检出，只读，不要改。你的 shell 不一定停在 worktree 里：每条命令用绝对路径，或者以 `cd /home/demo/nvme/dora-lab/tmp/DORA_NAV-go2-gen && ...` 开头。
+- 构建：`build/` 已经按现有代码完整编过一次。加了模块以后重新配置并增量编译（`-j4`，不要更高，SoC 会过热）：
+  ```bash
+  source ~/dora-lab/env.sh; unset CMAKE_PREFIX_PATH AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+  export TMPDIR=$HOME/nvme/dora-lab/tmp
+  W=/home/demo/nvme/dora-lab/tmp/DORA_NAV-go2-gen
+  cmake -S $W -B $W/build -DCMAKE_BUILD_TYPE=Release -DDORA_ROOT=$HOME/dora-lab/deps/install/dora \
+        -DCMAKE_PREFIX_PATH=$HOME/dora-lab/deps/install -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON
+  cmake --build $W/build -j4
+  ```
+- 一致性检查：在 worktree 根目录，`source ~/dora-lab/env.sh` 之后，设 `DORA_NAV=/home/demo/nvme/dora-lab/tmp/DORA_NAV-go2-gen`，再运行 `python3 tools/conformance/run.py ...`（命令见 `tools/conformance/README.md`）。
+- dora 1.1.0 已经 `dora up`（coordinator 和 daemon 在跑）。`vcan0` 已经建好（Go2 用不到）。
+- 你工作期间主控不跑任何检查，端口和 `vcan0` 归你用。
+
+## 规则
+
+以下四条照录实施计划 `docs/superpowers/plans/2026-11-26-phase2-go2-kit.md` 的 Global Constraints：
+
+- **Go2 安全**：
+  - 只有任务 2 连 Go2（domain 0、安全配置），只订阅，用户在场；
+  - 子代理永远不用 `cyclonedds_secure.xml`、不设 `ROS_DOMAIN_ID=0`、不 SSH Go2、不刷证书，只在 `lo` / domain 77 上；
+  - 让 Go2 动属于 L4，不在本计划。
+- **环境**：`~/dora-lab/env.sh` 和 ROS 环境不在同一个 shell 里 source；ROS 只在子进程里（替身启动脚本、观察脚本）。`superlio-loc` 不动（它在等 Tracer 的雷达）。不用 sudo（`vcan0` 已建好；重启后要重建时主控按交接文档的命令做，用户 2026-11-25 已同意）。
+- **一致性运行**：数据流名 `conf-` 开头；端口 TCP 7452、UDP 19997、UDP 19995；不用 7450 / 7451 / 9998 / 19998。同一时间只跑一个检查（共用端口和 `vcan0`）。
+- **共享代码不动**（设计 §1）：套件只新增 `robots/go2_mid360/`、`robots/_drivers/go2_twist.yaml`、`modules/chassis/go2_twist_dora/`、模型、`kit.yaml`，加顶层 `CMakeLists.txt` 一行 `add_subdirectory`。任务 0 的修复例外（第一期的缺陷，先告诉用户）。
+
+另外：
+
+- 需要改共享代码，或者 `ROBOT_KIT.md` 有说不清的地方：停下来写进报告，不要自己绕过去。有事实性的问题要问，也可以停下来提问（结束这一轮，在回复里写清问题）；主控回答以后你接着做。
+- 不打印 `~/sudo.txt`、`~/go2.txt`、任何私钥。
+- 不用 `pgrep -f` / `pkill -f` 去匹配一个也会匹配到你自己命令行的模式。
+- 文档用中文，和 `docs/` 同风格；代码注释用英文。
+
+## 交付
+
+- 提交到 `feature/go2-kit-gen`，提交命令 `git -c user.name=bobd988 -c user.email=dingxinmin.bob@gmail.com commit`，提交说明最后一行 `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`。**不推送，不合并，不动别的分支。**
+- 最后的报告包括：
+  1. `run.py check --robot go2_mid360 --site garage_20261121_opt5 --level 2` 的输出（每个检查一行和 `level:`）；
+  2. 替身测试和 GTest 的结果；
+  3. 待用户确认清单；
+  4. 你觉得 `ROBOT_KIT.md` 哪里不清楚、哪里不对。
+~~~~
+
+### 10.3 代理的提问和回答
+
+| # | 代理的问题 | 主控的回答 | 算不算人工改动 |
+|---|---|---|---|
+| | （暂无） | | |
