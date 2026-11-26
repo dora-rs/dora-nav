@@ -874,13 +874,25 @@ def test_report_refusals_are_not_results(tmp_path):
     assert report(tmp_path) == 0
 
 
-def test_report_approved_exception_applies_to_l4(tmp_path):
+def test_report_l4_exception_is_not_exemptable(tmp_path):
+    """Final review F2: only C7.rc_override, C7.base_fault and C10.not_ready can be exempted (conflib/kit.py
+    EXEMPTABLE). An L4 exception in the check report (load_kit refuses one in kit.yaml) exempts nothing."""
     ex = {"check": "L4.estop", "reason": "no estop on this base", "approved_by": "bob", "date": "2026-11-25"}
     _check_report(tmp_path, exceptions=[ex])
     _live_json(tmp_path, *[e for e in ALL_PASS if e["step"] != "estop"], _entry("estop", 5.0, ("L4.estop", "FAIL")))
+    assert report(tmp_path) == 1
+    d = json.load(open(str(tmp_path / "w" / "report_l4.json")))
+    assert [r["result"] for r in d["results"] if r["id"] == "L4.estop"] == ["FAIL"] and d["level"] is None
+    assert [r["result"] for r in d["results"] if r["id"] == "kit.exception.L4.estop"] == ["FAIL"]
+
+
+def test_report_approved_exception_from_the_allow_list_still_applies(tmp_path):
+    ex = {"check": "C7.rc_override", "reason": "no remote", "approved_by": "bob", "date": "2026-11-25"}
+    _check_report(tmp_path, exceptions=[ex])
+    _live_json(tmp_path, *ALL_PASS)
     assert report(tmp_path) == 0
     d = json.load(open(str(tmp_path / "w" / "report_l4.json")))
-    assert [r["result"] for r in d["results"] if r["id"] == "L4.estop"] == ["EXEMPT"] and d["level"] == 4
+    assert d["level"] == 4 and not any(r["id"].startswith("kit.exception") for r in d["results"])
 
 
 def test_report_check_report_option(tmp_path):

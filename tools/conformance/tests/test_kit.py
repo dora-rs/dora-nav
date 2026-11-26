@@ -60,6 +60,32 @@ def test_exception_loads(tmp_path):
     assert k["exceptions"] == [{"check": "C7.rc_override", "reason": "no rc", "approved_by": "bob", "date": None}]
 
 
+ALLOWED = ["C7.rc_override", "C7.base_fault", "C10.not_ready"]
+REFUSED = ["C4.timeout_zero", "static.double", "C7.base_silent", "C10.no_feedback", "C10.low_battery", "C1.boot_disarmed",
+           "L4.estop", "S2.goal", "chassis.case", "kit.exception.C7.rc_override", "C7.rc_override.x", "C7"]
+
+
+def test_exemptable_is_the_guides_list():               # docs/ROBOT_KIT.md "例外怎么提" (final review F2)
+    assert kit.EXEMPTABLE == frozenset(ALLOWED)
+
+
+@pytest.mark.parametrize("approved", ["bob", "null"])
+@pytest.mark.parametrize("check", REFUSED)
+def test_exception_outside_the_allow_list_is_refused(tmp_path, check, approved):
+    text = GOOD + "exceptions:\n  - {check: %s, reason: r, approved_by: %s}\n" % (check, approved)
+    with pytest.raises(KitError) as e:
+        load_kit(make_repo(tmp_path, text), "r1")
+    msg = str(e.value)
+    assert "exceptions[0].check" in msg and repr(check) in msg and "C10.not_ready" in msg
+
+
+@pytest.mark.parametrize("check", ALLOWED)
+def test_exception_in_the_allow_list_loads(tmp_path, check):
+    k = load_kit(make_repo(tmp_path, GOOD + "exceptions:\n  - {check: %s, reason: r, approved_by: bob}\n" % check),
+                 "r1")
+    assert [e["check"] for e in k["exceptions"]] == [check]
+
+
 def test_duplicate_key(tmp_path):
     with pytest.raises(KitError) as e:
         load_kit(make_repo(tmp_path, GOOD + "claims: 1\n"), "r1")

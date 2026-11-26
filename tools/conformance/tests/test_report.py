@@ -65,3 +65,15 @@ def test_write_and_summary(tmp_path):
     lines = summary(rs).splitlines()
     assert lines[0].startswith("PASS a") and lines[1].startswith("FAIL b") and lines[-1] == "level: L0"
     assert summary([R("a", 0, "FAIL")]).splitlines()[-1] == "level: none"
+
+
+def test_approved_exception_outside_the_allow_list_is_not_applied():     # final review F2
+    for cid, lvl in (("C4.timeout_zero", 1), ("static.double", 0), ("C7.base_silent", 1), ("L4.estop", 4)):
+        ex = [{"check": cid, "reason": "self-approved", "approved_by": "me", "date": None}]
+        rs = [R("a", 0, "PASS"), R(cid, lvl, "FAIL", "orig")]
+        out = apply_exceptions(rs, ex)
+        assert (out[1].id, out[1].result, out[1].evidence) == (cid, "FAIL", "orig")
+        extra = out[-1]
+        assert (extra.id, extra.level, extra.result) == ("kit.exception." + cid, 0, "FAIL")
+        assert "cannot be exempted" in extra.evidence
+        assert level_reached(out) is None

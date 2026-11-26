@@ -9,6 +9,11 @@ EVENTS = ("base_silent", "rc_override", "base_fault")
 OPTIONAL_EVENTS = ("rc_override", "base_fault")
 NOT_READY = ("no_feedback", "low_battery")
 REQUIRES = ("vcan0",)
+# The only checks an approved exception can turn into EXEMPT (docs/ROBOT_KIT.md "例外怎么提"): the C7 events the
+# hardware may lack (no remote, no fault report; the double then declares no such event, C7.<event> is SKIP) and
+# C10.not_ready (chassis_suite: the SKIP when the double declares no not_ready state at all). C10.<name> of a declared
+# state is a judgement of the driver (chassis_checks.judge_not_ready), never exempt; base_silent never.
+EXEMPTABLE = frozenset({"C7.rc_override", "C7.base_fault", "C10.not_ready"})
 
 
 class KitError(Exception):
@@ -87,6 +92,8 @@ def load_kit(repo, robot):
         for k in ("check", "reason"):
             if not isinstance(e[k], str) or not e[k]:
                 _fail(path, "%s.%s" % (p, k), "must be a non-empty string")
+        if e["check"] not in EXEMPTABLE:
+            _fail(path, "%s.check" % p, "%r cannot be exempted (only %s)" % (e["check"], ", ".join(sorted(EXEMPTABLE))))
         for k in ("approved_by", "date"):
             if e.get(k) is not None:
                 if k == "date" and not isinstance(e[k], str):

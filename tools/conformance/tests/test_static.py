@@ -104,3 +104,14 @@ def test_run_static_refuses_work_under_apps():
         with pytest.raises(EnvError):
             run_static(REPO, "tracer_mini", "garage_20261121", w)
     assert (sorted(os.listdir(gen)) if os.path.isdir(gen) else None) == before
+
+
+@pytest.mark.parametrize("check", ["C4.timeout_zero", "static.double", "C7.base_silent"])
+def test_exception_outside_the_allow_list_fails_static_kit(tmp_path, check):     # final review F2
+    repo = make_repo(tmp_path)
+    p = os.path.join(repo, "robots", "tracer_mini", "kit.yaml")
+    t = open(p).read()
+    assert "exceptions: []" in t
+    open(p, "w").write(t.replace("exceptions: []", "exceptions: [{check: %s, reason: r, approved_by: me}]" % check))
+    rs = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert rs["static.kit"].result == "FAIL" and check in rs["static.kit"].evidence

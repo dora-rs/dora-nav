@@ -19,8 +19,11 @@ class CheckResult:
 
 
 def apply_exceptions(results, exceptions):
-    """FAIL/SKIP with an approved exception become EXEMPT; an exception without approved_by is itself a FAIL."""
-    approved = {e["check"]: e for e in exceptions if e.get("approved_by")}
+    """FAIL/SKIP with an approved exception become EXEMPT; an exception without approved_by is itself a FAIL, and so
+    is one for a check outside kit.EXEMPTABLE (load_kit refuses those already; this holds for any exceptions list, e.g.
+    the one live report reads back from a check report): it exempts nothing."""
+    from conflib.kit import EXEMPTABLE        # the allow-list lives with the kit.yaml schema
+    approved = {e["check"]: e for e in exceptions if e.get("approved_by") and e["check"] in EXEMPTABLE}
     out = []
     for r in results:
         if r.id in approved and r.result in ("FAIL", "SKIP"):
@@ -30,6 +33,9 @@ def apply_exceptions(results, exceptions):
     for e in exceptions:
         if not e.get("approved_by"):
             out.append(CheckResult("kit.exception." + e["check"], 0, "kit", "FAIL", e.get("reason")))
+        elif e["check"] not in EXEMPTABLE:
+            out.append(CheckResult("kit.exception." + e["check"], 0, "kit", "FAIL",
+                                   "%s cannot be exempted (only %s)" % (e["check"], ", ".join(sorted(EXEMPTABLE)))))
     return out
 
 

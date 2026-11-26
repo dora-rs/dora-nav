@@ -128,6 +128,29 @@ def test_level4_not_implemented_runs_nothing(tmp_path, monkeypatch, capsys):
     assert "not implemented yet" in capsys.readouterr().err
 
 
+TRACER_KIT = "kit_version: 1\nrobot: tracer_mini\nstack: lio3d\nclaims: 2\n"
+
+
+@pytest.mark.parametrize("cid, lv", [("static.double", 0), ("C4.timeout_zero", 1), ("C7.base_silent", 1)])
+def test_self_approved_exception_outside_the_allow_list_exempts_nothing(tmp_path, monkeypatch, cid, lv):
+    """Final review F2: approved exceptions for static.double, C4.timeout_zero and C7.base_silent became EXEMPT and the
+    level was still reached. Now load_kit refuses them (static.kit FAILs in a real run) and nothing is exempted."""
+    repo = tmp_path / "repo"
+    (repo / "robots" / "tracer_mini").mkdir(parents=True)
+    (repo / "robots" / "tracer_mini" / "kit.yaml").write_text(
+        TRACER_KIT + "exceptions:\n  - {check: %s, reason: r, approved_by: me}\n" % cid)
+    monkeypatch.setitem(runmod.GROUPS, 0, lambda *a: [CheckResult(cid if lv == 0 else "static.x", 0, "L0",
+                                                                  "FAIL" if lv == 0 else "PASS", "x")])
+    monkeypatch.setitem(runmod.GROUPS, 1, lambda *a: [CheckResult(cid, 1, "rule", "FAIL", {})] if lv == 1 else
+                        _l1_pass())
+    rc = runmod.main(["check", "--robot", "tracer_mini", "--site", "garage_20261121", "--level", "1",
+                      "--work", str(tmp_path / "w"), "--report", str(tmp_path / "r.json"), "--repo", str(repo)])
+    d = json.load(open(str(tmp_path / "r.json")))
+    assert rc == 1 and d["level"] != 1
+    assert [r["result"] for r in d["results"] if r["id"] == cid] == ["FAIL"]
+    assert not any(r["result"] == "EXEMPT" for r in d["results"])
+
+
 def test_live_exit2():
     assert run("live").returncode == 2
 
