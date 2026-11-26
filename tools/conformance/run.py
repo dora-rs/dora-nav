@@ -11,9 +11,13 @@ every selftest.* PASS, 1 otherwise, 2 usage or environment error (no report).
 live: one checklist step per call (preflight, arm, goal, disarm, estop, release, report), each only after the user's
 go; exit 0 PASS, 1 FAIL, 2 refused (nothing sent) or environment error.
 Every command: an internal error (a bug in the tool, an unexpected OSError...) prints "internal error (not a
-verdict): <type>: <message>" and the traceback on stderr and exits 2, never 1 (1 is a verdict: FAIL)."""
+verdict): <type>: <message>" and the traceback on stderr and exits 2, never 1 (1 is a verdict: FAIL).
+check / selftest: Ctrl-C, SIGTERM and SIGHUP raise KeyboardInterrupt (the first one counts, later ones are ignored
+until the run is over, as live goal does), so every cleanup (finally: dora stop, the double's end) runs; then one
+line "interrupted ... not a verdict" on stderr, no report, exit 2. The previous handlers are restored afterwards."""
 import argparse
 import os
+import signal
 import sys
 import time
 import traceback
@@ -24,6 +28,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "profile"))
 
 from conflib.chassis_suite import run_chassis  # noqa: E402
 from conflib.kit import KitError, load_kit  # noqa: E402
+from conflib.live import _STOP_SIGNALS, _quiet, _set_handler, _stop_handler  # noqa: E402
 from conflib.live import add_parser as add_live_parser  # noqa: E402
 from conflib.report import (EnvError, apply_exceptions, level_reached, provenance, summary,  # noqa: E402
                             write_report)
@@ -43,6 +48,7 @@ GROUPS = {
     2: run_sim,
 }
 LEVEL_CHOICES = (0, 1, 2, 4)
+INTERRUPTIBLE = ("check", "selftest")   # Ctrl-C / SIGTERM / SIGHUP end them through their finally blocks, exit 2
 
 
 def cmd_check(args):
@@ -125,6 +131,11 @@ def main(argv=None):
     s.set_defaults(fn=cmd_selftest)
     add_live_parser(sub, REPO)
     args = ap.parse_args(argv)
+    saved = []
+    if args.cmd in INTERRUPTIBLE:      # a tool timeout or a closed terminal must not skip the cleanup (dora stop...)
+        saved = [(sig, signal.getsignal(sig)) for sig in _STOP_SIGNALS]
+        for sig in _STOP_SIGNALS:
+            _set_handler(sig, _stop_handler)
     try:
         return args.fn(args)
     except EnvError as e:
@@ -134,6 +145,16 @@ def main(argv=None):
         print("run.py: internal error (not a verdict): %s: %s" % (type(e).__name__, e), file=sys.stderr)
         traceback.print_exc()
         return 2
+    except KeyboardInterrupt:          # not an Exception: never reported as an internal error
+        if args.cmd not in INTERRUPTIBLE:
+            raise                      # live handles its own (cmd_live)
+        _quiet()
+        print("run.py: %s interrupted (Ctrl-C, SIGTERM or SIGHUP) after its cleanup ran: not a verdict, no report"
+              % args.cmd, file=sys.stderr)
+        return 2
+    finally:
+        for sig, h in saved:
+            _set_handler(sig, h)
 
 
 if __name__ == "__main__":

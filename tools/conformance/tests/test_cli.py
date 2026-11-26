@@ -1,7 +1,9 @@
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -323,3 +325,118 @@ def test_missing_repo_exit2(tmp_path):
     p = run("check", "--robot", "tracer_mini", "--site", "garage_20261121", "--level", "0",
             "--repo", str(tmp_path / "nope"), "--work", str(tmp_path / "w"))
     assert p.returncode == 2 and "robots" in p.stderr
+
+
+# --- final fix wave 2, G1: SIGTERM / SIGHUP during check / selftest run every finally, then exit 2 --------------------
+
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+@pytest.fixture
+def safety_handlers():
+    """Python handlers on the stop signals for the test's duration: if run.py installed none, a real kill lands here
+    instead of ending pytest (the RED run). Restored afterwards; returns them."""
+    hits = []
+
+    def safety(signum, frame):
+        hits.append(signum)
+    before = [(s, signal.getsignal(s)) for s in STOP_SIGNALS]
+    for s in STOP_SIGNALS:
+        signal.signal(s, safety)
+    try:
+        yield {"hits": hits, "installed": {s: signal.getsignal(s) for s in STOP_SIGNALS}}
+    finally:
+        for s, h in before:
+            signal.signal(s, h)
+
+
+def _main(call):
+    """call() with a KeyboardInterrupt that escapes run.main turned into a test failure (it would end pytest)."""
+    try:
+        return call()
+    except KeyboardInterrupt:
+        pytest.fail("KeyboardInterrupt escaped run.main")
+
+
+def _killed_group(sig, seen, cleaned):
+    """A group function that sends itself sig with a real os.kill and records that its finally (the suite's cleanup:
+    dora stop, the double's end) ran."""
+    def fn(*a, **k):
+        seen.append(signal.getsignal(sig))
+        try:
+            os.kill(os.getpid(), sig)
+            for _ in range(100):                   # the handler runs between bytecodes: no sleep is ever finished
+                time.sleep(0.01)
+            seen.append("no KeyboardInterrupt")
+            return [CheckResult("C1.boot_disarmed", 1, "rule 1", "PASS", {})]
+        finally:
+            cleaned.append(sig)
+    return fn
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_check_signal_runs_the_cleanup_and_exits_2(tmp_path, monkeypatch, capsys, safety_handlers, sig):
+    seen, cleaned = [], []
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, _killed_group(sig, seen, cleaned))
+    rc = _main(lambda: _check(tmp_path, 1))
+    assert seen[0] is not safety_handlers["installed"][sig], "run.py installed no handler for %s" % sig
+    assert "no KeyboardInterrupt" not in seen and safety_handlers["hits"] == []
+    assert rc == 2 and cleaned == [sig]
+    err = capsys.readouterr().err
+    assert "interrupted" in err and "not a verdict" in err and "Traceback" not in err and "internal error" not in err
+    assert len(err.strip().splitlines()) == 1
+    assert not (tmp_path / "r.json").exists()
+    assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == safety_handlers["installed"]     # restored
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_selftest_signal_runs_the_cleanup_and_exits_2(tmp_path, monkeypatch, capsys, safety_handlers, sig):
+    seen, cleaned = [], []
+    monkeypatch.setattr(runmod, "run_selftest", _killed_group(sig, seen, cleaned))
+    rc = _main(lambda: _selftest(tmp_path))
+    assert seen[0] is not safety_handlers["installed"][sig], "run.py installed no handler for %s" % sig
+    assert "no KeyboardInterrupt" not in seen and safety_handlers["hits"] == []
+    assert rc == 2 and cleaned == [sig]
+    err = capsys.readouterr().err
+    assert "interrupted" in err and "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert not (tmp_path / "w" / "selftest_report.json").exists()
+    assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == safety_handlers["installed"]
+
+
+def test_a_second_signal_during_the_cleanup_is_ignored(tmp_path, monkeypatch, capsys, safety_handlers):
+    """As live goal: the first stop signal counts; later ones (here SIGHUP, then SIGINT inside the cleanup) do not
+    cut the cleanup short."""
+    cleaned = []
+
+    def l1(*a):
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+            for _ in range(100):
+                time.sleep(0.01)
+        finally:
+            os.kill(os.getpid(), signal.SIGHUP)
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.05)
+            cleaned.append("dora stop")
+            cleaned.append("double closed")
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, l1)
+    assert _main(lambda: _check(tmp_path, 1)) == 2
+    assert cleaned == ["dora stop", "double closed"] and safety_handlers["hits"] == []
+    assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == safety_handlers["installed"]
+
+
+def test_keyboard_interrupt_is_not_an_internal_error(tmp_path, monkeypatch, capsys):
+    """5062427's catch-all (except Exception) must not swallow Ctrl-C into "internal error"."""
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, _crash(KeyboardInterrupt()))
+    assert _main(lambda: _check(tmp_path, 1)) == 2
+    err = capsys.readouterr().err
+    assert "interrupted" in err and "internal error" not in err and "Traceback" not in err
+
+
+def test_check_without_a_signal_leaves_the_handlers_as_they_were(tmp_path, monkeypatch, safety_handlers):
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    assert _check(tmp_path, 0) == 0
+    assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == safety_handlers["installed"]
