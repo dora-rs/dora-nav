@@ -52,6 +52,7 @@ def test_scaffolded_yaml_shapes(tmp_path):
     dbl = load_double(drv, dfile)
     assert sorted(dbl["events"]) == ["base_fault", "base_silent", "rc_override"]
     assert dbl["program"] == "modules/chassis/demo_base_dora/double/fake_demo_base.py"
+    assert dbl["not_ready"] == ["no_feedback"]   # C10 needs at least no_feedback, else L1 is not reached
     robot = yaml.safe_load(open(os.path.join(repo, "robots", "demo", "robot.yaml")))
     assert robot["robot"] == "demo" and robot["chassis"]["driver"] == "demo_base"
     assert robot["modules"]["pure_pursuit"]["use_collision_detection"] is True

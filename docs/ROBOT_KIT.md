@@ -61,6 +61,19 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 
 **物理量只写在档案里。** 限速、轮廓、安装位姿、IP 都只有这一处；`modules.*` 里写了派生值（比如 `pure_pursuit.max_angular_vel`）生成器会报错，并告诉你该改哪个字段。别在驱动配置、节点代码或脚本里再写一份。
 
+### `kit.yaml` 的字段
+
+`conflib/kit.py` 校验。未知字段是错误。
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `kit_version` | 整数 | 必填 | 只能是 `1` |
+| `robot` | 字符串 | 必填 | 等于目录名 |
+| `stack` | 字符串 | 必填 | 只能是 `lio3d` |
+| `claims` | 整数 0..4 | 必填 | 声称的最高等级，没达到时 `run.py` 失败。新车 `0`，做完 `2` |
+| `live.max_goal_dist_m` | 数 > 0 | `1.0` | L4 的 `live goal` 拒绝比这更远的目标 |
+| `exceptions` | 列表 | `[]` | 每项 `{check, reason, approved_by, date}`：`check`、`reason` 是非空字符串且必填，`approved_by`、`date` 是字符串或 `null`（见"例外怎么提"） |
+
 ## 第 3 步：驱动和替身
 
 驱动已存在（比如 `tracer_agilex`）就跳过这一步，只在档案里引用它。
@@ -90,6 +103,13 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 - 配置默认文件 `modules/chassis/<驱动>_dora/config/<驱动>_default.json` 里要有 `cmd_timeout_s`、`max_v`、`max_w`。
 - 节点是 C++ 时，二进制要在 `$DORA_NAV/build/` 里（`DORA_NAV` 默认 `~/nvme/DORA_NAV`）。Python 节点放在仓库里，节点块的 `path` 相对 `apps/<apps_dir>/`（比如 `../../modules/chassis/<驱动>_dora/<节点>.py`）。
 
+### 腿式机器人（比如 Go2）
+
+- 腿式机器人按差速使用，在 v1 范围内：`kinematics.type: differential`，只发 `linear.x` 和 `angular.z`，**不发 `linear.y`**。`kinematics.min_linear` 按机器人的死区填（走不动的最小速度）。
+- 读 `docs/CHASSIS_CONTRACT.md` 的"腿式机器人"一节：急停是"停止行走、原地站稳"，不是断电机；杀掉进程不等于停车，机器人会继续执行最后一条请求，所以驱动在撤防、急停、命令超时时要**主动发零速度**；机器人一侧也要有自己的命令超时。
+- 停车序列是"发零速度，保持站立"。`stop_ok`（`conflib/chassis_checks.py`）接受的"停了"是：期限内、最后一条非零运动之后，出现一帧零速度 `motion` 或一帧 `mode: standby`，并且期限之后没有非零运动。所以替身的 `mode: standby` 就是驱动自己的"不再接受运动"状态（站稳不动，不是趴下），或者驱动一直发零速度、替身只发 `motion` 零帧，两种都行。不要为了出 `standby` 让机器人趴下或断电。
+- 档案草稿 `robots/go2_mid360` 现在在 L0 的 `static.profile` 失败，证据是 `TODO left: chassis.params.cyclonedds_config`。这是草稿的预期状态，也是你要填的第一项。
+
 ### 3b 驱动描述
 
 补全 `robots/_drivers/<驱动>.yaml`：填 `node.path`，加 `config:`（`default`、`required_params`、`from_profile`：至少 `max_v: kinematics.max_linear`、`max_w: kinematics.max_angular`），有网络链路就加 `bringup_link_param`，然后改成 `implemented: true`。字段见 `ROBOT_PROFILE.md` "驱动描述"，范例 `robots/_drivers/tracer_agilex.yaml`。
@@ -101,9 +121,9 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 | `program` | 替身程序，相对仓库。`.py` 用当前的 `python3` 运行，别的当可执行文件 |
 | `args` | 命令行参数，如 `[--iface, vcan0]` |
 | `bind.params` | 测试时覆盖 `chassis.params` 的值，让驱动连到替身。**不许等于档案里的真实值**：等于时 L1 拒绝运行，退出码 2 |
-| `requires` | 测试前要准备好的东西，现在只认 `vcan0`。硬件不是 SocketCAN 时写 `[]`，自己的替身用自己的办法（管道、伪终端、本机端口） |
+| `requires` | 测试前要准备好的东西，现在只认 `vcan0`。硬件不是 SocketCAN 时（比如 Go2 走 DDS）写 `[]` 或不写，替身用自己的办法（管道、伪终端、本机端口）。脚手架默认写了 `[vcan0]`，非 CAN 的车要改掉 |
 | `events` | `{事件: 驱动应报的 reason}`，事件名只有 `base_silent`、`rc_override`、`base_fault` |
-| `not_ready` | 替身能模拟的"没准备好"：`no_feedback`、`low_battery`（C10） |
+| `not_ready` | 替身能模拟的"没准备好"（C10）。**至少声明 `no_feedback`**：任何替身都做得到，因为 `base_silent` 本来就必须有。硬件上报电量才再加 `low_battery`。不声明时 `C10.not_ready` 是 SKIP，L1 达不到；只有经批准的 `C10.not_ready` 例外能免掉。脚手架默认 `[no_feedback]` |
 
 ### 3c 替身
 
@@ -193,7 +213,7 @@ python3 tools/conformance/run.py selftest                                      #
 | `C7.<事件>` | 硬件事件后 1.0 s（加余量）内停车，`state` 报 `armed:false` 和 `events` 里声明的 reason；事件没声明或没演练是 SKIP |
 | `C8.upstream_lost` | 上游节点退出后 1.0 s（加余量）内停车并报撤防 |
 | `C9.stop_zero` | 数据流停止（Dora Stop）时先停车再退出 |
-| `C10.<名字>` | 底盘没准备好时 `arm` 被拒绝（`arm_refused:`），且不动；没声明 `not_ready` 时是 `C10.not_ready` SKIP |
+| `C10.<名字>` | 底盘没准备好时 `arm` 被拒绝（`arm_refused:`），且不动；没声明 `not_ready` 时是 `C10.not_ready` SKIP，L1 达不到 |
 | `C11.after_disarm`、`C11.after_estop`、`C11.after_<事件>` | 撤防、急停、事件之后没有新的 `arm` 就不动、不报武装 |
 
 每条停车检查都先要求触发前车确实在动：从不动的驱动过不了停车检查。FAIL 带 `precondition: false` 的，说明是"该动的没动"这类缺失，常见原因是节点根本没起来：先看 `<work>/out/` 下节点日志。
@@ -235,11 +255,11 @@ exceptions:
 - 没有 `approved_by` 的例外算 FAIL（`kit.exception.<检查编号>`），所以提出以后等级照样达不到，直到有人批准。这是有意的。
 - 批准后那条检查的结果是 `EXEMPT`，报告里列出全部例外。
 - 理由要写出处（手册页码或实测），不是"测不了"。
-- 最低要求里只有 `rc_override` 和 `base_fault` 可以用例外免掉；`base_silent` 不行。
+- 可以用例外免掉的只有：`rc_override`、`base_fault`（没有遥控器或故障上报的硬件），以及 `C10.not_ready`（`not_ready` 一项都模拟不了时，几乎不会发生：`no_feedback` 总能做）。`base_silent` 不行。
 
 ## 做完的定义
 
-1. L0、L1、L2 都通过：`run.py check --level 2` 退出码 0，最后一行 `level: L2`，没有 FAIL，没有 SKIP（已批准例外变成的 EXEMPT 除外）。
+1. L0、L1、L2 都通过：`run.py check --level 2` 退出码 0，最后一行 `level: L2`，没有 FAIL，没有 SKIP（已批准例外变成的 EXEMPT 除外；SKIP 不算通过，比如没声明 `not_ready` 的 `C10.not_ready`）。
 2. `run.py selftest` 仍然 12/12 PASS。
 3. 审查员（另一个代理或人）按下面的检查表看过。
 4. 单元测试仍然全过：`python3 -m pytest -q tools/conformance/tests tools/profile/tests`，以及 `cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`。

@@ -137,9 +137,13 @@ double:                           # the conformance kit's stand-in for the hardw
   program: modules/chassis/{name}_dora/double/fake_{name}.py   # relative to the repo; protocol in the program's docstring
   args: []                        # TODO: arguments the double needs, e.g. [--iface, vcan0]
   bind: {{params: {{TODO: TODO}}}}   # chassis.params overrides for the test run: point the driver at the double, never at the real link
-  requires: [vcan0]               # host prerequisites the runner checks first (the only value the kit knows is vcan0)
+  requires: [vcan0]               # host prerequisites the runner checks first. The only value known today is vcan0 (a
+                                  # SocketCAN base): for a non-CAN double (e.g. Go2 over DDS) write [] or leave it out
   events: {{{events}}}   # event: the state.reason the driver reports; base_silent is required, the others unless a C7 exception is approved
-  not_ready: [{not_ready}]    # states in which the base reports not ready (C10); leave the list out if the hardware has none
+  not_ready: [{not_ready}]    # states the double can simulate in which the base reports not ready (C10). Declare at least
+                                  # no_feedback (every double can: base_silent is mandatory); add low_battery only if the
+                                  # hardware reports battery. Without a not_ready list C10 is SKIP and L1 is not reached,
+                                  # unless an approved C10.not_ready exception exists
 """
 
 MODULE_README = """\
@@ -300,7 +304,7 @@ def plan(repo, robot, driver):
         mod = os.path.join("modules", "chassis", driver + "_dora")
         files += [
             (os.path.join("robots", "_drivers", driver + ".yaml"),
-             DRIVER_YAML.format(name=driver, events=ev, not_ready=", ".join(NOT_READY)), False),
+             DRIVER_YAML.format(name=driver, events=ev, not_ready="no_feedback"), False),
             (os.path.join(mod, "README.md"), MODULE_README.format(name=driver), False),
             (os.path.join(mod, "double", "fake_%s.py" % driver),
              DOUBLE_PY.format(name=driver, events_tuple=repr(tuple(EVENTS)), not_ready_tuple=repr(tuple(NOT_READY))),
