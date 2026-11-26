@@ -58,6 +58,7 @@ class FakeRobot:
         self.on_sleep = None
         self.on_send = None
         self.silent = set()             # streams that stopped
+        self.wall_offset = 0.0          # a chrony step moves the wall clock (and recv), not the monotonic one
         self.advance(3.0)               # 3 s of history: self.t == T0
 
     @property
@@ -65,11 +66,14 @@ class FakeRobot:
         return T0 - 3.0 + self.n * TICK
 
     def clock(self):
+        return self.t + self.wall_offset
+
+    def mono(self):
         return self.t
 
     def write(self, name, msg, recv=None):
         with open(os.path.join(self.run, name + ".jsonl"), "a") as f:
-            f.write(json.dumps({"recv": self.t if recv is None else recv, "msg": msg}) + "\n")
+            f.write(json.dumps({"recv": self.clock() if recv is None else recv, "msg": msg}) + "\n")
 
     def quat(self, yaw_deg):
         h = math.radians(yaw_deg) / 2
@@ -164,6 +168,7 @@ def robot(tmp_path, monkeypatch):
     r = FakeRobot(root)
     monkeypatch.setenv("NAV_LOG_DIR", str(root))
     monkeypatch.setattr(live, "_clock", r.clock)
+    monkeypatch.setattr(live, "_mono", r.mono, raising=False)
     monkeypatch.setattr(live, "_sleep", r.sleep)
     monkeypatch.setattr(live, "send_command", r.send)
     return r
@@ -815,9 +820,12 @@ def _live_json(tmp_path, *entries_):
     (w / "live.json").write_text(json.dumps(list(entries_)))
 
 
-def _entry(step, t, *res):
-    return {"step": step, "time": t, "run": "/r", "results": [
+def _entry(step, t, *res, port=9998, run="/r"):
+    e = {"step": step, "time": t, "run": run, "results": [
         {"id": i, "level": 4, "clause": "L4", "result": v, "evidence": None} for i, v in res]}
+    if step != "preflight":
+        e["port"] = port
+    return e
 
 
 ALL_PASS = [_entry("preflight", 1.0, ("L4.trust", "PASS"), ("L4.refine", "PASS"), ("L4.chassis", "PASS")),
@@ -907,3 +915,225 @@ def test_corrupt_live_json_arm_exit2_nothing_sent(tmp_path, robot):
     (tmp_path / "w" / "live.json").write_text('{"not": "a list"}')
     assert L(tmp_path, "arm") == 2
     assert robot.sent == []
+
+
+# ---------------------------------------------------------------- fix round 1: the disarm can not be skipped
+
+def test_ignore_signals_survives_a_ctrl_c(monkeypatch):
+    calls = []
+
+    def flaky(sig, h):
+        calls.append(sig)
+        if len(calls) == 1:
+            raise KeyboardInterrupt          # a signal landing while the handlers are being switched off
+        return None
+    monkeypatch.setattr(live, "_set_handler", flaky)
+    try:
+        live._ignore_signals()
+    except KeyboardInterrupt:
+        pytest.fail("_ignore_signals let a KeyboardInterrupt through")
+    assert {signal.SIGINT, signal.SIGTERM, signal.SIGHUP} <= set(calls[1:])
+
+
+def test_goal_record_failing_after_disarm_no_second_disarm(tmp_path, robot):
+    """live.json breaks right after the disarm went out: the record fails, the backstop must not disarm again."""
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+
+    def break_live_json(r, msg):
+        if msg["cmd"] == "disarm":
+            (tmp_path / "w" / "live.json").write_text("{broken")
+        return "continue"
+    robot.on_send = break_live_json
+    assert goal(tmp_path, 1.0, -0.2, 30) == 2            # run.py: cannot read live.json (after the one disarm)
+    assert robot.cmds() == ["goal", "disarm"]
+
+
+@pytest.mark.parametrize("scenario", ["timeout", "no_reply", "aborted", "error"])
+@pytest.mark.parametrize("raise_on", [(1,), (1, 2), (2,)])
+def test_goal_ctrl_c_while_handling_the_end_disarms_once(tmp_path, robot, monkeypatch, scenario, raise_on):
+    """Reviewer's probe: a Ctrl-C landing before the signals are off (the _ignore_signals call sites in goal and
+    in cmd_live's backstop). Whatever the path, exactly one disarm, L4.goal FAIL, handlers restored."""
+    armed_robot(tmp_path, robot)
+    robot.goal_end = {"timeout": None, "no_reply": ("SUCCEEDED", 3.0), "aborted": ("ABORTED", 2.0, "no_path"),
+                      "error": ("SUCCEEDED", 3.0)}[scenario]
+    if scenario == "no_reply":
+        robot.reply = None
+    if scenario == "error":
+        monkeypatch.setattr(live, "_goal_ends", lambda *a: 1 / 0)
+    orig, calls = live._ignore_signals, []
+
+    def sigint_at_call_site():
+        calls.append(1)
+        if len(calls) in raise_on:
+            raise KeyboardInterrupt
+        orig()
+    monkeypatch.setattr(live, "_ignore_signals", sigint_at_call_site)
+    before = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal", "disarm"]
+    (r,) = results(tmp_path, "goal")
+    assert r["id"] == "L4.goal" and r["result"] == "FAIL"
+    assert [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)] == before
+
+
+def test_goal_other_exception_escaping_still_disarms_once(tmp_path, robot, monkeypatch):
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+    orig, calls = live._ignore_signals, []
+
+    def boom():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("escaped")
+        orig()
+    monkeypatch.setattr(live, "_ignore_signals", boom)
+    with pytest.raises(RuntimeError):
+        goal(tmp_path, 1.0, -0.2, 30)
+    assert robot.cmds() == ["goal", "disarm"]
+
+
+def test_goal_sighup_is_ctrl_c(tmp_path, robot):
+    armed_robot(tmp_path, robot)
+    robot.goal_end = ("ABORTED", 30.0)
+    before = signal.getsignal(signal.SIGHUP)
+    fired = []
+
+    def hup(r):
+        if not fired and r.t - r.sent[0][2] > 0.5:
+            fired.append(1)
+            h = signal.getsignal(signal.SIGHUP)
+            assert h not in (signal.SIG_DFL, signal.SIG_IGN, None, before), "no SIGHUP handler: would kill pytest"
+            os.kill(os.getpid(), signal.SIGHUP)
+    robot.on_sleep = hup
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert fired and robot.cmds() == ["goal", "disarm"]
+    assert results(tmp_path, "goal")[0]["evidence"] == "interrupted"
+    assert signal.getsignal(signal.SIGHUP) is before
+
+
+def test_goal_sighup_dead_terminal_still_records(tmp_path, robot, monkeypatch):
+    """After a SIGHUP the terminal is gone and print raises EIO: the disarm and the record still happen."""
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+    import builtins
+    real_print = builtins.print
+
+    def hangup(r):
+        if r.t - r.sent[0][2] > 0.5:
+            def dead(*a, **k):
+                raise OSError(5, "Input/output error")
+            monkeypatch.setattr(builtins, "print", dead)
+            raise KeyboardInterrupt
+    robot.on_sleep = hangup
+    try:
+        assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    finally:
+        monkeypatch.setattr(builtins, "print", real_print)
+    assert robot.cmds() == ["goal", "disarm"]
+    assert results(tmp_path, "goal")[0]["evidence"] == "interrupted"
+
+
+def test_goal_timeout_is_monotonic(tmp_path, robot):
+    """A chrony step back of 1 h during the wait must not lengthen the 60 s timeout."""
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+
+    def step_back(r):
+        if r.wall_offset == 0 and r.t - r.sent[0][2] > 10:
+            r.wall_offset = -3600.0
+        if r.t - r.sent[0][2] > 120:
+            pytest.fail("goal still waiting 120 s after the send (wall-clock deadline)")
+    robot.on_sleep = step_back
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal", "disarm"]
+    assert 60.0 <= robot.sent[1][2] - robot.sent[0][2] < 61.0
+    assert results(tmp_path, "goal")[0]["evidence"] == "timeout"
+
+
+def test_confirm_wait_is_monotonic(tmp_path, robot):
+    assert L(tmp_path, "preflight") == 0
+    robot.obeys = False
+
+    def step_back(r):
+        if r.wall_offset == 0 and r.sent and r.t - r.sent[0][2] > 0.5:
+            r.wall_offset = -3600.0
+        if r.sent and r.t - r.sent[0][2] > 10:
+            pytest.fail("arm still waiting 10 s after the send (wall-clock deadline)")
+    robot.on_sleep = step_back
+    assert L(tmp_path, "arm") == 1
+    assert robot.cmds() == ["arm"]
+
+
+# ---------------------------------------------------------------- fix round 1: live.json must be usable before a send
+
+def _spoil_live_json(tmp_path, how):
+    w = tmp_path / "w"
+    w.mkdir(exist_ok=True)
+    if how == "corrupt":
+        (w / "live.json").write_text('{"not": "a list"}')
+    else:
+        os.chmod(str(w), 0o500)
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("how", ["corrupt", "readonly"])
+@pytest.mark.parametrize("step", ["goal", "estop", "release", "preflight"])
+def test_unusable_live_json_refuses_before_sending(tmp_path, robot, step, how, capsys):
+    if step == "goal":
+        armed_robot(tmp_path, robot)
+    _spoil_live_json(tmp_path, how)
+    try:
+        argv = ["--x", "1.0", "--y", "-0.2", "--yaw-deg", "30"] if step == "goal" else []
+        assert L(tmp_path, step, *argv) == 2
+        assert robot.sent == []
+        err = capsys.readouterr().err
+        assert "nothing sent" in err and ("live.json" in err or "not writable" in err)
+    finally:
+        os.chmod(str(tmp_path / "w"), 0o700)
+
+
+def test_unusable_live_json_disarm_still_sent(tmp_path, robot):
+    _spoil_live_json(tmp_path, "corrupt")
+    assert L(tmp_path, "disarm") == 2               # sent, then the record fails
+    assert robot.cmds() == ["disarm"]
+
+
+def test_command_step_unreadable_log_after_send_is_fail_not_exit2(tmp_path, robot, monkeypatch):
+    def unreadable(*a, **k):
+        raise live.EnvError("chassis_state.jsonl: Permission denied")
+    monkeypatch.setattr(live, "rows_since", unreadable)
+    assert L(tmp_path, "release") == 1
+    assert robot.cmds() == ["release"]
+    assert "Permission denied" in json.dumps(results(tmp_path, "release")[0]["evidence"])
+
+
+# ---------------------------------------------------------------- fix round 1: report merges real-car entries only
+
+def test_report_skips_entries_not_sent_to_the_real_car(tmp_path, capsys):
+    _check_report(tmp_path)
+    fake = [_entry("preflight", 0.5, ("L4.trust", "PASS"), ("L4.refine", "PASS"), ("L4.chassis", "PASS"),
+                   run="/fake"),
+            _entry("estop", 7.0, ("L4.estop", "PASS"), port=19997, run="/fake")]
+    _live_json(tmp_path, *[e for e in ALL_PASS if e["step"] != "estop"], *fake)
+    assert report(tmp_path) == 1
+    d = json.load(open(str(tmp_path / "w" / "report_l4.json")))
+    assert [r["result"] for r in d["results"] if r["id"] == "L4.estop"] == ["SKIP"] and d["level"] == 2
+    out = capsys.readouterr().out
+    assert "skipped" in out and "19997" in out and "/fake" in out
+    assert len(d["meta"]["live"]["skipped"]) == 2
+
+
+def test_report_fake_port_fail_does_not_override_real_pass(tmp_path):
+    _check_report(tmp_path)
+    _live_json(tmp_path, *ALL_PASS, _entry("goal", 9.0, ("L4.goal", "FAIL"), port=19997))
+    assert report(tmp_path) == 0
+
+
+def test_report_preflight_counts_only_on_a_real_car_run(tmp_path):
+    _check_report(tmp_path)
+    entries_ = [dict(e, run="/fake") if e["step"] == "preflight" else e for e in ALL_PASS]
+    _live_json(tmp_path, *entries_)
+    assert report(tmp_path) == 1
+    d = json.load(open(str(tmp_path / "w" / "report_l4.json")))
+    assert [r["result"] for r in d["results"] if r["id"] == "L4.trust"] == ["SKIP"]

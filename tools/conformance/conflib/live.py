@@ -9,13 +9,16 @@ Steps (results appended to <work>/live.json; exit 0 PASS, 1 FAIL, 2 refused or e
   preflight  sends nothing: L4.trust / L4.refine / L4.chassis, prints the pose
   arm        needs the latest preflight PASS, < 120 s old, same run, no e-stop latched; L4.arm
   goal       needs chassis + gate armed, no e-stop, the goal <= max_goal_dist_m from a fresh pose; L4.goal.
-             Ctrl-C / SIGTERM / 60 s timeout / no reply / an internal error after the send, or the goal ending
-             ABORTED / CANCELED: disarm once, first, then L4.goal FAIL. SUCCEEDED leaves the robot armed
+             Ctrl-C / SIGTERM / SIGHUP / 60 s timeout (monotonic) / no reply / an internal error after the send,
+             or the goal ending ABORTED / CANCELED: disarm once, first, then L4.goal FAIL. Once the goal is out,
+             no exit path skips that disarm (cmd_live is the backstop). SUCCEEDED leaves the robot armed
   disarm     never refused; L4.disarm
   estop      needs the robot still (map_base spread < 1 cm over 1 s); L4.estop
   release    L4.release
-  report     merges live.json (latest result per L4 id) into the check report -> report_l4.json
-A refused step sends nothing. No step sends another step's command, retries, or chains into the next step."""
+  report     merges live.json (latest result per L4 id) into the check report -> report_l4.json; only entries
+             sent to the real car (port 9998), and preflights on a run such an entry used
+Every step except disarm first checks that live.json is readable and <work> writable (refused otherwise). A refused
+step sends nothing. No step sends another step's command, retries, or chains into the next step."""
 import argparse
 import json
 import math
@@ -23,6 +26,7 @@ import os
 import re
 import signal
 import sys
+import tempfile
 import time
 from dataclasses import asdict
 
@@ -35,6 +39,7 @@ from conflib.report import (CheckResult, EnvError, _brief, apply_exceptions, lev
 from conflib.static_checks import check_work_dir  # noqa: E402
 
 DEFAULT_PORT = 9998
+REAL_PORT = 9998              # report merges only entries sent here: the real car's nav_command
 SEND_TIMEOUT_S = 1.0          # tracer_ctl's default: nav_command replies once the command is in the dataflow
 TRUST_FRESH_S = 1.0
 REFINE_FRESH_S = 2.0
@@ -57,9 +62,13 @@ GO = "Run only after the user says go."
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 RESEND_RE = re.compile(r".*-r\d+")      # goal_resume's resend ids: <id>-r<n>
 
-_clock = time.time            # wall clock, the same one nav_logger stamps recv with
+_clock = time.time            # wall clock, the same one nav_logger stamps recv with: recv comparisons only
+_mono = time.monotonic        # deadlines (a chrony step must not lengthen a wait)
 _sleep = time.sleep
 _sent = []                    # commands handed to send_command during this invocation
+_due = {"disarm": False}      # True from the moment the goal goes out until a disarm is handed to send_command
+                              # (or goal decided to leave the robot armed: SUCCEEDED / rejected)
+_STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 class Refused(EnvError):
@@ -241,7 +250,17 @@ def append_entry(work, entry):
 
 
 def _out(s=""):
-    print(s, flush=True)
+    try:
+        print(s, flush=True)
+    except OSError:                    # the terminal went away (SIGHUP): keep going, the disarm and record matter
+        pass
+
+
+def _err(s):
+    try:
+        print(s, file=sys.stderr, flush=True)
+    except OSError:
+        pass
 
 
 def _record(a, step, results, **extra):
@@ -261,6 +280,10 @@ def _send(msg, port):
     """Hand one command to send_command: (reply, problem); problem None = nav_command confirmed it. Never retries;
     only KeyboardInterrupt passes through."""
     _sent.append(msg.get("cmd"))
+    if msg.get("cmd") == "goal":
+        _due["disarm"] = True          # from here on every exit path disarms (step_goal, else cmd_live)
+    elif msg.get("cmd") == "disarm":
+        _due["disarm"] = False         # handed over once: never again in this invocation
     try:
         reply = send_command(msg, port, SEND_TIMEOUT_S)
     except Exception as e:       # noqa: BLE001  (a raising send is "not confirmed", never a retry)
@@ -276,8 +299,9 @@ def _first_line(step, port, run):
     _out("live %s: nav_command UDP 127.0.0.1:%d, log %s" % (step, port, run or "(not found)"))
 
 
-def _await(run, stream, t0, field, want):
-    """The first <stream> row received in (t0, t0 + CONFIRM_S] with msg[field] is want, and the last such row seen."""
+def _await(run, stream, t0, m0, field, want):
+    """The first <stream> row received in (t0, t0 + CONFIRM_S] (wall, as recv) with msg[field] is want, and the last
+    such row seen; gives up CONFIRM_S + READ_GRACE_S after m0 (monotonic)."""
     seen = None
     while True:
         rows = [r for r in rows_since(run, stream, t0) if t0 < r["recv"] <= t0 + CONFIRM_S]
@@ -286,7 +310,7 @@ def _await(run, stream, t0, field, want):
                 return r, r
         if rows:
             seen = rows[-1]
-        if _clock() > t0 + CONFIRM_S + READ_GRACE_S:
+        if _mono() > m0 + CONFIRM_S + READ_GRACE_S:
             return None, seen
         _sleep(POLL_S)
 
@@ -295,16 +319,22 @@ def _command_step(a, step, run, stream, field, want, extra=None):
     """Send {"cmd": step} once. PASS: nav_command confirmed it and <stream>.<field> is want within CONFIRM_S."""
     cid = "L4." + step
     _first_line(step, a.port, run)
-    t0 = _clock()
+    t0, m0 = _clock(), _mono()
+    unreadable = None
     try:
         reply, problem = _send({"cmd": step}, a.port)
-        hit, seen = _await(run, stream, t0, field, want)
+        try:
+            hit, seen = _await(run, stream, t0, m0, field, want)
+        except EnvError as e:          # sent already: a FAIL, not "2 = nothing sent"
+            hit, seen, unreadable = None, None, str(e)
     except KeyboardInterrupt:
         return _record(a, step, [CheckResult(cid, 4, "L4 " + step, "FAIL", "interrupted")], run=run, port=a.port)
     ev = {"reply": problem or "confirmed",
           "%s.%s" % (stream, field): None if seen is None else seen["msg"].get(field),
           "after_s": None if hit is None else round(hit["recv"] - t0, 2)}
     ev.update(extra or {})
+    if unreadable:
+        ev["log"] = unreadable
     if hit is None:
         ev["want"] = "%s.%s %s within %g s" % (stream, field, json.dumps(want), CONFIRM_S)
     return _record(a, step, [_r(cid, problem is None and hit is not None, ev)], run=run, port=a.port)
@@ -361,7 +391,7 @@ def _goal_run(run, port, msg, yaw_deg):
     """Send the goal, wait for its end, measure the arrival error (live_drive.py goto). Raises _Abort or
     KeyboardInterrupt, returns _Ended (both: disarm needed), else the L4.goal CheckResult."""
     gid, x, y = msg["id"], msg["x"], msg["y"]
-    t0 = _clock()
+    t0, m0 = _clock(), _mono()
     reply, problem = _send(msg, port)
     if reply is None:
         raise _Abort(problem)          # it may be in the dataflow with nobody watching it
@@ -372,7 +402,7 @@ def _goal_run(run, port, msg, yaw_deg):
         ends = _goal_ends(run, gid, t0)
         if ends:
             break
-        if _clock() >= t0 + GOAL_TIMEOUT_S:
+        if _mono() >= m0 + GOAL_TIMEOUT_S:
             raise _Abort("timeout")
         _sleep(GOAL_POLL_S)
     end = ends[0]
@@ -381,7 +411,9 @@ def _goal_run(run, port, msg, yaw_deg):
                 t_s=round(ts - t0, 1))
     if base["state"] != "SUCCEEDED":
         return _Ended(base)
-    while _clock() < ts + ARRIVE_WINDOW_S[1] + READ_GRACE_S:
+    span = ARRIVE_WINDOW_S[1] + READ_GRACE_S        # until rows up to ts + 1.0 s (recv) are in the log
+    m_end = _mono() + min(max(0.0, ts + span - _clock()), span)
+    while _mono() < m_end:
         _sleep(GOAL_POLL_S)
     w = [p for p in (_pose(r) for r in rows_since(run, "map_base", ts + ARRIVE_WINDOW_S[0])
                      if r["recv"] <= ts + ARRIVE_WINDOW_S[1]) if p]
@@ -398,7 +430,8 @@ def _goal_run(run, port, msg, yaw_deg):
 
 
 def _stop_handler(signum, frame):
-    """Ctrl-C / SIGTERM while a goal is out: the first one counts, later ones are ignored until the disarm is out."""
+    """Ctrl-C / SIGTERM / SIGHUP while a goal is out: the first one counts, later ones are ignored until the disarm is
+    out."""
     _ignore_signals()
     raise KeyboardInterrupt
 
@@ -413,8 +446,25 @@ def _set_handler(sig, h):
 
 
 def _ignore_signals():
-    _set_handler(signal.SIGINT, signal.SIG_IGN)
-    _set_handler(signal.SIGTERM, signal.SIG_IGN)
+    """SIG_IGN for the stop signals. A KeyboardInterrupt landing meanwhile (a signal whose handler was still live) is
+    swallowed and the switch done again: it succeeds on the next pass, as the handler raises only once."""
+    while True:
+        try:
+            for sig in _STOP_SIGNALS:
+                _set_handler(sig, signal.SIG_IGN)
+            return
+        except KeyboardInterrupt:
+            continue
+
+
+def _quiet():
+    """_ignore_signals() that also survives a KeyboardInterrupt at its own call site (cmd_live's backstop)."""
+    while True:
+        try:
+            _ignore_signals()
+            return
+        except KeyboardInterrupt:
+            continue
 
 
 def _disarm_after_goal(port):
@@ -466,37 +516,35 @@ def step_goal(a):
     _first_line("goal", a.port, run)
     _out("  goal %s: (%.3f, %.3f, %.1f deg), %.2f m from the robot at (%.3f, %.3f, %.1f deg); waiting up to %g s, "
          "Ctrl-C disarms" % (gid, a.x, a.y, a.yaw_deg, d, pose[0], pose[1], pose[2], GOAL_TIMEOUT_S))
-    prev = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+    # cmd_live saved the handlers and restores them; it also disarms if anything escapes from here with the goal out.
     try:
-        _set_handler(signal.SIGINT, _stop_handler)
-        _set_handler(signal.SIGTERM, _stop_handler)
-        try:
-            result = _goal_run(run, a.port, msg, a.yaw_deg)
-            _ignore_signals()      # inside the try: a Ctrl-C up to here still ends in the disarm below
-        except KeyboardInterrupt:
-            result = _Abort("interrupted")
-        except _Abort as e:
-            result = e
-        except Exception as e:     # noqa: BLE001  (a bug or an unreadable log must not leave the goal unwatched)
-            result = _Abort("error: %s: %s" % (type(e).__name__, e))
-        _ignore_signals()          # from here on nothing interrupts: the disarm and the record go out whole
-        extra = {"run": run, "port": a.port, "goal": [a.x, a.y, a.yaw_deg], "id": gid, "dist_m": round(d, 3)}
+        for sig in _STOP_SIGNALS:
+            _set_handler(sig, _stop_handler)
+        result = _goal_run(run, a.port, msg, a.yaw_deg)
+        _ignore_signals()          # inside the try: a Ctrl-C up to here still ends in the disarm below
+    except KeyboardInterrupt:
+        result = _Abort("interrupted")
+    except _Abort as e:
+        result = e
+    except Exception as e:         # noqa: BLE001  (a bug or an unreadable log must not leave the goal unwatched)
+        result = _Abort("error: %s: %s" % (type(e).__name__, e))
+    _ignore_signals()              # a Ctrl-C landing before this escapes to cmd_live, whose backstop disarms
+    extra = {"run": run, "port": a.port, "goal": [a.x, a.y, a.yaw_deg], "id": gid, "dist_m": round(d, 3)}
+    if isinstance(result, (_Abort, _Ended)):
+        if not _due["disarm"] and "goal" not in _sent:
+            raise KeyboardInterrupt    # interrupted before the goal went out: nothing sent (cmd_live: exit 2)
+        problem = _disarm_after_goal(a.port)
         if isinstance(result, _Abort):
-            problem = _disarm_after_goal(a.port)
             return _record(a, "goal", [CheckResult("L4.goal", 4, "L4 goal", "FAIL", str(result))],
                            disarm=problem or "confirmed", **extra)
-        if isinstance(result, _Ended):
-            problem = _disarm_after_goal(a.port)
-            i = result.info
-            ev = {"state": i["state"], "reason": i["reason"], "disarmed": problem is None}
-            return _record(a, "goal", [CheckResult("L4.goal", 4, "L4 goal", "FAIL", ev)],
-                           disarm=problem or "confirmed", status_id=i["status_id"], t_s=i["t_s"], **extra)
-        rc = _record(a, "goal", [result], **extra)
-        _out("the robot is still armed: next step `live disarm`")
-        return rc
-    finally:
-        _set_handler(signal.SIGINT, prev[0])
-        _set_handler(signal.SIGTERM, prev[1])
+        i = result.info
+        ev = {"state": i["state"], "reason": i["reason"], "disarmed": problem is None}
+        return _record(a, "goal", [CheckResult("L4.goal", 4, "L4 goal", "FAIL", ev)],
+                       disarm=problem or "confirmed", status_id=i["status_id"], t_s=i["t_s"], **extra)
+    _due["disarm"] = False         # SUCCEEDED (or rejected / no poses): the robot stays armed on purpose
+    rc = _record(a, "goal", [result], **extra)
+    _out("the robot is still armed: next step `live disarm`")
+    return rc
 
 
 def step_disarm(a):
@@ -545,6 +593,10 @@ def step_report(a):
     entries = load_entries(a.work)
     if not entries:
         raise EnvError("no live results in %s: run the live steps first" % _live_path(a.work))
+    entries, skipped = _real_car_entries(entries)
+    for e in skipped:
+        _out("skipped (not the real car): %s at %s, port %s, run %s" % (
+            e.get("step"), _when(e.get("time")), e.get("port", "-"), e.get("run")))
     latest, when = {}, {}
     for e in entries:                  # file order = time order: a later result replaces an earlier one
         for r in e.get("results") or []:
@@ -559,7 +611,9 @@ def step_report(a):
     l4 = apply_exceptions(l4, [x for x in meta.get("exceptions") or [] if x.get("approved_by")])
     merged = [r for r in base if r.level != 4] + l4
     out = os.path.join(os.path.dirname(path), "report_l4.json")
-    m = dict(meta, requested_level=4, live={"file": _live_path(a.work), "check_report": path, "result_time": when})
+    m = dict(meta, requested_level=4, live={"file": _live_path(a.work), "check_report": path, "result_time": when,
+                                            "skipped": [{k: e.get(k) for k in ("step", "time", "port", "run")}
+                                                        for e in skipped]})
     try:
         write_report(out, m, merged)
     except OSError as e:
@@ -570,17 +624,86 @@ def step_report(a):
     return 0 if lv == 4 and not any(r.result == "FAIL" for r in merged) else 1
 
 
+def _real_car_entries(entries):
+    """(entries to merge, entries skipped). A sending step counts only when sent to REAL_PORT; a preflight (it sends
+    nothing) only when it read a run that such a step used. Entries without results (refusals) are left out."""
+    with_results = [e for e in entries if e.get("results")]
+    real_runs = {e.get("run") for e in with_results if e.get("step") != "preflight" and e.get("port") == REAL_PORT}
+    use, skip = [], []
+    for e in with_results:
+        ok = e.get("run") in real_runs if e.get("step") == "preflight" else e.get("port") == REAL_PORT
+        (use if ok else skip).append(e)
+    return use, skip
+
+
+def _when(t):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if _num(t) else repr(t)
+
+
 STEPS = {"preflight": step_preflight, "arm": step_arm, "goal": step_goal, "disarm": step_disarm,
          "estop": step_estop, "release": step_release, "report": step_report}
 
 
+def _check_writable(work):
+    try:
+        os.makedirs(work, exist_ok=True)
+        fd, probe = tempfile.mkstemp(dir=work, prefix=".live-probe-")
+        os.close(fd)
+        os.unlink(probe)
+    except OSError as e:
+        raise EnvError("work directory %s is not writable: %s" % (work, e.strerror or e))
+
+
+def _backstop_disarm(a):
+    """The goal went out and no disarm was handed over, yet something escaped step_goal: disarm once, record."""
+    problem = _disarm_after_goal(a.port)
+    _err("interrupted after the goal went out: disarm %s" % (problem or "sent and confirmed"))
+    try:
+        _record(a, "goal", [CheckResult("L4.goal", 4, "L4 goal", "FAIL", "interrupted")],
+                disarm=problem or "confirmed", port=a.port, backstop=True)
+    except EnvError as e:
+        _err("cannot record L4.goal: %s" % e)
+
+
 def cmd_live(a):
     del _sent[:]
+    _due["disarm"] = False
+    saved = [(sig, signal.getsignal(sig)) for sig in _STOP_SIGNALS]
+    try:
+        return _dispatch(a)
+    except KeyboardInterrupt:
+        _quiet()
+        if _due["disarm"]:
+            _backstop_disarm(a)
+            return 1
+        if not _sent:
+            _err("interrupted: nothing sent")
+            return 2
+        _err("interrupted after sending %s: result not recorded" % ", ".join(_sent))
+        return 1
+    except BaseException:
+        if _due["disarm"]:
+            _quiet()
+            _backstop_disarm(a)
+        raise
+    finally:
+        for sig, h in saved:
+            _set_handler(sig, h)
+
+
+def _dispatch(a):
     if getattr(a, "port", None) is not None and not 1 <= a.port <= 65535:
         raise EnvError("--port %d: not a UDP port" % a.port)
     a.work = os.path.abspath(a.work or os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance", a.robot))
     check_work_dir(a.repo, a.work)
     try:
+        if a.step != "disarm":         # disarm is never refused; every other step must be able to record
+            try:
+                load_entries(a.work)
+                if a.step != "report":
+                    _check_writable(a.work)
+            except EnvError as e:
+                raise Refused(str(e))
         return STEPS[a.step](a)
     except Refused as e:
         print("REFUSED (nothing sent): %s" % e, file=sys.stderr)
@@ -589,12 +712,6 @@ def cmd_live(a):
         except EnvError:
             pass
         return 2
-    except KeyboardInterrupt:
-        if not _sent:
-            print("interrupted: nothing sent", file=sys.stderr)
-            return 2
-        print("interrupted after sending %s: result not recorded" % ", ".join(_sent), file=sys.stderr)
-        return 1
 
 
 # ------------------------------------------------------------------------------------------------ command line
@@ -621,8 +738,8 @@ def add_parser(sub, repo):
     step("arm", "Sends arm. " + GO + "\nNeeds the latest preflight PASS, < 120 s old, on the same run, and no "
          "e-stop latched;\nL4.arm PASS when chassis_state.armed is true within 2 s.", [common, port])
     g = step("goal", "Sends one goal and waits for it. " + GO + "\nNeeds chassis and gate armed, no e-stop, the goal "
-             "<= live.max_goal_dist_m (kit.yaml)\nfrom a fresh pose. Ctrl-C, SIGTERM, the 60 s timeout or the goal "
-             "ending\nABORTED / CANCELED: disarm first, then L4.goal FAIL.", [common, port])
+             "<= live.max_goal_dist_m (kit.yaml)\nfrom a fresh pose. Ctrl-C, SIGTERM, SIGHUP, the 60 s timeout or the "
+             "goal ending\nABORTED / CANCELED: disarm first, then L4.goal FAIL.", [common, port])
     g.add_argument("--x", type=float, required=True, help="goal x in the map frame (m)")
     g.add_argument("--y", type=float, required=True, help="goal y in the map frame (m)")
     g.add_argument("--yaw-deg", type=float, required=True, help="goal heading (degrees)")
@@ -632,7 +749,9 @@ def add_parser(sub, repo):
     step("estop", "Sends estop; needs the robot still (map_base spread < 1 cm over 1 s).\nL4.estop PASS when "
          "gate_state.estop is true within 2 s.", [common, port])
     step("release", "Sends release; L4.release PASS when gate_state.estop is false within 2 s.", [common, port])
-    r = step("report", "Merges live.json (latest result per L4 id) into the check report: report_l4.json.", [])
+    r = step("report", "Merges live.json (latest result per L4 id) into the check report: report_l4.json.\n"
+             "Only entries sent to the real car (port 9998) count, and preflights on a run such an entry used;\n"
+             "the others are named and skipped.", [])
     r.add_argument("--robot", required=True)
     r.add_argument("--site", required=True)
     r.add_argument("--work", help="work directory holding live.json (default: $TMPDIR/conformance/<robot>)")
