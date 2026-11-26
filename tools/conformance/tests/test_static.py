@@ -155,3 +155,49 @@ def test_double_with_one_reason_for_two_events_fails(tmp_path):
     _set_double(repo, events={"base_silent": "base_silent", "rc_override": "base_fault", "base_fault": "base_fault"})
     rs = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
     assert rs["static.double"].result == "FAIL" and "'base_fault'" in rs["static.double"].evidence
+
+
+# --- final fix wave 2, G6 (M6): an OSError writing <work> is the environment's, not a FAIL ---------------------------
+
+def test_work_gen_unwritable_is_env_error(tmp_path):
+    from conflib.report import EnvError
+    work = tmp_path / "w"
+    work.mkdir()
+    (work / "gen").write_text("a file where <work>/gen must be a directory")
+    with pytest.raises(EnvError) as e:
+        run_static(REPO, "tracer_mini", "garage_20261121", str(work))
+    assert str(work / "gen") in str(e.value) and "cannot write" in str(e.value)
+
+
+def test_work_disk_full_is_env_error(tmp_path, monkeypatch):
+    import render
+    from conflib.report import EnvError
+
+    def full(tmp_dir, files):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(render, "write_outputs", full)
+    with pytest.raises(EnvError, match="No space left on device"):
+        run_static(REPO, "tracer_mini", "garage_20261121", str(tmp_path / "w"))
+
+
+def test_any_other_exception_in_a_check_is_still_a_fail(tmp_path, monkeypatch):
+    import render
+
+    def broken(*a, **k):
+        raise ValueError("render bug")
+    monkeypatch.setattr(render, "write_outputs", broken)
+    rs = by_id(run_static(REPO, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert rs["static.configs"].result == "FAIL" and "render bug" in rs["static.configs"].evidence
+
+
+def test_cli_work_gen_unwritable_exit2(tmp_path):
+    import subprocess
+    import sys
+    work = tmp_path / "w"
+    work.mkdir()
+    (work / "gen").write_text("x")
+    p = subprocess.run([sys.executable, os.path.join(REPO, "tools", "conformance", "run.py"), "check", "--robot",
+                        "tracer_mini", "--site", "garage_20261121", "--level", "0", "--work", str(work)],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    assert p.returncode == 2 and "cannot write" in p.stderr and "Traceback" not in p.stderr
+    assert len(p.stderr.strip().splitlines()) == 1 and not (work / "report.json").exists()

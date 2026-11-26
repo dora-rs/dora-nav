@@ -1,6 +1,7 @@
 """L0: static checks of a robot's profile, kit and generated configs. Nothing here touches a robot, the repo's
 apps/<apps_dir>/ or the caller's environment: the full render is made in memory, the configs-only render goes to
-<work>/gen."""
+<work>/gen. <work>/gen that cannot be written (not a directory, disk full, no permission) is an EnvError (exit 2),
+never a FAIL: it says nothing about the kit."""
 import hashlib
 import json
 import os
@@ -79,9 +80,12 @@ def _r(cid, result, evidence=None, clause="L0"):
 
 
 def _guard(cid, fn):
-    """fn() returns a CheckResult; an unexpected exception is a FAIL carrying its text, never a crash."""
+    """fn() returns a CheckResult; an unexpected exception is a FAIL carrying its text, never a crash. An EnvError
+    (e.g. <work> cannot be written) is no verdict on the kit: it passes through (run.py: exit 2)."""
     try:
         return fn()
+    except EnvError:
+        raise
     except Exception as e:   # noqa: BLE001
         return _r(cid, "FAIL", "%s: %s" % (type(e).__name__, e))
 
@@ -179,8 +183,12 @@ def run_static(repo, robot, site, work):
 
     def render_configs():
         shutil.rmtree(gen, ignore_errors=True)
-        out, files, _ = render_outputs(repo, robot, site, env, configs_only=True, out_dir=gen)
-        write_outputs(out, files)
+        out, files, _ = render_outputs(repo, robot, site, env, configs_only=True, out_dir=gen)   # in memory
+        try:
+            write_outputs(out, files)
+        except OSError as e:           # the work directory's problem, not the kit's
+            where = " (%s)" % e.filename if e.filename and e.filename != out else ""
+            raise EnvError("cannot write the generated configs to %s%s: %s" % (out, where, e.strerror or e))
         return _r("static.configs", "PASS", "%d files in %s" % (len(files), out))
     configs = _guard("static.configs", render_configs)
     results.append(configs)
