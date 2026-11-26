@@ -44,9 +44,9 @@
 | 0 修 Tracer `selftest.sim_robot_id` | **完成** | 原因：selftest 写死 Orin 的场地，地图路径在 opt5 不存在 → sim2d / 规划器立刻退出 → dora 拆掉数据流 → 看起来像"桥没应答"。修复 `6de1b24`。opt5 上 `selftest --site garage_20261121_opt5` **17/17** |
 | 1 小试验：Dora 启动的 C++ 节点里的 rclcpp | **完成** | 通过（`lo`、domain 77、rclpy 收到 Request，Stop 后干净退出）。4 个坑和解法写在简报 §5 |
 | 2 Go2 只读观察 | **完成** | 用户在场操作遥控器。结果在简报 §4；原始记录 `~/Public/go2_project/context/go2-observe-2026-11-26.jsonl`（+ `-markers.txt`，脚本 `go2-observe-2026-11-26.py`） |
-| 3 写简报 | **完成** | `~/Public/go2_project/docs/go2-hardware-link-brief.md`（sha256 开头 `c33372844c45e246`）；用户 2026-11-26 过目通过 |
-| 4 生成代理 | **完成** | `9982184`（`feature/go2-kit-gen`）；代理自报 L0–L2 全 PASS。`tools/profile/tests/test_go2_draft.py` 3 条失败，等用户定怎么处理。见第 10 节 |
-| 5 审查代理 | **进行中** | 见 10.5 |
+| 3 写简报 | **完成** | `~/Public/go2_project/docs/go2-hardware-link-brief.md`（过目时 sha256 开头 `c33372844c45e246`）；用户 2026-11-26 过目通过。审查后更正 §4 一处（松开摇杆后的全零帧数），现在 `519e3a361594168a`，见 10.7 |
+| 4 生成代理 | **完成** | `9982184`（`feature/go2-kit-gen`）；代理自报 L0–L2 全 PASS。`test_go2_draft.py` 由主控改（人工改动 1，`cb9fcda`）。见第 10 节 |
+| 5 审查代理 | **审查完成，修复进行中** | 审查结果、核实和用户的决定见 10.6；生成代理按 10.6 修改中 |
 | 6 复核和记录 | 未开始 | 人工改动记录写进本文件新加的一节 |
 | 7 收尾 | 未开始 | |
 
@@ -222,3 +222,30 @@ L0、L1、L2 用 `--site garage_20261121_opt5` 连跑 5 次，都到 L2、全部
 ### 10.5 审查代理（任务 5）
 
 2026-11-26 生成代理做完后启动。给了：审查员身份、`git diff feature/go2-kit...feature/go2-kit-gen`、`ROBOT_KIT.md`、`CHASSIS_CONTRACT.md`、简报和它引用的 Go2 资料、可读仓库里别的代码对照；Review Focus 1–5 原文；只读（不编译、不跑 dora、不连 Go2）；不读主控的检出。**没给**生成代理的报告和主控的看法。审的是 `9982184` 原样（`test_go2_draft.py` 的人工改动之前）。
+
+### 10.6 审查结果和核实（任务 5）
+
+审查代理只读，用时约 12 分钟。结论：检查表多数符合；Review Focus 2（替身没有捷径）、4（线程）、5（共享代码）符合；1（停车路径）符合但有缺口；3（链路隔离）静态部分符合，`ss -tunap` 要运行时复核。主控逐条读代码或原始记录核实：
+
+| 审查意见 | 主控核实 | 处理（用户 2026-11-26 定） |
+|---|---|---|
+| H1 开机一帧不发：节点崩溃或被杀、按 `on-failure` 重启后是撤防，不发 StopMove，Go2 可能一直执行最后一条 Move | 属实：`mode_` 初始 `disarmed`，`tick` 在撤防时什么都不发（`go2_core.cpp:68-102`） | **加开机 StopMove**：第一次看到新鲜上报、可行走、遥控器没人操作时发 `stop_hold_s`，只一次，仍报撤防（"可行走"这个条件是主控加的：只有可行走状态 Go2 才可能还在执行旧 Move）。契约要的"机器人一侧命令超时"Go2 没有，SIGKILL 仍是剩余风险 |
+| M1 武装中命令超时只发 0.5 s StopMove 就静默，和契约第 2 条"每个 tick 发零速"不一致 | 属实（`go2_core.cpp:88-91`）。原因在设计 §4 第 61 行，不是生成代理的错 | **武装期间每个 tick 发**。撤防、急停保持 0.5 s 后静默（不和遥控器、App 抢话题），这个契约解释进任务 7 的 ROBOT_KIT 修改建议。设计 §4 已改 |
+| M2 轮廓 0.70×0.31 没有资料出处，比 DDDMR 用过的碰撞盒（x −0.35…0.42，y ±0.36）窄 | 属实（`robot.yaml` 自己标了 UNCONFIRMED） | **先保留，L4 之前实测**，再重算 `inflation_radius`、`clearance_radius`。进 L4 清单 |
+| M3（存疑）遥控接管时连发 0.5 s StopMove，可能盖掉操作员的遥控指令 | 行为属实；有没有影响要 L4 才知道。C7 只要截止时间内有一帧停车（`chassis_checks.py` `stop_ok`），短的一串也能过 | **只发 3 个 tick**；补发和开机 StopMove 在遥控器有人操作时跳过 |
+| L1 松开摇杆后的全零帧：观察是 10 帧，简报写"一两帧"，替身发 2 帧 | 属实：原始记录 12 次松开每次都是 10 帧（0.45 s）。**简报是主控写错的** | 简报 §4 已更正（见 10.7）；替身改成 10 帧 |
+| L2 `/lf/lowstate` 的 ~20 Hz 没有出处 | 属实：观察脚本每 0.5 s 记一条 | 进待确认清单（实际频率低于武装要求时实车会拒绝武装，安全方向） |
+| L3 L1 分不出 StopMove 和 Move(0,0,0) | 属实 | 替身的 motion 事件加 `api` 字段 |
+| L6 相对路径的 `cyclonedds_config` 按编译时的仓库根解析 | 属实 | README 写明只给测试绑定用 |
+| L4 停车中收到 `arm` 时原因被覆盖；L5 坏的 `estop` 被忽略（和 Tracer 一样）；L7 退出时补发中断；L8 README 和测试里的数值副本；L9 domain 写了两处 | 属实，影响小 | 这次不改，进任务 7 的建议（L5 涉及两个驱动和契约） |
+| Q1 模块在共享的 configure 里 `find_package(rclcpp)` | 待任务 6 复核（Tracer L2、`selftest`） | |
+| Q2 零指令发 Move(0,0,0)，实车可能原地踏步；Q3 只有请求方向断了时停不下车 | 要 L4 | 进待确认清单 |
+
+修改要求在 2026-11-26 发回生成代理（同一个代理，保留上下文），算主控给的指示，不算人工改动；内容就是上表"处理"一列加上补全待确认清单。
+
+### 10.7 人工改动记录
+
+| # | 文件 | 改了什么 | 原因 | ROBOT_KIT 该怎么改 |
+|---|---|---|---|---|
+| 1 | `tools/profile/tests/test_go2_draft.py`、`docs/ROBOT_PROFILE.md` 一行（`cb9fcda`，`feature/go2-kit-gen`） | 期望值换成套件档案（`base_link` z 0.31、雷达网络 `enP3p49s0` / `.102`、驱动已实现、没有 `cmd_vel_topic`、生成 `chassis.json`）；保留斜装雷达端到端检查和碰撞停车检查；加"`chassis.json` 的链路参数和限速来自档案"（从档案读，不写死）；删掉"完整生成报 not implemented"（`test_golden_dataflow.py:496` 已覆盖） | 第一期的测试把 Go2 草稿状态写死，套件做成就必然失败；套件规则不许改 `tools/`。用户选"改成测套件现状" | 第 1 步说明：车已经有草稿时，草稿相关的测试由谁、怎么更新（或者草稿测试一开始就别写死草稿状态） |
+| — | `~/Public/go2_project/docs/go2-hardware-link-brief.md` §4（Go2 资料，不在仓库） | "松开后补一两帧全零"改成"补 10 帧全零（约 0.45 s）"；改前的版本存在 `~/nvme/dora-lab/tmp/go2-hardware-link-brief.c33372844c45e246.md`，改后 sha256 开头 `519e3a361594168a` | 主控写简报时数错了（审查 L1 发现） | 不涉及；记作"资料错误"，不算套件的人工改动 |
