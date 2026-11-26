@@ -114,13 +114,24 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 
 补全 `robots/_drivers/<驱动>.yaml`：填 `node.path`，加 `config:`（`default`、`required_params`、`from_profile`：至少 `max_v: kinematics.max_linear`、`max_w: kinematics.max_angular`），有网络链路就加 `bringup_link_param`，然后改成 `implemented: true`。字段见 `ROBOT_PROFILE.md` "驱动描述"，范例 `robots/_drivers/tracer_agilex.yaml`。
 
+**硬件链路必须是 `config.required_params` 的键，并由 `double.bind.params` 绑到替身。** 链路指驱动连硬件用的一切参数：CAN 口、串口、网卡、IP 和端口、DDS 的 domain 和配置文件。Tracer 的做法是 `required_params: [port]`、档案里 `chassis.params: {port: can_usb}`、`double.bind.params: {port: vcan0}`。
+
+- 这样链路的真实值一定写在档案的 `chassis.params` 里。L1 的 `guard()`（`tools/conformance/conflib/chassis_suite.py`）要求 `bind.params` 覆盖 `chassis.params` 的每一个键，并且不等于真实值；漏了或相等时拒绝运行，退出码 2。
+- 链路藏在驱动的默认配置文件里、不在 `chassis.params` 里时，`guard()` 看不见它，测试会带着真实值跑。所以不许这样写。
+
+**网络链路（比如 Go2 的 DDS / UDP）的测试绑定只能用本机回环**，替身永远碰不到实车所在的网络：
+
+- 地址只写 `127.0.0.1`（或 `::1`），网卡只写 `lo`。DDS 用一份测试专用的配置文件，只开 `lo`、不开组播、`Peers` 只有 `127.0.0.1`；domain 也和实车不同。
+- 这份测试配置和替身放在一起（比如 `modules/chassis/<驱动>_dora/double/`），由 `bind.params` 指过去，不改档案里实车用的配置。
+- `double.args` 里的地址同样只能是回环。
+
 `double:` 块：
 
 | 字段 | 内容 |
 |---|---|
 | `program` | 替身程序，相对仓库。`.py` 用当前的 `python3` 运行，别的当可执行文件 |
 | `args` | 命令行参数，如 `[--iface, vcan0]` |
-| `bind.params` | 测试时覆盖 `chassis.params` 的值，让驱动连到替身。**要覆盖档案 `chassis.params` 的每一个键，并且不许等于档案里的真实值**：漏了一个键或等于真实值时 L1 拒绝运行，退出码 2 |
+| `bind.params` | 测试时覆盖 `chassis.params` 的值，让驱动连到替身。**要覆盖档案 `chassis.params` 的每一个键，并且不许等于档案里的真实值**：漏了一个键或等于真实值时 L1 拒绝运行，退出码 2（`guard()`）。链路键必须在 `config.required_params` 里；网络链路只能绑到本机回环（见上） |
 | `requires` | 测试前要准备好的东西，现在只认 `vcan0`。硬件不是 SocketCAN 时（比如 Go2 走 DDS）写 `[]` 或不写，替身用自己的办法（管道、伪终端、本机端口）。脚手架默认写了 `[vcan0]`，非 CAN 的车要改掉 |
 | `events` | `{事件: 驱动应报的 reason}`，事件名只有 `base_silent`、`rc_override`、`base_fault`。**每个事件的 reason 必须不同**（C7 靠 reason 区分事件），重复时 `static.double` FAIL |
 | `not_ready` | 替身能模拟的"没准备好"（C10）。**必须声明 `no_feedback`**：任何替身都做得到，因为 `base_silent` 本来就必须有。硬件上报电量才再加 `low_battery`。没有 `no_feedback` 时 `static.double` FAIL；只有经批准的 `C10.not_ready` 例外能免掉（这时 `not_ready` 一项都不声明的话，L1 的 `C10.not_ready` SKIP 变成 EXEMPT）。脚手架默认 `[no_feedback]` |
@@ -298,6 +309,14 @@ L4 发往 UDP 9998（实车的 `nav_command`），一次一步，从不自动接
 - [ ] 替身的事件真的是硬件会做的：上报周期、什么算失联、遥控接管时硬件上报什么，都对得上手册或实测，不是照驱动的行为写的。
 - [ ] 替身不是为了让驱动过而写的：它没有"驱动做对了才能通过"的捷径。
 - [ ] 驱动里没有测试专用分支（比如 `port` 以 `vcan` 开头就走另一条路径），实车和替身走同一份代码。
+- [ ] 硬件链路是 `config.required_params` 的键，并由 `double.bind.params` 绑到替身。怎么查：
+  - 对照驱动源码，看它连硬件用了哪些参数，每一个都要在 `required_params` 里；
+  - 驱动的默认配置文件（`config.default`）里没有链路值；
+  - `bind.params` 覆盖了档案 `chassis.params` 的每个键（`guard()` 也会拒绝漏掉的）。
+- [ ] 网络链路的测试绑定只用本机回环。怎么查：
+  - `double.bind.params`、`double.args` 里的每个地址都是 `127.0.0.1` / `::1`，网卡都是 `lo`；
+  - `bind.params` 指向的测试配置文件（比如 CycloneDDS 的 XML）只开 `lo`、不开组播、`Peers` 只有 `127.0.0.1`，domain 和实车不同；
+  - 跑 L1 的人在运行中用 `ss -tunap` 看替身和底盘节点的套接字，只绑在回环地址上。
 - [ ] 驱动的停车路径确实向硬件发了零速或待机，不是只依赖"进程被杀"（腿式机器人尤其要看）。
 - [ ] `cmd_timeout_s`、`max_v`、`max_w` 的默认值和档案一致，没有第二份。
 - [ ] `modules` 里没有物理量，安全项齐全，`inflation_radius` 和停车区按轮廓算过。
