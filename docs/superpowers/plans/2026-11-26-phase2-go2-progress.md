@@ -45,8 +45,8 @@
 | 1 小试验：Dora 启动的 C++ 节点里的 rclcpp | **完成** | 通过（`lo`、domain 77、rclpy 收到 Request，Stop 后干净退出）。4 个坑和解法写在简报 §5 |
 | 2 Go2 只读观察 | **完成** | 用户在场操作遥控器。结果在简报 §4；原始记录 `~/Public/go2_project/context/go2-observe-2026-11-26.jsonl`（+ `-markers.txt`，脚本 `go2-observe-2026-11-26.py`） |
 | 3 写简报 | **完成** | `~/Public/go2_project/docs/go2-hardware-link-brief.md`（sha256 开头 `c33372844c45e246`）；用户 2026-11-26 过目通过 |
-| 4 生成代理 | **进行中** | 用户 2026-11-26 说"开始任务 4"。worktree、构建、提示词、问答见第 10 节 |
-| 5 审查代理 | 未开始 | |
+| 4 生成代理 | **完成** | `9982184`（`feature/go2-kit-gen`）；代理自报 L0–L2 全 PASS。`tools/profile/tests/test_go2_draft.py` 3 条失败，等用户定怎么处理。见第 10 节 |
+| 5 审查代理 | **进行中** | 见 10.5 |
 | 6 复核和记录 | 未开始 | 人工改动记录写进本文件新加的一节 |
 | 7 收尾 | 未开始 | |
 
@@ -186,4 +186,39 @@ L0、L1、L2 用 `--site garage_20261121_opt5` 连跑 5 次，都到 L2、全部
 
 | # | 代理的问题 | 主控的回答 | 算不算人工改动 |
 |---|---|---|---|
-| | （暂无） | | |
+| | 没有提问 | | |
+
+### 10.4 生成代理的结果（2026-11-26）
+
+- 用时约 43 分钟，没有向主控提问，没有连 Go2（只用 `lo` / domain 77，没用安全配置，没 sudo）。提交 `9982184`（`feature/go2-kit-gen`），18 个文件，+1807 / −36：顶层 `CMakeLists.txt` 一行，其余都在 `robots/go2_mid360/`、`robots/_drivers/go2_twist.yaml`、`modules/chassis/go2_twist_dora/`。主控核实：只有这一个提交，worktree 干净，没有残留数据流和进程。
+- 代理说明除了 `ROBOT_KIT.md` 和简报，还读了仓库里的设计、实施计划、进度文档和 `go2_project/context` 里的 DDDMR 记录。
+- 代理自报的结果（复核在任务 6）：
+  - `check --level 2`：L0 9 项、L1 22 项、L2 11 项全部 PASS，`level: L2`，没有 SKIP、没有例外；之前还有 1 次 L2、2 次 L1 全过。
+  - 替身单元测试 20 passed（3.11 和 3.10 都跑过）；GTest 18/18 加一个"核心头文件不含 ROS"的检查；`ctest` 343 条 0 失败；`selftest` 17/17；`test_viz_overlay.py` 76 passed。
+  - `ss -tunap`：DDS 的 UDP 只在 domain 77 的 `0.0.0.0:26660–26663`，其余在 `127.0.0.1`。
+  - `tools/conformance/tests` 和 `tools/profile/tests`：958 passed，**3 failed**，见下。
+- 模型没放：官方 BSD-3 模型要下载，转 GLB 要装工具，代理没装。`static.model` 无模型 PASS。
+
+**共享测试 `tools/profile/tests/test_go2_draft.py`**（主控核实：4 条里 3 条失败）。第一期写的，把 Go2 草稿状态写死：驱动 `implemented: false`、没有 `chassis.json`、完整生成要报 "not implemented"、雷达网络 `eno1` / `.101`、`cmd_vel_topic`、`base_link` z 0.30。套件做成就必然失败。它测的东西里，"完整生成拒绝未实现的驱动"在 `test_golden_dataflow.py:496`（`tracer_agilex`）已有，几何在 `test_geometry.py::test_go2_tilted_mount` 已有；**只有它测"斜装雷达从档案生成到 hdl / super_lio 配置"**。怎么处理等用户定，改了算人工改动。`docs/ROBOT_PROFILE.md:197` 描述了这个测试。
+
+**代理的待用户确认清单**（摘要；`robot.yaml` 里标了 `UNCONFIRMED`）：轮廓 0.70 × 0.31（Unitree 公开规格，DDDMR 碰撞盒更大）；`base_link` z 0.31（观察的站立 `position` z 0.311，草稿 0.30）；雷达安装位姿用 DDDMR 标定；`max_linear` 0.2、`max_angular` 0.4（DDDMR 手册）、`min_linear` 0.2；`final_heading.min_angular_vel` 0.25；`obstacles` 默认值（头和腿会不会进点云）；规划参数只在仿真验证；`min_battery_soc` 20 % 无出处；可行走白名单只来自遥控器操作的观察；Move 单位 m/s、rad/s；发布 QoS best-effort keep-last 1（DDDMR 用 reliable depth 10）；`/lf/lowstate` 频率是推断的；App 操作时有没有 `/wirelesscontroller`；`odom` 能不能用。**驱动把 `state.error_code` 归一**：可行走报 0、否则报原始码、没有上报报 −1，原始值在 `go2_error_code`（因为 `live preflight` 把非 0 当故障）。
+
+**代理认为 `ROBOT_KIT.md` 不清楚或不对的地方**（任务 7 的材料）：
+1. 草稿已存在时第 1 步怎么做没写（`new_kit.py` 拒绝已存在的目录）。
+2. 没提 `test_go2_draft.py`：填完草稿必然打破它，而套件规则不许改 `tools/`。
+3. 默认配置里的 `max_v` / `max_w` 前后矛盾（3a 要有、规则 1 和审查清单说不许有第二份、Tracer 没有）；代理用 `null` 占位，节点没数字就拒绝启动。
+4. `bind.params` 里文件路径的基准没定义（L1 里节点工作目录是 `<work>/l1`）；代理按构建时的仓库根解析相对路径。
+5. 审查清单的 `ss -tunap` 一条对 Cyclone 不成立（本文件第 7 节已知）。
+6. `.py` 替身由工具的 venv `python3` 跑；ROS 替身要非 `.py` 启动脚本，指南只写了"别的当可执行文件"。
+7. 残留替身检测在进程参数里找 `double.program` 的文件名，启动脚本 `exec` 成 python 后匹配不上；代理让启动脚本把自己的路径作为 `--launcher` 传下去。
+8. `state.error_code` 的含义（`live.py` 认为 0 = 没故障）契约和指南都没写。
+9. 替身协议的 `motion` 只有 `v`、`w`：只发横向速度的腿式车在停车检查里会被当成零速。
+10. "用系统 `python3` 运行"在 opt5 上误导（`env.sh` 后是 venv 3.11）。
+11. 3b 的 `bringup_link_param` 必须是网口名，DDS 的链路参数不是网口；代理没加。
+12. 腿式一节只讲线速度死区，没提角速度死区和雷达看到自身躯体。
+13. 文件名：指南要 `fake_<驱动>.py`，设计和计划写 `fake_go2.py`；代理按指南用了 `fake_go2_twist.py`。
+14. `CHASSIS_CONTRACT.md`、`ROBOT_PROFILE.md` 还把 Go2 写成草稿、未实现（共享文档，代理没改）。
+
+### 10.5 审查代理（任务 5）
+
+2026-11-26 生成代理做完后启动。给了：审查员身份、`git diff feature/go2-kit...feature/go2-kit-gen`、`ROBOT_KIT.md`、`CHASSIS_CONTRACT.md`、简报和它引用的 Go2 资料、可读仓库里别的代码对照；Review Focus 1–5 原文；只读（不编译、不跑 dora、不连 Go2）；不读主控的检出。**没给**生成代理的报告和主控的看法。审的是 `9982184` 原样（`test_go2_draft.py` 的人工改动之前）。
