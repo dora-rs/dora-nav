@@ -16,7 +16,9 @@ Steps (results appended to <work>/live.json; exit 0 PASS, 1 FAIL, 2 refused or e
   estop      needs the robot still (map_base spread < 1 cm over 1 s); L4.estop
   release    L4.release
   report     merges live.json (latest result per L4 id) into the check report -> report_l4.json; only entries
-             sent to the real car (port 9998), and preflights on a run such an entry used
+             sent to the real car (port 9998), and preflights on a run such an entry used. Warns (never refuses)
+             when a merged result is older than the check report (its meta.time, else the file's time) or the
+             merged results come from more than one nav_logger run
 Every step except disarm first checks that live.json is readable and <work> writable (refused otherwise). A refused
 step sends nothing. No step sends another step's command, retries, or chains into the next step."""
 import argparse
@@ -35,7 +37,7 @@ from tracer_ctl import send_command  # noqa: E402  (reused, not copied; tests re
 
 from conflib.kit import KitError, load_kit  # noqa: E402
 from conflib.report import (CheckResult, EnvError, _brief, apply_exceptions, level_reached,  # noqa: E402
-                            summary, write_report)
+                            provenance, summary, write_report)
 from conflib.static_checks import check_work_dir  # noqa: E402
 
 DEFAULT_PORT = 9998
@@ -597,7 +599,7 @@ def step_report(a):
     for e in skipped:
         _out("skipped (not the real car): %s at %s, port %s, run %s" % (
             e.get("step"), _when(e.get("time")), e.get("port", "-"), e.get("run")))
-    latest, when = {}, {}
+    latest, when, src = {}, {}, {}
     for e in entries:                  # file order = time order: a later result replaces an earlier one
         for r in e.get("results") or []:
             if r.get("id") in L4_IDS:
@@ -606,14 +608,19 @@ def step_report(a):
                 except TypeError as err:
                     raise EnvError("%s: bad result %r: %s" % (_live_path(a.work), r, err))
                 when[r["id"]] = e.get("time")
+                src[r["id"]] = e
+    warnings = _belong_together(path, meta, [src[i] for i in L4_IDS if i in src])
+    for w in warnings:
+        _out("WARNING: " + w)
     l4 = [latest.get(i) or CheckResult(i, 4, "L4 " + i[3:], "SKIP", "not run (no result in live.json)")
           for i in L4_IDS]
     l4 = apply_exceptions(l4, [x for x in meta.get("exceptions") or [] if x.get("approved_by")])
     merged = [r for r in base if r.level != 4] + l4
     out = os.path.join(os.path.dirname(path), "report_l4.json")
-    m = dict(meta, requested_level=4, live={"file": _live_path(a.work), "check_report": path, "result_time": when,
-                                            "skipped": [{k: e.get(k) for k in ("step", "time", "port", "run")}
-                                                        for e in skipped]})
+    m = dict(meta, requested_level=4, provenance=provenance(a.repo),
+             live={"file": _live_path(a.work), "check_report": path, "result_time": when,
+                   "skipped": [{k: e.get(k) for k in ("step", "time", "port", "run")} for e in skipped],
+                   "warnings": warnings, "check_provenance": meta.get("provenance")})
     try:
         write_report(out, m, merged)
     except OSError as e:
@@ -622,6 +629,32 @@ def step_report(a):
     _out("report: %s" % out)
     lv = level_reached(merged)
     return 0 if lv == 4 and not any(r.result == "FAIL" for r in merged) else 1
+
+
+def _belong_together(path, meta, used):
+    """Warnings (never refusals) about the live.json entries whose results report merges (used, one per L4 id,
+    deduplicated): one older than the check report (meta.time, else the file's modification time) was run against an
+    earlier check; results from more than one nav_logger run come from different dataflow runs."""
+    out, used = [], list({id(e): e for e in used}.values())
+    t_check, how = meta.get("time"), "meta.time"
+    if not _num(t_check):
+        try:
+            t_check, how = os.path.getmtime(path), "file time"
+        except OSError:
+            t_check = None
+    if t_check is not None:
+        old = [e for e in used if _num(e.get("time")) and e["time"] < t_check]
+        if old:
+            out.append("L4 results older than the check report %s (%s, %s): %s -- run against an earlier check; "
+                       "run those steps again" % (path, _when(t_check), how,
+                                                  ", ".join("%s at %s" % (e.get("step"), _when(e["time"]))
+                                                            for e in old)))
+    runs = sorted({e.get("run") for e in used if e.get("run") is not None})
+    if len(runs) > 1:
+        out.append("the merged L4 results come from %d nav_logger runs (%s): the dataflow restarted between steps; "
+                   "run the checklist again on one run" % (len(runs), ", ".join(
+                       "%s: %s" % (r, "/".join(e.get("step") for e in used if e.get("run") == r)) for r in runs)))
+    return out
 
 
 def _real_car_entries(entries):

@@ -1,8 +1,12 @@
-"""Check results, exceptions, and the conformance level (order 0, 1, 2, 4; L3 does not count)."""
+"""Check results, exceptions, the conformance level (order 0, 1, 2, 4; L3 does not count), and the provenance a report
+records (which code and kit files produced it)."""
 import json
+import subprocess
 from dataclasses import asdict, dataclass
 
 LEVELS = (0, 1, 2, 4)
+PROVENANCE_PATHS = ("tools/conformance", "robots", "sites", "modules/chassis")
+GIT_TIMEOUT_S = 10
 
 
 class EnvError(Exception):
@@ -61,6 +65,30 @@ def write_report(path, meta, results, level=_REACHED):
         json.dump({"meta": meta, "level": lv, "results": [asdict(r) for r in results]},
                   f, indent=2, ensure_ascii=False)
         f.write("\n")
+
+
+def _git(repo, *args):
+    """git's stdout, or None when git is missing, fails or hangs. --no-optional-locks: never writes the index (the
+    repo may be a read-only checkout)."""
+    try:
+        r = subprocess.run(["git", "--no-optional-locks", "-C", str(repo)] + list(args), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True, timeout=GIT_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def provenance(repo):
+    """meta.provenance of a report: {"git_head": the checked-out commit, "dirty": the paths `git status --porcelain`
+    lists under PROVENANCE_PATHS (uncommitted changes to the tool, the profiles, the sites, the chassis drivers and
+    doubles)}. Best effort: None when git is unavailable or repo is no git work tree; "dirty" None when only the
+    status cannot be read."""
+    head = _git(repo, "rev-parse", "HEAD")
+    if not head or not head.strip():
+        return None
+    st = _git(repo, "status", "--porcelain", "--", *PROVENANCE_PATHS)
+    dirty = None if st is None else [line[3:] for line in st.splitlines() if len(line) > 3]
+    return {"git_head": head.strip(), "dirty": dirty}
 
 
 def _brief(ev, n=100):

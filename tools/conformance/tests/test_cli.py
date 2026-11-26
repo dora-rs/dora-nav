@@ -57,6 +57,28 @@ def test_level1_all_pass_exit0(tmp_path, monkeypatch, capsys):
     assert "level: L1" in capsys.readouterr().out
 
 
+def _head():
+    return subprocess.run(["git", "-C", runmod.REPO, "rev-parse", "HEAD"], stdout=subprocess.PIPE,
+                          universal_newlines=True).stdout.strip()
+
+
+def test_check_report_meta_has_provenance_and_time(tmp_path, monkeypatch):      # final review F10 / F11
+    import time
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    t0 = time.time()
+    assert _check(tmp_path, 0) == 0
+    meta = json.load(open(str(tmp_path / "r.json")))["meta"]
+    assert meta["provenance"]["git_head"] == _head() and isinstance(meta["provenance"]["dirty"], list)
+    assert t0 <= meta["time"] <= time.time()
+
+
+def test_selftest_report_meta_has_provenance(tmp_path, monkeypatch):
+    monkeypatch.setattr(runmod, "run_selftest", lambda *a, **k: [_st("guard")])
+    _selftest(tmp_path)
+    meta = json.load(open(str(tmp_path / "w" / "selftest_report.json")))["meta"]
+    assert meta["provenance"]["git_head"] == _head()
+
+
 def test_level1_fail_exit1(tmp_path, monkeypatch):
     monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
     monkeypatch.setitem(runmod.GROUPS, 1, lambda *a: [CheckResult("C4.timeout_zero", 1, "rule 2", "FAIL", {})])

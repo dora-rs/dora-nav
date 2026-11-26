@@ -4,6 +4,7 @@ hands to send_command. The real tracer_ctl socket is replaced by one that fails 
 import json
 import math
 import os
+import re
 import signal
 
 import pytest
@@ -804,13 +805,13 @@ def test_each_step_sends_only_its_own_command(tmp_path, robot):
 
 # ---------------------------------------------------------------- report
 
-def _check_report(tmp_path, robot="tracer_mini", site="garage_20261121", exceptions=()):
+def _check_report(tmp_path, robot="tracer_mini", site="garage_20261121", exceptions=(), **meta):
     w = tmp_path / "w"
     w.mkdir(exist_ok=True)
     rs = [CheckResult("static.x", 0, "L0", "PASS", "ok"), CheckResult("C1.boot_disarmed", 1, "rule 1", "PASS", {}),
           CheckResult("S1.streams", 2, "L2 S1", "PASS", {})]
-    write_report(str(w / "report.json"), {"robot": robot, "site": site, "requested_level": 2, "repo": REPO,
-                                          "exceptions": list(exceptions)}, rs)
+    write_report(str(w / "report.json"), dict({"robot": robot, "site": site, "requested_level": 2, "repo": REPO,
+                                               "exceptions": list(exceptions)}, **meta), rs)
     return w / "report.json"
 
 
@@ -1149,3 +1150,60 @@ def test_report_preflight_counts_only_on_a_real_car_run(tmp_path):
     assert report(tmp_path) == 1
     d = json.load(open(str(tmp_path / "w" / "report_l4.json")))
     assert [r["result"] for r in d["results"] if r["id"] == "L4.trust"] == ["SKIP"]
+
+
+# ---------------------------------------------------------------- final review F10 / F11: entries that belong together
+
+def test_report_warns_when_l4_results_are_older_than_the_check_report(tmp_path, capsys):
+    _check_report(tmp_path, time=3.5)
+    _live_json(tmp_path, *ALL_PASS)                     # preflight 1.0, arm 2.0, goal 3.0: before the check
+    assert report(tmp_path) == 0                        # a warning, not a refusal
+    out = capsys.readouterr().out
+    line = [x for x in out.splitlines() if "older than the check report" in x]
+    assert len(line) == 1 and line[0].startswith("WARNING") and "preflight" in line[0] and "goal" in line[0]
+    assert "disarm" not in line[0]
+    warns = json.load(open(str(tmp_path / "w" / "report_l4.json")))["meta"]["live"]["warnings"]
+    assert len(warns) == 1 and "older than the check report" in warns[0]
+
+
+def test_report_no_warning_when_the_l4_results_are_newer(tmp_path, capsys):
+    _check_report(tmp_path, time=0.5)
+    _live_json(tmp_path, *ALL_PASS)
+    assert report(tmp_path) == 0
+    assert "WARNING" not in capsys.readouterr().out
+    assert json.load(open(str(tmp_path / "w" / "report_l4.json")))["meta"]["live"]["warnings"] == []
+
+
+def test_report_check_time_falls_back_to_the_file_time(tmp_path, capsys):
+    _check_report(tmp_path)                             # a report written before meta.time existed
+    _live_json(tmp_path, *ALL_PASS)
+    assert report(tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "older than the check report" in out and "file time" in out
+
+
+def test_report_only_results_that_count_are_dated(tmp_path, capsys):
+    _check_report(tmp_path, time=3.5)
+    old_goal = _entry("goal", 3.0, ("L4.goal", "FAIL"))
+    _live_json(tmp_path, old_goal, *[dict(e, time=e["time"] + 10) for e in ALL_PASS])
+    assert report(tmp_path) == 0
+    assert "WARNING" not in capsys.readouterr().out      # the old goal was replaced by a newer one
+
+
+def test_report_warns_when_l4_results_span_nav_logger_runs(tmp_path, capsys):
+    _check_report(tmp_path, time=0.5)
+    entries_ = [dict(e, run="/r2") if e["step"] in ("estop", "release") else e for e in ALL_PASS]
+    _live_json(tmp_path, *entries_)
+    assert report(tmp_path) == 0
+    out = capsys.readouterr().out
+    line = [x for x in out.splitlines() if "nav_logger runs" in x]
+    assert len(line) == 1 and line[0].startswith("WARNING") and "/r2" in line[0] and "2 nav_logger runs" in line[0]
+
+
+def test_report_meta_has_its_own_and_the_checks_provenance(tmp_path):
+    _check_report(tmp_path, time=0.5, provenance={"git_head": "abc", "dirty": []})
+    _live_json(tmp_path, *ALL_PASS)
+    assert report(tmp_path) == 0
+    meta = json.load(open(str(tmp_path / "w" / "report_l4.json")))["meta"]
+    assert re.fullmatch(r"[0-9a-f]{40}", meta["provenance"]["git_head"])
+    assert meta["live"]["check_provenance"] == {"git_head": "abc", "dirty": []}

@@ -15,6 +15,7 @@ verdict): <type>: <message>" and the traceback on stderr and exits 2, never 1 (1
 import argparse
 import os
 import sys
+import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,7 +25,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "profile"))
 from conflib.chassis_suite import run_chassis  # noqa: E402
 from conflib.kit import KitError, load_kit  # noqa: E402
 from conflib.live import add_parser as add_live_parser  # noqa: E402
-from conflib.report import EnvError, apply_exceptions, level_reached, summary, write_report  # noqa: E402
+from conflib.report import (EnvError, apply_exceptions, level_reached, provenance, summary,  # noqa: E402
+                            write_report)
 from conflib.selftest import print_progress, run_selftest  # noqa: E402
 from conflib.sim_suite import run_sim  # noqa: E402
 from conflib.static_checks import check_work_dir, run_static  # noqa: E402
@@ -69,7 +71,7 @@ def cmd_check(args):
     results = apply_exceptions(results, exceptions)
     print(summary(results))
     meta = {"robot": args.robot, "site": args.site, "requested_level": args.level, "repo": repo,
-            "exceptions": exceptions}
+            "exceptions": exceptions, "time": time.time(), "provenance": provenance(repo)}
     report = args.report or os.path.join(work, "report.json")
     try:
         os.makedirs(os.path.dirname(os.path.abspath(report)), exist_ok=True)
@@ -97,7 +99,8 @@ def cmd_selftest(args):
     report = args.report or os.path.join(work, "selftest_report.json")
     try:
         os.makedirs(os.path.dirname(os.path.abspath(report)), exist_ok=True)
-        write_report(report, {"kind": "selftest", "repo": repo, "work": work}, results, level=None)
+        write_report(report, {"kind": "selftest", "repo": repo, "work": work, "time": time.time(),
+                              "provenance": provenance(repo)}, results, level=None)
     except OSError as e:
         raise EnvError("cannot write the report %s: %s" % (report, e.strerror or e))
     return 0 if results and n_pass == len(results) else 1

@@ -1,6 +1,14 @@
 import json
+import os
+import re
+import subprocess
 
+import pytest
+
+from conflib import report
 from conflib.report import CheckResult, apply_exceptions, level_reached, summary, write_report
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 
 def R(i, lvl, res, ev=None):
@@ -85,3 +93,44 @@ def test_write_report_level_can_be_null(tmp_path):                       # final
     assert json.loads(p.read_text())["level"] is None
     write_report(str(p), {}, [R("a", 0, "PASS")])
     assert json.loads(p.read_text())["level"] == 0
+
+
+# --- final review F11: provenance in report meta ------------------------------------------------------------------------
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"] + list(args),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, check=True).stdout
+
+
+def test_provenance_of_this_checkout():
+    p = report.provenance(REPO)
+    assert p["git_head"] == git(REPO, "rev-parse", "HEAD").strip() and re.fullmatch(r"[0-9a-f]{40}", p["git_head"])
+    assert isinstance(p["dirty"], list)
+
+
+def test_provenance_lists_dirty_paths_under_the_kit_dirs_only(tmp_path):
+    repo = tmp_path / "r"
+    for d in ("tools/conformance", "robots/x", "sites/s", "modules/chassis/d", "modules/other", "docs"):
+        (repo / d).mkdir(parents=True)
+        (repo / d / "f.txt").write_text("a\n")
+    git(repo, "init", "-q")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    for d in ("tools/conformance", "robots/x", "modules/chassis/d", "modules/other", "docs"):
+        (repo / d / "f.txt").write_text("b\n")
+    (repo / "sites" / "s" / "new.yaml").write_text("x\n")
+    p = report.provenance(str(repo))
+    assert p["git_head"] == git(repo, "rev-parse", "HEAD").strip()
+    assert sorted(p["dirty"]) == ["modules/chassis/d/f.txt", "robots/x/f.txt", "sites/s/new.yaml",
+                                  "tools/conformance/f.txt"]
+
+
+def test_provenance_not_a_git_tree_is_null(tmp_path):
+    assert report.provenance(str(tmp_path)) is None
+
+
+def test_provenance_without_git_is_null(monkeypatch):
+    def no_git(*a, **k):
+        raise FileNotFoundError(2, "No such file or directory: 'git'")
+    monkeypatch.setattr(report.subprocess, "run", no_git)
+    assert report.provenance(REPO) is None
