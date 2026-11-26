@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Fake AgileX Tracer base for the conformance double.
 
-Plays the chassis on a (virtual) SocketCAN interface. stdin: JSON-line commands;
-stdout: JSON-line events, each with "t": time.monotonic(). FakeBase holds the
-logic only (no sockets, no clock); main() does the I/O.
+Plays the chassis on a virtual SocketCAN interface (--iface vcan*; any other is
+refused, exit 2). stdin: JSON-line commands; stdout: JSON-line events, each with
+"t": time.monotonic(). FakeBase holds the logic only (no sockets, no clock);
+main() does the I/O.
 """
 import argparse
 import json
@@ -95,8 +96,12 @@ class FakeBase:
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--iface", default="vcan0")
+    ap.add_argument("--iface", default="vcan0", help="a virtual CAN interface (vcan*): never the car's real link")
     args = ap.parse_args(argv)
+    if not args.iface.startswith("vcan"):    # a stand-in for the base must never talk on a real CAN bus (R42)
+        print("fake_tracer_base: refusing --iface %r: the double runs on a vcan interface only" % args.iface,
+              file=sys.stderr)
+        return 2
 
     try:
         sock = socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW)

@@ -163,6 +163,7 @@ def test_guard_numeric_link_values_match_whole_words_only(monkeypatch):
     case = make_case()
     case.real_link = {"dds_domain": 0}
     case.chassis_cfg["dds_domain"] = 77
+    case.double["bind"] = {"params": {"dds_domain": 77}}
     case.node_block["env"] = {"X": "1.0", "Y": "garage_20261121", "Z": "dora/timer/millis/20"}
     cs.guard(case)
     case.node_block["env"] = {"ROS_DOMAIN_ID": "0"}
@@ -172,6 +173,42 @@ def test_guard_numeric_link_values_match_whole_words_only(monkeypatch):
     case.double["args"] = ["--domain", "0"]
     with pytest.raises(EnvError, match="double"):
         cs.guard(case)
+
+
+# --- final fix wave 2, G4 (R42 b): the binding must override every key of the real link -------------------------------
+
+@pytest.mark.parametrize("bind", [{"port": "vcan0"}, {}, {"iface": "vcan0"}])
+def test_guard_refuses_a_real_link_key_the_binding_leaves(monkeypatch, bind):
+    """A real-link key double.bind.params does not override keeps whatever the profile or the driver's default gives
+    it in the test config: the run could reach the real link through it."""
+    reads = no_sys_read(monkeypatch)
+    case = make_case()
+    case.real_link = {"port": "can_usb", "bitrate": 500000}
+    case.double["bind"] = {"params": bind}
+    with pytest.raises(EnvError) as e:
+        cs.guard(case)
+    msg = str(e.value)
+    assert "bind.params" in msg and "bitrate" in msg and "real link" in msg and reads == []
+    if "port" not in bind:
+        assert "port" in msg
+
+
+def test_guard_accepts_a_binding_of_every_real_link_key(monkeypatch):
+    reads = no_sys_read(monkeypatch)
+    case = make_case()
+    case.real_link = {"port": "can_usb", "bitrate": 500000}
+    case.double["bind"] = {"params": {"port": "vcan0", "bitrate": 1000000}}
+    case.chassis_cfg["bitrate"] = 1000000
+    cs.guard(case)
+    assert reads == ["vcan0"]
+
+
+def test_the_committed_tracer_kit_passes_guard(tmp_path, monkeypatch):
+    reads = no_sys_read(monkeypatch)
+    case = cs.case_from_profile(REPO, "tracer_mini", "garage_20261121", str(tmp_path / "w"))
+    assert set(case.real_link) <= set(case.double["bind"]["params"])
+    cs.guard(case)
+    assert reads == ["vcan0"]
 
 
 # --- dataflow ---------------------------------------------------------------------------------------------------------

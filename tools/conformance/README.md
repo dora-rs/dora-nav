@@ -58,7 +58,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | 绝不使用 | TCP 7450、7451，UDP 19998 |
 | 数据流名 | `conf-<车>-chassis`（L1）、`conf-<robot_id>-sim`（L2）、`conf-selftest-<用例>-chassis`（自检） |
 
-测试里底盘配置的链路参数等于档案的真实值（Tracer 的 `port: can_usb`）时拒绝运行；数据流名和运行中的 `tracer-nav` 冲突、端口被占时也拒绝。
+测试里底盘配置的链路参数等于档案的真实值（Tracer 的 `port: can_usb`），或者替身的 `bind.params` 没有覆盖档案 `chassis.params` 的每一个键时，拒绝运行；数据流名和运行中的 `tracer-nav` 冲突、端口被占时也拒绝。Tracer 的替身 `fake_tracer_base.py` 自己也只接受 `vcan*` 接口。
 
 ## 环境
 

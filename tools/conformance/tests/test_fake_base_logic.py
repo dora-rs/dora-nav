@@ -1,3 +1,6 @@
+import pytest
+
+import fake_tracer_base as fbmod
 import tracer_can as tc
 from fake_tracer_base import FakeBase
 
@@ -113,3 +116,31 @@ def test_resync_after_long_gap():
 def test_non_dict_command_ignored():
     assert FakeBase().on_command([], 0.0) == []
     assert FakeBase().on_command(5, 0.0) == []
+
+
+# --- final fix wave 2, G4 (R42): the double runs on a vcan interface only ---------------------------------------------
+
+def no_socket(monkeypatch):
+    """Any socket the double would open fails the test first: nothing is ever bound, least of all a real CAN link."""
+    def refuse(*a, **k):
+        pytest.fail("the double opened a socket")
+    monkeypatch.setattr(fbmod.socket, "socket", refuse)
+
+
+@pytest.mark.parametrize("argv", [["--iface", "can_usb"], ["--iface=can_usb"], ["--iface", "can0"],
+                                  ["--iface", ""], ["--iface", "xvcan0"], ["--iface", "slcan0"]])
+def test_main_refuses_a_non_vcan_iface(monkeypatch, capsys, argv):
+    no_socket(monkeypatch)
+    assert fbmod.main(argv) == 2
+    err = capsys.readouterr().err.strip().splitlines()
+    assert len(err) == 1 and "vcan" in err[0] and "refus" in err[0]
+
+
+@pytest.mark.parametrize("iface", ["vcan0", "vcan1"])
+def test_main_accepts_a_vcan_iface(monkeypatch, capsys, iface):
+    """Past the refusal: the socket is the next thing main does (here it fails to open: exit 2, its own message)."""
+    def fail(*a, **k):
+        raise OSError(19, "No such device")
+    monkeypatch.setattr(fbmod.socket, "socket", fail)
+    assert fbmod.main(["--iface", iface]) == 2
+    assert "cannot open CAN interface %s" % iface in capsys.readouterr().err

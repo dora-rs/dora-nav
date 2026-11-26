@@ -147,6 +147,8 @@ def _mentions(s, word):
 def guard(case):
     """EnvError, before anything runs or is read from /sys, when the run could reach the robot's real link:
     - the test config carries a value of the real link under its key (e.g. port: can_usb);
+    - double.bind.params does not override every key of the real link (an unbound key keeps what the profile or the
+      driver's default gives it);
     - a real-link value appears as a word in the double's command line (_double_argv), or in any string of the
       chassis node block (path, args, env values, inputs, outputs: what dora hands the node);
     - the node block's args or env, or the double's arguments, name a generated config (@GEN@, a gen/ directory:
@@ -156,6 +158,12 @@ def guard(case):
         if k in case.chassis_cfg and case.chassis_cfg[k] == v:
             raise EnvError("chassis test config has %s: %r, the robot's real link (chassis.params); the test runs "
                            "only on the double (double.bind.params)" % (k, v))
+    bound = (case.double.get("bind") or {}).get("params") or {}
+    unbound = [k for k in case.real_link if k not in bound]
+    if unbound:
+        raise EnvError("double.bind.params does not override chassis.params %s, part of the robot's real link: the "
+                       "test config would keep the real value; bind every real-link key to the double (driver "
+                       "double.bind.params)" % ", ".join(sorted(unbound)))
     words = _link_words(case.real_link)
     argv = _double_argv(case)
     for a in argv:

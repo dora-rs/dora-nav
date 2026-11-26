@@ -120,7 +120,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 |---|---|
 | `program` | 替身程序，相对仓库。`.py` 用当前的 `python3` 运行，别的当可执行文件 |
 | `args` | 命令行参数，如 `[--iface, vcan0]` |
-| `bind.params` | 测试时覆盖 `chassis.params` 的值，让驱动连到替身。**不许等于档案里的真实值**：等于时 L1 拒绝运行，退出码 2 |
+| `bind.params` | 测试时覆盖 `chassis.params` 的值，让驱动连到替身。**要覆盖档案 `chassis.params` 的每一个键，并且不许等于档案里的真实值**：漏了一个键或等于真实值时 L1 拒绝运行，退出码 2 |
 | `requires` | 测试前要准备好的东西，现在只认 `vcan0`。硬件不是 SocketCAN 时（比如 Go2 走 DDS）写 `[]` 或不写，替身用自己的办法（管道、伪终端、本机端口）。脚手架默认写了 `[vcan0]`，非 CAN 的车要改掉 |
 | `events` | `{事件: 驱动应报的 reason}`，事件名只有 `base_silent`、`rc_override`、`base_fault`。**每个事件的 reason 必须不同**（C7 靠 reason 区分事件），重复时 `static.double` FAIL |
 | `not_ready` | 替身能模拟的"没准备好"（C10）。**必须声明 `no_feedback`**：任何替身都做得到，因为 `base_silent` 本来就必须有。硬件上报电量才再加 `low_battery`。没有 `no_feedback` 时 `static.double` FAIL；只有经批准的 `C10.not_ready` 例外能免掉（这时 `not_ready` 一项都不声明的话，L1 的 `C10.not_ready` SKIP 变成 EXEMPT）。脚手架默认 `[no_feedback]` |
