@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from conflib import dora_util
+from conflib import dora_util, stop_signals
 from conflib.chassis_checks import (EVENT_DEADLINE, REARM_WITHIN_S, REFUSE_WITHIN_S, UPSTREAM_DEADLINE_S,
                                     judge_run1, judge_run2, timeout_deadline)
 from conflib.kit import EVENTS, KitError, load_double
@@ -672,7 +672,8 @@ def _double_argv(case):
 def _run(case, work, n, timeline):
     """One run in work (run_case: <work>/l1, the cwd of the dataflow and the double): fresh double, dataflow and
     probe; timeline(session, t_double_ready, t_ready, stop_flow) -> marks. The finally always stops the dataflow, ends
-    the double and closes the probe socket. An EnvError once the dataflow runs carries node_log_hint. Returns (marks,
+    the double and closes the probe socket, with the stop signals ignored (stop_signals.ignored: a signal arriving
+    then cannot cut it short). An EnvError once the dataflow runs carries node_log_hint. Returns (marks,
     the double's events, the probe's, the monitor's, the dataflow's node log directory)."""
     check_leftovers(case)
     name = flow_name(case)
@@ -704,26 +705,27 @@ def _run(case, work, n, timeline):
             raise EnvError("%s (%s)" % (e, node_log_hint(dora_util.log_dir(work, uuid), case.node_block["id"])))
         ok = True
     finally:
-        errors = []
-        if attempted:
-            try:
-                dora_util.stop(name)
-            except Exception as e:   # noqa: BLE001
-                errors.append(str(e))
-        if probe is not None:
-            probe.close()
-        if double is not None:
-            try:
-                double.close()
-            except Exception as e:   # noqa: BLE001
-                errors.append("cannot end the double: %s" % e)
-            _write_jsonl(os.path.join(work, "run%d_double.jsonl" % n), double.events())
-        if marks is not None:
-            _write_json(os.path.join(work, "run%d_marks.json" % n), marks)
-        if errors:
-            if ok:
-                raise EnvError("cleanup after run %d: %s" % (n, "; ".join(errors)))
-            print("chassis_suite: cleanup after run %d: %s" % (n, "; ".join(errors)), file=sys.stderr)
+        with stop_signals.ignored():   # P5: a stop signal now cannot cut the cleanup short
+            errors = []
+            if attempted:
+                try:
+                    dora_util.stop(name)
+                except Exception as e:   # noqa: BLE001
+                    errors.append(str(e))
+            if probe is not None:
+                probe.close()
+            if double is not None:
+                try:
+                    double.close()
+                except Exception as e:   # noqa: BLE001
+                    errors.append("cannot end the double: %s" % e)
+                _write_jsonl(os.path.join(work, "run%d_double.jsonl" % n), double.events())
+            if marks is not None:
+                _write_json(os.path.join(work, "run%d_marks.json" % n), marks)
+            if errors:
+                if ok:
+                    raise EnvError("cleanup after run %d: %s" % (n, "; ".join(errors)))
+                print("chassis_suite: cleanup after run %d: %s" % (n, "; ".join(errors)), file=sys.stderr)
     probe_events = _read_jsonl(probe_log)
     if not any(e.get("kind") == "ready" for e in probe_events):
         # the probe answered pings, so it ran: its log is missing or unreadable -- a tool problem, not the driver's

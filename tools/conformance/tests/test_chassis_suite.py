@@ -4,10 +4,12 @@ import itertools
 import json
 import os
 import queue
+import signal
 import socket
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 import yaml
@@ -1036,3 +1038,86 @@ def test_run_case_guard_sees_the_final_node_block(faked):
     with pytest.raises(EnvError, match="gen/"):
         cs.run_case(case, faked["work"])
     assert FakeProc.instances == [] and faked["start"] == []
+
+
+# --- pre-phase-2 P5 (a): a stop signal arriving during _run's cleanup cannot cut it short -----------------------------
+
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+@pytest.fixture
+def stop_handlers():
+    """run.py's arrangement for check / selftest: a stop signal raises KeyboardInterrupt. Restored afterwards."""
+    hits = []
+
+    def handler(signum, frame):
+        hits.append(signum)
+        raise KeyboardInterrupt
+    before = [(s, signal.getsignal(s)) for s in STOP_SIGNALS]
+    for s in STOP_SIGNALS:
+        signal.signal(s, handler)
+    try:
+        yield {"handler": handler, "hits": hits}
+    finally:
+        for s, h in before:
+            signal.signal(s, h)
+
+
+def _kill_self(sig):
+    """A real signal to this process; the Python handler runs between bytecodes, before this returns."""
+    os.kill(os.getpid(), sig)
+    for _ in range(20):
+        time.sleep(0.005)
+
+
+def test_run_case_a_signal_during_the_cleanup_does_not_cut_it_short(faked, monkeypatch, stop_handlers):
+    """The reviewer's probe_signal.py on the real _run: a SIGTERM (a tool timeout) arriving while run 1's finally is in
+    dora stop. The finally ignores the stop signals: the cleanup runs to its end (dora stop, probe, double, logs) and the
+    run goes on; the timeline in between keeps the stop handler."""
+    seen = []
+
+    def stop(name, grace_s=10):
+        seen.append(signal.getsignal(signal.SIGTERM))
+        if len(seen) == 1:
+            _kill_self(signal.SIGTERM)
+        faked["stop"].append(name)
+    monkeypatch.setattr(dora_util, "stop", stop)
+    try:
+        rs = cs.run_case(faked["case"], faked["work"])
+    except KeyboardInterrupt:
+        pytest.fail("a signal during the cleanup cut it short (KeyboardInterrupt escaped run_case)")
+    h = stop_handlers["handler"]
+    assert seen == [signal.SIG_IGN, h, signal.SIG_IGN]       # run 1 cleanup; run 2: stop_flow (timeline), cleanup
+    assert stop_handlers["hits"] == [] and faked["stop"] == ["conf-tracer_mini-chassis"] * 3
+    assert len(FakeProc.instances) == 2 and all(p.poll() is not None for p in FakeProc.instances)
+    assert all(p.closed for p in FakeProbe.instances)
+    for n in (1, 2):
+        assert os.path.isfile(os.path.join(faked["work"], cs.L1_DIR, "run%d_double.jsonl" % n))
+    assert "C9.stop_zero" in [r.id for r in rs]
+    assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == {s: h for s in STOP_SIGNALS}     # restored
+
+
+def test_run_case_a_signal_mid_run_still_interrupts_and_cleans_up(faked, monkeypatch, stop_handlers):
+    seen = []
+
+    def estop(self, value):
+        _kill_self(signal.SIGTERM)
+        seen.append("not interrupted")
+    monkeypatch.setattr(cs.Session, "estop", estop)
+    monkeypatch.setattr(dora_util, "stop", lambda name, grace_s=10: seen.append(signal.getsignal(signal.SIGTERM)))
+    with pytest.raises(KeyboardInterrupt):
+        cs.run_case(faked["case"], faked["work"])
+    assert seen == [signal.SIG_IGN] and stop_handlers["hits"] == [signal.SIGTERM]
+    assert FakeProc.instances[0].poll() is not None and FakeProbe.instances[0].closed
+    h = stop_handlers["handler"]
+    assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == {s: h for s in STOP_SIGNALS}
+
+
+def test_run_case_cleanup_error_still_restores_the_handlers(faked, monkeypatch, stop_handlers):
+    def stop(name, grace_s=10):
+        raise EnvError("dora stop %s: stuck" % name)
+    monkeypatch.setattr(dora_util, "stop", stop)
+    with pytest.raises(EnvError, match="cleanup after run 1"):
+        cs.run_case(faked["case"], faked["work"])
+    h = stop_handlers["handler"]
+    assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == {s: h for s in STOP_SIGNALS}

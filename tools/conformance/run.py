@@ -13,8 +13,12 @@ go; exit 0 PASS, 1 FAIL, 2 refused (nothing sent) or environment error.
 Every command: an internal error (a bug in the tool, an unexpected OSError...) prints "internal error (not a
 verdict): <type>: <message>" and the traceback on stderr and exits 2, never 1 (1 is a verdict: FAIL).
 check / selftest: Ctrl-C, SIGTERM and SIGHUP raise KeyboardInterrupt (the first one counts, later ones are ignored
-until the run is over, as live goal does), so every cleanup (finally: dora stop, the double's end) runs; then one
-line "interrupted ... not a verdict" on stderr, no report, exit 2. The previous handlers are restored afterwards."""
+until the run is over, as live goal does), so the suites' cleanups (finally: dora stop, the double's end) run; then
+one line "interrupted ... not a verdict" on stderr, no report, exit 2. A suite's cleanup runs with the three ignored
+(conflib/stop_signals.py): a stop signal arriving while it runs is dropped, so it cannot cut the cleanup short and
+the run goes on (only the few bytecodes at the top of a finally, before the switch, are not covered). A stop signal
+already ignored when run.py starts (nohup's SIGHUP, a background job's SIGINT) stays ignored. The previous handlers
+are restored afterwards."""
 import argparse
 import os
 import signal
@@ -134,8 +138,9 @@ def main(argv=None):
     saved = []
     if args.cmd in INTERRUPTIBLE:      # a tool timeout or a closed terminal must not skip the cleanup (dora stop...)
         saved = [(sig, signal.getsignal(sig)) for sig in _STOP_SIGNALS]
-        for sig in _STOP_SIGNALS:
-            _set_handler(sig, _stop_handler)
+        for sig, h in saved:
+            if h != signal.SIG_IGN:    # P5 (b): an inherited SIG_IGN stays (nohup's SIGHUP, a background job's SIGINT)
+                _set_handler(sig, _stop_handler)
     try:
         return args.fn(args)
     except EnvError as e:

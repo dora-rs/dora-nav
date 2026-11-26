@@ -440,3 +440,88 @@ def test_check_without_a_signal_leaves_the_handlers_as_they_were(tmp_path, monke
     monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
     assert _check(tmp_path, 0) == 0
     assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == safety_handlers["installed"]
+
+
+# --- pre-phase-2 P5: a signal inside a suite's cleanup; an inherited SIG_IGN (nohup, background jobs) ---------------
+
+def test_a_first_signal_inside_a_suites_cleanup_is_ignored(tmp_path, monkeypatch, capsys, safety_handlers):
+    """The reviewer's probe_signal.py: the first SIGTERM arrives while the suite is already in its finally (dora stop
+    after a normal end of the run). The suites' cleanup ignores the stop signals (conflib.stop_signals.ignored), so the
+    cleanup runs to its end; the signal is dropped and the run ends with its verdict."""
+    from conflib import stop_signals
+    steps = []
+
+    def l1(*a):
+        try:
+            steps.append("timeline done")
+        finally:
+            with stop_signals.ignored():
+                steps.append("cleanup: dora stop begins")
+                os.kill(os.getpid(), signal.SIGTERM)            # e.g. a tool timeout firing during dora stop
+                for _ in range(50):
+                    time.sleep(0.01)
+                steps.append("cleanup: dora stop done")
+                steps.append("cleanup: double closed")
+        return [CheckResult("C1.x", 1, "r", "PASS", {})]
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, l1)
+    rc = _main(lambda: _check(tmp_path, 1))
+    assert steps == ["timeline done", "cleanup: dora stop begins", "cleanup: dora stop done", "cleanup: double closed"]
+    assert rc == 0 and safety_handlers["hits"] == [] and (tmp_path / "r.json").exists()
+    assert "interrupted" not in capsys.readouterr().err
+    assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == safety_handlers["installed"]
+
+
+@pytest.mark.parametrize("ignored", [(signal.SIGHUP,), (signal.SIGINT,), (signal.SIGHUP, signal.SIGINT)])
+def test_check_keeps_an_inherited_sig_ign(tmp_path, monkeypatch, safety_handlers, ignored):
+    """The reviewer's probe_nohup.py: nohup leaves SIGHUP ignored, a non-interactive shell leaves a background job's
+    SIGINT ignored. run.py installs its stop handler only on the other stop signals, so the closed terminal (SIGHUP)
+    does not end the run; SIGTERM still does."""
+    for s in ignored:
+        signal.signal(s, signal.SIG_IGN)
+    seen = {}
+
+    def l0(*a):
+        seen.update({s: signal.getsignal(s) for s in STOP_SIGNALS})
+        for s in ignored:
+            os.kill(os.getpid(), s)
+        for _ in range(30):
+            time.sleep(0.01)
+        seen["survived"] = True
+        return [CheckResult("static.x", 0, "L0", "PASS", "x")]
+    monkeypatch.setitem(runmod.GROUPS, 0, l0)
+    rc = _main(lambda: _check(tmp_path, 0))
+    assert rc == 0 and seen.get("survived") and safety_handlers["hits"] == []
+    for s in STOP_SIGNALS:
+        if s in ignored:
+            assert seen[s] == signal.SIG_IGN and signal.getsignal(s) == signal.SIG_IGN, s
+        else:
+            assert seen[s] not in (signal.SIG_IGN, safety_handlers["installed"][s]), s   # run.py's stop handler
+            assert signal.getsignal(s) is safety_handlers["installed"][s]                 # restored
+
+
+def test_selftest_keeps_an_inherited_sig_ign(tmp_path, monkeypatch, safety_handlers):
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    seen = []
+
+    def fake(*a, **k):
+        seen.append(signal.getsignal(signal.SIGHUP))
+        os.kill(os.getpid(), signal.SIGHUP)
+        for _ in range(30):
+            time.sleep(0.01)
+        return [CheckResult("selftest.good", 0, "c", "PASS", {})]
+    monkeypatch.setattr(runmod, "run_selftest", fake)
+    assert _main(lambda: _selftest(tmp_path)) == 0
+    assert seen == [signal.SIG_IGN] and signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    assert safety_handlers["hits"] == []
+
+
+def test_sigterm_still_interrupts_under_nohup(tmp_path, monkeypatch, capsys, safety_handlers):
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    seen, cleaned = [], []
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, _killed_group(signal.SIGTERM, seen, cleaned))
+    assert _main(lambda: _check(tmp_path, 1)) == 2
+    assert "no KeyboardInterrupt" not in seen and cleaned == [signal.SIGTERM] and safety_handlers["hits"] == []
+    assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    assert "interrupted" in capsys.readouterr().err

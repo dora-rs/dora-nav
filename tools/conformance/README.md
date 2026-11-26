@@ -34,7 +34,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 
 - 顺序是 0、1、2、4。跑一个等级会连带跑所有更低的等级。
 - **SKIP 不算通过。** 没有 `approved_by` 的例外按 FAIL 处理（`kit.exception.<检查编号>`）。有 `approved_by` 的例外把 FAIL 或 SKIP 变成 `EXEMPT`，算通过。
-- 检查编号、证明的内容和对应的契约条款：`docs/ROBOT_KIT.md` 的"期望的结果"。代码在 `conflib/`：`static_checks.py`、`chassis_checks.py`（判定）、`chassis_suite.py`（L1 的运行）、`sim_checks.py` 和 `sim_suite.py`（L2）、`live.py`（L4）、`selftest.py`。
+- 检查编号、证明的内容和对应的契约条款：`docs/ROBOT_KIT.md` 的"期望的结果"。代码在 `conflib/`：`static_checks.py`、`chassis_checks.py`（判定）、`chassis_suite.py`（L1 的运行）、`sim_checks.py` 和 `sim_suite.py`（L2）、`live.py`（L4）、`selftest.py`、`stop_signals.py`（清理期间忽略停止信号）。
 
 ## 退出码
 
@@ -45,7 +45,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | `live` | 这一步 PASS | 这一步 FAIL | 被拒绝（什么也没发）或环境问题 |
 | `new_kit.py` | 写好了 | 不用 | 目标已存在、名字不合法、`--repo` 不对（什么也没写） |
 
-退出码 2 是环境或工具问题，**不是判定**：`vcan0` 不存在或没起来、`dora` 找不到或连不上、Studio 二进制缺失、替身中途退出、探针不应答、有残留的 `conf-*` 数据流或替身进程、端口被占、运行被 Ctrl-C / SIGTERM / SIGHUP 打断（清理照样做完）。其中"替身中途退出"和"探针不应答"可能是驱动引起的（崩溃或发了坏帧）：数据流启动以后的退出码 2，原因那一行会给出底盘节点日志 `<work>/l1/out/<uuid>/log_<底盘节点>.jsonl`。
+退出码 2 是环境或工具问题，**不是判定**：`vcan0` 不存在或没起来、`dora` 找不到或连不上、Studio 二进制缺失、替身中途退出、探针不应答、有残留的 `conf-*` 数据流或替身进程、端口被占、运行被 Ctrl-C / SIGTERM / SIGHUP 打断（清理照样做完。清理进行中到达的这三个信号被忽略，不会打断清理，运行接着做下去；`run.py` 启动时已被忽略的信号，比如 `nohup` 下的 SIGHUP、后台作业的 SIGINT，仍然忽略）。其中"替身中途退出"和"探针不应答"可能是驱动引起的（崩溃或发了坏帧）：数据流启动以后的退出码 2，原因那一行会给出底盘节点日志 `<work>/l1/out/<uuid>/log_<底盘节点>.jsonl`。
 
 ## 端口和名字
 

@@ -44,7 +44,7 @@ import time
 
 import yaml
 
-from conflib import dora_util
+from conflib import dora_util, stop_signals
 from conflib.report import CheckResult, EnvError
 from conflib.sim_checks import SIM_WIRED, allow_event_publishes, derive_expect, sim_bridge_config
 from conflib.static_checks import check_work_dir
@@ -385,6 +385,13 @@ def _write_token(work):
     return path
 
 
+def _remove_token(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def _sha256(path):
     h = hashlib.sha256()
     try:
@@ -606,7 +613,8 @@ def _finish_probe(pr):
 
 def _session(s, yml, name, steps):
     """Start the dataflow, S3.robot_id, the probe, S2, the probe's end; the finally ends the background processes,
-    releases and disarms through nav_command, stops the dataflow and writes the raw logs."""
+    releases and disarms through nav_command, stops the dataflow and writes the raw logs, with the stop signals
+    ignored (stop_signals.ignored: a signal arriving then cannot cut it short)."""
     marks = {"flow": name, "s2_checks": [st["check"] for st in steps if "check" in st], "s2": None}
     attempted = ok = False
     try:
@@ -620,31 +628,32 @@ def _session(s, yml, name, steps):
         marks["probe"] = _finish_probe(probe)
         ok = True
     finally:
-        errors = []
-        for p in s.procs:
-            try:
-                _end(p)
-            except Exception as e:   # noqa: BLE001
-                errors.append("cannot end pid %s: %s" % (getattr(p, "pid", "?"), e))
-        if marks.get("uuid"):
-            cleanup = {}
-            for c in ("release", "disarm"):
+        with stop_signals.ignored():   # P5: a stop signal now cannot cut the cleanup short
+            errors = []
+            for p in s.procs:
                 try:
-                    cleanup[c] = s.ctl(c)
+                    _end(p)
                 except Exception as e:   # noqa: BLE001
-                    cleanup[c] = "error: %s" % e
-            marks["cleanup"] = cleanup
-        if attempted:
-            try:
-                dora_util.stop(name)
-            except Exception as e:   # noqa: BLE001
-                errors.append(str(e))
-        _write_jsonl(os.path.join(s.work, "sim_cmds.log"), s.log)
-        _write_json(os.path.join(s.work, "sim_marks.json"), marks)
-        if errors:
-            if ok:
-                raise EnvError("cleanup after the sim run: %s" % "; ".join(errors))
-            print("sim_suite: cleanup after the sim run: %s" % "; ".join(errors), file=sys.stderr)
+                    errors.append("cannot end pid %s: %s" % (getattr(p, "pid", "?"), e))
+            if marks.get("uuid"):
+                cleanup = {}
+                for c in ("release", "disarm"):
+                    try:
+                        cleanup[c] = s.ctl(c)
+                    except Exception as e:   # noqa: BLE001
+                        cleanup[c] = "error: %s" % e
+                marks["cleanup"] = cleanup
+            if attempted:
+                try:
+                    dora_util.stop(name)
+                except Exception as e:   # noqa: BLE001
+                    errors.append(str(e))
+            _write_jsonl(os.path.join(s.work, "sim_cmds.log"), s.log)
+            _write_json(os.path.join(s.work, "sim_marks.json"), marks)
+            if errors:
+                if ok:
+                    raise EnvError("cleanup after the sim run: %s" % "; ".join(errors))
+                print("sim_suite: cleanup after the sim run: %s" % "; ".join(errors), file=sys.stderr)
     return marks
 
 
@@ -822,9 +831,7 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
                            f, sort_keys=False, default_flow_style=False)
         marks = _session(Session(bins, robot_id, token_file, work), yml, flow_name(robot_id), steps)
     finally:
-        try:
-            os.remove(token_file)
-        except OSError:
-            pass
+        with stop_signals.ignored():   # P5: the token never stays behind because of a signal
+            _remove_token(token_file)
     log_path = os.path.join(dora_util.log_dir(work, marks["uuid"]), "log_%s.jsonl" % BRIDGE_NODE)
     return judge(marks, read_node_log(log_path), _model(gen_cfg), log_path)
