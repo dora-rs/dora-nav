@@ -1,8 +1,10 @@
-"""The Go2 draft profile robots/go2_mid360 (design goal 7): it validates, render.py --configs-only renders every node
-config but the chassis's, and a full render refuses because its chassis driver go2_twist is not implemented.
+"""The Go2 profile robots/go2_mid360 (a draft in phase 1, the Go2 kit since phase 2): it validates, and render.py
+--configs-only renders every node config, the chassis's included, carrying the tilted Mid-360 mount end to end into
+hdl and super_lio. (A full render refusing a driver that is not implemented is covered by test_golden_dataflow.py
+with tracer_agilex.)
 
 Expected values are computed here with explicit 4x4 homogeneous matrices (no profile_lib.geometry), as Task 2's
-test_go2_tilted_mount: the Go2 reference has base_link at (0, 0, 0.30) in base_footprint and the Mid-360 at
+test_go2_tilted_mount: the Go2 reference has base_link at (0, 0, 0.31) in base_footprint and the Mid-360 at
 (0.15825, 0, 0.14451) in base_link, pitched 0.2618 rad (15 deg, nose down)."""
 import json
 import math
@@ -27,11 +29,11 @@ SITE = os.path.join(REPO, "sites", "garage_20261121", "site.yaml")
 RENDER = os.path.join(REPO, "tools", "profile", "render.py")
 
 PITCH = 0.2618
-BASE_LINK = (0.0, 0.0, 0.30)            # in base_footprint, no rotation
+BASE_LINK = (0.0, 0.0, 0.31)            # in base_footprint, no rotation
 LIDAR_IN_BASE_LINK = (0.15825, 0.0, 0.14451)
 GO2_CONFIGS = {"hdl.json", "super_lio.yaml", "loc_refine.yaml", "loc_trust.json", "goal_resume.json",
                "astar_planner.json", "pure_pursuit.json", "cmd_gate.json", "cloud_to_scan.json", "lidar.json",
-               "sim2d.json"}
+               "sim2d.json", "chassis.json"}
 
 
 def ry(p):
@@ -89,15 +91,15 @@ def test_go2_profile_validates():
     mount = robot["sensors"]["lidar"]["mount"]
     assert close(mount["xyz"], [T[0][3], T[1][3], T[2][3]], 1e-9), mount
     assert close(mount["rpy"], [0.0, PITCH, 0.0], 1e-12), mount
-    assert robot["sensors"]["lidar"]["network"] == {"nic": "eno1", "host_ip": "192.168.123.101",
+    assert robot["sensors"]["lidar"]["network"] == {"nic": "enP3p49s0", "host_ip": "192.168.123.102",
                                                     "lidar_ip": "192.168.123.20"}
     ch = robot["chassis"]
     assert ch["driver"] == "go2_twist"
-    assert ch["params"]["dds_domain"] == 0 and ch["params"]["cmd_vel_topic"] == "/cmd_vel"
+    assert ch["params"]["dds_domain"] == 0 and "cmd_vel_topic" not in ch["params"]     # no /cmd_vel on the Go2
     assert "cyclonedds_config" in ch["params"]
     assert robot["studio"].get("model") is None                 # no Studio model yet
     d = load_driver("go2_twist", os.path.join(REPO, "robots", "_drivers"))
-    assert (d["kind"], d["implemented"]) == ("chassis", False)
+    assert (d["kind"], d["implemented"]) == ("chassis", True)
 
 
 def test_go2_configs_only_renders(tmp_path):
@@ -107,38 +109,35 @@ def test_go2_configs_only_renders(tmp_path):
     r = run_cli("--robot", "go2_mid360", "--site", "garage_20261121", "--configs-only", "--out", str(out))
     assert r.returncode == 0, r.stderr
     assert os.path.exists(apps_go2) == existed               # --out: nothing written into the repository
-    assert set(os.listdir(str(out))) == GO2_CONFIGS | {"bridge.json"}   # no chassis.json: go2_twist has no config yet
+    assert set(os.listdir(str(out))) == GO2_CONFIGS | {"bridge.json"}
 
     hdl = json.loads((out / "hdl.json").read_text())
     l2b = hdl["transform"]["lidar_to_base_link"]
     assert abs(l2b["pitch"] - (-PITCH)) <= 1e-6 and abs(l2b["roll"]) <= 1e-12 and abs(l2b["yaw"]) <= 1e-12, l2b
     Ti = hinv(lidar_in_footprint())
     assert close([l2b["x"], l2b["y"], l2b["z"]], [Ti[0][3], Ti[1][3], Ti[2][3]], 1e-6), l2b
-    # by hand: -(R^T t) with R^T = Ry(-p), t = (0.15825, 0, 0.44451)
+    # by hand: -(R^T t) with R^T = Ry(-p), t = (0.15825, 0, 0.45451)
     c, s = math.cos(PITCH), math.sin(PITCH)
-    assert close([l2b["x"], l2b["z"]], [-(c * 0.15825 - s * 0.44451), -(s * 0.15825 + c * 0.44451)], 1e-6)
+    assert close([l2b["x"], l2b["z"]], [-(c * 0.15825 - s * 0.45451), -(s * 0.15825 + c * 0.45451)], 1e-6)
 
     lio = yaml.safe_load((out / "super_lio.yaml").read_text())["/**"]["ros__parameters"]
     assert abs(lio["lio.extrinsic.odom_robo"][4] - math.degrees(PITCH)) <= 1e-6     # the IMU is pitched with the lidar
     lidar = json.loads((out / "lidar.json").read_text())
     assert "_comment" not in lidar                       # the prebuilt Livox SDK2 parses it
     assert lidar["lidar_configs"][0]["ip"] == "192.168.123.20"
-    assert lidar["MID360"]["host_net_info"]["point_data_ip"] == "192.168.123.101"
+    assert lidar["MID360"]["host_net_info"]["point_data_ip"] == "192.168.123.102"
     rpp = json.loads((out / "pure_pursuit.json").read_text())
     assert (rpp["desired_linear_vel"], rpp["min_linear_vel"]) == (0.2, 0.2)
     bridge = json.loads((out / "bridge.json").read_text())
     assert bridge["robot_id"] == "go2" and bridge["robot_model"] is None
+    # chassis.json: the profile's DDS link and the speed caps from kinematics (driver config.from_profile)
+    robot = load_robot(GO2)
+    chassis = json.loads((out / "chassis.json").read_text())
+    assert {k: chassis[k] for k in ("dds_domain", "cyclonedds_config")} == robot["chassis"]["params"]
+    assert (chassis["max_v"], chassis["max_w"]) == (robot["kinematics"]["max_linear"],
+                                                    robot["kinematics"]["max_angular"])
     # the library gives the same set
     assert set(render_configs(load_robot(GO2), load_site(SITE), {}, REPO)) == GO2_CONFIGS
-
-
-def test_go2_full_render_refuses(tmp_path):
-    root = scratch_repo(str(tmp_path / "repo"))
-    r = run_cli("--repo", root, "--robot", "go2_mid360", "--site", "garage_20261121")
-    assert r.returncode == 2, r.stderr
-    assert "go2_twist" in r.stderr and "not implemented" in r.stderr, r.stderr
-    assert r.stderr.count("\n") == 1
-    assert not os.path.exists(os.path.join(root, "apps"))     # nothing written
 
 
 def test_go2_draft_has_collision_stop(tmp_path):

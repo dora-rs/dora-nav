@@ -1,21 +1,41 @@
-# Chassis driver: Unitree Go2 through a twist bridge -- DRAFT, NOT implemented. Planned (Go2 reference, the DDDMR run
-# of 2026-09-16): a node that turns cmd_vel into Unitree sport requests (API 1008) over CycloneDDS with certificates,
-# DDS domain 0, on a given NIC, and publishes odom from the sport state. Interface: docs/CHASSIS_CONTRACT.md. For a
-# legged robot estop means "stop walking and stand", not motors off; killing the process does not stop the robot, so
-# the node itself must send zero velocity on disarm, estop and command timeout.
-# While implemented is false, render.py refuses a dataflow for a robot with this driver; --configs-only renders every
-# other node config (no chassis.json: there is no config section yet; an implemented driver needs one).
+# Chassis driver: Unitree Go2 (sport service over DDS), modules/chassis/go2_twist_dora. A C++ Dora node with rclcpp
+# inside (ROS Humble, rmw_cyclonedds_cpp) that sends /api/sport/request (Move 1008, StopMove 1003) and reads
+# /lf/sportmodestate, /lf/lowstate and /wirelesscontroller (~/Public/go2_project/docs/go2-hardware-link-brief.md).
+# Interface as docs/CHASSIS_CONTRACT.md: cmd_vel / arm / estop / tick in, odom / state out. Legged robot: e-stop is
+# "stop walking, keep standing" (StopMove, never Damp or StandDown); killing the process does not stop the robot, so
+# the node sends StopMove itself on every stop (disarm, e-stop, command timeout, stale reports, its own disarm,
+# upstream lost, Stop / SIGTERM / SIGINT).
 name: go2_twist
 kind: chassis
-implemented: false
-node:                             # the planned node block (neither checked nor used while implemented is false)
+implemented: true
+config:                           # gen/chassis.json = default <- robot chassis.params <- from_profile
+  default: modules/chassis/go2_twist_dora/config/go2_twist_default.json
+  required_params: [dds_domain, cyclonedds_config]   # the DDS link: chassis.params must give both (never the default)
+  from_profile:                   # config key: profile field (that field is the only source)
+    max_v: kinematics.max_linear
+    max_w: kinematics.max_angular
+# no bringup_link_param: the Go2 link is DDS over a NIC that is always up, not a link autostart could wait for
+node:                             # the dataflow node block; its id is the profile's chassis.node_id
   path: ../../build/modules/chassis/go2_twist_dora/go2_twist_dora_node
   restart_policy: on-failure      # restarts disarmed (docs/CHASSIS_CONTRACT.md)
   restart_delay: 1.0
   max_restart_delay: 10.0
+  args: "@GEN@/chassis.json"      # no env: the node sets RMW_IMPLEMENTATION / CYCLONEDDS_URI from its config
   inputs:
     cmd_vel: cmd_gate/cmd_vel
     arm: navcmd/arm
     estop: navcmd/estop
     tick: dora/timer/millis/20
   outputs: [odom, state]
+double:                           # the conformance kit's stand-in for the Go2 (tools/conformance): a fake sport service
+  program: modules/chassis/go2_twist_dora/double/run_fake_go2.sh   # not .py: it runs fake_go2_twist.py with the
+                                  # system Python 3.10 + ROS Humble (the tool's python3 is the dora venv, no rclpy)
+  args: [--domain, "77"]          # the double's DDS domain (= bind.params.dds_domain); it always uses cyclonedds_lo.xml
+  bind:                           # chassis.params for the test run: loopback only, never the Go2's link
+    params:
+      dds_domain: 77              # the Go2 is domain 0
+      cyclonedds_config: modules/chassis/go2_twist_dora/double/cyclonedds_lo.xml   # relative: from the repository
+                                  # root (the node resolves it there); only lo, no multicast, peer 127.0.0.1, no security
+  requires: []                    # no SocketCAN: the double talks DDS on loopback
+  events: {base_silent: base_silent, rc_override: rc_override, base_fault: base_fault}   # event: the reason the driver reports for it (C7)
+  not_ready: [no_feedback, low_battery]   # the Go2 reports bms_state.soc (/lf/lowstate), so low_battery too

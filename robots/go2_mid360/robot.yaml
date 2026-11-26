@@ -1,50 +1,91 @@
-# DRAFT: Unitree Go2 (Air) + Livox Mid-360 on its top mount, the next robot (design: "Go2 带来的差异"). Values from
-# the Go2 reference (epyc ~/Public/go2_project/: the DDDMR run of 2026-09-16). It shows that a profile holds the Go2's
-# differences: it validates and `render.py --configs-only` renders every node config; a full render (the dataflow)
-# refuses, because the chassis driver go2_twist is not implemented yet. Not for the car.
-# Angles in radians. All body-fixed values are in base_footprint = the point on the ground below the body centre.
+# Unitree Go2 (Air) + Livox Mid-360 on its top mount, host opt5. The one place for this robot's physical values:
+# tools/profile derives every node's speed caps, footprint, extrinsics and network settings from here and from the
+# site profile (docs/ROBOT_PROFILE.md). Sources ("GP" = ~/Public/go2_project): the Go2 hardware link brief
+# GP/docs/go2-hardware-link-brief.md (read-only observation 2026-11-26), the DDDMR run on this Go2 (GP/context/
+# go2-saved-map-startup-runbook.md, go2-2026-09-16-test-summary.md, GP/docs/dddmr-go2-design.md) and opt5's
+# ~/dora-lab/README_opt5.md. Values marked UNCONFIRMED are on the kit's list for the user (L4).
+# Angles in radians. All body-fixed values are in base_footprint = the point on the ground below the body centre
+# (the trunk centre, the origin of the Go2's own SportModeState position, which DDDMR used as base_link).
 robot: go2_mid360
 robot_id: go2                     # Studio / Zenoh dviz/go2/...; apps_dir go2 and dataflow go2-nav are the defaults
+# apps_dir / dataflow_name left out: the boot scripts serve only the Tracer today (docs/ROBOT_PROFILE.md, "开机")
 
 base:
-  footprint: [[0.35, 0.155], [0.35, -0.155], [-0.35, -0.155], [-0.35, 0.155]]   # about 0.70 x 0.31 m
-  base_link: {xyz: [0, 0, 0.30], rpy: [0, 0, 0]}                               # body centre, ~0.30 m up when standing
+  # 0.70 x 0.31 m standing, centred on the trunk: Unitree's Go2 spec (standing 0.70 x 0.31 x 0.40 m), as in the
+  # draft. UNCONFIRMED: not in GP itself; DDDMR's collision cuboid was larger (x -0.35..0.42, y +-0.36, GP/dddmr_
+  # navigation/src/dddmr_p2p_move_base/config/go2_live_nav.yaml). Measure the outline standing and walking before
+  # L4, then recompute modules.astar_planner inflation_radius and clearance_radius (rules in their comments)
+  footprint: [[0.35, 0.155], [0.35, -0.155], [-0.35, -0.155], [-0.35, 0.155]]
+  # trunk centre 0.31 m up standing: SportModeState position z 0.311 (body_height 0.319) in the 2026-11-26 baseline
+  # (GP/context/go2-observe-2026-11-26.jsonl); the frame DDDMR's lidar calibration hangs on
+  base_link: {xyz: [0, 0, 0.31], rpy: [0, 0, 0]}
 
 kinematics:
-  type: differential              # the Go2 can strafe and turn in place; used as a differential robot for now (no vy)
-  max_linear: 0.2                 # m/s
-  max_angular: 0.6                # rad/s -- NOT from the Go2 reference (the Tracer's value); measure before use
-  min_linear: 0.2                 # dead band: the Go2 barely walks below 0.2 m/s (0.1 does not move it)
+  type: differential              # legged, used as differential: linear.x and angular.z only, never linear.y
+  max_linear: 0.2                 # m/s: DDDMR's ceiling on this Go2 (runbook "Forward maximum 0.20 m/s"; test summary
+                                  # max_vel_x 0.2). Conservative; the Go2 can walk much faster
+  max_angular: 0.4                # rad/s: DDDMR's retained limit (runbook "angular maximum 0.40 rad/s"). UNCONFIRMED on
+                                  # this robot with Move: L4
+  min_linear: 0.2                 # dead band: 0.10 m/s moved it 0.068 m in 1.5 s, 0.20 m/s 0.19 m; DDDMR raised
+                                  # min_vel_x to 0.2 and then it walked (test summary §5). Not a measured dead band
+  rotate_to_heading: {min_angle: 0.785}   # rotate in place first beyond 45 deg, at max_angular (the default)
+  final_heading: {min_angular_vel: 0.25, gain: 1.5}   # DDDMR's min_vel_theta 0.25 (go2_live_nav.yaml): slow yaw
+                                  # commands barely turned the Go2 (runbook, "Body moves but no stepping"). UNCONFIRMED
 
 chassis:
-  driver: go2_twist               # NOT implemented (robots/_drivers/go2_twist.yaml): cmd_vel -> Unitree sport requests
+  driver: go2_twist               # robots/_drivers/go2_twist.yaml: rclcpp in the node, Move / StopMove on the sport API
   node_id: go2
-  params:                         # for the future driver; unused until it has a config section
-    dds_domain: 0
-    cmd_vel_topic: /cmd_vel
-    cyclonedds_config: TODO       # placeholder: path of the CycloneDDS XML (NIC eno1, certificates)
+  params:                         # the DDS link (driver config.required_params); the conformance test binds both to
+                                  # loopback and domain 77 (double.bind.params)
+    dds_domain: 0                 # the Go2's motion board (brief §2)
+    cyclonedds_config: /home/demo/Public/go2_project/go2_ws/dds/cyclonedds_secure.xml   # NIC enP4p65s0, DDS Security
+                                  # with the certificates copied from the Go2 (refresh them after every Go2 boot:
+                                  # GP/deployment/opt5/refresh-certs.py)
 
 sensors:
   lidar:
     driver: livox_mid360
-    # The reference has livox_frame at (0.15825, 0, 0.14451) in base_link, pitched 0.2618 rad (15 deg, nose down).
-    # base_link is (0, 0, 0.30) in base_footprint without rotation, so in base_footprint (z = 0.30 + 0.14451):
-    mount: {xyz: [0.15825, 0, 0.44451], rpy: [0, 0.2618, 0]}
+    # DDDMR's calibration: livox_frame at (0.15825, 0, 0.14451) in base_link, pitched 0.2618 rad (15 deg, nose down)
+    # (GP/docs/dddmr-go2-design.md §3.3: "deployment calibration"). base_link is (0, 0, 0.31) in base_footprint
+    # without rotation, so in base_footprint z = 0.31 + 0.14451. UNCONFIRMED: never measured from the ground
+    mount: {xyz: [0.15825, 0, 0.45451], rpy: [0, 0.2618, 0]}
     imu_in_lidar: {xyz: [0.011, 0.02329, -0.04412], rpy: [0, 0, 0]}    # Mid-360 manual (same sensor as the Tracer)
     imu_accel_unit: g
-    network: {nic: eno1, host_ip: 192.168.123.101, lidar_ip: 192.168.123.20}   # the Go2 itself is .161
+    # opt5: the Mid-360 is on enP3p49s0 with host address .102 (/32 route to .20); .101 is the Go2 port enP4p65s0, and
+    # Livox's broadcast from .101 would leave through it (~/dora-lab/README_opt5.md; brief §7)
+    network: {nic: enP3p49s0, host_ip: 192.168.123.102, lidar_ip: 192.168.123.20}
 
-# obstacles: the defaults (z 0.10-0.60 m, range 0.15-8 m) until measured on the Go2 (it rolls and pitches walking)
+obstacles:                        # cloud_to_scan, in base_footprint: the module defaults (the Tracer's values).
+                                  # UNCONFIRMED on the Go2: it pitches and rolls walking, and its own head / legs may
+                                  # show in the cloud inside the stop zone; check the scan standing still at L4
+  z_band: [0.10, 0.60]            # the Go2 is 0.40 m tall
+  range: [0.15, 8.0]
 
-modules:                          # tuning over each module's default file; every other module runs on its default
-  pure_pursuit:                   # the Tracer's safety keys (its rendered pure_pursuit.json): the neutral default has
-                                  # no collision check and no path / scan timeouts (docs/ROBOT_PROFILE.md)
-    use_collision_detection: true # stop zone = footprint + 0.10 m (derived)
+modules:                          # tuning over each module's default file (modules/.../config/*_default.*)
+  pure_pursuit:
+    # Safety items: required, do not drop (docs/ROBOT_PROFILE.md, "怎么加一台车"; static.rpp_safety)
+    use_collision_detection: true # stop zone = footprint + 0.10 m (derived): 0.90 x 0.51 m
     stop_zone_max_points: 3
     max_allowed_time_to_collision: 1.0
     path_timeout_s: 2.5           # 2.5 replanning periods of the 1 Hz planner
     scan_timeout_s: 1.0
     pose_timeout_s: 0.5
+  astar_planner:
+    # the stop zone (footprint + 0.10 m) reaches 0.52 m from base_footprint at its corners when the Go2 turns in
+    # place; 0.55 covers it, as the Tracer's 0.55 covers its 0.51 m
+    inflation_radius: 0.55
+    goal_tolerance: 0.3           # as the Tracer
+    replan_period_s: 1.0          # replan every 1 s: without it path_timeout_s (2.5 s) ends every goal
+    resample_m: 0.1               # as the Tracer
+    unknown_is_lethal: true
+    # clearance band (the Tracer's rule): the stop zone reaches 0.255 m to the side (half width 0.155 + 0.10) and has
+    # no recovery, so every cell closer than 0.31 m (0.255 + one 0.05 m cell) costs like a 1 m detour
+    clearance_radius: 0.31
+    clearance_penalty: 1000
 
-# bringup: waits derived (ping 192.168.123.20; go2_twist declares no link); no conflicting user units known
-# studio: no model yet (the official DAE converted to STL / GLB, BSD-3, comes with the Go2 project)
+bringup:                          # autostart would wait for a ping of sensors.lidar.network.lidar_ip (go2_twist has no
+                                  # bringup_link_param); the boot scripts serve only the Tracer today
+  conflicting_user_units: []
+
+# studio: no model yet. The go2_description in GP/go2_ws declares no licence (a placeholder in package.xml: unusable);
+# Unitree's unitree_ros go2_description is BSD-3 but is not in GP and was not converted (static.model passes without).
