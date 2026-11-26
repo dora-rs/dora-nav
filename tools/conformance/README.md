@@ -45,7 +45,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | `live` | 这一步 PASS | 这一步 FAIL | 被拒绝（什么也没发）或环境问题 |
 | `new_kit.py` | 写好了 | 不用 | 目标已存在、名字不合法、`--repo` 不对（什么也没写） |
 
-环境问题**不算驱动的错**：`vcan0` 不存在或没起来、`dora` 找不到或连不上、Studio 二进制缺失、替身中途退出、有残留的 `conf-*` 数据流或替身进程、端口被占，都是退出码 2。
+退出码 2 是环境或工具问题，**不是判定**：`vcan0` 不存在或没起来、`dora` 找不到或连不上、Studio 二进制缺失、替身中途退出、探针不应答、有残留的 `conf-*` 数据流或替身进程、端口被占、运行被 Ctrl-C / SIGTERM / SIGHUP 打断（清理照样做完）。其中"替身中途退出"和"探针不应答"可能是驱动引起的（崩溃或发了坏帧）：数据流启动以后的退出码 2，原因那一行会给出底盘节点日志 `<work>/l1/out/<uuid>/log_<底盘节点>.jsonl`。
 
 ## 端口和名字
 

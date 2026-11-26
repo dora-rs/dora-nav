@@ -15,7 +15,9 @@ double's command line or the node block carries a real-link value, or names a ge
 exists, a required interface (vcan0) is missing or down, a conf-* dataflow or a double process is left over, the
 probe port is taken, the driver binary is missing, the double exits or stops answering, the probe does not come up or
 stops answering, the probe's log has no ready record, the monitor logged no state although the probe did
-(mis-wired)."""
+(mis-wired). Exit 2 is no verdict, but not always free of the driver: once the dataflow has started, every EnvError
+names the chassis node's log <work>/l1/out/<uuid>/log_<node>.jsonl, since a double that exits or a probe that stops
+answering can come from a chassis node that crashed or sent bad frames (final review F5)."""
 import dataclasses
 import json
 import os
@@ -462,7 +464,8 @@ class ProbeClient:
                 return self.request({"op": "ping"}, timeout=min(0.5, max(0.05, deadline - _now())))["t_ready"]
             except EnvError:
                 _sleep(0.2)
-        raise EnvError("the probe node did not come up within %g s (node logs: %s)" % (timeout, hint or "?"))
+        raise EnvError("the probe node did not come up within %g s%s" % (timeout, " (node logs: %s)" % hint
+                                                                           if hint else ""))
 
     def close(self):
         self.sock.close()
@@ -649,6 +652,13 @@ def _read_jsonl(path):
     return out
 
 
+def node_log_hint(logs, node_id):
+    """What an EnvError after the dataflow started adds (F5): the chassis node's log, which says whether the driver
+    caused it."""
+    log = os.path.join(logs, "log_%s.jsonl" % node_id)
+    return "check %s: the chassis node may have exited or sent bad frames" % log
+
+
 def _double_argv(case):
     prog = case.double["program"]
     return ([sys.executable, prog] if prog.endswith(".py") else [prog]) + list(case.double.get("args", []))
@@ -657,7 +667,8 @@ def _double_argv(case):
 def _run(case, work, n, timeline):
     """One run in work (run_case: <work>/l1, the cwd of the dataflow and the double): fresh double, dataflow and
     probe; timeline(session, t_double_ready, t_ready, stop_flow) -> marks. The finally always stops the dataflow, ends
-    the double and closes the probe socket."""
+    the double and closes the probe socket. An EnvError once the dataflow runs carries node_log_hint. Returns (marks,
+    the double's events, the probe's, the monitor's, the dataflow's node log directory)."""
     check_leftovers(case)
     name = flow_name(case)
     probe_log = os.path.join(work, "run%d_probe.jsonl" % n)
@@ -678,11 +689,14 @@ def _run(case, work, n, timeline):
         t_double = double.wait_ready()
         attempted = True
         uuid = dora_util.start(yml, name, work)
-        probe = ProbeClient(PROBE_PORT)
-        t_ready = probe.wait_ready(hint=dora_util.log_dir(work, uuid))
-        session = Session(probe, double)
-        marks = timeline(session, t_double, t_ready, lambda: dora_util.stop(name))
-        session._alive()
+        try:
+            probe = ProbeClient(PROBE_PORT)
+            t_ready = probe.wait_ready()
+            session = Session(probe, double)
+            marks = timeline(session, t_double, t_ready, lambda: dora_util.stop(name))
+            session._alive()
+        except EnvError as e:          # the double exited, the probe did not answer: maybe the driver's doing (F5)
+            raise EnvError("%s (%s)" % (e, node_log_hint(dora_util.log_dir(work, uuid), case.node_block["id"])))
         ok = True
     finally:
         errors = []
@@ -710,16 +724,16 @@ def _run(case, work, n, timeline):
         # the probe answered pings, so it ran: its log is missing or unreadable -- a tool problem, not the driver's
         raise EnvError("run %d: the probe log %s has no ready record (node logs: %s)"
                        % (n, probe_log, dora_util.log_dir(work, uuid) if uuid else "?"))
-    return marks, double.events(), probe_events, _read_jsonl(monitor_log)
+    return marks, double.events(), probe_events, _read_jsonl(monitor_log), dora_util.log_dir(work, uuid)
 
 
-def _check_monitor(probe_events, monitor_events, t_exit, work):
+def _check_monitor(probe_events, monitor_events, t_exit, work, logs):
     """M5: the probe saw states before C8 but the monitor saw none -> the monitor is not wired or not logging (an
     environment problem). When neither saw a state the driver published none: C1 / C2 FAIL, not an EnvError."""
     seen = lambda evs: any(e.get("kind") == "state" and e["t"] <= t_exit for e in evs)   # noqa: E731
     if seen(probe_events) and not seen(monitor_events):
         raise EnvError("run 1: the state monitor logged no state although the probe did (see %s and the node logs "
-                       "in %s)" % (os.path.join(work, "run1_monitor.jsonl"), os.path.join(work, "out")))
+                       "in %s)" % (os.path.join(work, "run1_monitor.jsonl"), logs))
 
 
 def run_case(case, work, events=None):
@@ -751,9 +765,9 @@ def run_case(case, work, events=None):
     _write_json(cfg_path, case.chassis_cfg)
     os.makedirs(run_dir, exist_ok=True)
 
-    m1, d1, p1, mon1 = _run(case, run_dir, 1, lambda s, td, tr, stop: timeline_run1(s, case, names, td, tr))
-    _check_monitor(p1, mon1, m1["upstream"]["t_exit"], run_dir)
-    m2, d2, _, _ = _run(case, run_dir, 2, lambda s, td, tr, stop: timeline_run2(s, tr, stop))
+    m1, d1, p1, mon1, logs1 = _run(case, run_dir, 1, lambda s, td, tr, stop: timeline_run1(s, case, names, td, tr))
+    _check_monitor(p1, mon1, m1["upstream"]["t_exit"], run_dir, logs1)
+    m2, d2, _, _, _ = _run(case, run_dir, 2, lambda s, td, tr, stop: timeline_run2(s, tr, stop))
     results = judge_run1(m1, d1, p1, case.chassis_cfg, _caps(case), monitor_events=mon1) + judge_run2(m2, d2)
     clause = "contract rule 3: chassis-side events"
     for ev in list(EVENTS) + [e for e in declared if e not in EVENTS]:

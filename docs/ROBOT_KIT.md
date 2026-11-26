@@ -180,7 +180,8 @@ python3 tools/conformance/run.py selftest                                      #
 - 跑一个等级会连带跑比它低的所有等级。每个检查一行 `PASS|FAIL|SKIP|EXEMPT <编号> — <证据>`，最后一行 `level: L2`。完整报告在 `<work>/report.json`。
 - 退出码：0 = 达到了要求的等级；1 = 有 FAIL 或没达到；2 = 用法或环境问题（一行原因在 stderr，不产生检查结果）。
 - L1 要 `vcan0`。没有时退出码 2，stderr 里有建立它的命令；建立它要 sudo，**你不要自己 sudo，告诉用户**（命令见 `tools/conformance/README.md`）。
-- 退出码 2 是环境问题，不是你的驱动错了：按提示处理环境，不要为了让它过去改驱动。有残留的 `conf-*` 数据流或替身进程时也是 2：先按提示清理。
+- 退出码 2 是环境或工具问题，不是判定：先读 stderr 里那一行原因。多数是环境（`vcan0`、`dora`、端口、Studio 二进制），按提示处理，不要为了让它过去改驱动；有残留的 `conf-*` 数据流或替身进程时也是 2：先按提示清理。
+- 但"替身退出了"（`the double exited`）和"探针没有应答"（`the probe did not answer`、`the probe node did not come up`）可能是你的驱动引起的：它崩溃了，或者发了坏帧。这时读 `<work>/l1/out/<uuid>/log_<底盘节点>.jsonl`（数据流启动以后的退出码 2，原因那一行里都有这个路径），替身的 stderr 在 `<work>/l1/double_run<N>.err`。
 - 档案里还有 `TODO` 时 L0 不通过。
 
 ### 期望的结果
@@ -216,7 +217,7 @@ python3 tools/conformance/run.py selftest                                      #
 | `C10.<名字>` | 底盘没准备好时 `arm` 被拒绝（`arm_refused:`），且不动；没声明 `not_ready` 时是 `C10.not_ready` SKIP，L1 达不到 |
 | `C11.after_disarm`、`C11.after_estop`、`C11.after_<事件>` | 撤防、急停、事件之后没有新的 `arm` 就不动、不报武装 |
 
-每条停车检查都先要求触发前车确实在动：从不动的驱动过不了停车检查。FAIL 带 `precondition: false` 的，说明是"该动的没动"这类缺失，常见原因是节点根本没起来：先看 `<work>/out/` 下节点日志。
+每条停车检查都先要求触发前车确实在动：从不动的驱动过不了停车检查。FAIL 带 `precondition: false` 的，说明是"该动的没动"这类缺失，常见原因是节点根本没起来：先看 `<work>/l1/out/<uuid>/` 下节点日志。
 
 **L2**（仿真整链）：
 

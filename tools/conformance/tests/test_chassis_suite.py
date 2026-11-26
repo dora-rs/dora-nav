@@ -830,8 +830,58 @@ def test_run_case_probe_log_without_ready_is_env_error(faked):          # M5
 
 def test_run_case_monitor_without_states_is_env_error(faked):           # M5: the monitor is mis-wired
     faked["logs"]["monitor_state"] = False
-    with pytest.raises(EnvError, match="monitor"):
+    with pytest.raises(EnvError, match="monitor") as e:
         cs.run_case(faked["case"], faked["work"])
+    assert os.path.join(faked["work"], cs.L1_DIR, "out", "uuid-1") in str(e.value)     # F5: the run's own log dir
+
+
+# --- final review F5: an EnvError after the dataflow started names the chassis node's log ----------------------------
+
+def _names_the_node_log(msg, work, uuid="uuid-1"):
+    log = os.path.join(work, cs.L1_DIR, "out", uuid, "log_tracer.jsonl")
+    return log in msg and "chassis node may have exited" in msg
+
+
+def test_run_case_probe_not_up_names_the_chassis_node_log(faked, monkeypatch):
+    def not_up(self, timeout=None, hint=""):
+        raise EnvError("the probe node did not come up within 30 s")
+    monkeypatch.setattr(FakeProbe, "wait_ready", not_up)
+    with pytest.raises(EnvError) as e:
+        cs.run_case(faked["case"], faked["work"])
+    msg = str(e.value)
+    assert msg.startswith("the probe node did not come up") and _names_the_node_log(msg, faked["work"]), msg
+    assert faked["stop"] == ["conf-tracer_mini-chassis"] and FakeProc.instances[0].poll() is not None
+
+
+def test_run_case_probe_stops_answering_names_the_chassis_node_log(faked, monkeypatch):
+    real = FakeProbe.request
+
+    def request(self, op, timeout=None):
+        if op.get("op") == "estop":
+            raise EnvError("the probe did not answer estop within 2 s")
+        return real(self, op, timeout)
+    monkeypatch.setattr(FakeProbe, "request", request)
+    with pytest.raises(EnvError) as e:
+        cs.run_case(faked["case"], faked["work"])
+    msg = str(e.value)
+    assert msg.startswith("the probe did not answer estop") and _names_the_node_log(msg, faked["work"]), msg
+    assert faked["stop"] == ["conf-tracer_mini-chassis"]
+
+
+def test_run_case_double_dying_mid_run_names_the_chassis_node_log(faked):
+    """The double exiting can be the driver's doing (bad frames): the message points at the node's log too."""
+    faked["popen"] = {"die_after": 3}
+    with pytest.raises(EnvError) as e:
+        cs.run_case(faked["case"], faked["work"])
+    msg = str(e.value)
+    assert "the double exited" in msg and _names_the_node_log(msg, faked["work"]), msg
+
+
+def test_run_case_env_errors_before_the_dataflow_name_no_node_log(faked):
+    faked["popen"] = {"exit_code": 2}
+    with pytest.raises(EnvError) as e:
+        cs.run_case(faked["case"], faked["work"])
+    assert "log_tracer.jsonl" not in str(e.value) and faked["start"] == []
 
 
 def test_run_case_no_state_anywhere_is_the_drivers_fail(faked):
