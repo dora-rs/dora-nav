@@ -4,7 +4,7 @@
 kit_version: 1                    # schema version of this file
 robot: tracer_mini                # must equal this directory's name
 stack: lio3d                      # the only stack the kit knows: LIO 3D localization + Nav2-style navigation
-claims: 2                         # 4 after the L4 run on the car. The level this kit asserts (0, 1, 2 or 4): a reviewer
+claims: 4                         # L4 reached on the car 2026-11-25 (report_l4.json). The level this kit asserts (0, 1, 2 or 4): a reviewer
                                   # compares it with the report's level; run.py does not enforce it
 live:                             # L4 only (real robot, every step needs the user's go)
   max_goal_dist_m: 1.0            # `live goal` refuses a goal farther than this from the robot
