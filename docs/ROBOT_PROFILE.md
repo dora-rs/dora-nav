@@ -194,7 +194,7 @@ ctest --test-dir <构建目录>                                  # 节点单元�
   - 任务 1 新加的键（`pure_pursuit` 的 `min_linear_vel`、`final_heading_*`，hdl 的 `imu.acceleration_unit`）只能出现在生成结果里，而且必须是代码默认值。
 - `test_golden_dataflow.py`：生成的数据流和以前的 `tracer_nav.yml` 逐个节点比较（id、可执行路径、环境变量、输入来源和队列、输出、重启策略），只允许配置路径改成 `gen/…`，以及 `super_lio`、`loc_refine`、`loc_trust`、`cloud_to_scan` 多了 `args`；`bridge.json` 在 `NAV_VIZ_CMD_GOAL_ENABLED=1` 下等于车上装的桥配置（模型字段除外）；`bringup.env` 的值；命令行、一组写入、render id。
 - `test_schema.py`、`test_geometry.py`：字段校验；位姿复合、求逆和带转角的安装（Go2 的 15° 俯仰按 4×4 矩阵手算比对）。
-- `test_go2_draft.py`：Go2 草稿能通过校验，`--configs-only` 生成全部节点配置（hdl 的 `lidar_to_base_link` 俯仰是 −0.2618），完整生成报 `go2_twist` "not implemented"；生成的 `pure_pursuit.json` 打开碰撞检查、有停车区，安全项和 Tracer 相同（`go2_draft_has_collision_stop`）。
+- `test_go2_draft.py`：Go2 档案（第一期是草稿，第二期起是 Go2 套件的档案）能通过校验，`--configs-only` 生成全部节点配置，包括 `chassis.json`（链路参数来自档案，`max_v`、`max_w` 来自 `kinematics`），斜装雷达一路带到 hdl 和 super_lio（hdl 的 `lidar_to_base_link` 俯仰是 −0.2618）；生成的 `pure_pursuit.json` 打开碰撞检查、有停车区，安全项和 Tracer 相同（`go2_draft_has_collision_stop`）。完整生成拒绝未实现的驱动由 `test_golden_dataflow.py`（`tracer_agilex`）测。
 - `test_switch.py`：以前的手写配置只在 `tests/golden/tracer_mini/`；节点不带参数时读模块的中性默认文件；gtest 读基准文件；仿真读 `apps/sim_gen/`。
 - `apps/tracer/test_viz_overlay.py`：开机脚本先生成再启动生成的数据流；生成失败或超时（`timeout -k 5 60`）时用或不用上次的结果（提示里有 render id）；名字、等待条件、要拒绝的单元都来自 `bringup.env`；`.started_name` 的记录和 `autostop.sh` 停的名字（干跑）；可视化桥叠加和各种回退。
 - `test_golden_configs.py::test_rendered_lidar_json_has_no_comment`：生成的 `lidar.json` 没有 `_comment`。
