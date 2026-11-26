@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- go2_twist conformance link (robots/_drivers/go2_twist.yaml, double.bind.params): the chassis node and the fake Go2
+     on loopback only. No multicast, the only peer is 127.0.0.1, no DDS Security; the DDS domain (77) comes from
+     bind.params / the double's arguments, never the Go2's 0. Copied from ~/Public/go2_project/context/
+     go2-cyclonedds-lo-test.xml (the 2026-11-26 rclcpp-in-dora trial). Cyclone 0.10.5 still binds its unicast sockets
+     to 0.0.0.0 (no option changes that); it announces and sends to 127.0.0.1 only, and domain 77's ports (from 26650)
+     do not overlap domain 0's (from 7400). -->
+<CycloneDDS><Domain Id="any">
+  <General><Interfaces><NetworkInterface name="lo"/></Interfaces><AllowMulticast>false</AllowMulticast></General>
+  <Discovery><Peers><Peer address="127.0.0.1"/></Peers><ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>50</MaxAutoParticipantIndex></Discovery>
+  <SharedMemory><Enable>false</Enable></SharedMemory>
+</Domain></CycloneDDS>

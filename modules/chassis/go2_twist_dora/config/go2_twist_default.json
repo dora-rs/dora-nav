@@ -1,0 +1,14 @@
+{
+  "_comment": "Driver go2_twist's robot-neutral default (robots/_drivers/go2_twist.yaml): tools/profile renders the chassis node config from this file, then the robot profile's chassis.params (dds_domain, cyclonedds_config: the DDS link, never here), then max_v / max_w from kinematics.max_linear / max_angular (null here: the profile is their only source; the node refuses to start without numbers). cmd_timeout_s 0.4 (contract: <= 0.5; the Go2 has no command timeout of its own we know of). stop_hold_s: StopMove every tick this long on every stop (the sport service reads best-effort keep-last 1, requests get lost). link_fresh_s: StopMove instead of Move once /lf/sportmodestate (20 Hz, max gap 0.087 s observed 2026-11-26) is older than this; base_silent_s: disarm (base_silent) once it is older than this. min_battery_soc: bms_state.soc (%) below which arm is refused. rc_deadzone / rc_hold_s: /wirelesscontroller frames come only while someone operates the remote (~20 Hz, gaps up to 0.25 s), then 1-2 all-zero frames; a stick beyond rc_deadzone or any key within rc_hold_s means the remote is in use. walk_modes / walk_error_codes: the whitelist of SportModeState (mode, error_code) in which the Go2 walks on request (observed 2026-11-26: mode 0, error_code 100 only); anything else is not walkable (arm refused, base_fault when armed).",
+  "cmd_timeout_s": 0.4,
+  "stop_hold_s": 0.5,
+  "max_v": null,
+  "max_w": null,
+  "link_fresh_s": 0.3,
+  "base_silent_s": 0.6,
+  "min_battery_soc": 20,
+  "rc_deadzone": 0.05,
+  "rc_hold_s": 0.5,
+  "walk_modes": [0],
+  "walk_error_codes": [100]
+}

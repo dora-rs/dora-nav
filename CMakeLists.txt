@@ -60,6 +60,7 @@ if(BUILD_CHASSIS)
     # add_subdirectory(modules/chassis/dora_mickrobot)
     add_subdirectory(modules/chassis/ranger_dora_node)
     add_subdirectory(modules/chassis/tracer_dora_node)   # reuses ranger_dora_node's ugv_sdk target (adds it if absent)
+    add_subdirectory(modules/chassis/go2_twist_dora)     # Unitree Go2 (rclcpp inside; the node is skipped without ROS)
 endif()
 
 if(BUILD_LOCALIZATION)

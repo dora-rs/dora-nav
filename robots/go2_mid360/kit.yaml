@@ -1,0 +1,15 @@
+# Conformance kit for go2_mid360 (tools/conformance; docs/ROBOT_KIT.md). One file per robot: what level this robot
+# claims and the approved deviations. The chassis double lives in the driver description
+# (robots/_drivers/go2_twist.yaml, double:).
+kit_version: 1                    # schema version of this file
+robot: go2_mid360                 # must equal this directory's name
+stack: lio3d                      # the only stack the kit knows: LIO 3D localization + Nav2-style navigation
+claims: 2                         # L2 reached on opt5 2026-11-26 (run.py check --site garage_20261121_opt5 --level 2,
+                                  # double + simulation). The level this kit asserts (0, 1, 2 or 4): a reviewer compares
+                                  # it with the report's level; run.py does not enforce it. 4 only after L4 on the Go2
+live:                             # L4 only (real robot, every step needs the user's go)
+  max_goal_dist_m: 1.0            # `live goal` refuses a goal farther than this from the robot
+exceptions: []                    # approved deviations: {check: C7.rc_override, reason: ..., approved_by: name, date: 2026-11-25}
+                                  # An AI may propose an entry but never writes approved_by: that is the user's (or
+                                  # the person the user names). An entry without approved_by counts as a FAIL.
+                                  # None needed: the double raises all three events and both not-ready states
