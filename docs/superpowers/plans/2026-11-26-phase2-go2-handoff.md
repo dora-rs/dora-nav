@@ -17,7 +17,7 @@ The overall goal is to decouple DORA_NAV and DoRobot Studio from the robot hardw
 
 Phase 1 is done, with the Tracer Mini as the reference kit:
 - A robot profile plus the chassis contract plus black-box conformance tests: L0 static, L1 chassis contract, L2 full stack in simulation, L4 checklist on the real robot.
-- The Tracer reached L4. The selftest is 16/16: every one of the bad drivers B1–B12 is caught.
+- The Tracer reached L4. The selftest is 17/17: every one of the bad drivers B1–B12 is caught.
 
 Decoupling only counts as proven once a second, different robot runs on the same code. That robot is the Go2. Phase 2 does this:
 - An AI agent that gets **only** `docs/ROBOT_KIT.md`, this repository and the Go2 material generates the Go2 kit:
@@ -149,7 +149,7 @@ The pre-phase-2 fixes (P1–P8, commits `ccccfef`…`12dee9f`, including selftes
 
 ## 8. Code sync (this handoff)
 
-- The Orin's `feature/robot-kit` head (see the git log), plus this file, reached opt5 as a git bundle at `~/nvme/dora-lab/tmp/robot_kit_<date>.bundle`.
+- The Orin's `feature/robot-kit` head (see the git log), plus this file, reached opt5 as a git bundle at `~/nvme/dora-lab/tmp/robot_kit_20261126.bundle`.
 - `feature/robot-kit` on opt5 was updated to that head.
 - `feature/go2-kit` was created from it.
 - The worktree is at `~/nvme/dora-lab/tmp/DORA_NAV-go2`. Work there; `~/nvme/DORA_NAV` stays as it is (ef8ebe9, built).
