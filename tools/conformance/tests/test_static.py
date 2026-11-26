@@ -248,3 +248,19 @@ def test_golden_absent_for_the_go2_draft(tmp_path, monkeypatch):
     monkeypatch.setattr(sc, "_check_golden", lambda repo_, robot: ran.append(robot))
     rs = run_static(REPO, "go2_mid360", "garage_20261121", str(tmp_path / "w"))
     assert "static.golden" not in by_id(rs) and ran == []
+
+
+def test_check_golden_runs_the_robots_own_tests(monkeypatch):
+    """_check_golden(repo, robot) runs the tests registered for that robot, never the Tracer's in its place."""
+    import conflib.static_checks as sc
+    calls = []
+
+    class P:
+        returncode, stdout = 0, "2 passed\n"
+    monkeypatch.setattr(sc.subprocess, "run", lambda argv, **kw: calls.append(argv) or P())
+    monkeypatch.setattr(sc, "GOLDEN_TESTS", {"tracer_mini": ("t_tracer.py",), "go2": ("t_go2.py",)})
+    assert sc._check_golden(REPO, "go2").result == "PASS" and calls[-1][-1:] == ["t_go2.py"]
+    assert sc._check_golden(REPO, "tracer_mini").result == "PASS" and calls[-1][-1:] == ["t_tracer.py"]
+    n = len(calls)
+    r = sc._check_golden(REPO, "twin_mini")
+    assert r.result == "FAIL" and "no golden test is registered for twin_mini" in r.evidence and len(calls) == n

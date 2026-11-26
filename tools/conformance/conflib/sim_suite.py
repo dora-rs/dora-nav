@@ -614,7 +614,8 @@ def _finish_probe(pr):
 def _session(s, yml, name, steps):
     """Start the dataflow, S3.robot_id, the probe, S2, the probe's end; the finally ends the background processes,
     releases and disarms through nav_command, stops the dataflow and writes the raw logs, with the stop signals
-    ignored (stop_signals.ignored: a signal arriving then cannot cut it short)."""
+    deferred (stop_signals.deferred: a signal arriving then cannot cut it short; it stops the run once the cleanup
+    is over)."""
     marks = {"flow": name, "s2_checks": [st["check"] for st in steps if "check" in st], "s2": None}
     attempted = ok = False
     try:
@@ -628,7 +629,7 @@ def _session(s, yml, name, steps):
         marks["probe"] = _finish_probe(probe)
         ok = True
     finally:
-        with stop_signals.ignored():   # P5: a stop signal now cannot cut the cleanup short
+        with stop_signals.deferred():   # P5: a stop signal now cannot cut the cleanup short
             errors = []
             for p in s.procs:
                 try:
@@ -831,7 +832,7 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
                            f, sort_keys=False, default_flow_style=False)
         marks = _session(Session(bins, robot_id, token_file, work), yml, flow_name(robot_id), steps)
     finally:
-        with stop_signals.ignored():   # P5: the token never stays behind because of a signal
+        with stop_signals.deferred():   # P5: the token never stays behind because of a signal
             _remove_token(token_file)
     log_path = os.path.join(dora_util.log_dir(work, marks["uuid"]), "log_%s.jsonl" % BRIDGE_NODE)
     return judge(marks, read_node_log(log_path), _model(gen_cfg), log_path)

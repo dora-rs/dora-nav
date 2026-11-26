@@ -233,7 +233,8 @@ def test_guard_never_compares_a_boolean_env_value_even_with_a_string_link_value(
 
 # --- pre-phase-2 P3: a gen reference without a trailing slash ----------------------------------------------------
 
-@pytest.mark.parametrize("value", ["../gen", "@GEN@", "/abs/apps/tracer/gen", "gen", "--config=gen", "a gen"])
+@pytest.mark.parametrize("value", ["../gen", "@GEN@", "/abs/apps/tracer/gen", "gen", "--config=gen", "a gen",
+                                   "../gen --x", "../gen:/opt", "../gen,x"])
 def test_guard_refuses_a_gen_directory_without_a_trailing_slash(monkeypatch, value):
     reads = no_sys_read(monkeypatch)
     case = make_case()
@@ -264,6 +265,10 @@ def test_guard_accepts_words_that_only_contain_gen(monkeypatch, value):
 
 def test_gen_ref_pattern():
     assert cs.GEN_REF.search("../gen") and cs.GEN_REF.search("gen/x") and not cs.GEN_REF.search("generic/")
+    for s in ("../gen --x", "../gen:/opt", "../gen,x", "a gen"):
+        assert cs.GEN_REF.search(s), s
+    for s in ("gen.json", "my-gen", "gen_x/y", "l1_gen", "oxygen"):
+        assert not cs.GEN_REF.search(s), s
 
 
 # --- final fix wave 2, G4 (R42 b): the binding must override every key of the real link -------------------------------
@@ -1092,6 +1097,12 @@ def stop_handlers():
             signal.signal(s, h)
 
 
+def _deferring(h):
+    """h is a stop_signals.deferred recorder: the stop signals are being deferred."""
+    from conflib import stop_signals
+    return getattr(h, "__func__", None) is stop_signals.deferred._record
+
+
 def _kill_self(sig):
     """A real signal to this process; the Python handler runs between bytecodes, before this returns."""
     os.kill(os.getpid(), sig)
@@ -1101,8 +1112,8 @@ def _kill_self(sig):
 
 def test_run_case_a_signal_during_the_cleanup_does_not_cut_it_short(faked, monkeypatch, stop_handlers):
     """The reviewer's probe_signal.py on the real _run: a SIGTERM (a tool timeout) arriving while run 1's finally is in
-    dora stop. The finally ignores the stop signals: the cleanup runs to its end (dora stop, probe, double, logs)
-    and the run goes on; the timeline in between keeps the stop handler."""
+    dora stop. The finally defers the stop signals: the cleanup runs to its end (dora stop, probe, double, logs), then
+    the signal reaches the stop handler and the run stops (no run 2)."""
     seen = []
 
     def stop(name, grace_s=10):
@@ -1111,18 +1122,14 @@ def test_run_case_a_signal_during_the_cleanup_does_not_cut_it_short(faked, monke
             _kill_self(signal.SIGTERM)
         faked["stop"].append(name)
     monkeypatch.setattr(dora_util, "stop", stop)
-    try:
-        rs = cs.run_case(faked["case"], faked["work"])
-    except KeyboardInterrupt:
-        pytest.fail("a signal during the cleanup cut it short (KeyboardInterrupt escaped run_case)")
+    with pytest.raises(KeyboardInterrupt):
+        cs.run_case(faked["case"], faked["work"])
     h = stop_handlers["handler"]
-    assert seen == [signal.SIG_IGN, h, signal.SIG_IGN]       # run 1 cleanup; run 2: stop_flow (timeline), cleanup
-    assert stop_handlers["hits"] == [] and faked["stop"] == ["conf-tracer_mini-chassis"] * 3
-    assert len(FakeProc.instances) == 2 and all(p.poll() is not None for p in FakeProc.instances)
+    assert len(seen) == 1 and _deferring(seen[0])           # run 1 cleanup only
+    assert stop_handlers["hits"] == [signal.SIGTERM] and faked["stop"] == ["conf-tracer_mini-chassis"]
+    assert len(FakeProc.instances) == 1 and FakeProc.instances[0].poll() is not None
     assert all(p.closed for p in FakeProbe.instances)
-    for n in (1, 2):
-        assert os.path.isfile(os.path.join(faked["work"], cs.L1_DIR, "run%d_double.jsonl" % n))
-    assert "C9.stop_zero" in [r.id for r in rs]
+    assert os.path.isfile(os.path.join(faked["work"], cs.L1_DIR, "run1_double.jsonl"))
     assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == {s: h for s in STOP_SIGNALS}     # restored
 
 
@@ -1136,7 +1143,7 @@ def test_run_case_a_signal_mid_run_still_interrupts_and_cleans_up(faked, monkeyp
     monkeypatch.setattr(dora_util, "stop", lambda name, grace_s=10: seen.append(signal.getsignal(signal.SIGTERM)))
     with pytest.raises(KeyboardInterrupt):
         cs.run_case(faked["case"], faked["work"])
-    assert seen == [signal.SIG_IGN] and stop_handlers["hits"] == [signal.SIGTERM]
+    assert len(seen) == 1 and _deferring(seen[0]) and stop_handlers["hits"] == [signal.SIGTERM]
     assert FakeProc.instances[0].poll() is not None and FakeProbe.instances[0].closed
     h = stop_handlers["handler"]
     assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == {s: h for s in STOP_SIGNALS}

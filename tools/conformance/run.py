@@ -16,11 +16,11 @@ Every command: an internal error (a bug in the tool, an unexpected OSError...) p
 verdict): <type>: <message>" and the traceback on stderr and exits 2, never 1 (1 is a verdict: FAIL).
 check / selftest: Ctrl-C, SIGTERM and SIGHUP raise KeyboardInterrupt (the first one counts, later ones are ignored
 until the run is over, as live goal does), so the suites' cleanups (finally: dora stop, the double's end) run; then
-one line "interrupted ... not a verdict" on stderr, no report, exit 2. A suite's cleanup runs with the three ignored
-(conflib/stop_signals.py): a stop signal arriving while it runs is dropped, so it cannot cut the cleanup short and
-the run goes on (only the few bytecodes at the top of a finally, before the switch, are not covered). A stop signal
-already ignored when run.py starts (nohup's SIGHUP, a background job's SIGINT) stays ignored. The previous handlers
-are restored afterwards."""
+one line "interrupted ... not a verdict" on stderr, no report, exit 2. A suite's cleanup runs with the three deferred
+(conflib/stop_signals.py): a stop signal arriving while it runs is only recorded, so it cannot cut the cleanup short;
+once the cleanup is over it stops the run as above (only the few bytecodes at the top of a finally, before the
+switch, are not covered). A stop signal already ignored when run.py starts (nohup's
+SIGHUP, a background job's SIGINT) stays ignored. The previous handlers are restored afterwards."""
 import argparse
 import os
 import signal

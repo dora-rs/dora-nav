@@ -117,6 +117,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 **硬件链路必须是 `config.required_params` 的键，并由 `double.bind.params` 绑到替身。** 链路指驱动连硬件用的一切参数：CAN 口、串口、网卡、IP 和端口、DDS 的 domain 和配置文件。Tracer 的做法是 `required_params: [port]`、档案里 `chassis.params: {port: can_usb}`、`double.bind.params: {port: vcan0}`。
 
 - 这样链路的真实值一定写在档案的 `chassis.params` 里。L1 的 `guard()`（`tools/conformance/conflib/chassis_suite.py`）要求 `bind.params` 覆盖 `chassis.params` 的每一个键，并且不等于真实值；漏了或相等时拒绝运行，退出码 2。
+- `guard()` 还会在底盘节点块的字符串（路径、args、env 值）和替身的命令行里找真实值，按整词比较，数字也算：env 或 args 里的数 `x` 按 `str(x)` 比较（布尔值不算）。所以真实链路有 `dds_domain: 0` 时，节点块里任何一个单独的 `0`（比如 `RUST_BACKTRACE: 0`）都会被拒绝；这类开关能不写就不写（`RUST_BACKTRACE` 不设就是关），非写不可时换成不等于真实值的写法。
 - 链路藏在驱动的默认配置文件里、不在 `chassis.params` 里时，`guard()` 看不见它，测试会带着真实值跑。所以不许这样写。
 
 **网络链路（比如 Go2 的 DDS / UDP）的测试绑定只能用本机回环**，替身永远碰不到实车所在的网络：
@@ -219,7 +220,7 @@ python3 tools/conformance/run.py selftest                                      #
 | `static.model` | 模型存在、扩展名对、≤ 4 MiB、sha256 和 `bridge.json` 一致；没有模型也 PASS |
 | `static.rpp_safety` | 碰撞检查开、停车区 ≥ 3 点、三个超时 > 0 |
 | `static.bridge_identity` | `bridge.json` 的 `robot_id` 和轮廓等于档案 |
-| `static.golden` | 只有 `tests/golden/<车>/` 存在时才有（现在只有 Tracer） |
+| `static.golden` | 只有 `tests/golden/<车>/` 存在时才有（现在只有 Tracer）。跑这台车在 `static_checks.py` 的 `GOLDEN_TESTS` 里登记的测试；有目录没登记就 FAIL |
 
 **L1**（底盘契约，条款见 `CHASSIS_CONTRACT.md`）：
 

@@ -47,8 +47,9 @@ RESTART_KEYS = ("restart_policy", "restart_delay", "max_restart_delay")
 CONTRACT_INPUTS = ("cmd_vel", "arm", "estop")
 L1_DIR = "l1"                      # <work>/l1: the dataflow's and the double's cwd, never with a gen/ in it
 # a generated-config reference (render_dataflow GEN_DIR): @GEN@, or gen as a whole path segment (gen/..., ../gen,
-# /x/apps/tracer/gen), not a word that only contains it (generic/, oxygen, l1_gen)
-GEN_REF = re.compile(r"@GEN@|(?:^|[^A-Za-z0-9_.-])gen(?:/|$)")
+# /x/apps/tracer/gen, "../gen --x", ../gen:/opt, ../gen,x), not a word that only contains it (generic/, oxygen,
+# l1_gen, gen.json, my-gen)
+GEN_REF = re.compile(r"@GEN@|(?<![A-Za-z0-9_.-])gen(?![A-Za-z0-9_.-])")
 
 # waits (s); the judgement windows are in chassis_checks
 DOUBLE_READY_TIMEOUT_S = 5.0
@@ -672,9 +673,10 @@ def _double_argv(case):
 def _run(case, work, n, timeline):
     """One run in work (run_case: <work>/l1, the cwd of the dataflow and the double): fresh double, dataflow and
     probe; timeline(session, t_double_ready, t_ready, stop_flow) -> marks. The finally always stops the dataflow, ends
-    the double and closes the probe socket, with the stop signals ignored (stop_signals.ignored: a signal arriving
-    then cannot cut it short). An EnvError once the dataflow runs carries node_log_hint. Returns (marks,
-    the double's events, the probe's, the monitor's, the dataflow's node log directory)."""
+    the double and closes the probe socket, with the stop signals deferred (stop_signals.deferred: a signal arriving
+    then cannot cut it short; it stops the run once the cleanup is over). An EnvError once the dataflow runs
+    carries node_log_hint. Returns (marks, the double's events, the probe's, the monitor's, the dataflow's node log
+    directory)."""
     check_leftovers(case)
     name = flow_name(case)
     probe_log = os.path.join(work, "run%d_probe.jsonl" % n)
@@ -705,7 +707,7 @@ def _run(case, work, n, timeline):
             raise EnvError("%s (%s)" % (e, node_log_hint(dora_util.log_dir(work, uuid), case.node_block["id"])))
         ok = True
     finally:
-        with stop_signals.ignored():   # P5: a stop signal now cannot cut the cleanup short
+        with stop_signals.deferred():   # P5: a stop signal now cannot cut the cleanup short
             errors = []
             if attempted:
                 try:

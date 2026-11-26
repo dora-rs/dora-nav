@@ -17,7 +17,11 @@ from conflib.report import CheckResult, EnvError
 MODEL_MAX_BYTES = 4 * 1024 * 1024
 MODEL_EXTS = (".stl", ".obj", ".glb")
 STOP_ZONE_MIN_POINTS = 3
-GOLDEN_TESTS = ("tools/profile/tests/test_golden_configs.py", "tools/profile/tests/test_golden_dataflow.py")
+# static.golden: the golden tests of each robot that has tests/golden/<robot>/. A robot with that directory but no
+# entry here FAILs (never runs another robot's tests in its place).
+GOLDEN_TESTS = {
+    "tracer_mini": ("tools/profile/tests/test_golden_configs.py", "tools/profile/tests/test_golden_dataflow.py"),
+}
 
 
 def check_work_dir(repo, work):
@@ -143,8 +147,12 @@ def _check_rpp(pp):
     return _r(cid, "FAIL", "; ".join(bad)) if bad else _r(cid, "PASS", "collision detection on, stop zone and timeouts set")
 
 
-def _check_golden(repo, golden):
-    p = subprocess.run([sys.executable, "-m", "pytest", "-q"] + list(GOLDEN_TESTS), cwd=str(repo),
+def _check_golden(repo, robot):
+    tests = GOLDEN_TESTS.get(robot)
+    if not tests:
+        return _r("static.golden", "FAIL", "tests/golden/%s/ exists but no golden test is registered for %s "
+                  "(GOLDEN_TESTS in tools/conformance/conflib/static_checks.py)" % (robot, robot))
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q"] + list(tests), cwd=str(repo),
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     tail = " ".join(p.stdout.strip().splitlines()[-1:])
     return _r("static.golden", "PASS" if p.returncode == 0 else "FAIL", tail or "exit %d" % p.returncode)

@@ -25,9 +25,14 @@ Every step except disarm first checks that live.json is readable and <work> writ
 step sends nothing. No step sends another step's command, retries, or chains into the next step.
 
 Exit 2 does not always mean that nothing was sent (each case says why on stderr):
-  - goal: an internal error after the goal went out (run.py's catch-all, "internal error (not a verdict)") exits 2
-    only after cmd_live's backstop has sent the one disarm and recorded L4.goal FAIL in live.json (backstop: true;
-    when live.json cannot be written it says so instead);
+  - goal: an internal error after the goal went out and before its disarm was handed over (run.py's catch-all,
+    "internal error (not a verdict)") exits 2 only after cmd_live's backstop has sent the one disarm and recorded
+    L4.goal FAIL in live.json (backstop: true; when live.json cannot be written it says so instead);
+  - goal: an internal error once _due is cleared, i.e. after its one disarm was handed over, or after SUCCEEDED / a
+    rejected goal with the robot still armed: no backstop (the disarm is never sent twice), exit 2, the result maybe
+    not recorded;
+  - arm, estop, release, disarm: an internal error (not an EnvError) after the command went out, e.g. while it is
+    verified or recorded: the command is sent, exit 2, the result maybe not recorded;
   - any step whose command went out but whose result cannot be written to live.json: the command is sent, the result
     not recorded. For goal that is after its one disarm, or after SUCCEEDED / a rejected goal with the robot still
     armed;

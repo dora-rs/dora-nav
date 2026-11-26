@@ -866,6 +866,12 @@ def _kill_self(sig):
         time.sleep(0.005)
 
 
+def _deferring(h):
+    """h is a stop_signals.deferred recorder: the stop signals are being deferred."""
+    from conflib import stop_signals
+    return getattr(h, "__func__", None) is stop_signals.deferred._record
+
+
 def test_run_sim_a_signal_during_the_session_cleanup_does_not_cut_it_short(faked, monkeypatch, stop_handlers):
     seen = []
 
@@ -874,19 +880,16 @@ def test_run_sim_a_signal_during_the_session_cleanup_does_not_cut_it_short(faked
         _kill_self(signal.SIGHUP)                                     # the terminal closes during dora stop
         faked.stops.append(name)
     monkeypatch.setattr(dora_util, "stop", stop)
-    try:
-        res = go(faked)
-    except KeyboardInterrupt:
-        pytest.fail("a signal during the cleanup cut it short (KeyboardInterrupt escaped run_sim)")
-    assert seen == [signal.SIG_IGN] and stop_handlers["hits"] == [] and faked.stops == ["conf-tracer-sim"]
-    assert {r.id for r in res} == ALL_IDS
-    assert os.path.isfile(os.path.join(faked.work, "sim_marks.json"))
+    with pytest.raises(KeyboardInterrupt):                         # after the cleanup, not in its middle
+        go(faked)
+    assert len(seen) == 1 and _deferring(seen[0]) and faked.stops == ["conf-tracer-sim"]
+    assert stop_handlers["hits"] == [signal.SIGHUP]
     assert not os.path.exists(os.path.join(faked.work, "cmd_token"))
     h = stop_handlers["handler"]
     assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == {s: h for s in STOP_SIGNALS}
 
 
-def test_run_sim_a_signal_during_the_token_removal_is_ignored(faked, monkeypatch, stop_handlers):
+def test_run_sim_a_signal_during_the_token_removal_is_deferred(faked, monkeypatch, stop_handlers):
     seen = []
     real = ss._remove_token
 
@@ -895,11 +898,9 @@ def test_run_sim_a_signal_during_the_token_removal_is_ignored(faked, monkeypatch
         _kill_self(signal.SIGINT)
         real(path)
     monkeypatch.setattr(ss, "_remove_token", remove)
-    try:
+    with pytest.raises(KeyboardInterrupt):
         go(faked)
-    except KeyboardInterrupt:
-        pytest.fail("a signal during the token removal escaped run_sim")
-    assert seen == [signal.SIG_IGN] and stop_handlers["hits"] == []
+    assert len(seen) == 1 and _deferring(seen[0]) and stop_handlers["hits"] == [signal.SIGINT]
     assert not os.path.exists(os.path.join(faked.work, "cmd_token"))
     h = stop_handlers["handler"]
     assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == {s: h for s in STOP_SIGNALS}
@@ -918,7 +919,7 @@ def test_run_sim_a_signal_mid_run_still_interrupts_and_cleans_up(faked, monkeypa
     monkeypatch.setattr(dora_util, "stop", lambda name, grace_s=10: seen.append(signal.getsignal(signal.SIGTERM)))
     with pytest.raises(KeyboardInterrupt):
         go(faked)
-    assert seen == ["killed", signal.SIG_IGN] and stop_handlers["hits"] == [signal.SIGTERM]
+    assert seen[0] == "killed" and len(seen) == 2 and _deferring(seen[1]) and stop_handlers["hits"] == [signal.SIGTERM]
     assert not os.path.exists(os.path.join(faked.work, "cmd_token"))
     h = stop_handlers["handler"]
     assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == {s: h for s in STOP_SIGNALS}

@@ -12,7 +12,7 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 
 | 输入 | 来源（生成的数据流） | 内容 |
 |---|---|---|
-| `cmd_vel` | `cmd_gate/cmd_vel` | `{"linear":{"x","y","z"},"angular":{"x","y","z"}}`，m/s 和 rad/s，机体系（`base_footprint`）。缺的字段按 0。差速车只用 `linear.x` 和 `angular.z`，其余忽略。安全门已经限过速，底盘节点仍要按自己的上限再限一次（Tracer：v ∈ [0, `max_v`]、\|w\| ≤ `max_w`，不倒车） |
+| `cmd_vel` | `cmd_gate/cmd_vel` | `{"linear":{"x","y","z"},"angular":{"x","y","z"}}`，m/s 和 rad/s，机体系（`base_footprint`）。缺的字段按 0。差速车只用 `linear.x` 和 `angular.z`，其余忽略。安全门已经限过速，底盘节点仍要按自己的上限再限一次（Tracer：v ∈ [0, `max_v`]、\|w\| ≤ `max_w`，不倒车）。收到后退指令时绝不向前开：能倒车的车限到 `-max_v`，不倒车的车发 v = 0（L1 的 C3 检查这一条） |
 | `arm` | `navcmd/arm` | `{"arm":true}` 请求武装，`{"arm":false}` 撤防。武装前底盘节点自己检查能不能动（Tracer：底盘有反馈、无故障、不在遥控模式、电量够、没有急停），不满足就拒绝，在 `state` 里报理由 |
 | `estop` | `navcmd/estop` | `{"estop":bool}`，**电平信号**：`true` 一直有效，直到收到 `false`。急停同时撤防；松开以后仍是撤防，要重新 `arm` |
 | `tick` | `dora/timer/millis/20` | 定时器。底盘节点在 tick 里发指令、判断超时、发 `odom` 和 `state` |

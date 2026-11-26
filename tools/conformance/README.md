@@ -34,7 +34,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 
 - 顺序是 0、1、2、4。跑一个等级会连带跑所有更低的等级。
 - **SKIP 不算通过。** 没有 `approved_by` 的例外按 FAIL 处理（`kit.exception.<检查编号>`）。有 `approved_by` 的例外把 FAIL 或 SKIP 变成 `EXEMPT`，算通过。
-- 检查编号、证明的内容和对应的契约条款：`docs/ROBOT_KIT.md` 的"期望的结果"。代码在 `conflib/`：`static_checks.py`、`chassis_checks.py`（判定）、`chassis_suite.py`（L1 的运行）、`sim_checks.py` 和 `sim_suite.py`（L2）、`live.py`（L4）、`selftest.py`、`stop_signals.py`（清理期间忽略停止信号）。
+- 检查编号、证明的内容和对应的契约条款：`docs/ROBOT_KIT.md` 的"期望的结果"。代码在 `conflib/`：`static_checks.py`、`chassis_checks.py`（判定）、`chassis_suite.py`（L1 的运行）、`sim_checks.py` 和 `sim_suite.py`（L2）、`live.py`（L4）、`selftest.py`、`stop_signals.py`（清理期间推迟停止信号）。
 
 ## 退出码
 
@@ -45,10 +45,12 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | `live` | 这一步 PASS | 这一步 FAIL | 被拒绝（什么也没发）、环境问题或工具内部错误；**不一定什么也没发**，见下 |
 | `new_kit.py` | 写好了 | 不用 | 目标已存在、名字不合法、`--repo` 不对（什么也没写） |
 
-退出码 2 是环境或工具问题，**不是判定**：`vcan0` 不存在或没起来、`dora` 找不到或连不上、Studio 二进制缺失、替身中途退出、探针不应答、有残留的 `conf-*` 数据流或替身进程、端口被占、运行被 Ctrl-C / SIGTERM / SIGHUP 打断（清理照样做完。清理进行中到达的这三个信号被忽略，不会打断清理，运行接着做下去；`run.py` 启动时已被忽略的信号，比如 `nohup` 下的 SIGHUP、后台作业的 SIGINT，仍然忽略）。其中"替身中途退出"和"探针不应答"可能是驱动引起的（崩溃或发了坏帧）：数据流启动以后的退出码 2，原因那一行会给出底盘节点日志 `<work>/l1/out/<uuid>/log_<底盘节点>.jsonl`。
+退出码 2 是环境或工具问题，**不是判定**：`vcan0` 不存在或没起来、`dora` 找不到或连不上、Studio 二进制缺失、替身中途退出、探针不应答、有残留的 `conf-*` 数据流或替身进程、端口被占、运行被 Ctrl-C / SIGTERM / SIGHUP 打断（清理照样做完，只有 finally 开头切换处理函数之前的几条字节码不在保护之内。清理进行中到达的这三个信号先记下，不会打断清理，清理做完以后再停止运行；`run.py` 启动时已被忽略的信号，比如 `nohup` 下的 SIGHUP、后台作业的 SIGINT，仍然忽略）。其中"替身中途退出"和"探针不应答"可能是驱动引起的（崩溃或发了坏帧）：数据流启动以后的退出码 2，原因那一行会给出底盘节点日志 `<work>/l1/out/<uuid>/log_<底盘节点>.jsonl`。
 
 `live` 的退出码 2 不一定表示什么也没发（每种情况 stderr 都会说明）：
-- `goal` 发出目标以后出了工具内部错误（stderr 是 `internal error (not a verdict)`）：退出之前 `cmd_live` 的兜底已经发了那一次撤防，并在 `live.json` 记下 `L4.goal` FAIL（`backstop: true`；`live.json` 写不进去时改为在 stderr 说明）；
+- `goal` 发出目标以后、交出那一次撤防之前出了工具内部错误（stderr 是 `internal error (not a verdict)`）：退出之前 `cmd_live` 的兜底已经发了那一次撤防，并在 `live.json` 记下 `L4.goal` FAIL（`backstop: true`；`live.json` 写不进去时改为在 stderr 说明）；
+- `goal` 已经交出那一次撤防以后（或者目标 SUCCEEDED、被 `nav_command` 拒绝，车仍然武装）出了工具内部错误：没有兜底（撤防不会发第二次），退出 2，结果可能没有记下；
+- `arm`、`estop`、`release`、`disarm` 的命令发出以后（核实或记录时）出了工具内部错误（不是环境问题）：命令已经发出，退出 2，结果可能没有记下；
 - 一步的命令发出以后结果写不进 `live.json`：命令已经发出，结果没有记下。`goal` 这时要么已经发了那一次撤防，要么目标 SUCCEEDED（或被 `nav_command` 拒绝），车仍然武装；
 - `disarm` 找不到 `nav_logger` 记录：撤防照发，然后退出 2（没有核实）。
 

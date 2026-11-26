@@ -444,10 +444,10 @@ def test_check_without_a_signal_leaves_the_handlers_as_they_were(tmp_path, monke
 
 # --- pre-phase-2 P5: a signal inside a suite's cleanup; an inherited SIG_IGN (nohup, background jobs) ---------------
 
-def test_a_first_signal_inside_a_suites_cleanup_is_ignored(tmp_path, monkeypatch, capsys, safety_handlers):
+def test_a_first_signal_inside_a_suites_cleanup_is_deferred(tmp_path, monkeypatch, capsys, safety_handlers):
     """The reviewer's probe_signal.py: the first SIGTERM arrives while the suite is already in its finally (dora stop
-    after a normal end of the run). The suites' cleanup ignores the stop signals (conflib.stop_signals.ignored), so the
-    cleanup runs to its end; the signal is dropped and the run ends with its verdict."""
+    after a normal end of the run). The suites' cleanup defers the stop signals (conflib.stop_signals.deferred), so the
+    cleanup runs to its end; then the signal stops the run: exit 2, no report."""
     from conflib import stop_signals
     steps = []
 
@@ -455,7 +455,7 @@ def test_a_first_signal_inside_a_suites_cleanup_is_ignored(tmp_path, monkeypatch
         try:
             steps.append("timeline done")
         finally:
-            with stop_signals.ignored():
+            with stop_signals.deferred():
                 steps.append("cleanup: dora stop begins")
                 os.kill(os.getpid(), signal.SIGTERM)            # e.g. a tool timeout firing during dora stop
                 for _ in range(50):
@@ -467,8 +467,8 @@ def test_a_first_signal_inside_a_suites_cleanup_is_ignored(tmp_path, monkeypatch
     monkeypatch.setitem(runmod.GROUPS, 1, l1)
     rc = _main(lambda: _check(tmp_path, 1))
     assert steps == ["timeline done", "cleanup: dora stop begins", "cleanup: dora stop done", "cleanup: double closed"]
-    assert rc == 0 and safety_handlers["hits"] == [] and (tmp_path / "r.json").exists()
-    assert "interrupted" not in capsys.readouterr().err
+    assert rc == 2 and safety_handlers["hits"] == [] and not (tmp_path / "r.json").exists()
+    assert "interrupted" in capsys.readouterr().err
     assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == safety_handlers["installed"]
 
 
