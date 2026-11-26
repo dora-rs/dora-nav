@@ -27,6 +27,7 @@ extern "C" {
 }
 
 #include "tracer_core.h"
+#include "estop_message.h"
 #include "ugv_can_bus.h"
 
 using namespace tracer_dora;
@@ -99,11 +100,15 @@ int main(int argc, char** argv) {
                                           << ", error 0x" << std::hex << k.base.error_code << std::dec << ", battery " << k.base.battery_v << " V" << std::endl;
           last_state = st; last_state_t = t;
         }
+      } else if (id == "estop") {  // a malformed or empty estop message is an e-stop (docs/CHASSIS_CONTRACT.md)
+        bool well_formed = true;
+        const bool on = estopFromMessage(data, len, &well_formed);
+        if (!well_formed && bad++ % 100 == 0) std::cerr << "[tracer_dora] malformed 'estop' message: taken as an e-stop\n";
+        core.onEstop(t, on);
       } else if (len > 0) {
         const json j = json::parse(data, data + len);
         if (id == "cmd_vel") core.onCmd(t, j.at("linear").at("x").get<double>(), j.at("angular").at("z").get<double>());
         else if (id == "arm") core.onArm(t, j.at("arm").get<bool>());
-        else if (id == "estop") core.onEstop(t, j.at("estop").get<bool>());
       }
     } catch (const std::exception& e) {
       if (bad++ % 100 == 0) std::cerr << "[tracer_dora] bad '" << id << "' message: " << e.what() << "\n";

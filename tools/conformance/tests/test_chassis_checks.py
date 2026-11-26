@@ -57,6 +57,23 @@ def test_nonzero_threshold_and_window():
     assert [e["t"] for e in cc.nonzero(ev, 1.1, 1.3)] == [1.2, 1.3]      # (t0, t1]
 
 
+def test_nonzero_counts_a_lateral_speed():
+    """A motion frame with only a lateral speed y (a legged base) is motion, not a stop; the optional api field is
+    ignored (ROBOT_KIT 3c)."""
+    ev = [{"t": 1.0, "kind": "motion", "v": 0.0, "w": 0.0, "y": 0.2},
+          {"t": 1.1, "kind": "motion", "v": 0.0, "w": 0.0, "y": -0.0011},
+          {"t": 1.2, "kind": "motion", "v": 0.0, "w": 0.0, "y": 0.001},
+          {"t": 1.3, "kind": "motion", "v": 0.0, "w": 0.0, "api": 1003}]
+    assert [e["t"] for e in cc.nonzero(ev, 0.0, 2.0)] == [1.0, 1.1]
+
+
+def test_stop_ok_a_lateral_speed_is_not_a_stop():
+    t = 10.0
+    ev = frames(9.5, 10.02, 0.1) + [{"t": 10.05, "kind": "motion", "v": 0.0, "w": 0.0, "y": 0.1}]
+    ok, why = cc.stop_ok(ev, t, DL, t + 2.0)
+    assert not ok and "zero" in why
+
+
 def test_stop_ok_zero_exactly_at_deadline_passes():
     t, d = 10.0, cc.timeout_deadline({"cmd_timeout_s": 0.5})
     ev = frames(9.5, 10.62, 0.1) + [mo(t + d, 0.0), standby(t + d + 0.5)]     # last nonzero 10.60, zero at 10.64

@@ -37,6 +37,7 @@ extern "C" {
 }
 
 #include "go2_core.h"
+#include "estop_message.h"
 #include "ros_sport_link.h"
 
 using namespace go2_twist;
@@ -178,11 +179,15 @@ int main(int argc, char** argv) {
                       << ", link " << link_state << std::endl;
           last_state = st; last_state_t = t;
         }
+      } else if (id == "estop") {  // a malformed or empty estop message is an e-stop (docs/CHASSIS_CONTRACT.md)
+        bool well_formed = true;
+        const bool on = estopFromMessage(data, len, &well_formed);
+        if (!well_formed && bad++ % 100 == 0) std::cerr << "[go2_twist] malformed 'estop' message: taken as an e-stop\n";
+        core.onEstop(t, on);
       } else if (len > 0) {
         const json j = json::parse(data, data + len);
         if (id == "cmd_vel") core.onCmd(t, j.at("linear").at("x").get<double>(), j.at("angular").at("z").get<double>());
         else if (id == "arm") core.onArm(t, j.at("arm").get<bool>());
-        else if (id == "estop") core.onEstop(t, j.at("estop").get<bool>());
       }
     } catch (const std::exception& e) {
       if (bad++ % 100 == 0) std::cerr << "[go2_twist] bad '" << id << "' message: " << e.what() << "\n";

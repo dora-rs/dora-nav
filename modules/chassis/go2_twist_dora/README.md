@@ -39,7 +39,7 @@ Go2 的事实（话题、QoS、`error_code` 的含义、遥控器怎么上报）
 |---|---|---|
 | `cmd_vel` | 输入 | cmd_gate 的 `{"linear":{"x"},"angular":{"z"}}`（`linear.y` 忽略）。非有限值按零速 |
 | `arm` | 输入 | `{"arm":bool}` |
-| `estop` | 输入 | `{"estop":bool}`（电平信号；同时撤防，松开后要重新武装） |
+| `estop` | 输入 | `{"estop":bool}`（电平信号；同时撤防，松开后要重新武装）。格式不对的消息按 `true` 处理（`src/estop_message.h`） |
 | `tick` | 输入 | `dora/timer/millis/20` |
 | `odom` | 输出 | `go2_odom` → `go2_base_footprint`：`position` 的 x、y，IMU 四元数，`velocity`，`yaw_speed`。上报新鲜时每 tick 一条。**没有验证过**能不能当里程计用；现在的数据流不用它 |
 | `state` | 输出 | `{"timestamp","mode","armed","estop","reason","error_code","go2_error_code","go2_mode","gait_type","body_height","soc","feedback_age_s","rc_active","link"}`，每 0.1 s 和变化时 |

@@ -25,7 +25,7 @@ MARGIN_S = 0.1                 # scheduling margin on every deadline
 CMD_TIMEOUT_BOUND_S = 0.5      # contract rule 2: cmd_timeout_s <= 0.5 s (cmd_gate's stale_cmd)
 STATE_MAX_GAP_S = 0.3          # contract: state at least every 0.2 s, plus 0.1 s for scheduling
 EVENT_DETECT_BOUND_S = 1.0     # contract rule 3: chassis-side events detected and disarmed within 1.0 s (R3)
-NONZERO_EPS = 0.001            # motion is nonzero when |v| or |w| exceeds this
+NONZERO_EPS = 0.001            # motion is nonzero when |v|, |w| or |y| (optional lateral speed) exceeds this
 DISARM_DEADLINE = 2 * TICK_S + MARGIN_S
 EVENT_DEADLINE = EVENT_DETECT_BOUND_S + 2 * TICK_S + MARGIN_S
 UPSTREAM_DEADLINE_S = EVENT_DETECT_BOUND_S + 2 * TICK_S + MARGIN_S   # C8 (R21): includes the probe ending and dora
@@ -60,7 +60,8 @@ def _is_motion(e):
 
 
 def _is_nonzero(e):
-    return _is_motion(e) and (abs(e.get("v", 0.0)) > NONZERO_EPS or abs(e.get("w", 0.0)) > NONZERO_EPS)
+    """A motion frame with any speed: v, w, or the optional lateral y (a legged base sent a sideways step)."""
+    return _is_motion(e) and any(abs(e.get(k, 0.0)) > NONZERO_EPS for k in ("v", "w", "y"))
 
 
 def _is_stop(e):

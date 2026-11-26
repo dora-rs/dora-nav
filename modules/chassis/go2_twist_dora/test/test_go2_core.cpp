@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "go2_core.h"
+#include "estop_message.h"
 
 using namespace go2_twist;
 
@@ -403,4 +404,23 @@ TEST(Go2Core, EveryStopReasonIsDistinct) {
   EXPECT_EQ(ca.tick(tk(40)).reason, "base_silent");
   EXPECT_EQ(cb.tick(tk(3)).reason, "rc_override");
   EXPECT_EQ(cd.tick(tk(1)).reason, "base_fault");
+}
+
+// --- estop input parsing (docs/CHASSIS_CONTRACT.md): a malformed message is an e-stop ------------------------------
+
+TEST(EstopMessage, WellFormedValuesPassThrough) {
+  bool ok = false;
+  const std::string on = R"({"estop":true})", off = R"({"estop": false, "extra": 1})";
+  EXPECT_TRUE(estopFromMessage(on.data(), on.size(), &ok)); EXPECT_TRUE(ok);
+  EXPECT_FALSE(estopFromMessage(off.data(), off.size(), &ok)); EXPECT_TRUE(ok);
+}
+
+TEST(EstopMessage, MalformedCountsAsEstop) {
+  for (const std::string m : {"", "{", "not json", "[]", "true", "{}", R"({"estop":"false"})", R"({"estop":0})",
+                              R"({"estop":null})", R"({"stop":false})"}) {
+    bool ok = true;
+    EXPECT_TRUE(estopFromMessage(m.data(), m.size(), &ok)) << "message: " << m;
+    EXPECT_FALSE(ok) << "message: " << m;
+  }
+  EXPECT_TRUE(estopFromMessage(nullptr, 0));
 }

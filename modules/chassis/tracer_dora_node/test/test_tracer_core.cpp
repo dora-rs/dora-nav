@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "tracer_core.h"
+#include "estop_message.h"
 
 using namespace tracer_dora;
 
@@ -317,4 +318,23 @@ TEST(TracerCore, OdomHoldsWhileBaseSilent) {
   for (int k = 0; k <= 25; ++k) { healthy(b, tk(k)); b.st.v = 0.2; c.tick(tk(k)); }  // x = 0.1 at t = 0.5
   for (int k = 26; k <= 75; ++k) c.tick(tk(k));  // feedback stuck at t = 0.5 with v = 0.2
   EXPECT_NEAR(c.tick(tk(76)).odom_x, 0.128, 1e-6);  // integrated only while <= 0.15 s old (ticks 26..32)
+}
+
+// --- estop input parsing (docs/CHASSIS_CONTRACT.md): a malformed message is an e-stop ------------------------------
+
+TEST(EstopMessage, WellFormedValuesPassThrough) {
+  bool ok = false;
+  const std::string on = R"({"estop":true})", off = R"({"estop": false, "extra": 1})";
+  EXPECT_TRUE(estopFromMessage(on.data(), on.size(), &ok)); EXPECT_TRUE(ok);
+  EXPECT_FALSE(estopFromMessage(off.data(), off.size(), &ok)); EXPECT_TRUE(ok);
+}
+
+TEST(EstopMessage, MalformedCountsAsEstop) {
+  for (const std::string m : {"", "{", "not json", "[]", "true", "{}", R"({"estop":"false"})", R"({"estop":0})",
+                              R"({"estop":null})", R"({"stop":false})"}) {
+    bool ok = true;
+    EXPECT_TRUE(estopFromMessage(m.data(), m.size(), &ok)) << "message: " << m;
+    EXPECT_FALSE(ok) << "message: " << m;
+  }
+  EXPECT_TRUE(estopFromMessage(nullptr, 0));
 }

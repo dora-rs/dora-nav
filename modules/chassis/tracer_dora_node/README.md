@@ -43,7 +43,7 @@ AgileX Tracer（Mini）底盘节点，走 CAN（USB-CAN `can_usb`，ugv_sdk AGX_
 |---|---|---|
 | `cmd_vel` | 输入 | cmd_gate 的 `{"linear":{"x"},"angular":{"z"}}` |
 | `arm` | 输入 | `{"arm":bool}` |
-| `estop` | 输入 | `{"estop":bool}`（同时撤防，松开后要重新武装） |
+| `estop` | 输入 | `{"estop":bool}`（同时撤防，松开后要重新武装）。格式不对的消息按 `true` 处理（`src/estop_message.h`） |
 | `tick` | 输入 | `dora/timer/millis/20` |
 | `odom` | 输出 | Odometry JSON，`wheel_odom` → `wheel_base_footprint`（与 Super-LIO 的 odom 不冲突），每 tick |
 | `state` | 输出 | `{"timestamp","mode","armed","estop","reason","control_mode","vehicle_state","error_code","battery_v"}`，每 0.2 s 和变化时 |
