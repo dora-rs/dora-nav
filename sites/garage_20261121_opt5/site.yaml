@@ -1,0 +1,11 @@
+# The garage (garage_20261121) on opt5: the same map, copied to opt5's /home/demo. Only the paths differ from
+# sites/garage_20261121 (the Orin's, which the golden tests use); keep the rest in step with it.
+site: garage_20261121_opt5
+map:
+  pcd: /home/demo/nvme/tracer_slam/maps/garage_20261121/map.pcd        # hdl, loc_refine (MAP_PCD), Studio
+  grid_yaml: /home/demo/nvme/tracer_slam/maps/garage_20261121/map.yaml # planner, Studio
+start_pose: {x: -0.06, y: 0.015, yaw_deg: 4.4}   # base_footprint cold-start pose (the ROS bench pose)
+# Conformance sim goals (map frame): P = the passage point, P5 = the mapping start
+test_goals:
+  - {id: P, x: 0.0, y: 1.0, yaw_deg: 0.0}
+  - {id: P5, x: 0.0, y: 0.0, yaw_deg: 0.0}
