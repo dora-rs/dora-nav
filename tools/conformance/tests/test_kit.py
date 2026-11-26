@@ -23,10 +23,10 @@ GOOD = "kit_version: 1\nrobot: r1\nstack: lio3d\nclaims: 2\n"
 
 def test_tracer_kit_loads():
     k = load_kit(REPO, "tracer_mini")
-    assert k["claims"] == 2 and k["stack"] == "lio3d"              # final fix wave 2, F3: 4 only after L4 on the car
+    assert k["claims"] == 4 and k["stack"] == "lio3d"              # L4 reached on the car 2026-11-25 (F3: 2 until then)
     assert k["live"]["max_goal_dist_m"] == 1.0 and k["exceptions"] == []
     line = [ln for ln in open(os.path.join(REPO, "robots", "tracer_mini", "kit.yaml")) if ln.startswith("claims:")]
-    assert len(line) == 1 and "4 after the L4 run on the car" in line[0]
+    assert len(line) == 1 and "L4 reached on the car" in line[0]
 
 
 def test_defaults(tmp_path):
