@@ -378,6 +378,14 @@ def test_stop(monkeypatch):
     assert calls == [["stop", "--name", "conf-a", "--grace-duration", "2500ms"]]
 
 
+@pytest.mark.parametrize("name", ["tracer-nav", "go2-nav", "", None, "xconf-a", "CONF-a"])
+def test_stop_refuses_non_conf_names(monkeypatch, name):                 # final review F7: as start
+    monkeypatch.setattr(dora_util, "running", lambda: pytest.fail("dora must not run"))
+    monkeypatch.setattr(dora_util, "_dora", lambda *a, **k: pytest.fail("dora must not run"))
+    with pytest.raises(EnvError, match="conf-"):
+        dora_util.stop(name)
+
+
 def test_stop_of_a_stopped_flow_is_quiet_but_a_stuck_one_is_not(monkeypatch):
     monkeypatch.setattr(dora_util, "_dora", lambda *a, **k: cp(1, "", "no dataflow with name"))
     monkeypatch.setattr(dora_util, "running", lambda: {})

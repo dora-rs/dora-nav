@@ -1,8 +1,8 @@
 """The dora CLI as the conformance runs use it, and the local port check. Every refusal and every failure to reach
 dora is an EnvError (exit 2): an environment problem never counts against the driver under test.
 
-Only dataflows named conf-* are ever started; one that is already Running is never started a second time (the car's
-own tracer-nav is never touched). The binary: $DORA_BIN, else `dora` on PATH, else ~/.local/bin/dora."""
+Only dataflows named conf-* are ever started or stopped; one that is already Running is never started a second time
+(the car's own tracer-nav is never touched). The binary: $DORA_BIN, else `dora` on PATH, else ~/.local/bin/dora."""
 import json
 import os
 import re
@@ -79,7 +79,10 @@ def start(yml, name, cwd):
 
 def stop(name, grace_s=10):
     """dora stop --name <name> (Stop to every node; SIGTERM after grace_s, SIGKILL after 1.5 grace_s). Quiet when the
-    dataflow is not running; EnvError when it is still running afterwards."""
+    dataflow is not running; EnvError when it is still running afterwards. Like start, only conf-* names: the car's
+    own tracer-nav is never stopped from here."""
+    if not isinstance(name, str) or not name.startswith(CONF_PREFIX):
+        raise EnvError("refusing to stop dataflow %r: conformance dataflow names start with %r" % (name, CONF_PREFIX))
     r = _dora(["stop", "--name", name, "--grace-duration", "%dms" % round(grace_s * 1000)],
               timeout=int(grace_s * 1.5) + 20)
     if r.returncode != 0 and name in running():
