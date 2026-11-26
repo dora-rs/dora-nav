@@ -211,3 +211,40 @@ def test_cli_work_gen_unwritable_exit2(tmp_path):
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     assert p.returncode == 2 and "cannot write" in p.stderr and "Traceback" not in p.stderr
     assert len(p.stderr.strip().splitlines()) == 1 and not (work / "report.json").exists()
+
+
+# --- pre-phase-2 P8: static.golden only for a robot that has tests/golden/<robot>/ ------------------------------------
+
+def test_golden_only_for_a_robot_with_a_golden_directory(tmp_path, monkeypatch):
+    """A robot without tests/golden/<robot>/ (here a twin of the Tracer, next to the Tracer's golden directory) gets no
+    static.golden at all, and the Tracer golden tests never run for it; the Tracer itself still gets it."""
+    import conflib.static_checks as sc
+    repo = make_repo(tmp_path)
+    shutil.copytree(os.path.join(REPO, "tests", "golden", "tracer_mini"),
+                    os.path.join(repo, "tests", "golden", "tracer_mini"))
+    twin = os.path.join(repo, "robots", "twin_mini")
+    shutil.copytree(os.path.join(repo, "robots", "tracer_mini"), twin)
+    for name in ("robot.yaml", "kit.yaml"):
+        p = os.path.join(twin, name)
+        t = open(p).read()
+        assert "robot: tracer_mini" in t
+        open(p, "w").write(t.replace("robot: tracer_mini", "robot: twin_mini", 1))
+    ran = []
+    monkeypatch.setattr(sc, "_check_golden", lambda repo_, robot: ran.append(robot) or
+                        sc._r("static.golden", "PASS", "stub"))
+    rs = run_static(repo, "twin_mini", "garage_20261121", str(tmp_path / "w_twin"))
+    d = by_id(rs)
+    assert d["static.profile"].result == "PASS", d["static.profile"].evidence      # the twin is a full, loadable kit
+    assert "static.golden" not in d and ran == []
+    assert [r.id for r in rs if r.result != "PASS"] == []
+    d = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w_tracer")))
+    assert d["static.golden"].result == "PASS" and ran == ["tracer_mini"]
+
+
+def test_golden_absent_for_the_go2_draft(tmp_path, monkeypatch):
+    import conflib.static_checks as sc
+    assert not os.path.isdir(os.path.join(REPO, "tests", "golden", "go2_mid360"))
+    ran = []
+    monkeypatch.setattr(sc, "_check_golden", lambda repo_, robot: ran.append(robot))
+    rs = run_static(REPO, "go2_mid360", "garage_20261121", str(tmp_path / "w"))
+    assert "static.golden" not in by_id(rs) and ran == []
