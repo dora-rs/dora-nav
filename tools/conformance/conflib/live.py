@@ -9,7 +9,8 @@ Steps (results appended to <work>/live.json; exit 0 PASS, 1 FAIL, 2 refused or e
   preflight  sends nothing: L4.trust / L4.refine / L4.chassis, prints the pose
   arm        needs the latest preflight PASS, < 120 s old, same run, no e-stop latched; L4.arm
   goal       needs chassis + gate armed, no e-stop, the goal <= max_goal_dist_m from a fresh pose; L4.goal.
-             Ctrl-C / SIGTERM / 60 s timeout / no reply / an internal error after the send: disarm once, first
+             Ctrl-C / SIGTERM / 60 s timeout / no reply / an internal error after the send, or the goal ending
+             ABORTED / CANCELED: disarm once, first, then L4.goal FAIL. SUCCEEDED leaves the robot armed
   disarm     never refused; L4.disarm
   estop      needs the robot still (map_base spread < 1 cm over 1 s); L4.estop
   release    L4.release
@@ -67,6 +68,14 @@ class Refused(EnvError):
 
 class _Abort(Exception):
     """After the goal went out: disarm first, then L4.goal FAIL with this evidence."""
+
+
+class _Ended:
+    """The goal ended ABORTED / CANCELED (R36): goal_resume could resend <id>-r<n> up to 120 s later and move the
+    robot without a new go, so disarm first, then L4.goal FAIL."""
+
+    def __init__(self, info):
+        self.info = info
 
 
 # ------------------------------------------------------------------------------------------------ the nav_logger run
@@ -349,8 +358,8 @@ def _goal_ends(run, gid, since):
 
 
 def _goal_run(run, port, msg, yaw_deg):
-    """Send the goal, wait for its end, measure the arrival error (live_drive.py goto). Raises _Abort (disarm needed)
-    or KeyboardInterrupt; returns the L4.goal CheckResult otherwise."""
+    """Send the goal, wait for its end, measure the arrival error (live_drive.py goto). Raises _Abort or
+    KeyboardInterrupt, returns _Ended (both: disarm needed), else the L4.goal CheckResult."""
     gid, x, y = msg["id"], msg["x"], msg["y"]
     t0 = _clock()
     reply, problem = _send(msg, port)
@@ -371,7 +380,7 @@ def _goal_run(run, port, msg, yaw_deg):
     base.update(state=end["msg"]["state"], reason=end["msg"].get("reason"), status_id=end["msg"]["id"],
                 t_s=round(ts - t0, 1))
     if base["state"] != "SUCCEEDED":
-        return _r("L4.goal", False, base)
+        return _Ended(base)
     while _clock() < ts + ARRIVE_WINDOW_S[1] + READ_GRACE_S:
         _sleep(GOAL_POLL_S)
     w = [p for p in (_pose(r) for r in rows_since(run, "map_base", ts + ARRIVE_WINDOW_S[0])
@@ -406,6 +415,16 @@ def _set_handler(sig, h):
 def _ignore_signals():
     _set_handler(signal.SIGINT, signal.SIG_IGN)
     _set_handler(signal.SIGTERM, signal.SIG_IGN)
+
+
+def _disarm_after_goal(port):
+    """The one disarm of a goal that did not end SUCCEEDED (signals already ignored); never retried."""
+    _, problem = _send({"cmd": "disarm"}, port)
+    if problem:
+        _out("DISARM NOT CONFIRMED (%s): use the remote to stop the robot now." % problem)
+    else:
+        _out("disarm sent and confirmed by nav_command")
+    return problem
 
 
 def step_goal(a):
@@ -453,6 +472,7 @@ def step_goal(a):
         _set_handler(signal.SIGTERM, _stop_handler)
         try:
             result = _goal_run(run, a.port, msg, a.yaw_deg)
+            _ignore_signals()      # inside the try: a Ctrl-C up to here still ends in the disarm below
         except KeyboardInterrupt:
             result = _Abort("interrupted")
         except _Abort as e:
@@ -462,19 +482,17 @@ def step_goal(a):
         _ignore_signals()          # from here on nothing interrupts: the disarm and the record go out whole
         extra = {"run": run, "port": a.port, "goal": [a.x, a.y, a.yaw_deg], "id": gid, "dist_m": round(d, 3)}
         if isinstance(result, _Abort):
-            _, problem = _send({"cmd": "disarm"}, a.port)
-            if problem:
-                _out("DISARM NOT CONFIRMED (%s): use the remote to stop the robot now." % problem)
-            else:
-                _out("disarm sent and confirmed by nav_command")
+            problem = _disarm_after_goal(a.port)
             return _record(a, "goal", [CheckResult("L4.goal", 4, "L4 goal", "FAIL", str(result))],
                            disarm=problem or "confirmed", **extra)
+        if isinstance(result, _Ended):
+            problem = _disarm_after_goal(a.port)
+            i = result.info
+            ev = {"state": i["state"], "reason": i["reason"], "disarmed": problem is None}
+            return _record(a, "goal", [CheckResult("L4.goal", 4, "L4 goal", "FAIL", ev)],
+                           disarm=problem or "confirmed", status_id=i["status_id"], t_s=i["t_s"], **extra)
         rc = _record(a, "goal", [result], **extra)
-        if result.result == "PASS":
-            _out("the robot is still armed: next step `live disarm`")
-        else:
-            _out("the robot is still ARMED: run `live disarm` now (goal_resume may resend a goal canceled by a "
-                 "localization loss as <id>-r<n> once relocalized)")
+        _out("the robot is still armed: next step `live disarm`")
         return rc
     finally:
         _set_handler(signal.SIGINT, prev[0])
@@ -603,8 +621,8 @@ def add_parser(sub, repo):
     step("arm", "Sends arm. " + GO + "\nNeeds the latest preflight PASS, < 120 s old, on the same run, and no "
          "e-stop latched;\nL4.arm PASS when chassis_state.armed is true within 2 s.", [common, port])
     g = step("goal", "Sends one goal and waits for it. " + GO + "\nNeeds chassis and gate armed, no e-stop, the goal "
-             "<= live.max_goal_dist_m (kit.yaml)\nfrom a fresh pose. Ctrl-C, SIGTERM or the 60 s timeout: disarm "
-             "first, then L4.goal FAIL.", [common, port])
+             "<= live.max_goal_dist_m (kit.yaml)\nfrom a fresh pose. Ctrl-C, SIGTERM, the 60 s timeout or the goal "
+             "ending\nABORTED / CANCELED: disarm first, then L4.goal FAIL.", [common, port])
     g.add_argument("--x", type=float, required=True, help="goal x in the map frame (m)")
     g.add_argument("--y", type=float, required=True, help="goal y in the map frame (m)")
     g.add_argument("--yaw-deg", type=float, required=True, help="goal heading (degrees)")

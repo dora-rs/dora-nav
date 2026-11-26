@@ -51,7 +51,7 @@ class FakeRobot:
         self.moving = False
         self.obeys = True               # arm / disarm / estop / release take effect
         self.reply = {"ok": True, "outputs": ["x"]}
-        self.goal_end = ("SUCCEEDED", 3.0)   # state, seconds after the goal; None = never ends
+        self.goal_end = ("SUCCEEDED", 3.0)   # state, seconds after the goal[, reason]; None = never ends
         self.arrive_err = (0.03, 0.04, 2.0)  # dx, dy, dyaw_deg at the goal
         self.sent = []                  # (msg, port, t)
         self.events = []                # (t, fn)
@@ -138,12 +138,13 @@ class FakeRobot:
                 self.later(0.05, lambda: self.write("goal_status", {"id": gid, "reason": "", "state": "ACTIVE",
                                                                     "timestamp": self.t}))
                 if self.goal_end:
-                    state, after = self.goal_end
+                    state, after = self.goal_end[:2]
+                    why = self.goal_end[2] if len(self.goal_end) > 2 else ""
 
                     def end():
                         dx, dy, dyaw = self.arrive_err
                         self.pose = [msg["x"] + dx, msg["y"] + dy, math.degrees(msg["yaw"]) + dyaw]
-                        self.write("goal_status", {"id": gid, "reason": "", "state": state, "timestamp": self.t})
+                        self.write("goal_status", {"id": gid, "reason": why, "state": state, "timestamp": self.t})
                     self.later(after, end)
         return self.reply
 
@@ -486,14 +487,67 @@ def test_goal_other_ids_ignored_then_timeout(tmp_path, robot):
     assert robot.cmds() == ["goal", "disarm"]
 
 
-def test_goal_aborted_fail_no_disarm(tmp_path, robot, capsys):
+@pytest.mark.parametrize("state, reason", [("ABORTED", "no_path"), ("CANCELED", "loc_lost")])
+def test_goal_ended_not_succeeded_disarms_once_first(tmp_path, robot, state, reason):
+    """R36: goal_resume could resend <id>-r<n> up to 120 s later and move the car without a new go -> disarm."""
     armed_robot(tmp_path, robot)
-    robot.goal_end = ("ABORTED", 2.0)
+    robot.goal_end = (state, 2.0, reason)
+    seen, handlers = [], []
+
+    def spy(r, msg):
+        if msg["cmd"] == "disarm":
+            seen.append([x["id"] for x in results(tmp_path, "goal")])
+            handlers.append(signal.getsignal(signal.SIGINT))
+        return "continue"
+    robot.on_send = spy
+    before = signal.getsignal(signal.SIGINT)
     assert goal(tmp_path, 1.0, -0.2, 30) == 1
-    assert robot.cmds() == ["goal"]
+    assert robot.cmds() == ["goal", "disarm"]
+    assert robot.sent[1][1] == 9998
+    assert seen == [[]]                                  # disarm before the record
+    assert handlers == [signal.SIG_IGN] and signal.getsignal(signal.SIGINT) is before
     (r,) = results(tmp_path, "goal")
-    assert r["result"] == "FAIL" and r["evidence"]["state"] == "ABORTED"
-    assert "disarm" in capsys.readouterr().out          # tells the user the robot is still armed
+    assert r["id"] == "L4.goal" and r["result"] == "FAIL"
+    assert r["evidence"] == {"state": state, "reason": reason, "disarmed": True}
+    robot.advance(0.3)
+    assert not robot.armed and not robot.gate_armed
+
+
+@pytest.mark.parametrize("state", ["ABORTED", "CANCELED"])
+def test_goal_ended_disarm_not_confirmed(tmp_path, robot, state, capsys):
+    armed_robot(tmp_path, robot)
+    robot.goal_end = (state, 2.0, "x")
+
+    def no_reply_to_disarm(r, msg):
+        return None if msg["cmd"] == "disarm" else "continue"
+    robot.on_send = no_reply_to_disarm
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal", "disarm"]               # no retry
+    (r,) = results(tmp_path, "goal")
+    assert r["result"] == "FAIL" and r["evidence"] == {"state": state, "reason": "x", "disarmed": False}
+    assert "remote" in capsys.readouterr().out
+
+
+def test_goal_resend_ending_aborted_disarms(tmp_path, robot):
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+
+    def resent(r, msg):
+        if msg["cmd"] == "goal":
+            r.later(2.0, lambda: r.write("goal_status", {"id": msg["id"] + "-r2", "state": "ABORTED",
+                                                           "reason": "no_path"}))
+        return "continue"
+    robot.on_send = resent
+    assert goal(tmp_path, 1.0, -0.2, 30, "--id", "g7") == 1
+    assert robot.cmds() == ["goal", "disarm"]
+    assert results(tmp_path, "goal")[0]["evidence"]["state"] == "ABORTED"
+
+
+def test_goal_succeeded_stays_armed(tmp_path, robot, capsys):
+    armed_robot(tmp_path, robot)
+    assert goal(tmp_path, 1.0, -0.2, 30) == 0
+    assert robot.cmds() == ["goal"]
+    assert robot.armed and "next step `live disarm`" in capsys.readouterr().out
 
 
 def test_goal_rejected_fail_no_disarm(tmp_path, robot):
