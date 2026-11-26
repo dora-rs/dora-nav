@@ -1052,7 +1052,7 @@ def test_goal_other_exception_escaping_still_disarms_once(tmp_path, robot, monke
     assert "internal error (not a verdict): RuntimeError: escaped" in capsys.readouterr().err
 
 
-# --- pre-phase-2 P7: exit 2 after the goal went out (what live.py's docstring and the README say) ----------------------
+# --- pre-phase-2 P7: exit 2 after the goal went out (what live.py's docstring and the README say) ---------------
 
 def test_goal_internal_error_after_the_goal_exits_2_after_the_backstop_disarmed_and_recorded(tmp_path, robot,
                                                                                             monkeypatch, capsys):

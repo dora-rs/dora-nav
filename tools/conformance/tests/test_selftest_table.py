@@ -48,7 +48,7 @@ def test_every_bad_driver_targets_one_group_of_c1_to_c11():
         (g,) = st.SELFTEST[k]
         assert g in {"C%d" % n for n in range(1, 12)}, (k, g)
     assert {next(iter(st.SELFTEST[k])) for k in bads} == {"C%d" % n for n in range(1, 12)}   # every rule C1-C11
-    assert [k for k in bads if st.SELFTEST[k] == {"C3"}] == ["B8", "B12"]  # C3: no cap; a reverse command driven forward
+    assert [k for k in bads if st.SELFTEST[k] == {"C3"}] == ["B8", "B12"]  # C3: no cap; reverse driven forward
 
 
 def test_order_is_guard_good_bad_timeout_sim():

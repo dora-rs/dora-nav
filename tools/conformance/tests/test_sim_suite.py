@@ -837,7 +837,7 @@ def test_broken_profile_is_a_fail_not_a_crash(faked):
     assert faked.started is None
 
 
-# --- pre-phase-2 P5 (a): a stop signal arriving during the cleanup cannot cut it short ---------------------------------
+# --- pre-phase-2 P5 (a): a stop signal arriving during the cleanup cannot cut it short --------------------------
 
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 

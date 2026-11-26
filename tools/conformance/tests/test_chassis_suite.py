@@ -231,7 +231,7 @@ def test_guard_never_compares_a_boolean_env_value_even_with_a_string_link_value(
         cs.guard(case)
 
 
-# --- pre-phase-2 P3: a gen reference without a trailing slash -----------------------------------------------------------
+# --- pre-phase-2 P3: a gen reference without a trailing slash ----------------------------------------------------
 
 @pytest.mark.parametrize("value", ["../gen", "@GEN@", "/abs/apps/tracer/gen", "gen", "--config=gen", "a gen"])
 def test_guard_refuses_a_gen_directory_without_a_trailing_slash(monkeypatch, value):
@@ -1101,8 +1101,8 @@ def _kill_self(sig):
 
 def test_run_case_a_signal_during_the_cleanup_does_not_cut_it_short(faked, monkeypatch, stop_handlers):
     """The reviewer's probe_signal.py on the real _run: a SIGTERM (a tool timeout) arriving while run 1's finally is in
-    dora stop. The finally ignores the stop signals: the cleanup runs to its end (dora stop, probe, double, logs) and the
-    run goes on; the timeline in between keeps the stop handler."""
+    dora stop. The finally ignores the stop signals: the cleanup runs to its end (dora stop, probe, double, logs)
+    and the run goes on; the timeline in between keeps the stop handler."""
     seen = []
 
     def stop(name, grace_s=10):
