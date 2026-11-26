@@ -46,8 +46,8 @@
 | 2 Go2 只读观察 | **完成** | 用户在场操作遥控器。结果在简报 §4；原始记录 `~/Public/go2_project/context/go2-observe-2026-11-26.jsonl`（+ `-markers.txt`，脚本 `go2-observe-2026-11-26.py`） |
 | 3 写简报 | **完成** | `~/Public/go2_project/docs/go2-hardware-link-brief.md`（过目时 sha256 开头 `c33372844c45e246`）；用户 2026-11-26 过目通过。审查后更正 §4 一处（松开摇杆后的全零帧数），现在 `519e3a361594168a`，见 10.7 |
 | 4 生成代理 | **完成** | `9982184`（`feature/go2-kit-gen`）；代理自报 L0–L2 全 PASS。`test_go2_draft.py` 由主控改（人工改动 1，`cb9fcda`）。见第 10 节 |
-| 5 审查代理 | **审查完成，修复进行中** | 审查结果、核实和用户的决定见 10.6；生成代理按 10.6 修改中 |
-| 6 复核和记录 | 未开始 | 人工改动记录写进本文件新加的一节 |
+| 5 审查代理 | **完成** | 审查结果、核实和用户的决定见 10.6；生成代理按它修改，`3ebcbb8`（10.8） |
+| 6 复核和记录 | **Step 1–4 完成**；Step 5（合并）等用户同意 | Go2 L2 3/3、Tracer L2、`selftest` 17/17、单元测试和 GTest 全过，见第 11 节；人工改动见 10.7 |
 | 7 收尾 | 未开始 | |
 
 ## 4. 下一步：任务 4（用户说"开始"之后）
@@ -249,3 +249,51 @@ L0、L1、L2 用 `--site garage_20261121_opt5` 连跑 5 次，都到 L2、全部
 |---|---|---|---|---|
 | 1 | `tools/profile/tests/test_go2_draft.py`、`docs/ROBOT_PROFILE.md` 一行（`cb9fcda`，`feature/go2-kit-gen`） | 期望值换成套件档案（`base_link` z 0.31、雷达网络 `enP3p49s0` / `.102`、驱动已实现、没有 `cmd_vel_topic`、生成 `chassis.json`）；保留斜装雷达端到端检查和碰撞停车检查；加"`chassis.json` 的链路参数和限速来自档案"（从档案读，不写死）；删掉"完整生成报 not implemented"（`test_golden_dataflow.py:496` 已覆盖） | 第一期的测试把 Go2 草稿状态写死，套件做成就必然失败；套件规则不许改 `tools/`。用户选"改成测套件现状" | 第 1 步说明：车已经有草稿时，草稿相关的测试由谁、怎么更新（或者草稿测试一开始就别写死草稿状态） |
 | — | `~/Public/go2_project/docs/go2-hardware-link-brief.md` §4（Go2 资料，不在仓库） | "松开后补一两帧全零"改成"补 10 帧全零（约 0.45 s）"；改前的版本存在 `~/nvme/dora-lab/tmp/go2-hardware-link-brief.c33372844c45e246.md`，改后 sha256 开头 `519e3a361594168a` | 主控写简报时数错了（审查 L1 发现） | 不涉及；记作"资料错误"，不算套件的人工改动 |
+
+### 10.8 审查后的修复（生成代理，`3ebcbb8`）
+
+按 10.6 的"处理"一列改完，主控读代码核对过（`go2_core.cpp`）：武装中命令超时或上报不新鲜时每个 tick 发 StopMove；`rc_override` 只发 `rc_stop_ticks`（新配置键，默认 3，节点要求 1–50）个 tick；开机这一串（新鲜、可行走、遥控器没人操作时，`stop_hold_s`，仍报撤防，`reason: boot`）和 `base_silent` 后的补发都等遥控器没人操作才开始，有人操作的 tick 跳过，武装时取消开机这一串；停车串的长短按开始停车的原因定，不受之后 `reason` 被覆盖的影响。替身：松开后 10 帧全零，motion 事件带 `api`。README 补了相对路径的说明和 7 条待确认事项。GTest 18 → 23。
+
+主控记下的一个行为（不是缺陷，进 L4 清单）：节点启动时 Go2 如果不在可行走状态（趴着），开机这一串会推迟到它第一次进入可行走状态、遥控器又没人操作的时候。比如用户用遥控器让它站起来、按 START 之后，会收到 0.5 s StopMove。
+
+## 11. 任务 6 复核（主控，2026-11-26，gen worktree `3ebcbb8`）
+
+结果文件在 `~/nvme/dora-lab/tmp/task6/`。`build/` 是最新的（增量构建没有重编任何东西）。
+
+**Step 1：Go2 L2 连跑 3 次**（`DORA_NAV=<gen worktree>`，`--site garage_20261121_opt5`）
+
+| 次 | 退出码 | 用时 | 结果 |
+|---|---|---|---|
+| 1 | 0 | 136 s | `level: L2`，42 PASS，0 FAIL / SKIP / EXEMPT |
+| 2 | 0 | 136 s | 同上 |
+| 3 | 0 | 136 s | 同上 |
+
+第 1 次的余量：C2 最大间隔 0.131 s / 0.30；C4 第一帧停车 0.421 s / 0.54，之后 78 帧（每个 tick 发 StopMove）；C7 `rc_override` 0.019 s / 1.14，正好 3 帧；C9 最后一帧停车 0.535 s；S2 目标 P 9.3 s、P5 7.75 s。
+
+**套接字**（第 1 次运行中每 2 s 一次 `ss -tunap`，67 次，`ss_run1.txt`）：驱动（`go2_twist_dora_`）和替身（`python3`）所有带具体地址的套接字都在 `127.0.0.1`，对端都是 `127.0.0.1`；绑 `0.0.0.0` 的只有 domain 77 的 Cyclone unicast 端口 26660–26663（Cyclone 0.10.5 的限制，简报 §6）；没有组播，没有 7400 段（实车 domain 0）的端口。按简报 §6 的三点判定：符合。
+
+**Step 2：同一个 worktree**
+
+| 项 | 结果 |
+|---|---|
+| Tracer `check --robot tracer_mini --level 2` | 退出码 0，`level: L2`，43 PASS，0 FAIL / SKIP（C2 0.224 s、C4 0.519 s、C5 0.019 s、C6 0.029 s、S2 P 11.76 s / P5 12.5 s，和第 6 节的基线一致） |
+| `run.py selftest --site garage_20261121_opt5` | 17/17 PASS（697 s） |
+| `tools/conformance/tests` + `tools/profile/tests` | 960 passed |
+| `apps/tracer/test_viz_overlay.py` | 76 passed |
+| 替身测试 `modules/chassis/go2_twist_dora/double/tests` | 21 passed（venv 3.11.15 和系统 3.10.12 各一次） |
+| GTest `test_go2_twist_dora` | 23/23 |
+| 全部 `ctest` | 348/348 |
+
+审查的 Q1（模块在共享的 configure 里 `find_package(rclcpp)`）：Tracer L2、`selftest`、全部 `ctest` 都是绿的，没有看到影响。
+
+**Step 3：共享代码**。`git diff --name-only feature/go2-kit...feature/go2-kit-gen`：顶层 `CMakeLists.txt`（一行）、`robots/_drivers/go2_twist.yaml`、`robots/go2_mid360/{robot,kit}.yaml`、`modules/chassis/go2_twist_dora/` 下 14 个文件，加上人工改动 1 的 `tools/profile/tests/test_go2_draft.py` 和 `docs/ROBOT_PROFILE.md`。没有别的。
+
+**Step 4：记录**
+
+- 人工改动：1 处（10.7 #1）。另有 1 处 Go2 资料更正（简报 §4，主控写错），不算套件的人工改动。
+- 代理的提问：生成代理没有提问；主控给了一轮修改指示（10.6、10.8），审查代理只读。
+- 生成代理还读了设计、实施计划、进度文档和 DDDMR 记录（10.4），评估"只靠 ROBOT_KIT 能不能做出来"时要算进去。
+- 待用户确认清单：`modules/chassis/go2_twist_dora/README.md` 的"没在实车上验证的"一节，加上 `robots/go2_mid360/robot.yaml` 里标了 `UNCONFIRMED` 的值（10.4 的摘要和 10.6 新加的几条）。都要到 L4 才能确认，任务 7 整理成 L4 清单。
+- 模型没放（可选项），记为遗留。
+
+**Step 5**：把 `feature/go2-kit-gen` 合进 `feature/go2-kit`，等用户同意。
