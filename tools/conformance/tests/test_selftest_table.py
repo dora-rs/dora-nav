@@ -50,8 +50,8 @@ def test_every_bad_driver_targets_one_group_of_c1_to_c9():
 
 
 def test_order_is_guard_good_bad_timeout_sim():
-    assert st.ORDER == ("guard", "good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "tracer_timeout_5s",
-                        "sim_robot_id")
+    assert st.ORDER == ("guard", "guard_double_args", "good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8",
+                        "tracer_timeout_5s", "sim_robot_id")
     assert set(st.L1_CASES) == set(st.SELFTEST)
 
 
@@ -453,6 +453,33 @@ def test_driver_log_b7_must_leave_run_2_by_the_stop_path(tmp_path):
     assert "Stop path" in st.driver_problem(str(tmp_path / "b.jsonl"), "B7")
     write_log(tmp_path / "c.jsonl", runs("B7"))
     assert st.driver_problem(str(tmp_path / "c.jsonl"), "B7") is None
+
+
+def test_guard_double_args_case_refuses_a_double_on_the_real_link(tmp_path, monkeypatch):
+    reads = []
+    monkeypatch.setattr(cs, "_read_operstate", lambda iface: reads.append(iface) or "unknown")
+    v = st.guard_double_args_result(REPO, str(tmp_path))
+    assert v.id == "selftest.guard_double_args" and v.level == 0 and v.result == "PASS", v.evidence
+    assert v.evidence["double_args"] == ["--iface", "can_usb"] and "can_usb" in v.evidence["refused"]
+    assert reads == []                                                  # refused before any /sys read
+
+
+def test_guard_double_args_case_fails_when_only_the_chassis_config_is_checked(tmp_path, monkeypatch):
+    def old_guard(case):                                                # the guard before the final review's F1
+        for k, v in case.real_link.items():
+            if case.chassis_cfg.get(k) == v:
+                raise EnvError("chassis test config has %s: %r, the robot's real link" % (k, v))
+    monkeypatch.setattr(st, "guard", old_guard)
+    v = st.guard_double_args_result(REPO, str(tmp_path))
+    assert v.result == "FAIL" and "accepted" in v.evidence["why"]
+
+
+def test_guard_double_args_case_needs_the_double_refusal(tmp_path, monkeypatch):
+    def other(case):
+        raise EnvError("vcan0 does not exist; create it: sudo modprobe vcan")
+    monkeypatch.setattr(st, "guard", other)
+    v = st.guard_double_args_result(REPO, str(tmp_path))
+    assert v.result == "FAIL" and "not for the double" in v.evidence["why"]
 
 
 def test_guard_case_needs_the_real_link_refusal(tmp_path, monkeypatch):

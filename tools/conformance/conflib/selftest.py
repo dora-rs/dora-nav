@@ -4,6 +4,8 @@ suites and must come out the way the table says.
 Cases, in this order (ORDER), each a CheckResult selftest.<case> (level 0):
   guard              the Tracer case with chassis port can_usb (the robot's real link): chassis_suite.guard must
                      raise EnvError (pure: refused before any /sys read)
+  guard_double_args  the Tracer case (chassis port vcan0) whose double runs with --iface can_usb: guard must raise
+                     EnvError for the double's command line (pure, as guard)
   good               tools/conformance/selftest/minimal_tracer_driver.py, the reference driver: every C check PASS
                      (a SKIP is a FAIL: it declares every event), all groups C1-C11 present
   B1 .. B8           the same driver with env BAD=Bn, each breaking one contract rule: at least one check of its
@@ -17,7 +19,8 @@ nothing was reported) is never a catch: a node that is not running fails the sam
 
 The L1 cases are case_from_profile(repo, tracer_mini, garage_20261121) with the node block's path replaced (args,
 inputs, outputs unchanged), named selftest-<case> (dataflow conf-selftest-<case>-chassis), each in
-<work>/selftest/<case>/ (its L1 results in report.json there). The minimal driver logs to minimal_driver.jsonl next
+<work>/selftest/<case>/ (its L1 results in report.json there; run_case runs its dataflow and double in
+<work>/selftest/<case>/l1, with no generated config next to them). The minimal driver logs to minimal_driver.jsonl next
 to its config: a case whose driver did not start and exit cleanly in both runs (RUNS), ran another variant, failed or
 lost CAN frames is a FAIL -- a crash must not pass for a caught violation. B7 must also have left run 2 by its Stop
 path.
@@ -47,7 +50,7 @@ TIMEOUT_5S = 5.0
 SELFTEST = {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"}, "B5": {"C8"}, "B6": {"C2"},
             "B7": {"C9"}, "B8": {"C3"}, "tracer_timeout_5s": {"C4"}}
 L1_CASES = ("good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "tracer_timeout_5s")
-ORDER = ("guard",) + L1_CASES + ("sim_robot_id",)
+ORDER = ("guard", "guard_double_args") + L1_CASES + ("sim_robot_id",)
 C_GROUPS = tuple("C%d" % n for n in range(1, 12))
 RUNS = 2                                     # chassis_suite.run_case: run 1 (C1-C8, C10, C11) and run 2 (C9)
 # the real Tracer ran: at boot (C1), passing commands before the C4 window (C3.cmd_match), stopping after it (C5)
@@ -55,6 +58,7 @@ LIVENESS = {"tracer_timeout_5s": ("C1.boot_disarmed", "C3.cmd_match", "C5.disarm
 
 WHAT = {
     "guard": "the chassis case refuses the robot's real link (port can_usb)",
+    "guard_double_args": "the chassis case refuses a double on the robot's real link (--iface can_usb)",
     "good": "the reference driver passes every C check",
     "B1": "boots armed (contract rule 1)",
     "B2": "never applies cmd_timeout_s (rule 2: command timeout)",
@@ -70,7 +74,7 @@ WHAT = {
 
 
 def _clause(name):
-    if name in ("guard", "good", "sim_robot_id"):
+    if name in ("guard", "guard_double_args", "good", "sim_robot_id"):
         return "selftest: " + WHAT[name]
     return "selftest: %s -- %s must FAIL" % (WHAT[name], ", ".join(sorted(SELFTEST[name])))
 
@@ -221,6 +225,27 @@ def guard_result(repo, work):
                                  "why": "guard accepted a chassis config carrying the robot's real link"})
 
 
+def guard_double_args_result(repo, work):
+    """selftest.guard_double_args (final review F1): the Tracer case whose double runs with --iface can_usb (its
+    chassis config still on vcan0) -> guard raises EnvError for the double's command line."""
+    try:
+        case = _profile_case(repo, os.path.join(str(work), "selftest", "guard_double_args"))
+    except EnvError as e:
+        raise EnvError("selftest guard_double_args: %s" % e)
+    args = ["--iface", REAL_PORT]
+    case = dataclasses.replace(case, name="selftest-guard_double_args", double=dict(case.double, args=args))
+    ev = {"double_args": args, "chassis_port": case.chassis_cfg.get("port"), "real_link": case.real_link}
+    try:
+        guard(case)
+    except EnvError as e:
+        msg = str(e)
+        if REAL_PORT in msg and "double" in msg and "real link" in msg:
+            return _res("guard_double_args", True, dict(ev, refused=msg))
+        return _res("guard_double_args", False, dict(ev, refused=msg, why="guard refused, but not for the double's "
+                                                                          "real-link argument"))
+    return _res("guard_double_args", False, dict(ev, why="guard accepted a double running on the robot's real link"))
+
+
 def wrong_robot_id(bridge_cfg):
     """R30's mutation: the sim bridge config with robot_id conf_wrong (a copy)."""
     return dict(bridge_cfg, robot_id=WRONG_ROBOT_ID)
@@ -236,7 +261,7 @@ def sim_verdict(results):
 
 
 _LINE_KEYS = ("caught_by", "precondition_fails", "non_pass", "missing_groups", "driver", "why", "S3.robot_id",
-              "refused")
+              "refused", "double_args")
 
 
 def _line(r):
@@ -285,6 +310,7 @@ def run_selftest(repo, work, progress=print_progress):
         progress(r)
 
     done(guard_result(repo, work))
+    done(guard_double_args_result(repo, work))
     for name in L1_CASES:
         done(_l1(repo, name, work))
     swork = os.path.join(work, "selftest", "sim_robot_id")

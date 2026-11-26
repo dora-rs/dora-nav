@@ -5,17 +5,21 @@ state monitor (nodes/state_monitor.py: logs state only and outlives the probe, f
 
 run_case makes two runs, each with a fresh double and dataflow: run 1 covers C1-C8, C10, C11; run 2 covers C9 (dora
 stop). The timeline only sends, waits and records marks; chassis_checks judges afterwards from the double's events
-and the probe's and monitor's logs, so the judgement is pure. Raw logs stay in <work>: run<N>_double.jsonl,
-run<N>_probe.jsonl, run<N>_monitor.jsonl, run<N>_marks.json, double_run<N>.err, conf_chassis_run<N>.yml,
-out/<uuid>/ (dora's node logs).
+and the probe's and monitor's logs, so the judgement is pure. The test config is <work>/chassis_test.json (the node's
+args). The dataflow and the double run in <work>/l1 (their cwd), so no generated config sits next to them (L0 renders
+the real one, port can_usb, into <work>/gen); the raw logs stay there: run<N>_double.jsonl, run<N>_probe.jsonl,
+run<N>_monitor.jsonl, run<N>_marks.json, double_run<N>.err, conf_chassis_run<N>.yml, out/<uuid>/ (dora's node logs).
 
-Refusals (EnvError, exit 2, no C results): the test config uses the robot's real link (guard), a required interface
-(vcan0) is missing or down, a conf-* dataflow or a double process is left over, the probe port is taken, the driver
-binary is missing, the double exits or stops answering, the probe does not come up or stops answering, the probe's
-log has no ready record, the monitor logged no state although the probe did (mis-wired)."""
+Refusals (EnvError, exit 2, no C results): the run could reach the robot's real link (guard: the test config, the
+double's command line or the node block carries a real-link value, or names a generated config), <work>/l1/gen
+exists, a required interface (vcan0) is missing or down, a conf-* dataflow or a double process is left over, the
+probe port is taken, the driver binary is missing, the double exits or stops answering, the probe does not come up or
+stops answering, the probe's log has no ready record, the monitor logged no state although the probe did
+(mis-wired)."""
 import dataclasses
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -39,6 +43,8 @@ DORA_NAV_DEFAULT = "~/nvme/DORA_NAV"
 VCAN_SETUP = ("sudo modprobe vcan", "sudo ip link add dev vcan0 type vcan", "sudo ip link set up vcan0")
 RESTART_KEYS = ("restart_policy", "restart_delay", "max_restart_delay")
 CONTRACT_INPUTS = ("cmd_vel", "arm", "estop")
+L1_DIR = "l1"                      # <work>/l1: the dataflow's and the double's cwd, never with a gen/ in it
+GEN_REF = re.compile(r"@GEN@|(?:^|[^A-Za-z0-9_.-])gen/")   # a generated-config reference (render_dataflow GEN_DIR)
 
 # waits (s); the judgement windows are in chassis_checks
 DOUBLE_READY_TIMEOUT_S = 5.0
@@ -110,13 +116,68 @@ def _proc_cmdlines():
 
 # --- refusals -------------------------------------------------------------------------------------------------------
 
+def _scalars(x):
+    """The strings and numbers in x (nested mappings: values only; lists), in order."""
+    if isinstance(x, dict):
+        for v in x.values():
+            yield from _scalars(v)
+    elif isinstance(x, (list, tuple)):
+        for v in x:
+            yield from _scalars(v)
+    elif isinstance(x, str) or (isinstance(x, (int, float)) and not isinstance(x, bool)):
+        yield x
+
+
+def _link_words(real_link):
+    """(key, text) of every real-link value as the word it would be on a command line or in an environment."""
+    out = []
+    for k, v in real_link.items():
+        for x in _scalars(v):
+            text = str(x)
+            if text:
+                out.append((k, text))
+    return out
+
+
+def _mentions(s, word):
+    """word appears in s as a whole word: not inside a longer name or number (can_usb in can_usb0, 0 in 1.0)."""
+    return re.search(r"(?<![A-Za-z0-9_.-])%s(?![A-Za-z0-9_.-])" % re.escape(word), s) is not None
+
+
 def guard(case):
-    """EnvError when the test config carries a value of the robot's real link (e.g. port: can_usb), or a required
-    interface is missing or down (vcan reports operstate unknown when up)."""
+    """EnvError, before anything runs or is read from /sys, when the run could reach the robot's real link:
+    - the test config carries a value of the real link under its key (e.g. port: can_usb);
+    - a real-link value appears as a word in the double's command line (_double_argv), or in any string of the
+      chassis node block (path, args, env values, inputs, outputs: what dora hands the node);
+    - the node block's args or env, or the double's arguments, name a generated config (@GEN@, a gen/ directory:
+      the robot's real render, e.g. L0's <work>/gen/chassis.json or apps/<apps_dir>/gen/).
+    Then a required interface missing or down is an EnvError too (vcan reports operstate unknown when up)."""
     for k, v in case.real_link.items():
         if k in case.chassis_cfg and case.chassis_cfg[k] == v:
             raise EnvError("chassis test config has %s: %r, the robot's real link (chassis.params); the test runs "
                            "only on the double (double.bind.params)" % (k, v))
+    words = _link_words(case.real_link)
+    argv = _double_argv(case)
+    for a in argv:
+        for k, w in words:
+            if _mentions(a, w):
+                raise EnvError("the double's command line carries %r (%r), the robot's real link (chassis.params %s): "
+                               "the double must run on a test interface only (driver double.args): %s"
+                               % (w, a, k, " ".join(argv[1:])))
+    node = case.node_block
+    for s in (x for x in _scalars(node) if isinstance(x, str)):
+        for k, w in words:
+            if _mentions(s, w):
+                raise EnvError("the chassis node block carries %r (%r), the robot's real link (chassis.params %s): "
+                               "the node must reach the double only (double.bind.params)" % (w, s, k))
+    gen = [("node args", s) for s in _scalars(node.get("args")) if isinstance(s, str)] + \
+        [("node env %s" % k, s) for k, v in (node.get("env") or {}).items() for s in _scalars(v)
+         if isinstance(s, str)] + [("double args", str(s)) for s in case.double.get("args", [])]
+    for where, s in gen:
+        if GEN_REF.search(s):
+            raise EnvError("%s %r names a generated config (@GEN@ or a gen/ directory: the robot's real render, "
+                           "its real link included); the L1 node reads only its test config (args) and runs in "
+                           "<work>/%s" % (where, s, L1_DIR))
     for iface in case.double.get("requires", []):
         state = _read_operstate(iface)
         if state is None:
@@ -583,8 +644,9 @@ def _double_argv(case):
 
 
 def _run(case, work, n, timeline):
-    """One run: fresh double, dataflow and probe; timeline(session, t_double_ready, t_ready, stop_flow) -> marks.
-    The finally always stops the dataflow, ends the double and closes the probe socket."""
+    """One run in work (run_case: <work>/l1, the cwd of the dataflow and the double): fresh double, dataflow and
+    probe; timeline(session, t_double_ready, t_ready, stop_flow) -> marks. The finally always stops the dataflow, ends
+    the double and closes the probe socket."""
     check_leftovers(case)
     name = flow_name(case)
     probe_log = os.path.join(work, "run%d_probe.jsonl" % n)
@@ -662,19 +724,25 @@ def run_case(case, work, events=None):
                             "the chassis node has no state output (docs/CHASSIS_CONTRACT.md requires one)")]
     work = os.path.abspath(str(work))
     os.makedirs(work, exist_ok=True)
-    guard(case)
+    cfg_path = os.path.join(work, "chassis_test.json")
+    case = dataclasses.replace(case, node_block=dict(case.node_block, args=cfg_path))
+    guard(case)                        # the node block as the dataflow gets it
+    run_dir = os.path.join(work, L1_DIR)
+    if os.path.lexists(os.path.join(run_dir, "gen")):
+        raise EnvError("%s exists: the L1 run directory must hold no generated configs (a relative gen/ would be the "
+                       "robot's real render); remove it: rm -r %s" % (os.path.join(run_dir, "gen"),
+                                                                       os.path.join(run_dir, "gen")))
     if not os.path.isfile(case.node_block["path"]):
         raise EnvError("chassis node program missing: %s (build it, or set DORA_NAV to the built checkout)"
                        % case.node_block["path"])
     if not os.path.isfile(case.double["program"]):
         raise EnvError("double program missing: %s" % case.double["program"])
-    cfg_path = os.path.join(work, "chassis_test.json")
     _write_json(cfg_path, case.chassis_cfg)
-    case = dataclasses.replace(case, node_block=dict(case.node_block, args=cfg_path))
+    os.makedirs(run_dir, exist_ok=True)
 
-    m1, d1, p1, mon1 = _run(case, work, 1, lambda s, td, tr, stop: timeline_run1(s, case, names, td, tr))
-    _check_monitor(p1, mon1, m1["upstream"]["t_exit"], work)
-    m2, d2, _, _ = _run(case, work, 2, lambda s, td, tr, stop: timeline_run2(s, tr, stop))
+    m1, d1, p1, mon1 = _run(case, run_dir, 1, lambda s, td, tr, stop: timeline_run1(s, case, names, td, tr))
+    _check_monitor(p1, mon1, m1["upstream"]["t_exit"], run_dir)
+    m2, d2, _, _ = _run(case, run_dir, 2, lambda s, td, tr, stop: timeline_run2(s, tr, stop))
     results = judge_run1(m1, d1, p1, case.chassis_cfg, _caps(case), monitor_events=mon1) + judge_run2(m2, d2)
     clause = "contract rule 3: chassis-side events"
     for ev in list(EVENTS) + [e for e in declared if e not in EVENTS]:

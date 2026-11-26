@@ -73,6 +73,107 @@ def test_read_operstate_missing_interface():
     assert cs._read_operstate("conf-no-such-if0") is None
 
 
+# --- guard: every way the test run could reach the real link (final review F1) ----------------------------------------
+
+def no_sys_read(monkeypatch):
+    reads = []
+    monkeypatch.setattr(cs, "_read_operstate", lambda iface: reads.append(iface) or "unknown")
+    return reads
+
+
+@pytest.mark.parametrize("args", [["--iface", "can_usb"], ["--iface=can_usb"], ["--port", "/dev/can_usb"]])
+def test_guard_refuses_the_real_link_in_the_double_args(monkeypatch, args):
+    reads = no_sys_read(monkeypatch)
+    case = make_case()
+    case.double["args"] = args
+    with pytest.raises(EnvError) as e:
+        cs.guard(case)
+    msg = str(e.value)
+    assert "can_usb" in msg and "double" in msg and "real link" in msg
+    assert reads == []                                                    # refused before any /sys read
+
+
+@pytest.mark.parametrize("where, value", [
+    ("env", {"IFACE": "can_usb"}),
+    ("env", {"CHASSIS_ARGS": "--port can_usb --rate 50"}),
+    ("args", "--port=can_usb"),
+    ("path", "/opt/can_usb/tracer_dora_node"),
+])
+def test_guard_refuses_the_real_link_anywhere_in_the_node_block(monkeypatch, where, value):
+    reads = no_sys_read(monkeypatch)
+    case = make_case()
+    case.node_block[where] = value
+    with pytest.raises(EnvError) as e:
+        cs.guard(case)
+    assert "can_usb" in str(e.value) and "node" in str(e.value) and reads == []
+
+
+@pytest.mark.parametrize("where, value", [
+    ("env", {"CHASSIS_CFG": "@GEN@/chassis.json"}),
+    ("env", {"CHASSIS_CFG": "gen/chassis.json"}),
+    ("env", {"CHASSIS_CFG": "../gen/chassis.json"}),
+    ("env", {"CHASSIS_CFG": "/home/x/DORA_NAV/apps/tracer/gen/chassis.json"}),
+    ("args", "gen/chassis.json"),
+    ("args", "--config=@GEN@/chassis.json"),
+])
+def test_guard_refuses_a_generated_config_reference_in_the_node_block(monkeypatch, where, value):
+    reads = no_sys_read(monkeypatch)
+    case = make_case()
+    case.node_block[where] = value
+    with pytest.raises(EnvError) as e:
+        cs.guard(case)
+    assert "gen/" in str(e.value) and reads == []
+
+
+def test_guard_refuses_a_generated_config_reference_in_the_double_args(monkeypatch):
+    no_sys_read(monkeypatch)
+    case = make_case()
+    case.double["args"] = ["--iface", "vcan0", "--config", "../gen/chassis.json"]
+    with pytest.raises(EnvError, match="gen/"):
+        cs.guard(case)
+
+
+def test_guard_refuses_the_reviewers_scratch_case(monkeypatch):
+    """The final review's demonstration: double.args [--iface, can_usb] and node env CHASSIS_CFG @GEN@/chassis.json
+    (gen/chassis.json next to the old dataflow cwd was L0's real-link config) passed the guard."""
+    no_sys_read(monkeypatch)
+    case = make_case()
+    case.double["args"] = ["--iface", "can_usb"]
+    case.node_block["env"] = {"CHASSIS_CFG": "@GEN@/chassis.json"}
+    with pytest.raises(EnvError):
+        cs.guard(case)
+    case.double["args"] = ["--iface", "vcan0"]
+    with pytest.raises(EnvError):
+        cs.guard(case)
+
+
+def test_guard_does_not_trip_on_longer_names(monkeypatch):
+    reads = no_sys_read(monkeypatch)
+    case = make_case()
+    case.double["args"] = ["--iface", "vcan0", "--name", "can_usb0", "--other", "xcan_usb"]
+    case.node_block["env"] = {"A": "/w/l1_gen/x.json", "B": "oxygen/x", "C": "can_usb.notes"}
+    cs.guard(case)
+    assert reads == ["vcan0"]
+
+
+def test_guard_numeric_link_values_match_whole_words_only(monkeypatch):
+    """A network link (e.g. a DDS domain) can be a number: the same value as a whole word is the real link, a digit
+    inside another word or number is not."""
+    no_sys_read(monkeypatch)
+    case = make_case()
+    case.real_link = {"dds_domain": 0}
+    case.chassis_cfg["dds_domain"] = 77
+    case.node_block["env"] = {"X": "1.0", "Y": "garage_20261121", "Z": "dora/timer/millis/20"}
+    cs.guard(case)
+    case.node_block["env"] = {"ROS_DOMAIN_ID": "0"}
+    with pytest.raises(EnvError, match="ROS_DOMAIN_ID|'0'"):
+        cs.guard(case)
+    case.node_block["env"] = {}
+    case.double["args"] = ["--domain", "0"]
+    with pytest.raises(EnvError, match="double"):
+        cs.guard(case)
+
+
 # --- dataflow ---------------------------------------------------------------------------------------------------------
 
 def test_chassis_dataflow_wiring():
@@ -577,7 +678,7 @@ def test_run_case_exception_mid_run_cleans_up(faked, monkeypatch):
     assert {"cmd": "quit"} in p.cmds or p.terminated
     assert p.poll() is not None
     assert FakeProbe.instances[0].closed
-    assert os.path.isfile(os.path.join(faked["work"], "run1_double.jsonl"))
+    assert os.path.isfile(os.path.join(faked["work"], cs.L1_DIR, "run1_double.jsonl"))
 
 
 def test_run_case_keyboard_interrupt_cleans_up(faked, monkeypatch):
@@ -616,8 +717,8 @@ def test_run_case_full_flow_ids(faked):
     for n in (1, 2):
         for f in ("run%d_double.jsonl" % n, "double_run%d.err" % n, "conf_chassis_run%d.yml" % n,
                   "run%d_probe.jsonl" % n, "run%d_monitor.jsonl" % n):
-            assert os.path.isfile(os.path.join(faked["work"], f)), f
-    flow = yaml.safe_load(open(os.path.join(faked["work"], "conf_chassis_run1.yml")))
+            assert os.path.isfile(os.path.join(faked["work"], cs.L1_DIR, f)), f
+    flow = yaml.safe_load(open(os.path.join(faked["work"], cs.L1_DIR, "conf_chassis_run1.yml")))
     tr = {n["id"]: n for n in flow["nodes"]}["tracer"]
     assert tr["args"] == os.path.join(faked["work"], "chassis_test.json")
     assert json.load(open(tr["args"]))["port"] == "vcan0"
@@ -682,3 +783,43 @@ def test_run_case_no_not_ready_is_skip(faked):
     case = make_case(not_ready=[], path=faked["case"].node_block["path"])
     d = {r.id: r for r in cs.run_case(case, faked["work"])}
     assert d["C10.not_ready"].result == "SKIP"
+
+
+# --- F1 (b): the dataflow and the double run in <work>/l1, where no generated (real-link) gen/ sits -------------------
+
+def test_run_case_runs_in_its_own_l1_dir(faked):
+    work = faked["work"]
+    os.makedirs(os.path.join(work, "gen"))                              # L0's configs-only render (port can_usb)
+    with open(os.path.join(work, "gen", "chassis.json"), "w") as f:
+        json.dump({"port": "can_usb"}, f)
+    cs.run_case(faked["case"], work)
+    l1 = os.path.join(work, cs.L1_DIR)
+    assert [(os.path.dirname(y), cwd) for y, _, cwd in faked["start"]] == [(l1, l1)] * 2
+    for n in (1, 2):
+        for f in ("run%d_double.jsonl" % n, "double_run%d.err" % n, "conf_chassis_run%d.yml" % n,
+                  "run%d_probe.jsonl" % n, "run%d_monitor.jsonl" % n):
+            assert os.path.isfile(os.path.join(l1, f)), f
+    assert not os.path.exists(os.path.join(l1, "gen"))
+    assert os.path.isfile(os.path.join(work, "chassis_test.json"))        # the test config stays in <work>
+
+
+def test_run_case_double_runs_in_the_l1_dir(faked, monkeypatch):
+    cwds = []
+    monkeypatch.setattr(cs.subprocess, "Popen", lambda argv, **kw: cwds.append(kw.get("cwd")) or FakeProc(argv))
+    cs.run_case(faked["case"], faked["work"])
+    assert cwds == [os.path.join(faked["work"], cs.L1_DIR)] * 2
+
+
+def test_run_case_refuses_a_gen_dir_in_the_l1_dir(faked):
+    os.makedirs(os.path.join(faked["work"], cs.L1_DIR, "gen"))           # e.g. check --level 0 --work <work>/l1
+    with pytest.raises(EnvError, match="gen"):
+        cs.run_case(faked["case"], faked["work"])
+    assert FakeProc.instances == [] and faked["start"] == []
+
+
+def test_run_case_guard_sees_the_final_node_block(faked):
+    case = make_case(path=faked["case"].node_block["path"])
+    case.node_block["env"] = {"CHASSIS_CFG": "@GEN@/chassis.json"}
+    with pytest.raises(EnvError, match="gen/"):
+        cs.run_case(case, faked["work"])
+    assert FakeProc.instances == [] and faked["start"] == []
