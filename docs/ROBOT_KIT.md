@@ -134,7 +134,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 | `bind.params` | 测试时覆盖 `chassis.params` 的值，让驱动连到替身。**要覆盖档案 `chassis.params` 的每一个键，并且不许等于档案里的真实值**：漏了一个键或等于真实值时 L1 拒绝运行，退出码 2（`guard()`）。链路键必须在 `config.required_params` 里；网络链路只能绑到本机回环（见上） |
 | `requires` | 测试前要准备好的东西，现在只认 `vcan0`。硬件不是 SocketCAN 时（比如 Go2 走 DDS）写 `[]` 或不写，替身用自己的办法（管道、伪终端、本机端口）。脚手架默认写了 `[vcan0]`，非 CAN 的车要改掉 |
 | `events` | `{事件: 驱动应报的 reason}`，事件名只有 `base_silent`、`rc_override`、`base_fault`。**每个事件的 reason 必须不同**（C7 靠 reason 区分事件），重复时 `static.double` FAIL |
-| `not_ready` | 替身能模拟的"没准备好"（C10）。**必须声明 `no_feedback`**：任何替身都做得到，因为 `base_silent` 本来就必须有。硬件上报电量才再加 `low_battery`。没有 `no_feedback` 时 `static.double` FAIL；只有经批准的 `C10.not_ready` 例外能免掉（这时 `not_ready` 一项都不声明的话，L1 的 `C10.not_ready` SKIP 变成 EXEMPT）。脚手架默认 `[no_feedback]` |
+| `not_ready` | 替身能模拟的"没准备好"（C10）。**必须声明 `no_feedback`**：任何替身都做得到，因为 `base_silent` 本来就必须有。硬件上报电量才再加 `low_battery`。没有 `no_feedback` 时 `static.double` FAIL。只有 `not_ready` 一项都不声明、并且有经批准的 `C10.not_ready` 例外时才能免掉（这时 L1 的 `C10.not_ready` SKIP 变成 EXEMPT）；声明了任何一项，就必须有 `no_feedback`，有例外也一样。脚手架默认 `[no_feedback]` |
 
 ### 3c 替身
 
@@ -215,7 +215,7 @@ python3 tools/conformance/run.py selftest                                      #
 | `static.configs` | `--configs-only` 生成的节点配置写到 `<work>/gen` |
 | `static.drivers_implemented` | 档案用的两个驱动都是 `implemented: true` |
 | `static.kit` | `kit.yaml` 合法，`robot` 等于目录名 |
-| `static.double` | 驱动有 `double:`，声明了最低要求的事件（有已批准例外的除外），`not_ready` 里有 `no_feedback`（有已批准的 `C10.not_ready` 例外的除外），`events` 的 reason 互不相同 |
+| `static.double` | 驱动有 `double:`，声明了最低要求的事件（有已批准例外的除外），`not_ready` 里有 `no_feedback`（只有 `not_ready` 一项都不声明、并且有已批准的 `C10.not_ready` 例外时除外），`events` 的 reason 互不相同 |
 | `static.model` | 模型存在、扩展名对、≤ 4 MiB、sha256 和 `bridge.json` 一致；没有模型也 PASS |
 | `static.rpp_safety` | 碰撞检查开、停车区 ≥ 3 点、三个超时 > 0 |
 | `static.bridge_identity` | `bridge.json` 的 `robot_id` 和轮廓等于档案 |
@@ -276,7 +276,7 @@ exceptions:
 - 没有 `approved_by` 的例外算 FAIL（`kit.exception.<检查编号>`），所以提出以后等级照样达不到，直到有人批准。这是有意的。
 - 批准后那条检查的结果是 `EXEMPT`，报告里列出全部例外。
 - 理由要写出处（手册页码或实测），不是"测不了"。
-- 可以用例外免掉的只有：`rc_override`、`base_fault`（没有遥控器或故障上报的硬件），以及 `C10.not_ready`（`not_ready` 一项都模拟不了时，几乎不会发生：`no_feedback` 总能做）。`base_silent` 不行。
+- 可以用例外免掉的只有：`rc_override`、`base_fault`（没有遥控器或故障上报的硬件），以及 `C10.not_ready`（`not_ready` 一项都模拟不了时，几乎不会发生：`no_feedback` 总能做）。`C10.not_ready` 的例外只在 `not_ready` 一项都不声明时有效：声明了任何一项（比如只有 `low_battery`），就必须有 `no_feedback`，有例外也一样。`base_silent` 不行。
 
 ## 做完的定义
 

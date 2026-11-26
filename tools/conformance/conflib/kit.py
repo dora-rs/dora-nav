@@ -146,11 +146,13 @@ def load_double(driver, driver_file):
 
 
 def missing_not_ready(double, exceptions):
-    """["no_feedback"] when the double's not_ready lacks it and no approved C10.not_ready exception exists, else []:
-    every double can stop the base's reports (base_silent is mandatory), so C10 always has one state to test."""
-    if "no_feedback" in (double.get("not_ready") or []):
+    """["no_feedback"] when the double's not_ready lacks it, else []: every double can stop the base's reports
+    (base_silent is mandatory), so C10 always has one state to test. An approved C10.not_ready exception waives it
+    only when not_ready declares no state at all (P4); once any state is declared, no_feedback must be among them."""
+    declared = double.get("not_ready") or []
+    if "no_feedback" in declared:
         return []
-    if any(e["check"] == "C10.not_ready" and e.get("approved_by") for e in exceptions):
+    if not declared and any(e["check"] == "C10.not_ready" and e.get("approved_by") for e in exceptions):
         return []
     return ["no_feedback"]
 

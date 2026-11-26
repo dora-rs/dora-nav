@@ -222,8 +222,8 @@ def run_static(repo, robot, site, work):
         if miss:
             bad.append("double lacks events: " + ", ".join(miss))
         if missing_not_ready(double, exceptions):
-            bad.append("double.not_ready lacks no_feedback (C10 needs it; only an approved C10.not_ready exception "
-                       "waives it)")
+            bad.append("double.not_ready lacks no_feedback (C10 needs it; an approved C10.not_ready exception waives "
+                       "it only when not_ready declares nothing)")
         if bad:
             return _r("static.double", "FAIL", "; ".join(bad))
         return _r("static.double", "PASS", "events %s; not_ready %s" % (", ".join(sorted(double["events"])),

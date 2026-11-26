@@ -195,3 +195,14 @@ def test_missing_not_ready():
     assert missing_not_ready({"not_ready": []}, [ok]) == []                       # an approved C10.not_ready waives it
     assert missing_not_ready({"not_ready": []}, [dict(ok, approved_by=None)]) == ["no_feedback"]
     assert missing_not_ready({"not_ready": []}, [dict(ok, check="C7.rc_override")]) == ["no_feedback"]
+
+
+def test_missing_not_ready_exception_only_when_nothing_is_declared():
+    """Pre-phase-2 P4: the approved C10.not_ready exception waives no_feedback only for a double that declares no
+    not_ready state at all; once any state is declared, no_feedback must be among them, exception or not."""
+    ok = {"check": "C10.not_ready", "reason": "r", "approved_by": "bob"}
+    assert missing_not_ready({"not_ready": ["low_battery"]}, [ok]) == ["no_feedback"]
+    assert missing_not_ready({"not_ready": ["low_battery"]}, []) == ["no_feedback"]
+    assert missing_not_ready({"not_ready": []}, [ok]) == [] and missing_not_ready({}, [ok]) == []
+    assert missing_not_ready({"not_ready": None}, [ok]) == []
+    assert missing_not_ready({"not_ready": ["no_feedback", "low_battery"]}, [ok]) == []

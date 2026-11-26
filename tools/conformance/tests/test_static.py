@@ -150,6 +150,16 @@ def test_double_without_no_feedback_needs_an_approved_c10_not_ready(tmp_path, ap
     assert rs["static.double"].result == result, rs["static.double"].evidence
 
 
+def test_double_declaring_states_without_no_feedback_fails_despite_an_approved_exception(tmp_path):
+    """Pre-phase-2 P4: the C10.not_ready exception counts only when not_ready is empty."""
+    repo = make_repo(tmp_path)
+    _set_double(repo, not_ready=["low_battery"])
+    _set_exception(repo, "{check: C10.not_ready, reason: r, approved_by: bob}")
+    rs = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    r = rs["static.double"]
+    assert r.result == "FAIL" and "no_feedback" in r.evidence and "declares nothing" in r.evidence, r.evidence
+
+
 def test_double_with_one_reason_for_two_events_fails(tmp_path):
     repo = make_repo(tmp_path)
     _set_double(repo, events={"base_silent": "base_silent", "rc_override": "base_fault", "base_fault": "base_fault"})
