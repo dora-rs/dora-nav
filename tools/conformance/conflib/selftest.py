@@ -8,8 +8,9 @@ Cases, in this order (ORDER), each a CheckResult selftest.<case> (level 0):
                      EnvError for the double's command line (pure, as guard)
   good               tools/conformance/selftest/minimal_tracer_driver.py, the reference driver: every C check PASS
                      (a SKIP is a FAIL: it declares every event), all groups C1-C11 present
-  B1 .. B8           the same driver with env BAD=Bn, each breaking one contract rule: at least one check of its
-                     SELFTEST group FAILs (other groups may fail too)
+  B1 .. B11          the same driver with env BAD=Bn, each breaking one contract rule: at least one check of its
+                     SELFTEST group FAILs (other groups may fail too); B9 C7 (rc_override reason), B10 C10
+                     (no_feedback), B11 C11 (after_estop) are the chassis-side rules a new driver most often gets wrong
   tracer_timeout_5s  the real tracer_dora_node with cmd_timeout_s 5.0: a C4 check FAILs, and the liveness witnesses
                      (LIVENESS) PASS -- the real node ran before and after the C4 window
   sim_robot_id       L2 with the sim bridge's robot_id changed to conf_wrong: S3.robot_id FAILs
@@ -48,8 +49,8 @@ TIMEOUT_5S = 5.0
 
 # case -> the check groups (id prefix "C<n>.") of which at least one check must FAIL; good: none, all PASS
 SELFTEST = {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"}, "B5": {"C8"}, "B6": {"C2"},
-            "B7": {"C9"}, "B8": {"C3"}, "tracer_timeout_5s": {"C4"}}
-L1_CASES = ("good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "tracer_timeout_5s")
+            "B7": {"C9"}, "B8": {"C3"}, "B9": {"C7"}, "B10": {"C10"}, "B11": {"C11"}, "tracer_timeout_5s": {"C4"}}
+L1_CASES = ("good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "tracer_timeout_5s")
 ORDER = ("guard", "guard_double_args") + L1_CASES + ("sim_robot_id",)
 C_GROUPS = tuple("C%d" % n for n in range(1, 12))
 RUNS = 2                                     # chassis_suite.run_case: run 1 (C1-C8, C10, C11) and run 2 (C9)
@@ -68,6 +69,9 @@ WHAT = {
     "B6": "state only every 1.0 s (output state: at least every 0.2 s)",
     "B7": "exits at once on Stop, no zeros, no standby (rule 5)",
     "B8": "no clamp to max_v / max_w (input cmd_vel)",
+    "B9": "an rc takeover stops but reports reason disarm, not rc_override (rule 3)",
+    "B10": "arm accepted without base feedback (input arm: refused when the base is not ready)",
+    "B11": "armed before an e-stop: armed again by itself on the release (rule 6)",
     "tracer_timeout_5s": "the real Tracer driver with cmd_timeout_s 5.0 (rule 2: <= 0.5 s)",
     "sim_robot_id": "the sim bridge with a wrong robot_id (S3)",
 }

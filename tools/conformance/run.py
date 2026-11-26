@@ -5,7 +5,7 @@
 
 check exit status: 0 the requested level was reached; 1 a FAIL, or the level was not reached; 2 usage or environment
 error (one line on stderr).
-selftest (conflib/selftest.py; needs vcan0, dora, the built tracer_dora_node and the Studio bridge; about 10 min):
+selftest (conflib/selftest.py; needs vcan0, dora, the built tracer_dora_node and the Studio bridge; about 13 min):
 one line per case as it ends, the report in <work>/selftest_report.json ("level": null: no conformance level); exit 0
 every selftest.* PASS, 1 otherwise, 2 usage or environment error (no report).
 live: one checklist step per call (preflight, arm, goal, disarm, estop, release, report), each only after the user's
@@ -114,8 +114,8 @@ def main(argv=None):
     c.add_argument("--report", help="report file (default: <work>/report.json)")
     c.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
     c.set_defaults(fn=cmd_check)
-    s = sub.add_parser("selftest", help="the checks' own test: a reference driver, eight bad drivers, the Tracer "
-                       "with a 5 s timeout, the guard, a wrong sim robot_id (about 10 min)")
+    s = sub.add_parser("selftest", help="the checks' own test: two guard cases, a reference driver, eleven bad "
+                       "drivers, the Tracer with a 5 s timeout, a wrong sim robot_id (16 cases, about 13 min)")
     s.add_argument("--work", help="work directory (default: $TMPDIR/conformance/selftest)")
     s.add_argument("--report", help="report file (default: <work>/selftest_report.json)")
     s.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")

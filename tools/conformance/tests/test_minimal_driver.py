@@ -97,7 +97,7 @@ def test_parse_bad():
     for b in md.BADS:
         assert md.parse_bad(b) == b
     with pytest.raises(ValueError):
-        md.parse_bad("B9")
+        md.parse_bad("B12")
     with pytest.raises(ValueError):
         md.MinimalTracer(CFG, "B0")
 
@@ -449,6 +449,95 @@ def test_b8_skips_the_clamp():
     assert {motion(f) for _, f in k.run(0.1)} == {(1.0, 2.0)}
 
 
+def test_b9_reports_an_rc_takeover_as_disarm_but_stops():
+    k = armed("B9")
+    k.base = {"control_mode": 3}
+    fr = k.run(1.0)
+    assert k.d.reason == "disarm" and k.d.mode == "disarmed"
+    assert fr[0][1] == (tc.MOTION_CMD_ID, tc.encode_motion_cmd(0.0, 0.0)) and fr[-1][1] == STANDBY
+    assert all(motion(f) == (0.0, 0.0) for _, f in fr[:-1])
+    assert any(s["armed"] is False and s["reason"] == "disarm" for _, s in k.states)
+    assert not any(s["reason"] == "rc_override" for _, s in k.states)
+
+
+@pytest.mark.parametrize("base, reason", [({"vehicle_state": 1}, "base_fault"), ({"error_code": 2}, "base_fault")])
+def test_b9_other_events_keep_their_reason(base, reason):
+    k = armed("B9")
+    k.base = dict(base)
+    k.run(1.0)
+    assert k.d.reason == reason
+    k2 = armed("B9")
+    k2.feedback = False
+    k2.run(1.6)
+    assert k2.d.reason == "base_silent"
+    k3 = Ticker("B9")
+    k3.base = {"control_mode": 3}
+    k3.run(0.1)
+    assert k3.arm() == [] and k3.d.reason == "arm_refused:rc_mode"        # the arm check is unchanged
+
+
+def test_b10_arms_without_base_feedback():
+    k = Ticker("B10")
+    k.run(0.1)
+    k.feedback = False
+    k.run(1.2)                                          # the base silent for longer than base_silent_s
+    assert k.arm() == [COMMAND] and k.d.mode == "armed"
+    fr = k.run(1.0)                                     # then its base_silent watch stops it, as the good driver's
+    assert k.d.reason == "base_silent" and fr[-1][1] == STANDBY
+    assert all(motion(f) == (0.0, 0.0) for _, f in fr if f[0] == tc.MOTION_CMD_ID)
+    good = Ticker()
+    good.run(0.1)
+    good.feedback = False
+    good.run(1.2)
+    assert good.arm() == [] and good.d.reason == "arm_refused:no_base_state"
+
+
+@pytest.mark.parametrize("why, base", [("rc_mode", {"control_mode": 3}), ("base_fault", {"vehicle_state": 1}),
+                                       ("low_battery", {"battery_v": 21.0})])
+def test_b10_other_arm_checks_unchanged(why, base):
+    k = Ticker("B10")
+    k.base = base
+    k.run(0.1)
+    assert k.arm() == [] and k.d.reason == "arm_refused:" + why
+    k2 = Ticker("B10")
+    k2.estop(True)
+    k2.run(0.1)
+    assert k2.arm() == [] and k2.d.reason == "arm_refused:estop"
+
+
+def test_b11_rearms_itself_on_the_estop_release():
+    k = armed("B11")
+    k.estop(True)
+    fr = k.run(1.0)
+    assert fr[-1][1] == STANDBY and k.d.mode == "disarmed"           # the e-stop itself as the good driver
+    assert k.arm() == [] and k.d.reason == "arm_refused:estop"        # an arm while it holds: refused
+    k.run(0.5)
+    assert k.estop(False) == [COMMAND] and k.d.mode == "armed"         # released: armed again, no arm sent
+    assert motion(k.run(0.02)[0][1]) == (0.1, 0.0)
+
+
+def test_b11_only_when_armed_before_the_estop():
+    k = Ticker("B11")
+    k.run(0.1)
+    k.estop(True)
+    k.run(1.0)
+    assert k.estop(False) == [] and k.d.mode == "disarmed"
+    k2 = armed("B11")
+    k2.estop(True)
+    k2.run(1.0)
+    k2.estop(True)                                      # a repeated estop:true does not forget it was armed
+    k2.run(0.2)
+    assert k2.estop(False) == [COMMAND]
+    k2.estop(True)
+    k2.run(1.0)
+    k2.estop(False)
+    k2.arm(False)
+    k2.run(1.0)
+    k2.estop(True)
+    k2.run(1.0)
+    assert k2.estop(False) == [] and k2.d.mode == "disarmed"         # disarmed before this e-stop: stays so
+
+
 def scenario(bad):
     """Boot, arm, move within the caps, an rc takeover (a chassis-side stop), arm again, move, disarm: no command gap,
     no e-stop, no input closed, no Stop -- nothing that B2-B8 change."""
@@ -469,10 +558,17 @@ def scenario(bad):
     return k
 
 
-@pytest.mark.parametrize("bad", ["B2", "B3", "B4", "B5", "B6", "B7", "B8"])
+@pytest.mark.parametrize("bad", ["B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11"])
 def test_a_variant_is_the_good_driver_outside_its_rule(bad):
     good, k = scenario(None), scenario(bad)
     t_disarm = 3.0
+    if bad == "B9":                                        # the rc takeover: the same frames, only its reason differs
+        assert k.frames == good.frames
+        swap = lambda st: dict(st, reason="rc_override") if st["reason"] == "disarm" else st   # noqa: E731
+        assert [(t, swap(x)) for t, x in k.states if t <= t_disarm] == [x for x in good.states if x[0] <= t_disarm]
+        assert any(x["reason"] == "disarm" for t, x in k.states if t < t_disarm)
+        assert [x for x in k.states if x[0] > t_disarm] == [x for x in good.states if x[0] > t_disarm]
+        return
     if bad == "B3":                                        # its disarm goes silent: the same up to the disarm
         assert k.frames == [x for x in good.frames if x[0] <= t_disarm]
         assert [x for x in k.states if x[0] <= t_disarm] == [x for x in good.states if x[0] <= t_disarm]
@@ -634,7 +730,8 @@ def test_simulated_l1_the_good_driver_passes_every_check(tracer_case):
 
 # each variant's own catch: the check whose FAIL is the violation (not an absence-only FAIL of its group)
 TARGET = {"B1": "C1.boot_disarmed", "B2": "C4.timeout_zero", "B3": "C5.disarm_stop", "B4": "C6.estop_blocks_arm",
-          "B5": "C8.upstream_lost", "B6": "C2.state_rate", "B7": "C9.stop_zero", "B8": "C3.cmd_capped"}
+          "B5": "C8.upstream_lost", "B6": "C2.state_rate", "B7": "C9.stop_zero", "B8": "C3.cmd_capped",
+          "B9": "C7.rc_override", "B10": "C10.no_feedback", "B11": "C11.after_estop"}
 
 
 def test_target_ids_are_the_selftest_groups():

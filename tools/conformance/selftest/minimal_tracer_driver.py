@@ -3,7 +3,7 @@
 
 A small Dora node that keeps docs/CHASSIS_CONTRACT.md the way tracer_dora_node does (modules/chassis/tracer_dora_node,
 src/tracer_core.cpp) and speaks the AgileX Tracer CAN protocol (tracer_can.py of the double) on a virtual CAN
-interface, so the fake Tracer base and the L1 suite serve it unchanged. With env BAD=B1..B8 it breaks exactly one
+interface, so the fake Tracer base and the L1 suite serve it unchanged. With env BAD=B1..B11 it breaks exactly one
 contract rule; `run.py selftest` asserts that L1 catches each one (conflib/selftest.py).
 
 Run by dora with the daemon's python (the venv: dora, pyarrow, numpy); only main() imports them, so the logic
@@ -11,7 +11,7 @@ Run by dora with the daemon's python (the venv: dora, pyarrow, numpy); only main
 
 argv[1]  JSON config (the L1 chassis_test.json): port (a vcan interface only), cmd_timeout_s, max_v, max_w,
          stop_hold_s (0.5), min_battery_v (22.0), base_silent_s (1.0), link_fresh_s (0.15)
-env      BAD     unset or empty: the reference driver; B1..B8: one violation (BADS)
+env      BAD     unset or empty: the reference driver; B1..B11: one violation (BADS)
 inputs   cmd_vel {"linear":{"x"},"angular":{"z"}} (missing fields 0), arm {"arm":bool}, estop {"estop":bool},
          tick (dora/timer/millis/20): the CAN socket is read (0x211, 0x221, non-blocking), 0x111 sent, state published
 outputs  state   {"mode","armed","estop","reason","control_mode","vehicle_state","error_code","battery_v","timestamp"}
@@ -36,7 +36,9 @@ The variants (each changes this one behaviour and nothing else):
   B2 never applies cmd_timeout_s           B3 disarm / estop: silent at once (no zeros, no standby)
   B4 arm honoured while the e-stop holds   B5 ignores InputClosed (stays armed, keeps its cmd timeout)
   B6 state only every 1.0 s                B7 exits at once on Stop (no zeros, no standby)
-  B8 no clamp to max_v / max_w"""
+  B8 no clamp to max_v / max_w             B9 an rc takeover stops as it should but reports reason "disarm"
+  B10 arm accepted without base feedback (the no_base_state check skipped; base_silent still stops it next tick)
+  B11 armed before an e-stop: armed again by itself on the release (no new arm)"""
 import json
 import os
 import signal
@@ -51,7 +53,7 @@ DOUBLE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, DOUBLE_DIR)
 import tracer_can as tc  # noqa: E402
 
-BADS = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8")
+BADS = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11")
 LOG_NAME = "minimal_driver.jsonl"
 TICK_S = 0.02
 STATE_PERIOD_S = 0.2           # the contract's cadence (and tracer_dora_node's)
@@ -141,6 +143,7 @@ class MinimalTracer:
         self.base_t = None             # time of the last 0x211 / 0x221 (any feedback frame counts as fresh)
         self.base = {"control_mode": 0, "vehicle_state": 0, "error_code": 0, "battery_v": 0.0, "v": 0.0, "w": 0.0}
         self._last_key = self._last_state_t = None
+        self._rearm_on_release = False     # B11: armed when the e-stop came
         self._boot_armed = self.bad == "B1"
         if self._boot_armed:           # B1: armed from the start, no checks
             self.mode = "armed"
@@ -180,7 +183,7 @@ class MinimalTracer:
         if self.estop and self.bad != "B4":
             return self._refuse("estop")
         b = self.base
-        if self.base_t is None or t - self.base_t > self.base_silent_s:
+        if self.bad != "B10" and (self.base_t is None or t - self.base_t > self.base_silent_s):
             return self._refuse("no_base_state")
         if b["control_mode"] == 3:
             return self._refuse("rc_mode")
@@ -193,10 +196,16 @@ class MinimalTracer:
 
     def on_estop(self, t, msg):
         on = msg.get("estop")
-        if isinstance(on, bool):
-            self.estop = on
-            if on:
-                self._begin_stop(t, "estop")
+        if not isinstance(on, bool):
+            return []
+        was, self.estop = self.estop, on
+        if on:
+            if self.bad == "B11" and not was:
+                self._rearm_on_release = self.mode == "armed"
+            self._begin_stop(t, "estop")
+        elif self.bad == "B11" and was and self._rearm_on_release:
+            self._rearm_on_release = False
+            return self.on_arm(t, {"arm": True})          # B11: armed again without an arm
         return []
 
     def on_upstream_lost(self, t):
@@ -229,7 +238,7 @@ class MinimalTracer:
                 self._begin_stop(t, "base_silent")
                 self.standby_pending = True
             elif b["control_mode"] == 3:
-                self._begin_stop(t, "rc_override")
+                self._begin_stop(t, "disarm" if self.bad == "B9" else "rc_override")
             elif b["vehicle_state"] != 0 or b["error_code"] != 0:
                 self._begin_stop(t, "base_fault")
         if self.mode == "armed":

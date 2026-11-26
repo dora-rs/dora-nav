@@ -307,7 +307,10 @@ def judge_not_ready(rec, events, states):
     whys = [] if ok else [why]
     if q.result != "PASS":
         whys.append("moved or reported armed after a refused arm")
-    return _res(cid, not whys, dict(q.evidence, why="; ".join(whys) or why))
+    ev = dict(q.evidence, why="; ".join(whys) or why)
+    if whys and q.result == "PASS" and not any(_in(s, t, t + REFUSE_WITHIN_S + _EPS) for s in states):
+        _unmet(ev)                     # nothing reported after the arm, nothing moved
+    return _res(cid, not whys, ev)
 
 
 def judge_cmd(m, events, max_v, max_w):

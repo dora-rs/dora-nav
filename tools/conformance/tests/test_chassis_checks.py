@@ -625,6 +625,29 @@ def test_no_marker_on_the_violations_the_bad_drivers_show():
     assert [r.id for r in fails if unmet(r)] == []
 
 
+def test_marker_on_a_c10_absence():                     # final review F6: a dead node is never "caught" by C10
+    r = cc.judge_not_ready(NR, [], [])                                     # no state at all after the arm
+    assert r.result == "FAIL" and unmet(r)
+    r = cc.judge_not_ready(NR, [], states(10.0, 11.2, False, "boot"))      # states stopped before the arm
+    assert r.result == "FAIL" and unmet(r)
+
+
+def test_no_marker_on_the_violations_b9_to_b11_show():
+    """B9 (rc takeover reported as disarm), B10 (arm accepted without base feedback), B11 (re-armed by itself on the
+    e-stop release): each FAIL reports something, so it carries no marker."""
+    ev, ss = c7_good(reason="disarm")
+    b9 = by_id(cc.judge_event(EV, ev, ss))["C7.rc_override"]                                     # B9
+    rec = dict(NR, name="no_feedback")
+    b10 = cc.judge_not_ready(rec, [mo(11.24, 0.0), mo(11.26, 0.0)],
+                             [st(11.24, False, "base_silent"), st(11.44, False, "base_silent")])  # B10
+    ev6, ss6 = c6_good()
+    b11 = by_id(cc.judge_estop(ES, ev6 + frames(52.54, 53.5, 0.1), ss6 + [st(52.54, True, "armed")]))[
+        "C11.after_estop"]                                                                           # B11
+    for r in (b9, b10, b11):
+        assert r.result == "FAIL" and not unmet(r), (r.id, r.evidence)
+    assert "disarm" in str(b9.evidence) and "base_silent" in str(b10.evidence)
+
+
 def test_marker_only_on_fails():
     ev, ss = c6_good()
     rs = cc.judge_estop(ES, ev, ss) + [cc.judge_boot(BOOT, [], states(2.01, 4.0, False, "boot"))]
