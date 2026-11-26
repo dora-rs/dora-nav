@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 
+import yaml
+
 from conflib.kit import KitError, load_double, load_kit, missing_events
 from conflib.report import CheckResult, EnvError
 
@@ -23,6 +25,53 @@ def check_work_dir(repo, work):
     w = os.path.realpath(str(work))
     if w == apps or w.startswith(apps + os.sep):
         raise EnvError("--work %s is inside %s: the conformance run never writes into apps/" % (work, apps))
+
+
+def _walk_todo(node, path, out):
+    """Dotted paths (list items as name[i]) of every string, and mapping key, that contains TODO."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            p = "%s.%s" % (path, k) if path else str(k)
+            if "TODO" in str(k) or isinstance(v, str) and "TODO" in v:
+                out.append(p)
+            _walk_todo(v, p, out)
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            p = "%s[%d]" % (path, i)
+            if isinstance(v, str) and "TODO" in v:
+                out.append(p)
+            _walk_todo(v, p, out)
+
+
+def todo_paths(repo, robot):
+    """Fields still holding a TODO (the scaffold's placeholder, tools/conformance/new_kit.py) in robots/<robot>/robot.yaml
+    (plain paths, e.g. kinematics.max_linear), robots/<robot>/kit.yaml ("kit.yaml:claims") and the drivers the profile
+    names ("<driver>:node.path"), in file order. A file that is missing or is not YAML is skipped: loading it reports that."""
+    def load(path):
+        try:
+            with open(path) as f:
+                return yaml.safe_load(f)
+        except (OSError, yaml.YAMLError):
+            return None
+
+    base = os.path.join(str(repo), "robots", robot)
+    robot_d = load(os.path.join(base, "robot.yaml"))
+    found = []
+    _walk_todo(robot_d, "", found)
+    kit = []
+    _walk_todo(load(os.path.join(base, "kit.yaml")), "", kit)
+    found += ["kit.yaml:" + p for p in kit]
+    names = []
+    if isinstance(robot_d, dict):
+        try:
+            names = [robot_d["chassis"]["driver"], robot_d["sensors"]["lidar"]["driver"]]
+        except (KeyError, TypeError):
+            pass
+    for name in dict.fromkeys(n for n in names if isinstance(n, str) and "/" not in n and not n.startswith(".")):
+        drv = []
+        _walk_todo(load(os.path.join(str(repo), "robots", "_drivers", name + ".yaml")), "", drv)
+        found += ["%s:%s" % (name, p) for p in drv]
+    return list(dict.fromkeys(found))
 
 
 def _r(cid, result, evidence=None, clause="L0"):
@@ -108,6 +157,10 @@ def run_static(repo, robot, site, work):
     check_work_dir(repo, work)
     env = declared_env(None, {})   # clean: L0 never depends on the caller's shell
     results = []
+    todo = todo_paths(repo, robot)   # a scaffolded profile: name the fields; the schema's own message may not say TODO
+    if todo:
+        return [_r("static.profile", "FAIL", "TODO left: %s -- fill them in robots/%s/robot.yaml, "
+                   "robots/%s/kit.yaml and the new driver (docs/ROBOT_KIT.md)" % (", ".join(todo), robot, robot))]
     try:
         robot_d, site_d = load_profiles(repo, robot, site)
         check_names(robot_d)

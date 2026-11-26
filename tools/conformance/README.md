@@ -1,0 +1,91 @@
+# tools/conformance：机器人套件一致性测试
+
+给一台车的套件（档案、驱动、替身、场地目标点）做分级检查，并检查检查本身。怎么做一个新套件：`docs/ROBOT_KIT.md`。底盘要守的接口：`docs/CHASSIS_CONTRACT.md`。设计：`docs/superpowers/specs/2026-11-25-robot-kit-conformance-design.md`。
+
+只用 Python 标准库和 PyYAML。所有命令在仓库根目录用系统 `python3` 运行。
+
+## 命令
+
+```bash
+python3 tools/conformance/new_kit.py <车> [--new-driver <驱动>] [--repo DIR]
+python3 tools/conformance/run.py check --robot R --site S --level {0,1,2} [--work DIR] [--report FILE] [--repo DIR]
+python3 tools/conformance/run.py selftest [--work DIR] [--report FILE] [--repo DIR]
+python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|report} [...]
+```
+
+| 命令 | 做什么 |
+|---|---|
+| `new_kit.py` | 生成 `robots/<车>/robot.yaml`（物理量是 `TODO`）和 `kit.yaml`（`claims: 0`）。带 `--new-driver` 再生成驱动描述（`implemented: false`）、`modules/chassis/<驱动>_dora/README.md` 和替身骨架 `double/fake_<驱动>.py`。目标已存在就什么也不写，退出码 2 |
+| `run.py check` | 跑到 `--level` 为止的所有等级，打印每个检查一行和 `level: L<n>`，报告写到 `<work>/report.json`（`--report` 可改）。工作目录默认 `$TMPDIR/conformance/<车>`，不许在仓库的 `apps/` 里。等级 4 在这里被拒绝，用 `live` |
+| `run.py selftest` | 12 个用例：`guard`、`good`、`B1`–`B8`、`tracer_timeout_5s`、`sim_robot_id`。证明检查抓得住 8 种坏驱动、不会误伤好驱动。约 10 分钟，报告 `<work>/selftest_report.json` |
+| `run.py live` | L4 实车清单，一次一步，只在用户说 go 之后运行。参数见 `run.py live --help` 和 `live <步骤> --help` |
+
+`live` 的步骤：`preflight`（只读，查定位可信、重定位跟踪、底盘未武装无故障）、`arm`、`goal --x --y --yaw-deg [--id]`（一个目标，距离不超过 `kit.yaml` 的 `live.max_goal_dist_m`；被打断或目标 ABORTED / CANCELED 时先撤防）、`disarm`、`estop`（车要静止）、`release`、`report --robot R --site S`（把 `live.json` 合进检查报告，写 `report_l4.json`）。它们默认连 UDP 9998，读 `$NAV_LOG_DIR`（默认 `~/nvme/tracer_nav/dora_logs`）里的 `nav_logger` 记录。
+
+## 等级
+
+| 等级 | 内容 | 需要 |
+|---|---|---|
+| L0 | 静态：`static.*` | 只要仓库 |
+| L1 | 底盘契约：`C1`–`C11` | `vcan0`、`dora`、驱动的二进制、替身 |
+| L2 | 仿真整链：`S1`–`S3` | `dora`、Studio 桥（`$STUDIO_BRIDGE_DIR`）、`$DORA_NAV/build/` 里的节点 |
+| L3 | 录包回放（可选） | 没有实现，不参与 |
+| L4 | 实车清单：`L4.*` | 真车、用户在场、每一步用户说 go |
+
+- 顺序是 0、1、2、4。跑一个等级会连带跑所有更低的等级。
+- **SKIP 不算通过。** 没有 `approved_by` 的例外按 FAIL 处理（`kit.exception.<检查编号>`）。有 `approved_by` 的例外把 FAIL 或 SKIP 变成 `EXEMPT`，算通过。
+- 检查编号、证明的内容和对应的契约条款：`docs/ROBOT_KIT.md` 的"期望的结果"。代码在 `conflib/`：`static_checks.py`、`chassis_checks.py`（判定）、`chassis_suite.py`（L1 的运行）、`sim_checks.py` 和 `sim_suite.py`（L2）、`live.py`（L4）、`selftest.py`。
+
+## 退出码
+
+| 命令 | 0 | 1 | 2 |
+|---|---|---|---|
+| `check` | 达到了要求的等级 | 有 FAIL，或没达到 | 用法或环境问题（stderr 一行原因，不产生检查结果） |
+| `selftest` | 12 个全 PASS | 有 FAIL | 用法或环境问题（没有报告） |
+| `live` | 这一步 PASS | 这一步 FAIL | 被拒绝（什么也没发）或环境问题 |
+| `new_kit.py` | 写好了 | 不用 | 目标已存在、名字不合法、`--repo` 不对（什么也没写） |
+
+环境问题**不算驱动的错**：`vcan0` 不存在或没起来、`dora` 找不到或连不上、Studio 二进制缺失、替身中途退出、有残留的 `conf-*` 数据流或替身进程、端口被占，都是退出码 2。
+
+## 端口和名字
+
+| 用途 | 端口 / 名字 |
+|---|---|
+| L1 探针控制 | UDP 19995 |
+| L2 Studio 桥 | TCP 7452 |
+| L2 `nav_command` | UDP 19997 |
+| L4（实车） | UDP 9998，只有 `live` 用 |
+| 绝不使用 | TCP 7450、7451，UDP 19998 |
+| 数据流名 | `conf-<车>-chassis`（L1）、`conf-<robot_id>-sim`（L2）、`conf-selftest-<用例>-chassis`（自检） |
+
+测试里底盘配置的链路参数等于档案的真实值（Tracer 的 `port: can_usb`）时拒绝运行；数据流名和运行中的 `tracer-nav` 冲突、端口被占时也拒绝。
+
+## 环境
+
+- `dora`：在 `PATH` 里，或设 `DORA_BIN`，或 `~/.local/bin/dora`。
+- `DORA_NAV`：提供 `build/` 里的节点二进制，默认 `~/nvme/DORA_NAV`（车上的检出，只读）。Python 脚本、替身和 `render.py` 取自运行这个工具的仓库。
+- `STUDIO_BRIDGE_DIR`：Studio 桥的构建目录，默认 `~/nvme/dora-lab/tmp/nav-bridge-target/release`；桥在其下，`dviz_probe` 和 `dviz_cmd` 在其下的 `examples/`。
+
+### 建立 `vcan0`
+
+L1（Tracer 的替身）和 `selftest` 要虚拟 CAN 口。每次开机建一次，**需要 sudo，由用户或主控来做**：
+
+```bash
+sudo modprobe vcan
+sudo ip link add dev vcan0 type vcan
+sudo ip link set up vcan0
+```
+
+这三条也是 `run.py` 找不到或没起来 `vcan0` 时在 stderr 给出的提示（`conflib/chassis_suite.py` 的 `VCAN_SETUP`）。
+
+## 目录
+
+| 路径 | 内容 |
+|---|---|
+| `run.py` | 入口 |
+| `new_kit.py` | 脚手架 |
+| `conflib/` | 检查、运行、报告、自检、L4 |
+| `nodes/` | L1 用的 Dora 测试节点：`contract_probe.py`（代替安全门发指令并记录 `state`）、`state_monitor.py` |
+| `selftest/minimal_tracer_driver.py` | 自检的参考驱动，带 8 种可以打开的错误（`BAD=B1`…`B8`） |
+| `templates/mission_idle.json` | L2 里空闲的定位任务 |
+| `tests/` | 本工具的单元测试：`python3 -m pytest -q tools/conformance/tests tools/profile/tests` |

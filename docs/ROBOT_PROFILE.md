@@ -152,6 +152,8 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
 
 ## 怎么加一台车
 
+**一台新车要交一整套"套件"（档案、驱动、硬件替身、场地目标点），并通过一致性测试。步骤、规则、"做完"的定义和审查员检查表见 `docs/ROBOT_KIT.md`；脚手架：`python3 tools/conformance/new_kit.py <车> [--new-driver <驱动>]`；测试工具：`tools/conformance/README.md`。** 下面是档案本身的要点，`ROBOT_KIT.md` 以它们为基础。
+
 1. **机器人档案。** 复制 `robots/tracer_mini/robot.yaml`（或草稿 `robots/go2_mid360/robot.yaml`）到 `robots/<新档案名>/robot.yaml`，改 `robot`、`robot_id` 和物理量：
    - 选好 `base_footprint` 参考点，所有车体量都相对它；
    - 雷达安装量的是雷达坐标系的原点和朝向。资料给的是相对 `base_link` 的值时，先换算到 `base_footprint`（Go2 档案的注释里有算法）；
