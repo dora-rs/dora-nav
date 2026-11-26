@@ -115,3 +115,43 @@ def test_exception_outside_the_allow_list_fails_static_kit(tmp_path, check):    
     open(p, "w").write(t.replace("exceptions: []", "exceptions: [{check: %s, reason: r, approved_by: me}]" % check))
     rs = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
     assert rs["static.kit"].result == "FAIL" and check in rs["static.kit"].evidence
+
+
+# --- final fix wave 2, G5 (M4): not_ready must declare no_feedback, unless C10.not_ready is approved -----------------
+
+def _set_double(repo, **over):
+    p = os.path.join(repo, "robots", "_drivers", "tracer_agilex.yaml")
+    d = yaml.safe_load(open(p))
+    d["double"].update(over)
+    yaml.safe_dump(d, open(p, "w"))
+
+
+def _set_exception(repo, entry):
+    p = os.path.join(repo, "robots", "tracer_mini", "kit.yaml")
+    t = open(p).read()
+    open(p, "w").write(t.replace("exceptions: []", "exceptions: [%s]" % entry))
+
+
+@pytest.mark.parametrize("not_ready", [["low_battery"], []])
+def test_double_without_no_feedback_fails(tmp_path, not_ready):
+    repo = make_repo(tmp_path)
+    _set_double(repo, not_ready=not_ready)
+    rs = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert rs["static.double"].result == "FAIL" and "no_feedback" in rs["static.double"].evidence
+    assert "C10.not_ready" in rs["static.double"].evidence
+
+
+@pytest.mark.parametrize("approved, result", [("bob", "PASS"), ("null", "FAIL")])
+def test_double_without_no_feedback_needs_an_approved_c10_not_ready(tmp_path, approved, result):
+    repo = make_repo(tmp_path)
+    _set_double(repo, not_ready=[])
+    _set_exception(repo, "{check: C10.not_ready, reason: r, approved_by: %s}" % approved)
+    rs = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert rs["static.double"].result == result, rs["static.double"].evidence
+
+
+def test_double_with_one_reason_for_two_events_fails(tmp_path):
+    repo = make_repo(tmp_path)
+    _set_double(repo, events={"base_silent": "base_silent", "rc_override": "base_fault", "base_fault": "base_fault"})
+    rs = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert rs["static.double"].result == "FAIL" and "'base_fault'" in rs["static.double"].evidence

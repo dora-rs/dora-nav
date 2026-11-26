@@ -130,14 +130,29 @@ def load_double(driver, driver_file):
     events = dbl["events"]
     if not isinstance(events, dict):
         _fail(f, "double.events", "must be a mapping of event name to reason")
+    seen = {}
     for k, v in events.items():
         if k not in EVENTS:
             _fail(f, "double.events.%s" % k, "unknown event (allowed: %s)" % ", ".join(EVENTS))
         if not isinstance(v, str) or not v:
             _fail(f, "double.events.%s" % k, "must be a non-empty string")
+        if v in seen:                  # C7 tells the events apart only by the reason the driver reports
+            _fail(f, "double.events", "reason %r is declared for both %s and %s: each event needs its own reason"
+                  % (v, seen[v], k))
+        seen[v] = k
     not_ready = _str_list(f, "double.not_ready", dbl.get("not_ready") or [], NOT_READY)
     return {"program": dbl["program"], "args": args, "bind": {"params": dict(params)},
             "requires": requires, "events": dict(events), "not_ready": not_ready}
+
+
+def missing_not_ready(double, exceptions):
+    """["no_feedback"] when the double's not_ready lacks it and no approved C10.not_ready exception exists, else []:
+    every double can stop the base's reports (base_silent is mandatory), so C10 always has one state to test."""
+    if "no_feedback" in (double.get("not_ready") or []):
+        return []
+    if any(e["check"] == "C10.not_ready" and e.get("approved_by") for e in exceptions):
+        return []
+    return ["no_feedback"]
 
 
 def missing_events(double, exceptions):

@@ -10,7 +10,7 @@ import sys
 
 import yaml
 
-from conflib.kit import KitError, load_double, load_kit, missing_events
+from conflib.kit import KitError, load_double, load_kit, missing_events, missing_not_ready
 from conflib.report import CheckResult, EnvError
 
 MODEL_MAX_BYTES = 4 * 1024 * 1024
@@ -208,10 +208,18 @@ def run_static(repo, robot, site, work):
             double = load_double(d, dfile)
         except KitError as e:
             return _r("static.double", "FAIL", str(e))
-        miss = missing_events(double, kit["exceptions"] if kit else [])
+        exceptions = kit["exceptions"] if kit else []
+        bad = []
+        miss = missing_events(double, exceptions)
         if miss:
-            return _r("static.double", "FAIL", "double lacks events: " + ", ".join(miss))
-        return _r("static.double", "PASS", "events " + ", ".join(sorted(double["events"])))
+            bad.append("double lacks events: " + ", ".join(miss))
+        if missing_not_ready(double, exceptions):
+            bad.append("double.not_ready lacks no_feedback (C10 needs it; only an approved C10.not_ready exception "
+                       "waives it)")
+        if bad:
+            return _r("static.double", "FAIL", "; ".join(bad))
+        return _r("static.double", "PASS", "events %s; not_ready %s" % (", ".join(sorted(double["events"])),
+                                                                      ", ".join(double["not_ready"]) or "-"))
     results.append(_guard("static.double", double_check))
 
     if configs.result == "PASS":

@@ -4,7 +4,7 @@ import os
 import pytest
 
 from conflib import kit
-from conflib.kit import KitError, load_double, load_kit, missing_events
+from conflib.kit import KitError, load_double, load_kit, missing_events, missing_not_ready
 from profile_lib.schema import load_driver
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -138,6 +138,7 @@ def drv(**over):
     ({"program": 3}, "double.program"),
     ({"args": "x"}, "double.args"),
     ({"nope": 1}, "double.nope"),
+    ({"events": {"base_silent": "lost", "rc_override": "lost", "base_fault": "fault"}}, "double.events"),
 ])
 def test_double_errors(over, field):
     with pytest.raises(KitError) as e:
@@ -170,3 +171,27 @@ def test_missing_events():
     assert missing_events({"events": {"rc_override": "x", "base_fault": "y"}}, []) == ["base_silent"]
     assert missing_events({"events": {"rc_override": "x", "base_fault": "y"}},
                           [{"check": "C7.base_silent", "reason": "r", "approved_by": "b"}]) == ["base_silent"]
+
+
+# --- final fix wave 2, G5 (M4): the guide's two "must"s on the double ------------------------------------------------
+
+def test_double_event_reasons_must_be_distinct():
+    """C7 tells the events apart by the reason the driver reports; two events with one reason prove nothing."""
+    with pytest.raises(KitError) as e:
+        load_double(drv(events={"base_silent": "base_silent", "rc_override": "stopped", "base_fault": "stopped"}),
+                    "tracer_agilex.yaml")
+    msg = str(e.value)
+    assert "double.events" in msg and "'stopped'" in msg and "rc_override" in msg and "base_fault" in msg
+    assert load_double(drv(events={"base_silent": "a", "rc_override": "b", "base_fault": "c"}), "f.yaml")
+
+
+def test_missing_not_ready():
+    ok = {"check": "C10.not_ready", "reason": "r", "approved_by": "bob"}
+    assert missing_not_ready({"not_ready": ["no_feedback", "low_battery"]}, []) == []
+    assert missing_not_ready({"not_ready": ["no_feedback"]}, []) == []
+    assert missing_not_ready({"not_ready": ["low_battery"]}, []) == ["no_feedback"]
+    assert missing_not_ready({"not_ready": []}, []) == ["no_feedback"]
+    assert missing_not_ready({}, []) == ["no_feedback"]
+    assert missing_not_ready({"not_ready": []}, [ok]) == []                       # an approved C10.not_ready waives it
+    assert missing_not_ready({"not_ready": []}, [dict(ok, approved_by=None)]) == ["no_feedback"]
+    assert missing_not_ready({"not_ready": []}, [dict(ok, check="C7.rc_override")]) == ["no_feedback"]
