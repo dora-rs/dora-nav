@@ -23,8 +23,10 @@ GOOD = "kit_version: 1\nrobot: r1\nstack: lio3d\nclaims: 2\n"
 
 def test_tracer_kit_loads():
     k = load_kit(REPO, "tracer_mini")
-    assert k["claims"] == 4 and k["stack"] == "lio3d"
+    assert k["claims"] == 2 and k["stack"] == "lio3d"              # final fix wave 2, F3: 4 only after L4 on the car
     assert k["live"]["max_goal_dist_m"] == 1.0 and k["exceptions"] == []
+    line = [ln for ln in open(os.path.join(REPO, "robots", "tracer_mini", "kit.yaml")) if ln.startswith("claims:")]
+    assert len(line) == 1 and "4 after the L4 run on the car" in line[0]
 
 
 def test_defaults(tmp_path):
@@ -39,6 +41,9 @@ def test_defaults(tmp_path):
     (GOOD.replace("robot: r1", "robot: other"), "robot"),
     (GOOD.replace("lio3d", "lidar2d"), "stack"),
     (GOOD.replace("claims: 2", "claims: 5"), "claims"),
+    (GOOD.replace("claims: 2", "claims: 3"), "claims"),          # L3 is no level a kit can claim (F3)
+    (GOOD.replace("claims: 2", "claims: -1"), "claims"),
+    (GOOD.replace("claims: 2", "claims: 2.0"), "claims"),
     (GOOD + "live: {max_goal_dist_m: 0}\n", "live.max_goal_dist_m"),
     (GOOD + "live: {bogus: 1}\n", "live.bogus"),
     (GOOD + "exceptions: [{check: C7.x}]\n", "exceptions[0].reason"),
@@ -48,6 +53,17 @@ def test_kit_errors(tmp_path, text, field):
     with pytest.raises(KitError) as e:
         load_kit(make_repo(tmp_path, text), "r1")
     assert field in str(e.value) and "kit.yaml" in str(e.value)
+
+
+@pytest.mark.parametrize("level", [0, 1, 2, 4])
+def test_claims_levels(tmp_path, level):
+    assert load_kit(make_repo(tmp_path, GOOD.replace("claims: 2", "claims: %d" % level)), "r1")["claims"] == level
+
+
+def test_claims_3_names_the_allowed_levels(tmp_path):
+    with pytest.raises(KitError) as e:
+        load_kit(make_repo(tmp_path, GOOD.replace("claims: 2", "claims: 3")), "r1")
+    assert "0, 1, 2 or 4" in str(e.value) and "L3" in str(e.value)
 
 
 def test_missing_file(tmp_path):

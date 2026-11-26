@@ -99,7 +99,8 @@ KIT_YAML = """\
 kit_version: 1                    # schema version of this file
 robot: {robot}                    # must equal this directory's name
 stack: lio3d                      # the only stack the kit knows: LIO 3D localization + Nav2-style navigation
-claims: 0                         # highest level this robot claims (0..4); raise it only when run.py reaches it
+claims: 0                         # the level this kit asserts (0, 1, 2 or 4): a reviewer compares it with the report's
+                                  # level; run.py does not enforce it. Raise it only after run.py reached that level
 live:                             # L4 only (real robot, every step needs the user's go)
   max_goal_dist_m: 1.0            # `live goal` refuses a goal farther than this from the robot
 exceptions: []                    # approved deviations: {{check: C7.rc_override, reason: ..., approved_by: name, date: 2026-11-25}}

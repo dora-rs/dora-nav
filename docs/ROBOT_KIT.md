@@ -70,7 +70,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 | `kit_version` | 整数 | 必填 | 只能是 `1` |
 | `robot` | 字符串 | 必填 | 等于目录名 |
 | `stack` | 字符串 | 必填 | 只能是 `lio3d` |
-| `claims` | 整数 0..4 | 必填 | 声称的最高等级，没达到时 `run.py` 失败。新车 `0`，做完 `2` |
+| `claims` | `0`、`1`、`2` 或 `4` | 必填 | 套件声称达到的等级（L3 不能声称）。审查员拿它和报告里的 `level` 对照；`run.py` 不检查它是否达到。新车 `0`，做完 `2` |
 | `live.max_goal_dist_m` | 数 > 0 | `1.0` | L4 的 `live goal` 拒绝比这更远的目标 |
 | `exceptions` | 列表 | `[]` | 每项 `{check, reason, approved_by, date}`：`check`、`reason` 是非空字符串且必填，`approved_by`、`date` 是字符串或 `null`（见"例外怎么提"） |
 

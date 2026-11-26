@@ -9,6 +9,7 @@ EVENTS = ("base_silent", "rc_override", "base_fault")
 OPTIONAL_EVENTS = ("rc_override", "base_fault")
 NOT_READY = ("no_feedback", "low_battery")
 REQUIRES = ("vcan0",)
+CLAIMS = (0, 1, 2, 4)              # the levels a kit can claim: L3 (replay) is optional and no step towards L4
 # The only checks an approved exception can turn into EXEMPT (docs/ROBOT_KIT.md "例外怎么提"): the C7 events the
 # hardware may lack (no remote, no fault report; the double then declares no such event, C7.<event> is SKIP) and
 # C10.not_ready (chassis_suite: the SKIP when the double declares no not_ready state at all). C10.<name> of a declared
@@ -74,8 +75,8 @@ def load_kit(repo, robot):
         _fail(path, "robot", "must equal the directory name %r" % robot)
     if data["stack"] != "lio3d":
         _fail(path, "stack", 'must be "lio3d"')
-    if not _is_int(data["claims"]) or not 0 <= data["claims"] <= 4:
-        _fail(path, "claims", "must be an integer 0..4")
+    if not _is_int(data["claims"]) or data["claims"] not in CLAIMS:
+        _fail(path, "claims", "must be 0, 1, 2 or 4 (the level the kit asserts; L3 is no level a kit can claim)")
     live = _mapping(path, "live", data.get("live") or {}, ("max_goal_dist_m",))
     dist = live.get("max_goal_dist_m", 1.0)
     if not _is_num(dist) or dist <= 0:
