@@ -2,7 +2,8 @@
 dora is an EnvError (exit 2): an environment problem never counts against the driver under test.
 
 Only dataflows named conf-* are ever started or stopped; one that is already Running is never started a second time
-(the car's own tracer-nav is never touched). The binary: $DORA_BIN, else `dora` on PATH, else ~/.local/bin/dora."""
+(the car's own tracer-nav is never touched). The coordinator is never started here (no `dora up`). The binary:
+$DORA_BIN, else `dora` on PATH, else ~/.local/bin/dora."""
 import json
 import os
 import re
@@ -13,6 +14,8 @@ import subprocess
 from conflib.report import EnvError
 
 CONF_PREFIX = "conf-"
+COORDINATOR_DOWN = ("dora coordinator not reachable: start the car's stack (systemctl --user start dora-nav) or run "
+                    "`dora up` yourself")
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
@@ -43,14 +46,12 @@ def _tail(r, n=2):
 
 
 def running():
-    """{name: "Running"} of the running dataflows (an unnamed one under its uuid). When `dora list` cannot reach the
-    coordinator, `dora up` once and try again; EnvError if it still fails."""
+    """{name: "Running"} of the running dataflows (an unnamed one under its uuid). EnvError when `dora list` cannot
+    reach the coordinator: the tool never starts one (R41, spec section 3: it checks and prints the command; on the
+    car the coordinator belongs to the dora-nav unit)."""
     r = _dora(["list", "-f", "json"])
     if r.returncode != 0:
-        _dora(["up"], timeout=60)
-        r = _dora(["list", "-f", "json"])
-        if r.returncode != 0:
-            raise EnvError("cannot reach the dora coordinator (dora list: %s)" % _tail(r))
+        raise EnvError(COORDINATOR_DOWN)
     out = {}
     for line in r.stdout.splitlines():
         try:

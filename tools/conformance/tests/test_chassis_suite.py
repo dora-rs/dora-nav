@@ -351,18 +351,41 @@ def test_running_parses_json_lines(monkeypatch):
     assert dora_util.running() == {"tracer-nav": "Running", "u3": "Running"}
 
 
-def test_running_brings_dora_up_once(monkeypatch):
+COORD_MSG = ("dora coordinator not reachable: start the car's stack (systemctl --user start dora-nav) or run "
+             "`dora up` yourself")
+
+
+def test_running_never_brings_dora_up(monkeypatch):               # R41: the coordinator is the car's dora-nav's
     calls = []
-    answers = iter([cp(1, "", "could not connect"), cp(0, ""), cp(0, LIST)])
-    monkeypatch.setattr(dora_util, "_dora", lambda args, cwd=None, timeout=30: calls.append(args) or next(answers))
-    assert "tracer-nav" in dora_util.running()
-    assert calls == [["list", "-f", "json"], ["up"], ["list", "-f", "json"]]
+    monkeypatch.setattr(dora_util, "_dora", lambda args, cwd=None, timeout=30: calls.append(args) or
+                        cp(1, "", "could not connect"))
+    with pytest.raises(EnvError) as e:
+        dora_util.running()
+    assert str(e.value) == COORD_MSG
+    assert calls == [["list", "-f", "json"]]
 
 
 def test_running_unreachable_is_env_error(monkeypatch):
     monkeypatch.setattr(dora_util, "_dora", lambda args, cwd=None, timeout=30: cp(1, "", "could not connect"))
-    with pytest.raises(EnvError, match="coordinator"):
+    with pytest.raises(EnvError, match="coordinator not reachable"):
         dora_util.running()
+
+
+def test_no_dora_up_subprocess_ever(monkeypatch, tmp_path):
+    """Every dora_util entry point against an unreachable coordinator: no subprocess is ever `dora up`."""
+    argvs = []
+
+    def fake_run(argv, **kw):
+        argvs.append(list(argv))
+        return cp(1, "", "could not connect")
+    monkeypatch.setenv("DORA_BIN", "/fake/dora")
+    monkeypatch.setattr(dora_util.subprocess, "run", fake_run)
+    for call in (dora_util.running, lambda: dora_util.start("/w/x.yml", "conf-a", "/w"),
+                 lambda: dora_util.stop("conf-a")):
+        with pytest.raises(EnvError, match="coordinator not reachable"):
+            call()
+    assert argvs and all(a[0] == "/fake/dora" for a in argvs)
+    assert [a for a in argvs if "up" in a[1:]] == []
 
 
 def test_dora_missing_is_env_error(monkeypatch):
