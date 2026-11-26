@@ -24,13 +24,13 @@ from profile_lib.render_dataflow import ID_RE  # noqa: E402
 REPO = os.path.dirname(os.path.dirname(HERE))
 
 ROBOT_YAML = """\
-# {robot}: robot profile scaffolded by tools/conformance/new_kit.py (docs/ROBOT_KIT.md). Every TODO is a value you
-# must take from the vendor's material and write HERE ONLY: tools/profile derives every node's speed caps, footprint,
-# extrinsics and network settings from this file (docs/ROBOT_PROFILE.md). `run.py check --level 0` fails while a TODO
-# is left. Structure and comments follow robots/tracer_mini/robot.yaml, the reference.
+# {robot}: robot profile scaffolded by tools/conformance/new_kit.py (docs/ROBOT_KIT.md). Every placeholder value is
+# one you must take from the vendor's material and write HERE ONLY: tools/profile derives every node's speed caps,
+# footprint, extrinsics and network settings from this file (docs/ROBOT_PROFILE.md). `run.py check --level 0` fails
+# while a placeholder is left. Structure and comments follow robots/tracer_mini/robot.yaml, the reference.
 # Angles in radians. All body-fixed values are in base_footprint = the point on the ground that is the body reference
-# (differential robot: the turning centre; legged robot: below the body centre). TODO: say where it is and how you
-# measured it.
+# (differential robot: the turning centre; legged robot: below the body centre). Replace this sentence: say where it
+# is on this robot and how you measured it.
 robot: {robot}                    # must equal this directory's name
 robot_id: {robot}                 # Studio / Zenoh dviz/<robot_id>/..., dataflow name prefix
 # apps_dir and dataflow_name default to robot_id and <robot_id>-nav. The boot scripts (apps/tracer/autostart.sh) serve
@@ -111,7 +111,7 @@ exceptions: []                    # approved deviations: {{check: C7.rc_override
 DRIVER_YAML = """\
 # Chassis driver {name}, scaffolded by tools/conformance/new_kit.py (docs/ROBOT_KIT.md). NOT implemented yet.
 # The node must keep docs/CHASSIS_CONTRACT.md: cmd_vel / arm / estop / tick in, odom / state out. Implement it in
-# modules/chassis/{name}_dora/, then fill every TODO, add config: and set implemented: true.
+# modules/chassis/{name}_dora/, then fill every placeholder value, add config: and set implemented: true.
 name: {name}
 kind: chassis
 implemented: false
@@ -136,7 +136,7 @@ node:                             # the dataflow node block; its id is the profi
   outputs: [odom, state]
 double:                           # the conformance kit's stand-in for the hardware (tools/conformance)
   program: modules/chassis/{name}_dora/double/fake_{name}.py   # relative to the repo; protocol in the program's docstring
-  args: []                        # TODO: arguments the double needs, e.g. [--iface, vcan0]
+  args: []                        # the arguments the double needs, e.g. [--iface, vcan0] ([] when none)
   bind: {{params: {{TODO: TODO}}}}   # chassis.params overrides for the test run: point the driver at the double, never at the real link
   requires: [vcan0]               # host prerequisites the runner checks first. The only value known today is vcan0 (a
                                   # SocketCAN base): for a non-CAN double (e.g. Go2 over DDS) write [] or leave it out

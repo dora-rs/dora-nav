@@ -23,7 +23,14 @@
 
 `scripts/sim_mission.py`：按场景 JSON（`SCENARIO`）依次发目标、武装安全门、替 loc_trust / loc_refine 发状态和脚本事件（丢定位、急停、沉默…），`OUT_DIR` 下记录全部收发。`config/mission_garage.json` = P (0, 1) → Q (1.5, 1.5) → P5 (0, 0)（`garage_20261121` 上用户确认的点）。
 
-`apps/nav_sim2d.yml`：sim2d → astar_planner → pure_pursuit → cmd_gate，goal_resume 当目标入口。在 `apps/` 下 `dora run nav_sim2d.yml`（先按本机改地图路径）。
+`apps/nav_sim2d.yml`：sim2d → astar_planner → pure_pursuit → cmd_gate，goal_resume 当目标入口。sim2d 读由档案生成的 `sim_gen/sim2d.json`（地图、起点 = 场地的冷启动位姿、轮廓、雷达位置、`cmd_timeout_s`，不再手写），四个导航节点也读 `sim_gen/` 里的配置。在 `apps/` 下先生成，再运行：
+
+```bash
+python3 ../tools/profile/render.py --robot tracer_mini --site garage_20261121 --configs-only --out sim_gen
+dora run nav_sim2d.yml
+```
+
+地图不在场地档案写的位置时，按 `nav_sim2d.yml` 开头的说明用 `SIM2D_MAP`（和规划器的 `PLANNER_MAP`）改。`config/sim2d_garage.json` 仍是 sim2d 不带参数时的默认配置（起点 P5），`nav_sim2d.yml` 不用它。
 
 ## 测试
 

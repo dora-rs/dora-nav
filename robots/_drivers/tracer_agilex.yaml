@@ -27,5 +27,5 @@ double:                           # the conformance kit's stand-in for the base 
   args: [--iface, vcan0]
   bind: {params: {port: vcan0}}   # chassis.params overrides for the test run (never the real link)
   requires: [vcan0]               # host prerequisites the runner checks first (exit 2 when missing)
-  events: {base_silent: base_silent, rc_override: rc_override, base_fault: base_fault}   # event: how the double raises it
+  events: {base_silent: base_silent, rc_override: rc_override, base_fault: base_fault}   # event: the reason the driver reports for it (C7)
   not_ready: [no_feedback, low_battery]   # states in which the base reports not ready

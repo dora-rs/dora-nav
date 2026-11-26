@@ -161,3 +161,29 @@ def test_cli_check_level0_on_scaffold_exits_1(tmp_path):
                         "--repo", repo, "--work", str(tmp_path / "w")],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     assert p.returncode == 1 and "FAIL static.profile" in p.stdout and "TODO left" in p.stdout
+
+
+def test_scaffold_yaml_has_todo_only_as_values(tmp_path):
+    """Final fix wave 2, G8 (M9): in the scaffolded YAML every TODO is a field's placeholder, never in a comment, so
+    once every field is filled the reviewer's `grep -rn TODO` over the kit's YAML comes back clean."""
+    repo = make_repo(tmp_path)
+    assert run_new_kit(repo, "demo", "--new-driver", "demo_base").returncode == 0
+    for rel in ("robots/demo/robot.yaml", "robots/demo/kit.yaml", "robots/_drivers/demo_base.yaml"):
+        for n, line in enumerate(open(os.path.join(repo, rel)), 1):
+            comment = line.split("#", 1)[1] if "#" in line else ""
+            assert "TODO" not in comment, "%s:%d: %s" % (rel, n, line)
+
+
+def test_scaffold_with_every_field_filled_greps_clean(tmp_path):
+    """Fill every TODO field (the values static.profile names) as an author would, comments untouched: no TODO left
+    in the kit's YAML."""
+    repo = make_repo(tmp_path)
+    assert run_new_kit(repo, "demo", "--new-driver", "demo_base").returncode == 0
+    for rel in ("robots/demo/robot.yaml", "robots/demo/kit.yaml", "robots/_drivers/demo_base.yaml"):
+        path = os.path.join(repo, rel)
+        lines = []
+        for line in open(path):
+            code, sep, comment = line.partition("#")
+            lines.append(code.replace("TODO", "x") + sep + comment)
+        open(path, "w").write("".join(lines))
+        assert "TODO" not in open(path).read(), rel

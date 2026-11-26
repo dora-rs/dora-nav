@@ -145,7 +145,16 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 
 后两项必须有，除非这台车的硬件根本没有遥控器或故障上报，而且 `kit.yaml` 里有**经批准**的例外（见下）。
 
-替身要模拟**真实硬件**，不是模拟驱动：硬件怎么上报状态、什么时候算失联、收到什么指令算停车，都按厂商资料。逻辑和 I/O 分开（参考 `modules/chassis/tracer_dora_node/double/fake_tracer_base.py`：`FakeBase` 只有逻辑，`main()` 做 I/O），逻辑部分用单元测试覆盖（`tools/conformance/tests/test_fake_base_logic.py` 是范例）。
+替身要模拟**真实硬件**，不是模拟驱动：硬件怎么上报状态、什么时候算失联、收到什么指令算停车，都按厂商资料。逻辑和 I/O 分开（参考 `modules/chassis/tracer_dora_node/double/fake_tracer_base.py`：`FakeBase` 只有逻辑，`main()` 做 I/O），逻辑部分用单元测试覆盖。
+
+- 测试放在替身旁边：`modules/chassis/<驱动>_dora/double/tests/test_fake_<驱动>.py`。**不要放进 `tools/conformance/tests/`**（规则 7：不改 `tools/conformance/`）。
+- 测试文件开头把 `double/` 加进 `sys.path`，再导入替身：
+  ```python
+  sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+  from fake_<驱动> import FakeHardware
+  ```
+- 在仓库根目录运行：`python3 -m pytest -q modules/chassis/<驱动>_dora/double/tests`。
+- 写法可以参考 Tracer 替身的测试 `tools/conformance/tests/test_fake_base_logic.py`。它在那里，是因为 Tracer 是工具自带的参照套件，不是给新套件的位置。
 
 ## 第 4 步：模型（可选）
 
@@ -174,7 +183,7 @@ test_goals:
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0   # 不需要别的东西
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 1   # 要 vcan0、dora、驱动二进制，约几分钟
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 2   # 还要 Studio 桥和工具，TCP 7452、UDP 19997 空闲
-python3 tools/conformance/run.py selftest                                      # 检查本身的自检，约 10 分钟，要 12/12
+python3 tools/conformance/run.py selftest                                      # 检查本身的自检，约 13 分钟，要 16/16
 ```
 
 - 跑一个等级会连带跑比它低的所有等级。每个检查一行 `PASS|FAIL|SKIP|EXEMPT <编号> — <证据>`，最后一行 `level: L2`。完整报告在 `<work>/report.json`。
@@ -230,7 +239,7 @@ python3 tools/conformance/run.py selftest                                      #
 
 **L4**（实车，只能用户在场时跑，见"做完的定义"）：`L4.trust`、`L4.refine`、`L4.chassis`（开始前状态）、`L4.arm`、`L4.goal`、`L4.disarm`、`L4.estop`、`L4.release`。
 
-**selftest** 12 个：`selftest.guard`、`selftest.good`、`selftest.B1` … `selftest.B8`、`selftest.tracer_timeout_5s`、`selftest.sim_robot_id`。它们证明检查自己抓得住 8 种坏驱动，所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 12/12。
+**selftest** 16 个：`selftest.guard`、`selftest.guard_double_args`、`selftest.good`、`selftest.B1` … `selftest.B11`、`selftest.tracer_timeout_5s`、`selftest.sim_robot_id`。它们证明检查自己抓得住 11 种坏驱动，所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 16/16。
 
 ## 规则
 
@@ -261,9 +270,9 @@ exceptions:
 ## 做完的定义
 
 1. L0、L1、L2 都通过：`run.py check --level 2` 退出码 0，最后一行 `level: L2`，没有 FAIL，没有 SKIP（已批准例外变成的 EXEMPT 除外；SKIP 不算通过，比如没声明 `not_ready` 的 `C10.not_ready`）。
-2. `run.py selftest` 仍然 12/12 PASS。
+2. `run.py selftest` 仍然 16/16 PASS。
 3. 审查员（另一个代理或人）按下面的检查表看过。
-4. 单元测试仍然全过：`python3 -m pytest -q tools/conformance/tests tools/profile/tests`，以及 `cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`。
+4. 单元测试仍然全过：`python3 -m pytest -q tools/conformance/tests tools/profile/tests`，以及 `cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`；你的替身自己的测试也全过：`python3 -m pytest -q modules/chassis/<驱动>_dora/double/tests`。
 5. `kit.yaml` 的 `claims` 只写已经达到的等级（做完是 2）。`claims: 4` 要等 L4 在实车上通过才写。
 6. 交付时附上"待用户确认"清单：猜过的值、拿不到出处的值、提出的例外。
 

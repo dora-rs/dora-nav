@@ -105,6 +105,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `node` | 数据流里的节点块：`id`（只有雷达写；底盘的 id 是档案的 `chassis.node_id`）、`path`、`restart_policy`、`restart_delay`、`max_restart_delay`、`args`、`env`、`inputs`、`outputs`。占位符：`@GEN@`（`gen`）、`@LIDAR@`、`@CHASSIS@`（两个节点的 id）。未知字段报错 |
 | `config` | 节点配置怎么生成：`default`（默认配置，相对仓库）、`from_profile`（`配置里的路径: 档案字段`，列表元素写 `[0]` 或 `[*]`）、`required_params`（底盘：`chassis.params` 必须有的键）。没写 `config` 的驱动不生成配置文件；已实现的驱动必须有 |
 | `bringup_link_param` | 底盘：`chassis.params` 里哪个参数是开机要等 UP 的网口（Tracer：`port`） |
+| `double` | 底盘：一致性测试（`tools/conformance`）用的硬件替身。`program`（相对仓库）、`args`、`bind.params`（测试时覆盖 `chassis.params` 的每个键，不许等于真实值）、`requires`（现在只认 `vcan0`）、`events`（`{事件: 驱动对它报的 reason}`，reason 互不相同）、`not_ready`（至少 `no_feedback`）。只是测试用，不进生成结果。详见 `docs/ROBOT_KIT.md` 的 3b |
 
 ## 命令行
 
@@ -114,7 +115,7 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
 
 - **完整生成**写到 `apps/<apps_dir>/`：
   - `<dataflow_name>.gen.yml`：数据流。在这个目录里运行：`dora start tracer-nav.gen.yml --name tracer-nav`（开机时由 `autostart.sh` 做）；
-  - `gen/`：各节点配置（`hdl.json`、`super_lio.yaml`、`loc_refine.yaml`、`loc_trust.json`、`goal_resume.json`、`astar_planner.json`、`pure_pursuit.json`、`cmd_gate.json`、`cloud_to_scan.json`、`chassis.json`、`lidar.json`）、桥配置 `bridge.json`、开机参数 `bringup.env`。
+  - `gen/`：各节点配置（`hdl.json`、`super_lio.yaml`、`loc_refine.yaml`、`loc_trust.json`、`goal_resume.json`、`astar_planner.json`、`pure_pursuit.json`、`cmd_gate.json`、`cloud_to_scan.json`、`chassis.json`、`lidar.json`，以及仿真 `sim2d` 用的 `sim2d.json`）、桥配置 `bridge.json`、开机参数 `bringup.env`。
   - 都是生成文件，不进版本库，不要手改：下次生成会覆盖。
 - `--configs-only`：只生成节点配置和 `bridge.json`，不生成数据流和 `bringup.env`；底盘驱动没实现也不报错。
 - `--out DIR`：只能和 `--configs-only` 一起用，写到 `DIR` 而不是 `apps/<apps_dir>/gen/`。仿真和测试用它，不碰车上用的 `gen/`。比如 `apps/nav_sim2d.yml` 和 `apps/super_lio.yml` 读 `apps/sim_gen/`，运行前在 `apps/` 下先跑：

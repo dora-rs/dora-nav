@@ -17,7 +17,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 |---|---|
 | `new_kit.py` | 生成 `robots/<车>/robot.yaml`（物理量是 `TODO`）和 `kit.yaml`（`claims: 0`）。带 `--new-driver` 再生成驱动描述（`implemented: false`）、`modules/chassis/<驱动>_dora/README.md` 和替身骨架 `double/fake_<驱动>.py`。目标已存在就什么也不写，退出码 2 |
 | `run.py check` | 跑到 `--level` 为止的所有等级，打印每个检查一行和 `level: L<n>`，报告写到 `<work>/report.json`（`--report` 可改）。工作目录默认 `$TMPDIR/conformance/<车>`，不许在仓库的 `apps/` 里。等级 4 在这里被拒绝，用 `live` |
-| `run.py selftest` | 12 个用例：`guard`、`good`、`B1`–`B8`、`tracer_timeout_5s`、`sim_robot_id`。证明检查抓得住 8 种坏驱动、不会误伤好驱动。约 10 分钟，报告 `<work>/selftest_report.json` |
+| `run.py selftest` | 16 个用例：`guard`、`guard_double_args`、`good`、`B1`–`B11`、`tracer_timeout_5s`、`sim_robot_id`。证明检查抓得住 11 种坏驱动、不会误伤好驱动。约 13 分钟，报告 `<work>/selftest_report.json` |
 | `run.py live` | L4 实车清单，一次一步，只在用户说 go 之后运行。参数见 `run.py live --help` 和 `live <步骤> --help` |
 
 `live` 的步骤：`preflight`（只读，查定位可信、重定位跟踪、底盘未武装无故障）、`arm`、`goal --x --y --yaw-deg [--id]`（一个目标，距离不超过 `kit.yaml` 的 `live.max_goal_dist_m`；被打断或目标 ABORTED / CANCELED 时先撤防）、`disarm`、`estop`（车要静止）、`release`、`report --robot R --site S`（把 `live.json` 合进检查报告，写 `report_l4.json`）。它们默认连 UDP 9998，读 `$NAV_LOG_DIR`（默认 `~/nvme/tracer_nav/dora_logs`）里的 `nav_logger` 记录。
@@ -41,7 +41,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | 命令 | 0 | 1 | 2 |
 |---|---|---|---|
 | `check` | 达到了要求的等级 | 有 FAIL，或没达到 | 用法或环境问题（stderr 一行原因，不产生检查结果） |
-| `selftest` | 12 个全 PASS | 有 FAIL | 用法或环境问题（没有报告） |
+| `selftest` | 16 个全 PASS | 有 FAIL | 用法或环境问题（没有报告） |
 | `live` | 这一步 PASS | 这一步 FAIL | 被拒绝（什么也没发）或环境问题 |
 | `new_kit.py` | 写好了 | 不用 | 目标已存在、名字不合法、`--repo` 不对（什么也没写） |
 
@@ -86,6 +86,6 @@ sudo ip link set up vcan0
 | `new_kit.py` | 脚手架 |
 | `conflib/` | 检查、运行、报告、自检、L4 |
 | `nodes/` | L1 用的 Dora 测试节点：`contract_probe.py`（代替安全门发指令并记录 `state`）、`state_monitor.py` |
-| `selftest/minimal_tracer_driver.py` | 自检的参考驱动，带 8 种可以打开的错误（`BAD=B1`…`B8`） |
+| `selftest/minimal_tracer_driver.py` | 自检的参考驱动，带 11 种可以打开的错误（`BAD=B1`…`B11`） |
 | `templates/mission_idle.json` | L2 里空闲的定位任务 |
 | `tests/` | 本工具的单元测试：`python3 -m pytest -q tools/conformance/tests tools/profile/tests` |
