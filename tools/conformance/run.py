@@ -9,7 +9,9 @@ selftest (conflib/selftest.py; needs vcan0, dora, the built tracer_dora_node and
 one line per case as it ends, the report in <work>/selftest_report.json ("level": null: no conformance level); exit 0
 every selftest.* PASS, 1 otherwise, 2 usage or environment error (no report).
 live: one checklist step per call (preflight, arm, goal, disarm, estop, release, report), each only after the user's
-go; exit 0 PASS, 1 FAIL, 2 refused (nothing sent) or environment error.
+go; exit 0 PASS, 1 FAIL, 2 refused (nothing sent), an environment error or an internal error. A 2 can come after a
+command went out (conflib/live.py, "Exit 2"): after a goal went out, an internal error exits 2 only once the backstop
+has sent the one disarm and recorded L4.goal FAIL.
 Every command: an internal error (a bug in the tool, an unexpected OSError...) prints "internal error (not a
 verdict): <type>: <message>" and the traceback on stderr and exits 2, never 1 (1 is a verdict: FAIL).
 check / selftest: Ctrl-C, SIGTERM and SIGHUP raise KeyboardInterrupt (the first one counts, later ones are ignored

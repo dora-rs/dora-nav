@@ -11,7 +11,7 @@ import pytest
 
 import run as runmod
 from conflib import live
-from conflib.report import CheckResult, write_report
+from conflib.report import CheckResult, EnvError, write_report
 
 REPO = runmod.REPO
 T0 = 1795650000.0          # fake wall clock at the end of the primed history
@@ -1050,6 +1050,48 @@ def test_goal_other_exception_escaping_still_disarms_once(tmp_path, robot, monke
     assert goal(tmp_path, 1.0, -0.2, 30) == 2           # run.py: a crash is exit 2, not a verdict (final review F4)
     assert robot.cmds() == ["goal", "disarm"]
     assert "internal error (not a verdict): RuntimeError: escaped" in capsys.readouterr().err
+
+
+# --- pre-phase-2 P7: exit 2 after the goal went out (what live.py's docstring and the README say) ----------------------
+
+def test_goal_internal_error_after_the_goal_exits_2_after_the_backstop_disarmed_and_recorded(tmp_path, robot,
+                                                                                            monkeypatch, capsys):
+    """run.py's catch-all (final review F4) turns the escaping error into exit 2, but only after cmd_live's backstop
+    sent the one disarm and recorded L4.goal FAIL."""
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+    orig, calls = live._ignore_signals, []
+
+    def boom():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("escaped")
+        orig()
+    monkeypatch.setattr(live, "_ignore_signals", boom)
+    assert goal(tmp_path, 1.0, -0.2, 30) == 2
+    assert robot.cmds() == ["goal", "disarm"]
+    (e,) = [x for x in entries(tmp_path) if x["step"] == "goal"]
+    assert e["backstop"] is True and e["disarm"] == "confirmed"
+    assert [(r["id"], r["result"]) for r in e["results"]] == [("L4.goal", "FAIL")]
+    assert "internal error (not a verdict)" in capsys.readouterr().err
+
+
+def test_goal_succeeded_but_unrecorded_exits_2_and_stays_armed(tmp_path, robot, monkeypatch, capsys):
+    """live.json cannot be written when the goal ends SUCCEEDED: exit 2 with the goal sent, no disarm (SUCCEEDED
+    leaves the robot armed on purpose) and no L4.goal recorded."""
+    armed_robot(tmp_path, robot)
+    real = live.append_entry
+
+    def append(work, entry):
+        if entry.get("step") == "goal":
+            raise EnvError("cannot write live.json: disk full")
+        real(work, entry)
+    monkeypatch.setattr(live, "append_entry", append)
+    assert goal(tmp_path, 1.0, -0.2, 30) == 2
+    assert robot.cmds() == ["goal"] and robot.armed is True
+    assert results(tmp_path, "goal") == []
+    err = capsys.readouterr().err
+    assert "cannot write live.json: disk full" in err and "internal error" not in err
 
 
 def test_goal_sighup_is_ctrl_c(tmp_path, robot):

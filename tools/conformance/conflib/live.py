@@ -5,7 +5,8 @@ It talks to the running navigation dataflow only through nav_command (tools/trac
 default ~/nvme/tracer_nav/dora_logs; one <input>.jsonl per input, each line {"recv": wall time, "msg": {...}}).
 Freshness compares recv with time.time().
 
-Steps (results appended to <work>/live.json; exit 0 PASS, 1 FAIL, 2 refused or environment problem):
+Steps (results appended to <work>/live.json; exit 0 PASS, 1 FAIL, 2 refused (nothing sent), an environment problem
+or an internal error -- 2 can come after a command went out, see "Exit 2" below):
   preflight  sends nothing: L4.trust / L4.refine / L4.chassis, prints the pose
   arm        needs the latest preflight PASS, < 120 s old, same run, no e-stop latched; L4.arm
   goal       needs chassis + gate armed, no e-stop, the goal <= max_goal_dist_m from a fresh pose; L4.goal.
@@ -21,7 +22,16 @@ Steps (results appended to <work>/live.json; exit 0 PASS, 1 FAIL, 2 refused or e
              when a merged result is older than the check report (its meta.time, else the file's time) or the
              merged results come from more than one nav_logger run
 Every step except disarm first checks that live.json is readable and <work> writable (refused otherwise). A refused
-step sends nothing. No step sends another step's command, retries, or chains into the next step."""
+step sends nothing. No step sends another step's command, retries, or chains into the next step.
+
+Exit 2 does not always mean that nothing was sent (each case says why on stderr):
+  - goal: an internal error after the goal went out (run.py's catch-all, "internal error (not a verdict)") exits 2
+    only after cmd_live's backstop has sent the one disarm and recorded L4.goal FAIL in live.json (backstop: true;
+    when live.json cannot be written it says so instead);
+  - any step whose command went out but whose result cannot be written to live.json: the command is sent, the result
+    not recorded. For goal that is after its one disarm, or after SUCCEEDED / a rejected goal with the robot still
+    armed;
+  - disarm without a nav_logger run to verify it: sent, then exit 2."""
 import argparse
 import json
 import math
