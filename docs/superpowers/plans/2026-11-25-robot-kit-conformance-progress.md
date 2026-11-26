@@ -62,7 +62,7 @@
 
 ## 替用户做的裁定
 
-R1–R45 和每一轮修复的裁定都记在执行记录里（`.superpowers/sdd/…/progress.md`，不进 git）。影响行为的主要几条：
+R1–R45 和每一轮修复的裁定都记在执行记录里。执行记录不进 git，已打包在 `~/nvme/superlio/backups/robot-kit-superpowers.tgz`，包里的 `progress.md` 是记录本身，另有各任务的说明、报告和审查用的 diff。影响行为的主要几条：
 
 | 裁定 | 内容 |
 |---|---|
