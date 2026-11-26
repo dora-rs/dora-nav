@@ -1,8 +1,11 @@
 # Phase 2 handoff: the Go2 kit on opt5
 
-> **Status (2026-11-26 evening): this handoff is partly superseded.** Read `2026-11-26-phase2-go2-progress.md` first:
-> it has the current state and where to continue. §3, §4 and §6 below were replaced by the phase-2 design and plan
-> (option C; dora main not needed); §7 (rules) still applies.
+> **Status (2026-11-26): this handoff is partly superseded.** Read `2026-11-26-phase2-go2-progress.md` first: it has
+> the current state and where to continue. §3, §4 and §6 below were replaced by the phase-2 design and plan (option C;
+> dora main not needed); §7 (rules) still applies. The Go2 kit is done and merged into `feature/go2-kit` (`93fe3b7`):
+> Go2 L0–L2 passed 3 times in a row on opt5, Tracer L2 and `selftest` 17/17 still green, one human change. The drafts
+> in item 6 below are now the kit (`robots/go2_mid360/`, `robots/_drivers/go2_twist.yaml`,
+> `modules/chassis/go2_twist_dora/`). L4 (the real Go2 moving) has not been run.
 
 Date: 2026-11-26. From: the Orin session (Tracer Mini). To: the new Claude session on opt5, which owns phase 2 from here on.
 

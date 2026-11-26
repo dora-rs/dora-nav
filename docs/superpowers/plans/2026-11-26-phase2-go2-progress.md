@@ -47,24 +47,18 @@
 | 3 写简报 | **完成** | `~/Public/go2_project/docs/go2-hardware-link-brief.md`（过目时 sha256 开头 `c33372844c45e246`）；用户 2026-11-26 过目通过。审查后更正 §4 一处（松开摇杆后的全零帧数），现在 `519e3a361594168a`，见 10.7 |
 | 4 生成代理 | **完成** | `9982184`（`feature/go2-kit-gen`）；代理自报 L0–L2 全 PASS。`test_go2_draft.py` 由主控改（人工改动 1，`cb9fcda`）。见第 10 节 |
 | 5 审查代理 | **完成** | 审查结果、核实和用户的决定见 10.6；生成代理按它修改，`3ebcbb8`（10.8） |
-| 6 复核和记录 | **Step 1–4 完成**；Step 5（合并）等用户同意 | Go2 L2 3/3、Tracer L2、`selftest` 17/17、单元测试和 GTest 全过，见第 11 节；人工改动见 10.7 |
-| 7 收尾 | 未开始 | |
+| 6 复核和记录 | **完成** | Go2 L2 3/3、Tracer L2、`selftest` 17/17、单元测试和 GTest 全过，见第 11 节；人工改动见 10.7。用户 2026-11-26 同意后合并：`93fe3b7` |
+| 7 收尾 | **完成** | `2026-11-26-phase2-wrapup.md`：ROBOT_KIT 修改建议 26 条（只列，不改）、L4 之前要做的事 |
 
-## 4. 下一步：任务 4（用户说"开始"之后）
+## 4. 下一步
 
-1. 建生成代理的 worktree，并在里面编一次 `build/`（约 8 分钟，`-j4`，SoC 到 85 °C）：
-   ```bash
-   cd /home/demo/nvme/dora-lab/tmp/DORA_NAV-go2
-   git worktree add ~/nvme/dora-lab/tmp/DORA_NAV-go2-gen -b feature/go2-kit-gen feature/go2-kit
-   # 照 ~/nvme/dora-lab/tmp/build_nav.sh，但 -S/-B 指向新 worktree：
-   source ~/dora-lab/env.sh; unset CMAKE_PREFIX_PATH AMENT_PREFIX_PATH COLCON_PREFIX_PATH
-   W=~/nvme/dora-lab/tmp/DORA_NAV-go2-gen
-   cmake -S $W -B $W/build -DCMAKE_BUILD_TYPE=Release -DDORA_ROOT=$HOME/dora-lab/deps/install/dora \
-         -DCMAKE_PREFIX_PATH=$HOME/dora-lab/deps/install -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON
-   cmake --build $W/build -j4
-   ```
-2. 启动生成代理，提示词按计划任务 4 Step 2：只给任务、输入（该 worktree + `~/Public/go2_project/` 只读）、环境、规则（计划 Global Constraints 的"Go2 安全""环境""一致性运行""共享代码不动"原文）、交付要求。不给别的提示。
-3. 代理提问时只答事实，逐条记下（问题、回答、算不算人工改动）。
+实施计划的任务 0–7 都做完了（2026-11-26）。Go2 套件合并在 `feature/go2-kit`（`93fe3b7`），gen worktree `~/nvme/dora-lab/tmp/DORA_NAV-go2-gen`（`feature/go2-kit-gen`）留着，用户同意后可以删。接下来都要先和用户商量：
+
+1. `ROBOT_KIT.md` 和别的共享文档、共享代码按 `2026-11-26-phase2-wrapup.md` 第 2 节修改（逐条定改不改）。
+2. 另出计划：开机脚本通用化和 Go2 的 L4（同一文件第 3 节；每一步让车动都要用户说 go）。
+3. 要不要把 `feature/go2-kit` 合到别的分支、推送：用户定。
+
+（原来这一节是任务 4 的操作步骤，已经做完；记录在第 10 节。）
 
 ## 5. 环境现状（2026-11-26 晚）
 
