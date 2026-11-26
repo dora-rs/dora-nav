@@ -562,7 +562,7 @@ def test_run_sim_never_touches_the_real_ports(faked):
             assert argv[argv.index("--port") + 1] == "19997"
     with open(os.path.join(faked.work, "conf_sim.yml")) as f:
         assert not REAL_PORTS.search(f.read())
-    assert faked.bridge["listen"] == ["tcp/0.0.0.0:7452"]
+    assert faked.bridge["listen"] == ["tcp/127.0.0.1:7452"]
     assert faked.bridge["cmd"]["forward"] == "127.0.0.1:19997" and faked.bridge["cmd"]["goal_enabled"] is True
     assert "tracer-nav" not in faked.stops
 
@@ -755,6 +755,7 @@ def test_model_sha_mismatch_fails_s3_model(faked):
 
 def test_bridge_config_with_a_real_port_is_refused(faked):
     for mut in (lambda b: dict(b, listen=["tcp/0.0.0.0:7450"]),
+                lambda b: dict(b, listen=["tcp/0.0.0.0:7452"]),
                 lambda b: dict(b, cmd=dict(b["cmd"], forward="127.0.0.1:9998"))):
         with pytest.raises(EnvError, match="refusing"):
             go(faked, mutate_bridge=mut)
@@ -762,18 +763,25 @@ def test_bridge_config_with_a_real_port_is_refused(faked):
 
 
 @pytest.mark.parametrize("listen,fwd,ok", [
-    (["tcp/0.0.0.0:7452"], "127.0.0.1:19997", True),
-    (["tcp/127.0.0.1:7452", "tcp/[::]:7452"], "127.0.0.1:19997", True),
-    (["tcp/0.0.0.0:7450"], "127.0.0.1:19997", False),
-    (["tcp/0.0.0.0:7450#x:7452"], "127.0.0.1:19997", False),      # Zenoh reads that as port 7450
-    (["tcp/0.0.0.0:7452?a=b:7452"], "127.0.0.1:19997", False),
-    (["tcp/0.0.0.0:74520"], "127.0.0.1:19997", False),
-    (["tcp/0.0.0.0:7452", "tcp/0.0.0.0:7450"], "127.0.0.1:19997", False),
+    (["tcp/127.0.0.1:7452"], "127.0.0.1:19997", True),
+    (["tcp/127.0.0.1:7452", "tcp/127.0.0.1:7452"], "127.0.0.1:19997", True),
+    (["tcp/0.0.0.0:7452"], "127.0.0.1:19997", False),            # G7: every interface, not loopback only
+    (["tcp/127.0.0.1:7452", "tcp/[::]:7452"], "127.0.0.1:19997", False),
+    (["tcp/[::1]:7452"], "127.0.0.1:19997", False),
+    (["tcp/localhost:7452"], "127.0.0.1:19997", False),
+    (["tcp/192.168.1.186:7452"], "127.0.0.1:19997", False),
+    (["tcp/127.0.0.10:7452"], "127.0.0.1:19997", False),
+    (["tcp/127.0.0.1:7450"], "127.0.0.1:19997", False),
+    (["tcp/127.0.0.1:7450#x:7452"], "127.0.0.1:19997", False),  # Zenoh reads that as port 7450
+    (["tcp/127.0.0.1:7452?a=b:7452"], "127.0.0.1:19997", False),
+    (["tcp/127.0.0.1:7452#iface=eno1"], "127.0.0.1:19997", False),
+    (["tcp/127.0.0.1:74520"], "127.0.0.1:19997", False),
+    (["tcp/127.0.0.1:7452", "tcp/127.0.0.1:7450"], "127.0.0.1:19997", False),
     ([], "127.0.0.1:19997", False),
-    ("tcp/0.0.0.0:7452", "127.0.0.1:19997", False),
-    (["tcp/0.0.0.0:7452"], "127.0.0.1:9998", False),
-    (["tcp/0.0.0.0:7452"], "0.0.0.0:19997", False),
-    (["tcp/0.0.0.0:7452"], None, False),
+    ("tcp/127.0.0.1:7452", "127.0.0.1:19997", False),
+    (["tcp/127.0.0.1:7452"], "127.0.0.1:9998", False),
+    (["tcp/127.0.0.1:7452"], "0.0.0.0:19997", False),
+    (["tcp/127.0.0.1:7452"], None, False),
 ])
 def test_guard_bridge(listen, fwd, ok):
     cfg = {"listen": listen, "cmd": {"forward": fwd}}

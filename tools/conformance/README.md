@@ -52,7 +52,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | 用途 | 端口 / 名字 |
 |---|---|
 | L1 探针控制 | UDP 19995 |
-| L2 Studio 桥 | TCP 7452 |
+| L2 Studio 桥 | TCP 7452，只听 `127.0.0.1`（`tcp/127.0.0.1:7452`；客户端都在本机） |
 | L2 `nav_command` | UDP 19997 |
 | L4（实车） | UDP 9998，只有 `live` 用 |
 | 绝不使用 | TCP 7450、7451，UDP 19998 |

@@ -51,7 +51,7 @@ def test_sim_expect_has_no_sensor_cloud(bridge_cfg):
 def test_sim_bridge_config(bridge_cfg):
     before = copy.deepcopy(bridge_cfg)
     cfg = sc.sim_bridge_config(bridge_cfg, 7452, 19997, "/w/tok", sc.SIM_WIRED)
-    assert cfg["listen"] == ["tcp/0.0.0.0:7452"]
+    assert cfg["listen"] == ["tcp/127.0.0.1:7452"]            # final fix wave 2, G7: loopback only
     assert cfg["cmd"]["forward"] == "127.0.0.1:19997"
     assert cfg["cmd"]["goal_enabled"] is True
     assert cfg["cmd"]["token_file"] == "/w/tok"

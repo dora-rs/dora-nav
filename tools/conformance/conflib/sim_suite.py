@@ -2,7 +2,7 @@
 bridge, in a dataflow conf-<robot_id>-sim wired like Studio's runtime/nav-bridge/tests/sim/nav_sim_cmd.yml.in: sim2d
 stands in for the chassis and the localization, an idle sim_mission sends only trust / refine_state, nav_command
 listens on UDP 19997, goal_resume / astar / pure_pursuit / cmd_gate as on the robot, and the bridge runs the robot's
-generated bridge.json with listen tcp 7452, goal commands on and a token in <work>.
+generated bridge.json with listen tcp/127.0.0.1:7452 (loopback only), goal commands on and a token in <work>.
 
 The checks use only Studio's tools (dviz_cmd, dviz_probe) and tools/tracer_ctl.py --port 19997 as the person on the
 robot. Order (waits in the constants below):
@@ -22,7 +22,7 @@ sim_probe_stderr.log, sim_estop_goal.log, sim_estop_goal_stderr.log, sim_marks.j
 expect.json, gen/, out/<uuid>/ (Dora's node logs).
 
 Never touched: TCP 7450 / 7451, UDP 9998 / 19998 and the car's tracer-nav dataflow. A bridge config that listens on
-anything but 7452 or forwards anywhere but 127.0.0.1:19997 is refused. The token is never printed and never on a
+anything but tcp/127.0.0.1:7452 or forwards anywhere but 127.0.0.1:19997 is refused. The token is never printed and never on a
 command line (--token-file); it is removed after the run.
 
 Refusals (EnvError, exit 2, no results), all before Dora is asked to start anything: a Studio binary, a stack binary
@@ -58,8 +58,9 @@ TRACER_CTL = os.path.join(TOOL_REPO, "tools", "tracer_ctl.py")
 BRIDGE_PORT = 7452
 NAV_PORT = 19997
 CONNECT = "tcp/127.0.0.1:%d" % BRIDGE_PORT
-# a plain tcp endpoint on the bridge port: no Zenoh metadata (?) or config (#) part that could name another address
-LISTEN_RE = re.compile(r"tcp/(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):%d" % BRIDGE_PORT)
+# the one listen endpoint: loopback, the bridge port, no Zenoh metadata (?) or config (#) part that could name another
+# address or interface
+LISTEN = "tcp/127.0.0.1:%d" % BRIDGE_PORT
 FORWARD = "127.0.0.1:%d" % NAV_PORT
 BRIDGE_NODE = "viz_bridge"
 STUDIO_DIR_DEFAULT = "~/nvme/dora-lab/tmp/nav-bridge-target/release"
@@ -346,14 +347,14 @@ def check_leftovers():
 
 
 def guard_bridge(cfg):
-    """The test bridge listens on tcp 7452 only and forwards commands to 127.0.0.1:19997 only (never 7450 / 9998)."""
+    """The test bridge listens on tcp/127.0.0.1:7452 only (loopback: never reachable from the network) and forwards
+    commands to 127.0.0.1:19997 only (never 7450 / 9998)."""
     listen = cfg.get("listen")
     fwd = (cfg.get("cmd") or {}).get("forward")
-    ok_listen = isinstance(listen, list) and listen and all(isinstance(e, str) and LISTEN_RE.fullmatch(e)
-                                                            for e in listen)
+    ok_listen = isinstance(listen, list) and listen and all(e == LISTEN for e in listen)
     if not ok_listen or fwd != FORWARD:
         raise EnvError("refusing the sim bridge config (listen %r, cmd.forward %r): the test bridge listens only on "
-                       "tcp %d and forwards only to %s" % (listen, fwd, BRIDGE_PORT, FORWARD))
+                       "%s and forwards only to %s" % (listen, fwd, LISTEN, FORWARD))
 
 
 # --- profile, token, files ------------------------------------------------------------------------------------------

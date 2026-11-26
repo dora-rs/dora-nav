@@ -61,10 +61,11 @@ def derive_expect(bridge_cfg, wired):
 
 
 def sim_bridge_config(bridge_cfg, listen_port, nav_port, token_file, wired):
-    """bridge.json for the sim bridge: own port, command forwarding to the test nav_command, only the wired inputs.
-    Everything else (robot_id, footprint, model, maps) is kept. bridge_cfg is not modified."""
+    """bridge.json for the sim bridge: own port on loopback only (every client -- dviz_cmd, dviz_probe -- is on this
+    host), command forwarding to the test nav_command, only the wired inputs. Everything else (robot_id, footprint,
+    model, maps) is kept. bridge_cfg is not modified."""
     cfg = copy.deepcopy(bridge_cfg)
-    cfg["listen"] = ["tcp/0.0.0.0:%d" % listen_port]
+    cfg["listen"] = ["tcp/127.0.0.1:%d" % listen_port]
     cmd = cfg.setdefault("cmd", {})
     cmd["forward"] = "127.0.0.1:%d" % nav_port
     cmd["goal_enabled"] = True
