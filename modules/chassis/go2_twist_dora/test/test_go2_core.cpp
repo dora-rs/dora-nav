@@ -1,6 +1,8 @@
-// Go2Core with a fake SportLink that records every request: nothing sent until armed, the arm preflight, 50 Hz Move
-// with caps (reverse stays reverse, never a lateral speed), the command timeout, and StopMove on every way out
-// (disarm, e-stop, remote takeover, a non-walkable state, silent reports, a lost upstream, shutdown).
+// Go2Core with a fake SportLink that records every request: no Move until armed (only the boot StopMove and the resend
+// after base_silent while disarmed), the arm preflight, 50 Hz Move with caps (reverse stays reverse, never a lateral
+// speed), StopMove every tick while armed without a fresh command or fresh reports, and StopMove on every way out
+// (stop_hold_s on disarm, e-stop, a non-walkable state, silent reports, a lost upstream, shutdown; rc_stop_ticks on a
+// remote takeover).
 #include <cmath>
 #include <string>
 #include <vector>
@@ -31,7 +33,7 @@ Go2Params params() {   // the values of config/go2_twist_default.json, caps of r
   Go2Params p;
   p.cmd_timeout_s = 0.4; p.stop_hold_s = 0.5; p.max_v = 0.2; p.max_w = 0.4;
   p.link_fresh_s = 0.3; p.base_silent_s = 0.6; p.min_battery_soc = 20;
-  p.rc_deadzone = 0.05; p.rc_hold_s = 0.5; p.walk_modes = {0}; p.walk_error_codes = {100};
+  p.rc_deadzone = 0.05; p.rc_hold_s = 0.5; p.rc_stop_ticks = 3; p.walk_modes = {0}; p.walk_error_codes = {100};
   return p;
 }
 double tk(int k) { return std::round(k * 0.02 * 1e6) / 1e6; }  // 50 Hz ticks
@@ -40,6 +42,9 @@ void healthy(FakeLink& l, double t) {
   if (!l.reporting) return;
   l.fb.sport_t = t; l.fb.low_t = t; l.fb.mode = 0; l.fb.error_code = 100; l.fb.soc = 60;
 }
+// Someone pushes a stick (a /wirelesscontroller frame now) / lets it go (an all-zero frame now).
+void stick(FakeLink& l, double t) { l.fb.rc_t = t; l.fb.rc_sticks[1] = 0.6; l.fb.rc_keys = 0; }
+void release(FakeLink& l, double t) { l.fb.rc_t = t; l.fb.rc_sticks[1] = 0.0; l.fb.rc_keys = 0; }
 // Tick k0..k1-1 and (optionally) a fresh command (0.15, 0.1) every tick.
 void run(Go2Core& c, FakeLink& l, int k0, int k1, bool cmd = true, double v = 0.15, double w = 0.1) {
   for (int k = k0; k < k1; ++k) { healthy(l, tk(k)); if (cmd) c.onCmd(tk(k), v, w); c.tick(tk(k)); }
@@ -69,12 +74,71 @@ void expectStopSequence(Go2Core& c, FakeLink& l, int k0, const std::string& reas
 }
 }  // namespace
 
-TEST(Go2Core, UnarmedNeverSends) {
+TEST(Go2Core, UnarmedSendsNoMoveOnlyTheBootStopMove) {
   FakeLink l; Go2Core c(l, params());
   run(c, l, 0, 200);
-  EXPECT_TRUE(l.sent.empty());
+  EXPECT_EQ(l.count(kApiMove), 0);
+  EXPECT_EQ(l.count(kApiStopMove), 25);
   const auto t = c.tick(tk(200));
   EXPECT_EQ(t.mode, "disarmed"); EXPECT_EQ(t.reason, "boot"); EXPECT_FALSE(t.armed);
+}
+
+TEST(Go2Core, BootStopMoveOnceFromFirstFreshWalkableTickStateStaysDisarmed) {
+  FakeLink l; Go2Core c(l, params());
+  for (int k = 0; k < 10; ++k) EXPECT_EQ(c.tick(tk(k)).sent, "");     // no report yet: nothing
+  for (int k = 10; k < 35; ++k) {                                       // first fresh report at tick 10
+    healthy(l, tk(k)); c.onCmd(tk(k), 0.15, 0.1);
+    const auto t = c.tick(tk(k));
+    EXPECT_EQ(t.sent, "stop_move") << k; EXPECT_FALSE(t.armed); EXPECT_EQ(t.reason, "boot"); EXPECT_EQ(t.mode, "disarmed");
+  }
+  EXPECT_EQ(l.count(kApiStopMove), 25); EXPECT_EQ(l.count(kApiMove), 0);
+  run(c, l, 35, 100);
+  EXPECT_EQ(l.count(kApiStopMove), 25) << "stop_hold_s, then silence";
+  l.reporting = false; run(c, l, 100, 200);                             // reports lost and back: once per process
+  l.reporting = true; run(c, l, 200, 300);
+  EXPECT_EQ(l.count(kApiStopMove), 25);
+}
+
+TEST(Go2Core, BootStopMoveWaitsForAWalkableState) {
+  FakeLink l; Go2Core c(l, params());
+  for (int k = 0; k < 50; ++k) { healthy(l, tk(k)); l.fb.error_code = 1001; c.tick(tk(k)); }   // lying: cannot walk
+  EXPECT_TRUE(l.sent.empty());
+  run(c, l, 50, 150);                                                   // up, 100 at tick 50
+  EXPECT_EQ(l.count(kApiStopMove), 25); EXPECT_EQ(l.count(kApiMove), 0);
+}
+
+TEST(Go2Core, BootStopMoveWaitsForAnIdleRemoteAndSkipsRemoteTicks) {
+  FakeLink l; Go2Core c(l, params());
+  for (int k = 0; k < 20; ++k) { healthy(l, tk(k)); stick(l, tk(k)); EXPECT_EQ(c.tick(tk(k)).sent, ""); }
+  for (int k = 20; k < 100; ++k) {                                      // let go at 20, again on the stick 25..29
+    healthy(l, tk(k));
+    if (k >= 25 && k < 30) stick(l, tk(k));
+    else if (k == 20 || k == 30) release(l, tk(k));
+    const auto t = c.tick(tk(k));
+    EXPECT_EQ(t.sent, (k >= 20 && k < 45 && !(k >= 25 && k < 30)) ? "stop_move" : "") << k;
+  }
+  EXPECT_EQ(l.count(kApiStopMove), 20); EXPECT_EQ(l.count(kApiMove), 0);
+}
+
+TEST(Go2Core, BootStopMoveSkippedWhenArmedFirst) {
+  {  // armed before the first tick: the armed sending takes over, no boot series ever
+    FakeLink l; Go2Core c(l, params());
+    healthy(l, 0.0); c.onArm(0.0, true);
+    run(c, l, 0, 10);
+    EXPECT_EQ(l.count(kApiMove), 10); EXPECT_EQ(l.count(kApiStopMove), 0);
+    c.onArm(tk(10), false);
+    expectStopSequence(c, l, 10, "disarm");                             // 25 StopMoves, then nothing
+  }
+  {  // armed during the boot series: it stops, and does not come back after a disarm
+    FakeLink l; Go2Core c(l, params());
+    run(c, l, 0, 5);
+    EXPECT_EQ(l.count(kApiStopMove), 5);
+    c.onArm(tk(5), true);
+    l.sent.clear(); run(c, l, 5, 10);
+    EXPECT_EQ(l.count(kApiMove), 5); EXPECT_EQ(l.count(kApiStopMove), 0);
+    c.onArm(tk(10), false);
+    expectStopSequence(c, l, 10, "disarm");
+  }
 }
 
 TEST(Go2Core, ArmedStreamsMoveWithoutLateralSpeed) {
@@ -110,7 +174,7 @@ TEST(Go2Core, ZeroCommandIsMoveZero) {
   EXPECT_EQ(l.count(kApiMove), 4); EXPECT_EQ(l.sent.back().x, 0.0); EXPECT_EQ(l.sent.back().z, 0.0);
 }
 
-TEST(Go2Core, CommandTimeoutStopMoveForHoldThenQuietThenResumes) {
+TEST(Go2Core, CommandTimeoutStopMoveEveryTickWhileArmedThenResumes) {
   FakeLink l; Go2Core c = armed(l);
   run(c, l, 1, 10);                        // last command at tick 9 (0.18 s)
   l.sent.clear();
@@ -119,8 +183,9 @@ TEST(Go2Core, CommandTimeoutStopMoveForHoldThenQuietThenResumes) {
   l.sent.clear();
   run(c, l, 29, 100, false);               // 0.58 s: 0.40 s old -> stale from tick 30
   EXPECT_EQ(l.count(kApiMove), 1);         // tick 29 (exactly 0.40 s)
-  EXPECT_EQ(l.count(kApiStopMove), 25);    // 0.5 s of StopMove, then nothing
-  EXPECT_TRUE(c.tick(tk(100)).armed);      // a timeout does not disarm
+  EXPECT_EQ(l.count(kApiStopMove), 70);    // every tick 30..99 (contract rule 2), not just stop_hold_s
+  const auto t = c.tick(tk(100));
+  EXPECT_TRUE(t.armed); EXPECT_EQ(t.sent, "stop_move");   // a timeout does not disarm
   l.sent.clear();
   run(c, l, 101, 105);
   EXPECT_EQ(l.count(kApiMove), 4);
@@ -158,7 +223,7 @@ TEST(Go2Core, EstopWhileDisarmedHoldsArm) {
   c.onArm(tk(6), true);
   EXPECT_EQ(c.tick(tk(6)).reason, "arm_refused:estop");
   run(c, l, 7, 50);
-  EXPECT_TRUE(l.sent.empty());
+  EXPECT_EQ(l.count(kApiMove), 0);
 }
 
 TEST(Go2Core, ArmRefusals) {
@@ -208,7 +273,7 @@ TEST(Go2Core, ArmRefusals) {
     c.onArm(1.0, true);
     const auto t = c.tick(1.0);
     EXPECT_EQ(t.reason, "arm_refused:low_battery"); EXPECT_FALSE(t.armed);
-    EXPECT_TRUE(l.sent.empty());
+    EXPECT_EQ(l.count(kApiMove), 0);                // (the boot StopMove is all it sends)
   }
 }
 
@@ -219,11 +284,35 @@ TEST(Go2Core, RemoteReleaseFramesAreNotInUse) {
   EXPECT_TRUE(c.tick(1.0).armed);
 }
 
-TEST(Go2Core, RemoteTakeoverStops) {
+TEST(Go2Core, RemoteTakeoverOnlyAShortStopMoveSeries) {
   FakeLink l; Go2Core c = armed(l);
   run(c, l, 1, 10);
-  l.fb.rc_t = tk(10); l.fb.rc_sticks[0] = -0.6;
-  expectStopSequence(c, l, 10, "rc_override");
+  l.sent.clear();
+  for (int k = 10; k < 100; ++k) {
+    healthy(l, tk(k)); stick(l, tk(k)); c.onCmd(tk(k), 0.15, 0.1);   // the operator keeps the stick pushed
+    const auto t = c.tick(tk(k));
+    EXPECT_FALSE(t.armed); EXPECT_EQ(t.reason, "rc_override");
+    EXPECT_EQ(t.sent, k < 13 ? "stop_move" : "") << k;               // rc_stop_ticks 3, then leave the robot to him
+  }
+  EXPECT_EQ(l.count(kApiStopMove), 3); EXPECT_EQ(l.count(kApiMove), 0);
+  EXPECT_EQ(c.tick(tk(100)).mode, "disarmed");
+  release(l, tk(100)); run(c, l, 100, 200);
+  EXPECT_EQ(l.count(kApiStopMove), 3) << "nothing when he lets go either";
+  c.onArm(tk(200), true);
+  EXPECT_TRUE(c.tick(tk(200)).armed);
+}
+
+TEST(Go2Core, ResendAfterBaseSilentWaitsForAnIdleRemote) {
+  FakeLink l; Go2Core c = armed(l);
+  run(c, l, 1, 10);
+  l.reporting = false; run(c, l, 10, 100);                       // base_silent, 25 StopMoves, disarmed
+  EXPECT_EQ(c.tick(tk(100)).reason, "base_silent");
+  l.reporting = true; l.sent.clear();
+  for (int k = 100; k < 150; ++k) { healthy(l, tk(k)); stick(l, tk(k)); c.tick(tk(k)); }   // back, remote in use
+  EXPECT_TRUE(l.sent.empty());
+  release(l, tk(150));
+  run(c, l, 150, 250);
+  EXPECT_EQ(l.count(kApiStopMove), 25); EXPECT_EQ(l.count(kApiMove), 0);
 }
 
 TEST(Go2Core, NotWalkableStopsAsBaseFault) {
@@ -247,8 +336,8 @@ TEST(Go2Core, StaleReportsStopMoveThenBaseSilentThenResendOnReturn) {
   l.reporting = false; l.sent.clear();
   run(c, l, 10, 25);                           // up to 0.48 s: 0.30 s old at tick 24
   EXPECT_EQ(l.count(kApiMove), 15);
-  run(c, l, 25, 40);                           // stale: StopMove while still armed
-  EXPECT_EQ(l.count(kApiMove), 15);
+  run(c, l, 25, 40);                           // stale: StopMove every tick while still armed
+  EXPECT_EQ(l.count(kApiMove), 15); EXPECT_EQ(l.count(kApiStopMove), 15);
   EXPECT_TRUE(c.tick(tk(39)).armed);
   l.sent.clear();
   auto t = c.tick(tk(40));                     // 0.62 s old > base_silent_s

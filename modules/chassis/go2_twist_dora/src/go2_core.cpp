@@ -35,7 +35,7 @@ bool Go2Core::rcActive(const Feedback& fb, double t) const {
 
 void Go2Core::beginStop(double t, const std::string& why) {
   if (mode_ != "armed") return;
-  mode_ = "stopping"; reason_ = why; stop_since_ = t;
+  mode_ = "stopping"; reason_ = why; stop_why_ = why; stop_since_ = t; stop_ticks_ = 0;
   if (why == "base_silent") resend_pending_ = true;
 }
 
@@ -51,7 +51,8 @@ void Go2Core::onArm(double t, bool arm) {
   if (fb.low_t < 0 || t - fb.low_t > p_.base_silent_s + kEps) { reason_ = "arm_refused:no_battery_state"; return; }
   if (fb.soc < p_.min_battery_soc) { reason_ = "arm_refused:low_battery"; return; }
   mode_ = "armed"; reason_ = "armed";
-  idle_since_ = -1; resend_pending_ = false; resend_since_ = -1;
+  boot_done_ = true; boot_since_ = -1;          // armed sending takes over from the boot StopMove
+  resend_pending_ = false; resend_since_ = -1;
 }
 
 void Go2Core::onEstop(double t, bool on) {
@@ -84,21 +85,28 @@ Go2Core::Tick Go2Core::tick(double t) {
       k.w = std::clamp(cmd_w_, -p_.max_w, p_.max_w);
       link_.sendMove(k.v, 0.0, k.w);                  // differential use: never a lateral speed
       k.sent = "move";
-      idle_since_ = -1;
-    } else {                                           // command timeout or stale feedback: stand still
-      if (idle_since_ < 0) idle_since_ = t;
-      if (t - idle_since_ < p_.stop_hold_s - kEps) { link_.sendStopMove(); k.sent = "stop_move"; }
+    } else {                                           // command timeout or stale feedback: stand still, every tick
+      link_.sendStopMove();
+      k.sent = "stop_move";
     }
   } else if (mode_ == "stopping") {
-    if (t - stop_since_ < p_.stop_hold_s - kEps) { link_.sendStopMove(); k.sent = "stop_move"; }
+    const bool more = stop_why_ == "rc_override" ? stop_ticks_ < p_.rc_stop_ticks
+                                                 : t - stop_since_ < p_.stop_hold_s - kEps;
+    if (more) { link_.sendStopMove(); k.sent = "stop_move"; ++stop_ticks_; }
     else mode_ = "disarmed";
-  } else if (resend_pending_ && fresh) {               // disarmed after base_silent, and the robot reports again
-    resend_pending_ = false;
-    resend_since_ = t;
   }
-  if (mode_ == "disarmed" && resend_since_ >= 0) {
-    if (t - resend_since_ < p_.stop_hold_s - kEps) { link_.sendStopMove(); k.sent = "stop_move"; }
-    else resend_since_ = -1;
+  if (mode_ == "disarmed") {
+    // StopMove series while disarmed: each starts only with fresh reports and the remote idle, each skips the ticks
+    // when someone operates the remote
+    if (resend_pending_ && fresh && !k.rc_active) { resend_pending_ = false; resend_since_ = t; }
+    if (!boot_done_ && fresh && k.walkable && !k.rc_active) { boot_done_ = true; boot_since_ = t; }
+    bool want = false;
+    for (double* since : {&resend_since_, &boot_since_}) {
+      if (*since < 0) continue;
+      if (t - *since < p_.stop_hold_s - kEps) want = true;
+      else *since = -1;
+    }
+    if (want && !k.rc_active) { link_.sendStopMove(); k.sent = "stop_move"; }
   }
   k.armed = mode_ == "armed"; k.estop = estop_; k.mode = mode_; k.reason = reason_;
   k.fb = fb; k.fresh = fresh; k.feedback_age_s = age;

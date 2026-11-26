@@ -5,7 +5,8 @@
 //            + max_v / max_w from kinematics (apps/<robot>/gen/chassis.json). Every key is required:
 //            dds_domain, cyclonedds_config (the link: a relative path is taken from the repository root this node was
 //            built from), cmd_timeout_s (<= 0.5), stop_hold_s, max_v, max_w, link_fresh_s, base_silent_s,
-//            min_battery_soc, rc_deadzone, rc_hold_s, walk_modes, walk_error_codes. Keys starting with _ are comments.
+//            min_battery_soc, rc_deadzone, rc_hold_s, rc_stop_ticks, walk_modes, walk_error_codes. Keys starting
+//            with _ are comments.
 //   inputs : cmd_vel {"linear":{"x"},"angular":{"z"}} (cmd_gate), arm {"arm":bool}, estop {"estop":bool},
 //            tick (dora/timer/millis/20)
 //   outputs: odom  frame go2_odom -> go2_base_footprint from /lf/sportmodestate (position, IMU quaternion, velocity,
@@ -15,7 +16,9 @@
 //                  error_code is 0 when the Go2 reports a walkable state (go2_error_code is its raw state code, 100 =
 //                  can walk), else go2_error_code, or -1 without fresh reports.
 // Times: this node's monotonic clock. InputClosed / NodeFailed (an upstream node died): stop if armed. On Stop,
-// SIGTERM or SIGINT: if armed, StopMove for stop_hold_s, then the ROS side is shut down, then exit.
+// SIGTERM or SIGINT: if armed, StopMove for stop_hold_s, then the ROS side is shut down, then exit. At start, once
+// the Go2 reports fresh, walkable and the remote is idle: StopMove for stop_hold_s while still disarmed (a restart
+// after a crash or kill: the predecessor's last Move may still run). Go2Core holds the rules (go2_core.h).
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -64,7 +67,7 @@ Config loadConfig(const std::string& path) {
   json j; f >> j;
   static const std::set<std::string> known = {"dds_domain", "cyclonedds_config", "cmd_timeout_s", "stop_hold_s", "max_v",
                                               "max_w", "link_fresh_s", "base_silent_s", "min_battery_soc", "rc_deadzone",
-                                              "rc_hold_s", "walk_modes", "walk_error_codes"};
+                                              "rc_hold_s", "rc_stop_ticks", "walk_modes", "walk_error_codes"};
   for (auto it = j.begin(); it != j.end(); ++it)
     if (it.key().rfind("_", 0) != 0 && !known.count(it.key())) throw std::runtime_error(it.key() + ": unknown key");
   Config c;
@@ -82,6 +85,8 @@ Config loadConfig(const std::string& path) {
   p.link_fresh_s = num(j, "link_fresh_s"); p.base_silent_s = num(j, "base_silent_s");
   p.min_battery_soc = static_cast<int>(num(j, "min_battery_soc"));
   p.rc_deadzone = num(j, "rc_deadzone"); p.rc_hold_s = num(j, "rc_hold_s");
+  if (!j.contains("rc_stop_ticks") || !j.at("rc_stop_ticks").is_number_integer()) throw std::runtime_error("rc_stop_ticks: missing or not an integer");
+  p.rc_stop_ticks = j.at("rc_stop_ticks").get<int>();
   for (const char* k : {"walk_modes", "walk_error_codes"})
     if (!j.contains(k) || !j.at(k).is_array() || j.at(k).empty()) throw std::runtime_error(std::string(k) + ": missing or not a non-empty list");
   p.walk_modes = j.at("walk_modes").get<std::vector<int>>();
@@ -93,6 +98,7 @@ Config loadConfig(const std::string& path) {
   if (!(p.link_fresh_s > 0 && p.link_fresh_s <= p.base_silent_s && p.base_silent_s <= 0.9))
     throw std::runtime_error("link_fresh_s / base_silent_s: need 0 < link_fresh_s <= base_silent_s <= 0.9");
   if (!(p.rc_hold_s > 0 && p.rc_hold_s <= 0.9) || !(p.rc_deadzone >= 0)) throw std::runtime_error("rc_hold_s / rc_deadzone: out of range");
+  if (p.rc_stop_ticks < 1 || p.rc_stop_ticks > 50) throw std::runtime_error("rc_stop_ticks: not in 1..50");
   return c;
 }
 }  // namespace

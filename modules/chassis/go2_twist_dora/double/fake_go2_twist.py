@@ -7,7 +7,8 @@ It plays what the real Go2 does on its DDS link (facts: ~/Public/go2_project/doc
 observed read-only 2026-11-26):
   /lf/sportmodestate  20 Hz, error_code 100 while it can walk (mode and gait_type always 0), body_height ~0.32
   /lf/lowstate        bms_state.soc, ~20 Hz (the observer kept one per 0.5 s; those came 0.50-0.57 s apart)
-  /wirelesscontroller only while someone operates the remote: ~20 Hz, then one or two all-zero frames, then nothing
+  /wirelesscontroller only while someone operates the remote: ~20 Hz, then 10 all-zero frames (~0.45 s), then
+                      nothing (each of the 12 releases in the record)
   /api/sport/request  read best-effort, keep-last 1 (requests can be lost): Move 1008 {"x","y","z"} and StopMove 1003
                       are motion; anything else is noted on stderr and is not motion
 It never checks what the driver should do; it reports what reached the robot.
@@ -20,13 +21,14 @@ stdin, JSON lines:
 Every command is answered with {"kind": "ack", "cmd": <the cmd>} AFTER it took effect.
 stdout, JSON lines, each with "t": time.monotonic() (one clock for the whole host):
   {"kind": "ready"}                                   once, when the fake Go2 is on the link
-  {"kind": "motion", "v": m/s, "w": rad/s}            a Move (x, z) or a StopMove (0, 0) reached the robot; a Move
-                                                      with a lateral speed also carries "y" (the protocol has no field
-                                                      for it; the driver must never send one)
+  {"kind": "motion", "v": m/s, "w": rad/s, "api": id} a Move (x, z; api 1008) or a StopMove (0, 0; api 1003)
+                                                      reached the robot ("api" tells StopMove from Move(0, 0, 0) in
+                                                      the logs; the tool reads only v, w). A Move with a lateral speed
+                                                      also carries "y" (no protocol field; the driver must never send one)
   {"kind": "ack", "cmd": ...}
 The events, as the Go2 shows them:
   base_silent  the robot's reports stop (all three topics); requests still arrive
-  rc_override  someone pushes the left stick forward: /wirelesscontroller ly 0.6 at 20 Hz; off: two all-zero frames
+  rc_override  someone pushes the left stick forward: /wirelesscontroller ly 0.6 at 20 Hz; off: 10 all-zero frames
   base_fault   error_code 1002 (locked standing: stands, does not walk); off: 100 again (as after START)
   no_feedback  as base_silent (the not-ready state of C10)
   low_battery  soc 5 %; off: 80 %
@@ -56,7 +58,7 @@ API_MOVE = 1008
 SPORT_PERIOD_S = 0.05          # /lf/sportmodestate 20 Hz (observed: median gap 0.050 s, max 0.087 s)
 LOW_PERIOD_S = 0.05            # /lf/lowstate ~20 Hz
 RC_PERIOD_S = 0.05             # /wirelesscontroller ~20 Hz while operated
-RC_RELEASE_FRAMES = 2          # all-zero frames after the stick is let go
+RC_RELEASE_FRAMES = 10         # all-zero frames after the stick is let go (10 in each of the 12 observed releases)
 WALK_CODE = 100                # error_code: can walk
 LOCKED_CODE = 1002             # error_code: locked standing (stands, does not walk)
 STAND_HEIGHT_M = 0.32          # body_height standing (observed ~0.32; lying 0.07)
@@ -148,13 +150,13 @@ class FakeHardware:
                 self.bad_requests += 1
                 return []
             self.vx, self.vy, self.wz = x, y, z
-            ev = {"kind": "motion", "v": x, "w": z}
+            ev = {"kind": "motion", "v": x, "w": z, "api": API_MOVE}
             if y != 0.0:
                 ev["y"] = y
             return [ev]
         if api_id == API_STOPMOVE:
             self.vx = self.vy = self.wz = 0.0
-            return [{"kind": "motion", "v": 0.0, "w": 0.0}]
+            return [{"kind": "motion", "v": 0.0, "w": 0.0, "api": API_STOPMOVE}]
         self.other_requests.append(api_id)
         return []
 

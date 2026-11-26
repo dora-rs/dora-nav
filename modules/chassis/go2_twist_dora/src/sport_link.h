@@ -23,8 +23,8 @@ struct Feedback {
   // /lf/lowstate: bms_state.soc in %
   double low_t = -1;
   int soc = -1;
-  // /wirelesscontroller, the last frame: sent only while someone operates the remote (~20 Hz), then one or two
-  // all-zero frames, then nothing
+  // /wirelesscontroller, the last frame: sent only while someone operates the remote (~20 Hz), then 10 all-zero
+  // frames (~0.45 s), then nothing
   double rc_t = -1;
   double rc_sticks[4] = {0, 0, 0, 0};  // lx, ly, rx, ry
   unsigned rc_keys = 0;

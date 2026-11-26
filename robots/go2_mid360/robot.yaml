@@ -13,7 +13,8 @@ robot_id: go2                     # Studio / Zenoh dviz/go2/...; apps_dir go2 an
 base:
   # 0.70 x 0.31 m standing, centred on the trunk: Unitree's Go2 spec (standing 0.70 x 0.31 x 0.40 m), as in the
   # draft. UNCONFIRMED: not in GP itself; DDDMR's collision cuboid was larger (x -0.35..0.42, y +-0.36, GP/dddmr_
-  # navigation/src/dddmr_p2p_move_base/config/go2_live_nav.yaml)
+  # navigation/src/dddmr_p2p_move_base/config/go2_live_nav.yaml). Measure the outline standing and walking before
+  # L4, then recompute modules.astar_planner inflation_radius and clearance_radius (rules in their comments)
   footprint: [[0.35, 0.155], [0.35, -0.155], [-0.35, -0.155], [-0.35, 0.155]]
   # trunk centre 0.31 m up standing: SportModeState position z 0.311 (body_height 0.319) in the 2026-11-26 baseline
   # (GP/context/go2-observe-2026-11-26.jsonl); the frame DDDMR's lidar calibration hangs on

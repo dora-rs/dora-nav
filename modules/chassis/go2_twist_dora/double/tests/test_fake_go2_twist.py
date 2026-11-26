@@ -51,15 +51,23 @@ def test_standing_ready_to_walk():
 def test_move_and_stopmove_are_motion():
     h = FakeHardware()
     assert h.on_request(1008, json.dumps({"x": 0.1, "y": 0.0, "z": 0.2}), 0.0) == \
-        [{"kind": "motion", "v": 0.1, "w": 0.2}]
-    assert h.on_request(1008, '{"x":-0.2,"y":0,"z":-0.4}', 0.02) == [{"kind": "motion", "v": -0.2, "w": -0.4}]
-    assert h.on_request(1003, "", 0.04) == [{"kind": "motion", "v": 0.0, "w": 0.0}]
+        [{"kind": "motion", "v": 0.1, "w": 0.2, "api": 1008}]
+    assert h.on_request(1008, '{"x":-0.2,"y":0,"z":-0.4}', 0.02) == [{"kind": "motion", "v": -0.2, "w": -0.4, "api": 1008}]
+    assert h.on_request(1003, "", 0.04) == [{"kind": "motion", "v": 0.0, "w": 0.0, "api": 1003}]
     assert (h.vx, h.wz) == (0.0, 0.0)
 
 
 def test_lateral_speed_is_reported():
     h = FakeHardware()
-    assert h.on_request(1008, '{"x":0,"y":0.3,"z":0}', 0.0) == [{"kind": "motion", "v": 0.0, "w": 0.0, "y": 0.3}]
+    assert h.on_request(1008, '{"x":0,"y":0.3,"z":0}', 0.0) == \
+        [{"kind": "motion", "v": 0.0, "w": 0.0, "api": 1008, "y": 0.3}]
+
+
+def test_stopmove_and_move_zero_differ_only_in_api():
+    h = FakeHardware()
+    a = h.on_request(1003, "", 0.0)[0]
+    b = h.on_request(1008, '{"x":0,"y":0,"z":0}', 0.02)[0]
+    assert (a["v"], a["w"]) == (b["v"], b["w"]) == (0.0, 0.0) and (a["api"], b["api"]) == (1003, 1008)
 
 
 def test_other_requests_are_no_motion():
@@ -91,7 +99,7 @@ def test_base_silent_stops_every_report_but_requests_arrive():
     assert h.periodic(0.0)
     assert cmd(h, "base_silent", True) == [{"kind": "ack", "cmd": "event"}]
     assert run(h, 0.05, 2.0) == []
-    assert h.on_request(1003, "", 1.0) == [{"kind": "motion", "v": 0.0, "w": 0.0}]
+    assert h.on_request(1003, "", 1.0) == [{"kind": "motion", "v": 0.0, "w": 0.0, "api": 1003}]
     cmd(h, "base_silent", False)
     assert topics(h.periodic(2.0)) == ["lowstate", "sportmodestate"]
 
@@ -110,8 +118,10 @@ def test_rc_override_sticks_then_release_frames_then_nothing():
     rc = [(t, f) for t, top, f in run(h, 0.0, 1.0) if top == "wirelesscontroller"]
     assert len(rc) == 20 and all(f["ly"] == fg.RC_STICK and f["keys"] == 0 for _, f in rc)
     cmd(h, "rc_override", False)
-    rc = [f for _, top, f in run(h, 1.0, 3.0) if top == "wirelesscontroller"]
-    assert rc == [{"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "keys": 0}] * fg.RC_RELEASE_FRAMES
+    rc = [(t, f) for t, top, f in run(h, 1.0, 3.0) if top == "wirelesscontroller"]
+    assert fg.RC_RELEASE_FRAMES == 10                   # each of the 12 releases in the 2026-11-26 record
+    assert [f for _, f in rc] == [{"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "keys": 0}] * 10
+    assert rc[-1][0] - rc[0][0] < 0.5                   # ~0.45 s of zeros, then nothing
 
 
 def test_rc_override_robot_follows_the_sticks_not_requests():
