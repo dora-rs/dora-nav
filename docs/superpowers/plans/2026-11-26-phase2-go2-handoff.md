@@ -1,5 +1,9 @@
 # Phase 2 handoff: the Go2 kit on opt5
 
+> **Status (2026-11-26 evening): this handoff is partly superseded.** Read `2026-11-26-phase2-go2-progress.md` first:
+> it has the current state and where to continue. §3, §4 and §6 below were replaced by the phase-2 design and plan
+> (option C; dora main not needed); §7 (rules) still applies.
+
 Date: 2026-11-26. From: the Orin session (Tracer Mini). To: the new Claude session on opt5, which owns phase 2 from here on.
 
 Read this file first. Then read:

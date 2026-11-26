@@ -1,0 +1,115 @@
+# 第二期进度和接续说明（Go2 套件，opt5）
+
+**接手的人（或新的 Claude 会话）先读这份。** 它记到 2026-11-26 晚为止的全部状态：做了什么、定了什么、环境现在什么样、下一步从哪里接。读完再按顺序读：
+
+1. `docs/superpowers/specs/2026-11-26-phase2-go2-kit-design.md`（设计，用户已批准）
+2. `docs/superpowers/plans/2026-11-26-phase2-go2-kit.md`（实施计划，任务 0–7）
+3. `~/Public/go2_project/docs/go2-hardware-link-brief.md`（Go2 硬件链路简报：已核实的 Go2 事实）
+4. `docs/superpowers/plans/2026-11-26-phase2-go2-handoff.md` §7（规则）——其中 §3、§4、§6 已被设计和计划取代
+
+## 1. 在哪里
+
+- 机器：opt5（Ubuntu 22.04、aarch64；只有它连 Go2）。
+- worktree：`/home/demo/nvme/dora-lab/tmp/DORA_NAV-go2`，分支 `feature/go2-kit`。**只在这个分支提交；不推送。** `~/nvme/DORA_NAV`（`ef8ebe9`）只读。
+- 提交身份：`git -c user.name=bobd988 -c user.email=dingxinmin.bob@gmail.com commit`，末尾 `Co-Authored-By: ...`（同交接文档 §7）。
+- **两个会话不要同时在 `feature/go2-kit` 上提交**，也不要同时跑一致性检查（共用端口、`vcan0`、`conf-*` 数据流名）。
+
+`feature/robot-kit` 之后这条分支上的提交：
+
+| 提交 | 内容 |
+|---|---|
+| `53d58c0` | 交接 §5a 的 7 项小修（GEN_REF 整词、停止信号改为推迟、live 退出码 2 的两种情况、ROBOT_KIT 数字比较、`static.golden` 按车选测试、契约"后退不向前"） |
+| `ab4bcba` | 场地 `sites/garage_20261121_opt5`（同一张地图，opt5 的 `/home/demo/...` 路径） |
+| `9a04922` | 第二期设计 |
+| `e2bc7cc` | 第二期实施计划 |
+| `6de1b24` | 任务 0：`run.py selftest --site`；L2 开始前检查场地地图文件 |
+| （本文件） | 进度和接续说明 |
+
+## 2. 用户已经定下的（不要重新讨论）
+
+| 决定 | 时间 |
+|---|---|
+| 驱动走 **C 方案**：C++ Dora 节点内嵌 rclcpp，直接发 `/api/sport/request`。不用 dora ros2-bridge（没有 DDS Security），不用 DDDMR 的 `go2_twist_bridge` | 2026-11-26 |
+| opt5 继续用 dora 1.1.0；交接 §6 第 2 步（编 dora main）取消 | 2026-11-26 |
+| 查到的事实写成简报，作为 Go2 资料交给生成代理，不算人工改动 | 2026-11-26 |
+| 通过标准：**共享代码不动**（套件只新增自己的文件和顶层 CMake 一行） | 2026-11-26 |
+| 设计逐节批准；实施计划批准；任务 0 的修法批准 | 2026-11-26 |
+| sudo 用 `~/sudo.txt`（`sudo -S`，不打印），目前只批准过建 `vcan0` 的三条命令 | 2026-11-25 |
+| 刷 Go2 证书（`refresh-certs.py`）和只读订阅 Go2 已获同意 | 2026-11-25/26 |
+
+## 3. 实施计划的进度
+
+| 任务 | 状态 | 结果 |
+|---|---|---|
+| 0 修 Tracer `selftest.sim_robot_id` | **完成** | 原因：selftest 写死 Orin 的场地，地图路径在 opt5 不存在 → sim2d / 规划器立刻退出 → dora 拆掉数据流 → 看起来像"桥没应答"。修复 `6de1b24`。opt5 上 `selftest --site garage_20261121_opt5` **17/17** |
+| 1 小试验：Dora 启动的 C++ 节点里的 rclcpp | **完成** | 通过（`lo`、domain 77、rclpy 收到 Request，Stop 后干净退出）。4 个坑和解法写在简报 §5 |
+| 2 Go2 只读观察 | **完成** | 用户在场操作遥控器。结果在简报 §4；原始记录 `~/Public/go2_project/context/go2-observe-2026-11-26.jsonl`（+ `-markers.txt`，脚本 `go2-observe-2026-11-26.py`） |
+| 3 写简报 | **已写，等用户过目** | `~/Public/go2_project/docs/go2-hardware-link-brief.md`（sha256 开头 `c33372844c45e246`） |
+| 4 生成代理 | 未开始 | 等用户说"开始任务 4" |
+| 5 审查代理 | 未开始 | |
+| 6 复核和记录 | 未开始 | 人工改动记录写进本文件新加的一节 |
+| 7 收尾 | 未开始 | |
+
+## 4. 下一步：任务 4（用户说"开始"之后）
+
+1. 建生成代理的 worktree，并在里面编一次 `build/`（约 8 分钟，`-j4`，SoC 到 85 °C）：
+   ```bash
+   cd /home/demo/nvme/dora-lab/tmp/DORA_NAV-go2
+   git worktree add ~/nvme/dora-lab/tmp/DORA_NAV-go2-gen -b feature/go2-kit-gen feature/go2-kit
+   # 照 ~/nvme/dora-lab/tmp/build_nav.sh，但 -S/-B 指向新 worktree：
+   source ~/dora-lab/env.sh; unset CMAKE_PREFIX_PATH AMENT_PREFIX_PATH COLCON_PREFIX_PATH
+   W=~/nvme/dora-lab/tmp/DORA_NAV-go2-gen
+   cmake -S $W -B $W/build -DCMAKE_BUILD_TYPE=Release -DDORA_ROOT=$HOME/dora-lab/deps/install/dora \
+         -DCMAKE_PREFIX_PATH=$HOME/dora-lab/deps/install -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON
+   cmake --build $W/build -j4
+   ```
+2. 启动生成代理，提示词按计划任务 4 Step 2：只给任务、输入（该 worktree + `~/Public/go2_project/` 只读）、环境、规则（计划 Global Constraints 的"Go2 安全""环境""一致性运行""共享代码不动"原文）、交付要求。不给别的提示。
+3. 代理提问时只答事实，逐条记下（问题、回答、算不算人工改动）。
+
+## 5. 环境现状（2026-11-26 晚）
+
+| 项 | 状态 | 重启 / 换会话后要做的 |
+|---|---|---|
+| `vcan0` | 已建、UP | opt5 重启后消失：按 `tools/conformance/README.md` 的三条命令重建（`sudo -S` 读 `~/sudo.txt`，已获同意） |
+| dora | `dora up` 起的 coordinator + daemon（1.1.0，`~/dora-lab/.venv`），没有运行中的数据流；`dora list` 里留着几条 `Failed` 的 `conf-*` 记录（不影响检查） | 重启后 `source ~/dora-lab/env.sh; dora up` |
+| `superlio-loc.service` | active，在等 Tracer 的雷达（192.168.2.158），几乎不占 CPU | **不要动**；停它要先问用户 |
+| Go2 | 观察结束时站立、`error_code` 100（能走） | 每次 Go2 开机先 `bash ~/dora-lab/go2_check.sh`，再刷证书（README 的命令），并确认真有 `/lf/sportmodestate` 数据 |
+| Go2 证书 | 2026-11-25 21:25 刷过 | Go2 重启后要重刷 |
+| 网卡 | `enP4p65s0`（Go2）、`enP3p49s0`（Mid-360）都 UP；Mid-360 在发数据 | |
+
+## 6. Tracer 在 opt5 上的校准（交接 §6 第 1 步）
+
+L0、L1、L2 用 `--site garage_20261121_opt5` 连跑 5 次，都到 L2、全部 PASS。时间余量稳定：
+
+| 检查 | 实测 / 上限 |
+|---|---|
+| C2 `state` 最大间隔 | 0.232–0.239 s / 0.30 s |
+| C4 超时后停 | 0.519–0.521 s / 0.64 s |
+| C5 / C6 撤防、急停后停 | ≈ 0.02 s / 0.14 s |
+| C6 重新武装 | ≈ 0.02 s / 0.30 s |
+| C7 / C8 | ≤ 0.2 s / 1.14 s |
+| S2 目标 P / P5 | 11.7 s / 12.4–12.7 s |
+
+`selftest --site garage_20261121_opt5`：17/17（约 14 分钟）。
+
+## 7. 已经发现、留给 ROBOT_KIT 下一版的（本期不改 ROBOT_KIT）
+
+- 审查清单"`ss -tunap` 看到替身和底盘节点只绑在回环上"：Cyclone 0.10.5 的 unicast 套接字总绑 `0.0.0.0`，没有选项能改。应改为：只往 `127.0.0.1` 通告和发送（`Peers`）、不开组播、端口和实车 domain 不重叠。
+- 第 6 步的命令行已改为 `selftest --site <场地>`（`6de1b24`）；还应说明"场地里是本机绝对路径，换机器要用这台机器的场地"。
+- `.py` 替身由当前的 `python3`（dora venv 3.11）运行；要 ROS / 系统 Python 的替身得用非 `.py` 的启动脚本，并写死 `/usr/bin/python3`。指南里没写。
+- 嵌 rclcpp 的 C++ 节点的构建和运行要点（简报 §5）以后可以进 ROBOT_KIT 的"链路"一节。
+
+## 8. 踩过的坑（别再踩）
+
+- **同一时间只跑一个检查**：有一次在后台 selftest 还没结束时启动了小试验（结论没受影响，但违反计划）。后台任务结束再开始下一个。
+- `~/dora-lab/env.sh` 把 venv 放在 PATH 最前面：在它之后起的子 shell 里，`python3` 是 3.11，rclpy 用不了。跑 ROS 的东西用 `env -i HOME=$HOME PATH=/usr/bin:/bin bash -c 'source ...'` 并写 `/usr/bin/python3`。
+- rclpy 收到的数组字段是 numpy 类型，`json.dumps` 前先 `float()`。
+- Go2 的 `error_code` 是**状态码**：100 能走，1002 锁定站立（推摇杆不走，按 START 回到 100），2006 趴下过渡，1001 趴着。`mode`、`gait_type` 一直是 0。
+- 旧资料 `~/Public/go2_project/context/go2-dds-crypto-token-stall.md`：Go2 开机证书竞争可能导致外部收不到数据；不要重启 Go2 上的 `master_service`（会弄坏运动控制）。
+
+## 9. 换人或换会话时
+
+- 新的 Claude 会话：在 worktree 目录里启动，第一句让它"读 `docs/superpowers/plans/2026-11-26-phase2-go2-progress.md` 并按它继续"。
+- Claude 的记忆目录（`~/.claude/projects/-home-demo-nvme-DORA-NAV/memory/`）里有两条指向这些文件的记录；换了用户账号就看不到，以本文件为准。
+- 临时目录（`/tmp/claude-1000/...`）里的东西会被清掉：有用的都已经拷到上面列的位置。
+- 每做完一个任务，更新本文件第 3 节，和代码一起提交。
