@@ -52,9 +52,9 @@
 
 ## 4. 下一步
 
-实施计划的任务 0–7 都做完了（2026-11-26）。Go2 套件合并在 `feature/go2-kit`（`93fe3b7`），gen worktree `~/nvme/dora-lab/tmp/DORA_NAV-go2-gen`（`feature/go2-kit-gen`）留着，用户同意后可以删。接下来都要先和用户商量：
+实施计划的任务 0–7 都做完了（2026-11-26）。Go2 套件合并在 `feature/go2-kit`（`93fe3b7`）。gen worktree 已按用户的话删掉（分支 `feature/go2-kit-gen` 还在，已全部合并）。主 worktree 现在有自己的 `build/`。接下来都要先和用户商量：
 
-1. `ROBOT_KIT.md` 和别的共享文档、共享代码按 `2026-11-26-phase2-wrapup.md` 第 2 节修改（逐条定改不改）。
+1. ~~`ROBOT_KIT.md` 和别的共享文档、共享代码按 `2026-11-26-phase2-wrapup.md` 第 2 节修改~~：2026-11-26 用户逐条过，26 条全部按建议改，已落地（第 12 节）。
 2. 另出计划：开机脚本通用化和 Go2 的 L4（同一文件第 3 节；每一步让车动都要用户说 go）。
 3. 要不要把 `feature/go2-kit` 合到别的分支、推送：用户定。
 
@@ -291,3 +291,20 @@ L0、L1、L2 用 `--site garage_20261121_opt5` 连跑 5 次，都到 L2、全部
 - 模型没放（可选项），记为遗留。
 
 **Step 5**：把 `feature/go2-kit-gen` 合进 `feature/go2-kit`，等用户同意。
+
+## 12. ROBOT_KIT 修改建议落地（2026-11-26）
+
+用户逐条过了 `2026-11-26-phase2-wrapup.md` 的 26 条，全部按建议改（选择见那份文件 2f）。主控在 `feature/go2-kit` 上改：
+
+| 提交 | 内容 |
+|---|---|
+| `3c42d3f` | 收尾文档记下用户的决定 |
+| `868f503` | 文档：`ROBOT_KIT.md`（16 处）、`CHASSIS_CONTRACT.md`、`ROBOT_PROFILE.md`、`tools/conformance/README.md`、第二期设计 §5 的替身文件名 |
+| `6911fe0` | 代码：#14 两个驱动（`tracer_agilex`、`go2_twist`）把格式不对的 `estop` 消息按急停处理（`src/estop_message.h`，各加 2 个 GTest）；#20 `chassis_checks.py` 把横向 `y ≠ 0` 也算运动（2 个单元测试，先写测试、看它失败再改） |
+
+验证（主 worktree 重新完整编译，516 s；结果在 `~/nvme/dora-lab/tmp/followup/`）：GTest Tracer 27、Go2 25；`ctest` 352/352；`tools/conformance/tests` + `tools/profile/tests` 962 passed；`test_viz_overlay.py` 76；Go2 替身 21；Go2 L2 42 PASS、Tracer L2 43 PASS（都是 `level: L2`，没有 FAIL / SKIP）；`selftest` 17/17。
+
+注意：
+- Tracer 驱动改了，**Orin 上的实车要重编才生效**（`tracer_dora_node`）。
+- `selftest` 的参照驱动 `tools/conformance/selftest/minimal_tracer_driver.py` 没改：没有检查会发坏的 `estop`，它的行为不影响判定。
+- 这些改动不算 Go2 套件的人工改动（是第二期之后、用户批准的共享文档和代码修改）。
