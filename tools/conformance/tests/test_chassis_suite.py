@@ -175,6 +175,95 @@ def test_guard_numeric_link_values_match_whole_words_only(monkeypatch):
         cs.guard(case)
 
 
+# --- pre-phase-2 P2: numeric node env values and args are compared too ------------------------------------------------
+
+def numeric_link_case():
+    """A network link with a numeric key (a DDS domain), bound to the double's 77."""
+    case = make_case()
+    case.real_link = {"port": "can_usb", "dds_domain": 0, "rate_hz": 1.5}
+    case.chassis_cfg.update(dds_domain=77, rate_hz=2.5)
+    case.double["bind"] = {"params": {"port": "vcan0", "dds_domain": 77, "rate_hz": 2.5}}
+    return case
+
+
+@pytest.mark.parametrize("where, value, word", [
+    ("env", {"ROS_DOMAIN_ID": 0}, "0"),                  # the reviewer's probe: int 0 against a real dds_domain 0
+    ("env", {"RATE": 1.5}, "1.5"),                       # a float
+    ("env", {"DOMAINS": [77, 0]}, "0"),                  # inside a list
+    ("args", 0, "0"),                                    # a number as the node's args
+    ("args", [1.5], "1.5"),
+])
+def test_guard_refuses_a_numeric_real_link_value_in_the_node_env_or_args(monkeypatch, where, value, word):
+    reads = no_sys_read(monkeypatch)
+    case = numeric_link_case()
+    case.node_block[where] = value
+    with pytest.raises(EnvError) as e:
+        cs.guard(case)
+    msg = str(e.value)
+    assert "node" in msg and "real link" in msg and repr(word) in msg and reads == []
+
+
+@pytest.mark.parametrize("value", [
+    {"ROS_DOMAIN_ID": 77},                               # the double's domain
+    {"N": 10, "M": 2.5, "K": -1},                        # other numbers: 10 is not the word 0
+    {"FLAG": True, "OFF": False},                        # booleans are never compared
+])
+def test_guard_accepts_other_numbers_and_booleans_in_the_node_env(monkeypatch, value):
+    reads = no_sys_read(monkeypatch)
+    case = numeric_link_case()
+    case.node_block["env"] = value
+    cs.guard(case)
+    assert reads == ["vcan0"]
+
+
+def test_guard_never_compares_a_boolean_env_value_even_with_a_string_link_value(monkeypatch):
+    no_sys_read(monkeypatch)
+    case = make_case()
+    case.real_link = {"port": "can_usb", "flag": "True"}
+    case.double["bind"] = {"params": {"port": "vcan0", "flag": "False"}}
+    case.chassis_cfg["flag"] = "False"
+    case.node_block["env"] = {"FLAG": True}
+    cs.guard(case)
+    case.node_block["env"] = {"FLAG": "True"}                # the same text as a string is the real link
+    with pytest.raises(EnvError, match="node"):
+        cs.guard(case)
+
+
+# --- pre-phase-2 P3: a gen reference without a trailing slash -----------------------------------------------------------
+
+@pytest.mark.parametrize("value", ["../gen", "@GEN@", "/abs/apps/tracer/gen", "gen", "--config=gen", "a gen"])
+def test_guard_refuses_a_gen_directory_without_a_trailing_slash(monkeypatch, value):
+    reads = no_sys_read(monkeypatch)
+    case = make_case()
+    case.node_block["env"] = {"CFG_DIR": value}
+    with pytest.raises(EnvError, match="generated config"):
+        cs.guard(case)
+    case = make_case()
+    case.node_block["args"] = value
+    with pytest.raises(EnvError, match="generated config"):
+        cs.guard(case)
+    case = make_case()
+    case.double["args"] = ["--iface", "vcan0", "--config", value]
+    with pytest.raises(EnvError, match="generated config"):
+        cs.guard(case)
+    assert reads == []
+
+
+@pytest.mark.parametrize("value", ["generic/", "generic", "/w/generated/x.json", "oxygen", "/w/l1_gen",
+                                   "/w/l1_gen/x.json", "gen.json", "my-gen", "gen_x/y"])
+def test_guard_accepts_words_that_only_contain_gen(monkeypatch, value):
+    reads = no_sys_read(monkeypatch)
+    case = make_case()
+    case.node_block["env"] = {"CFG_DIR": value}
+    case.double["args"] = ["--iface", "vcan0", "--name", value]
+    cs.guard(case)
+    assert reads == ["vcan0"]
+
+
+def test_gen_ref_pattern():
+    assert cs.GEN_REF.search("../gen") and cs.GEN_REF.search("gen/x") and not cs.GEN_REF.search("generic/")
+
+
 # --- final fix wave 2, G4 (R42 b): the binding must override every key of the real link -------------------------------
 
 @pytest.mark.parametrize("bind", [{"port": "vcan0"}, {}, {"iface": "vcan0"}])

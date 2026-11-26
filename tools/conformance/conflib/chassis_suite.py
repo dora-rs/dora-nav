@@ -46,7 +46,9 @@ VCAN_SETUP = ("sudo modprobe vcan", "sudo ip link add dev vcan0 type vcan", "sud
 RESTART_KEYS = ("restart_policy", "restart_delay", "max_restart_delay")
 CONTRACT_INPUTS = ("cmd_vel", "arm", "estop")
 L1_DIR = "l1"                      # <work>/l1: the dataflow's and the double's cwd, never with a gen/ in it
-GEN_REF = re.compile(r"@GEN@|(?:^|[^A-Za-z0-9_.-])gen/")   # a generated-config reference (render_dataflow GEN_DIR)
+# a generated-config reference (render_dataflow GEN_DIR): @GEN@, or gen as a whole path segment (gen/..., ../gen,
+# /x/apps/tracer/gen), not a word that only contains it (generic/, oxygen, l1_gen)
+GEN_REF = re.compile(r"@GEN@|(?:^|[^A-Za-z0-9_.-])gen(?:/|$)")
 
 # waits (s); the judgement windows are in chassis_checks
 DOUBLE_READY_TIMEOUT_S = 5.0
@@ -151,10 +153,11 @@ def guard(case):
     - the test config carries a value of the real link under its key (e.g. port: can_usb);
     - double.bind.params does not override every key of the real link (an unbound key keeps what the profile or the
       driver's default gives it);
-    - a real-link value appears as a word in the double's command line (_double_argv), or in any string of the
-      chassis node block (path, args, env values, inputs, outputs: what dora hands the node);
-    - the node block's args or env, or the double's arguments, name a generated config (@GEN@, a gen/ directory:
-      the robot's real render, e.g. L0's <work>/gen/chassis.json or apps/<apps_dir>/gen/).
+    - a real-link value appears as a word in the double's command line (_double_argv), in any string of the
+      chassis node block (path, args, env values, inputs, outputs: what dora hands the node), or as str(x) of a
+      number in its args or env values (env ROS_DOMAIN_ID: 0 against a real dds_domain: 0; booleans never count);
+    - the node block's args or env, or the double's arguments, name a generated config (@GEN@, a gen directory with
+      or without a trailing slash: the robot's real render, e.g. L0's <work>/gen/chassis.json or apps/<apps_dir>/gen).
     Then a required interface missing or down is an EnvError too (vcan reports operstate unknown when up)."""
     for k, v in case.real_link.items():
         if k in case.chassis_cfg and case.chassis_cfg[k] == v:
@@ -175,7 +178,9 @@ def guard(case):
                                "the double must run on a test interface only (driver double.args): %s"
                                % (w, a, k, " ".join(argv[1:])))
     node = case.node_block
-    for s in (x for x in _scalars(node) if isinstance(x, str)):
+    texts = [x for x in _scalars(node) if isinstance(x, str)] + \
+        [str(x) for x in _scalars([node.get("args"), node.get("env")]) if not isinstance(x, str)]   # P2: numbers
+    for s in texts:
         for k, w in words:
             if _mentions(s, w):
                 raise EnvError("the chassis node block carries %r (%r), the robot's real link (chassis.params %s): "
