@@ -294,7 +294,7 @@ python3 tools/conformance/run.py live preflight --robot <车>      # 只读
 python3 tools/conformance/run.py live arm --robot <车>
 python3 tools/conformance/run.py live goal --robot <车> --x X --y Y --yaw-deg A
 python3 tools/conformance/run.py live disarm --robot <车>
-python3 tools/conformance/run.py live estop --robot <车>          # 车必须停着
+python3 tools/conformance/run.py live estop --robot <车>          # 车必须停着：底盘未武装，1 s 内 map_base 散布 < 5 cm
 python3 tools/conformance/run.py live release --robot <车>
 python3 tools/conformance/run.py live report --robot <车> --site <场地>
 ```

@@ -13,7 +13,8 @@ Steps (results appended to <work>/live.json; exit 0 PASS, 1 FAIL, 2 refused or e
              or the goal ending ABORTED / CANCELED: disarm once, first, then L4.goal FAIL. Once the goal is out,
              no exit path skips that disarm (cmd_live is the backstop). SUCCEEDED leaves the robot armed
   disarm     never refused; L4.disarm
-  estop      needs the robot still (map_base spread < 1 cm over 1 s); L4.estop
+  estop      needs the robot still: chassis_state armed false and <= 1 s old, and map_base spread < 5 cm over
+             1 s from >= 2 poses (localization jitters ~2 cm while still); L4.estop
   release    L4.release
   report     merges live.json (latest result per L4 id) into the check report -> report_l4.json; only entries
              sent to the real car (port 9998), and preflights on a run such an entry used. Warns (never refuses)
@@ -54,7 +55,9 @@ CONFIRM_S = 2.0               # arm / disarm / estop / release: the state must f
 GOAL_TIMEOUT_S = 60.0
 ARRIVE_WINDOW_S = (0.5, 1.0)  # map_base averaged over this window after the terminal goal_status (live_drive goto)
 STILL_WINDOW_S = 1.0
-STILL_MAX_M = 0.01
+STILL_SPREAD_M = 0.05         # R45: above map_base's ~2-3 cm jitter on a standing car, far below driving
+STILL_RULE = ("the robot must be still: chassis_state armed false and <= %g s old, and map_base spread < %g cm "
+              "over %g s from >= 2 poses" % (CHASSIS_FRESH_S, 100 * STILL_SPREAD_M, STILL_WINDOW_S))
 READ_GRACE_S = 0.2            # keep reading this long past a window: the logger writes a row just after its recv
 POLL_S = 0.1
 GOAL_POLL_S = 0.2
@@ -563,15 +566,20 @@ def step_disarm(a):
 def step_estop(a):
     run = latest_run()
     now = _clock()
+    cs = last(run, "chassis_state")
+    if not _fresh(cs, now, CHASSIS_FRESH_S):
+        raise Refused("no chassis_state within %g s; %s" % (CHASSIS_FRESH_S, STILL_RULE))
+    if cs["msg"].get("armed") is not False:
+        raise Refused("the chassis is armed (chassis_state.armed %s); %s"
+                      % (json.dumps(cs["msg"].get("armed")), STILL_RULE))
     pts = [p for p in (_pose(r) for r in rows_since(run, "map_base", now - STILL_WINDOW_S)
                        if r["recv"] <= now + FUTURE_TOL_S) if p]
     if len(pts) < 2:
-        raise Refused("fewer than 2 map_base poses in the last %g s: cannot tell that the robot is still"
-                      % STILL_WINDOW_S)
+        raise Refused("%d map_base pose(s) in the last %g s; %s" % (len(pts), STILL_WINDOW_S, STILL_RULE))
     spread = max(math.hypot(p[0] - q[0], p[1] - q[1]) for p in pts for q in pts)
-    if not spread < STILL_MAX_M:
-        raise Refused("the robot is moving: map_base spread %.1f cm over %g s (limit %g cm)"
-                      % (100 * spread, STILL_WINDOW_S, 100 * STILL_MAX_M))
+    if not spread < STILL_SPREAD_M:
+        raise Refused("the robot is moving: map_base spread %.1f cm over %g s; %s"
+                      % (100 * spread, STILL_WINDOW_S, STILL_RULE))
     return _command_step(a, "estop", run, "gate_state", "estop", True, {"spread_cm": round(100 * spread, 2)})
 
 
@@ -779,7 +787,8 @@ def add_parser(sub, repo):
     g.add_argument("--id", help="goal id (default: l4-<unix time>)")
     step("disarm", "Sends disarm (never refused); L4.disarm PASS when chassis_state.armed is false within 2 s.",
          [common, port])
-    step("estop", "Sends estop; needs the robot still (map_base spread < 1 cm over 1 s).\nL4.estop PASS when "
+    step("estop", "Sends estop; needs the robot still: chassis_state armed false and <= 1 s old,\nand map_base "
+         "spread < 5 cm over 1 s from >= 2 poses (localization jitters ~2 cm while still).\nL4.estop PASS when "
          "gate_state.estop is true within 2 s.", [common, port])
     step("release", "Sends release; L4.release PASS when gate_state.estop is false within 2 s.", [common, port])
     r = step("report", "Merges live.json (latest result per L4 id) into the check report: report_l4.json.\n"

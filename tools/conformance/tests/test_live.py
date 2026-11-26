@@ -50,6 +50,7 @@ class FakeRobot:
         self.error_code = 0
         self.pose = [0.5, -0.2, 30.0]   # x, y, yaw_deg
         self.moving = False
+        self.jitter = 0.0               # map_base x alternates +-jitter (localization noise while still)
         self.obeys = True               # arm / disarm / estop / release take effect
         self.reply = {"ok": True, "outputs": ["x"]}
         self.goal_end = ("SUCCEEDED", 3.0)   # state, seconds after the goal[, reason]; None = never ends
@@ -91,6 +92,7 @@ class FakeRobot:
             self.pose[0] += 0.001
         if k % 10 == 0 and "map_base" not in self.silent:
             x, y, yd = self.pose
+            x += self.jitter if (k // 10) % 2 else -self.jitter
             self.write("map_base", {"header": {"frame_id": "map", "child_frame_id": "base_footprint"},
                                     "pose": {"position": {"x": x, "y": y, "z": 0.0}, "orientation": self.quat(yd)}})
         if k % 10 == 0 and "trust" not in self.silent:
@@ -736,6 +738,50 @@ def test_estop_no_fresh_pose_refused(tmp_path, robot):
     robot.advance(1.2)
     assert L(tmp_path, "estop") == 2
     assert robot.sent == []
+
+
+STILL_RULE_WORDS = ("chassis_state", "armed", "spread", "5 cm")
+
+
+def _estop_refused(tmp_path, robot, capsys):
+    assert L(tmp_path, "estop") == 2
+    assert robot.sent == []
+    err = capsys.readouterr().err
+    assert "nothing sent" in err and all(w in err for w in STILL_RULE_WORDS), err      # names both conditions
+
+
+def test_estop_2cm_jitter_disarmed_sends(tmp_path, robot):
+    """R45: map_base jitters 2-3 cm/s while the car stands still; that must not block the e-stop test."""
+    robot.jitter = 0.01                     # spread 2 cm
+    robot.advance(1.5)
+    assert L(tmp_path, "estop") == 0
+    assert robot.cmds() == ["estop"]
+    assert results(tmp_path, "estop")[0]["evidence"]["spread_cm"] == pytest.approx(2.0, abs=0.01)
+
+
+def test_estop_armed_refused(tmp_path, robot, capsys):
+    robot._set(armed=True)
+    robot.advance(0.5)
+    _estop_refused(tmp_path, robot, capsys)
+
+
+def test_estop_stale_chassis_refused(tmp_path, robot, capsys):
+    robot.silent.add("chassis_state")
+    robot.advance(1.2)
+    _estop_refused(tmp_path, robot, capsys)
+
+
+def test_estop_6cm_spread_refused(tmp_path, robot, capsys):
+    robot.jitter = 0.03                     # spread 6 cm
+    robot.advance(1.5)
+    _estop_refused(tmp_path, robot, capsys)
+
+
+def test_estop_one_pose_refused(tmp_path, robot, capsys):
+    robot.silent.add("map_base")
+    robot.advance(1.2)
+    robot.write("map_base", {"pose": {"position": {"x": 0.5, "y": -0.2, "z": 0.0}, "orientation": robot.quat(30)}})
+    _estop_refused(tmp_path, robot, capsys)
 
 
 def test_estop_spread_just_under_1cm_ok(tmp_path, robot):
