@@ -77,3 +77,11 @@ def test_approved_exception_outside_the_allow_list_is_not_applied():     # final
         assert (extra.id, extra.level, extra.result) == ("kit.exception." + cid, 0, "FAIL")
         assert "cannot be exempted" in extra.evidence
         assert level_reached(out) is None
+
+
+def test_write_report_level_can_be_null(tmp_path):                       # final review F9: the selftest report
+    p = tmp_path / "r.json"
+    write_report(str(p), {"kind": "selftest"}, [R("selftest.guard", 0, "PASS")], level=None)
+    assert json.loads(p.read_text())["level"] is None
+    write_report(str(p), {}, [R("a", 0, "PASS")])
+    assert json.loads(p.read_text())["level"] == 0

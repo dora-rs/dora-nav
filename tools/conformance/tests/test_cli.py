@@ -214,6 +214,53 @@ def test_selftest_work_under_apps_refused(tmp_path, monkeypatch):
     assert runmod.main(["selftest", "--work", os.path.join(repo, "apps", "tracer")]) == 2
 
 
+def test_selftest_report_level_is_null(tmp_path, monkeypatch):     # final review F9: not "reached L0"
+    monkeypatch.setattr(runmod, "run_selftest", lambda *a, **k: [_st("guard"), _st("good")])
+    assert _selftest(tmp_path) == 0
+    d = json.load(open(str(tmp_path / "w" / "selftest_report.json")))
+    assert "level" in d and d["level"] is None
+
+
+# --- final review F4: a crash is exit 2 ("internal error, not a verdict"), never exit 1 (FAIL) ------------------------
+
+def _crash(exc):
+    def fn(*a, **k):
+        raise exc
+    return fn
+
+
+@pytest.mark.parametrize("exc", [KeyError("lidar"), OSError(2, "No such file or directory"),
+                                 RuntimeError("boom")])
+def test_check_internal_error_is_exit2_not_a_fail(tmp_path, monkeypatch, capsys, exc):
+    monkeypatch.setitem(runmod.GROUPS, 0, _l0_pass)
+    monkeypatch.setitem(runmod.GROUPS, 1, _crash(exc))
+    assert _check(tmp_path, 1) == 2
+    err = capsys.readouterr().err
+    assert "internal error (not a verdict): %s: %s" % (type(exc).__name__, exc) in err
+    assert "Traceback" in err
+    assert not (tmp_path / "r.json").exists()
+
+
+def test_selftest_internal_error_is_exit2(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(runmod, "run_selftest", _crash(OSError(28, "No space left on device")))
+    assert _selftest(tmp_path) == 2
+    err = capsys.readouterr().err
+    assert "internal error (not a verdict): OSError" in err and "Traceback" in err
+
+
+def test_selftest_report_write_error_is_exit2(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(runmod, "run_selftest", lambda *a, **k: [_st("guard")])
+    monkeypatch.setattr(runmod, "write_report", _crash(OSError(28, "No space left on device")))
+    assert _selftest(tmp_path) == 2
+
+
+def test_live_internal_error_is_exit2(tmp_path, monkeypatch, capsys):
+    from conflib import live
+    monkeypatch.setattr(live, "_dispatch", _crash(ValueError("bad row")))
+    assert runmod.main(["live", "preflight", "--work", str(tmp_path / "w")]) == 2
+    assert "internal error (not a verdict): ValueError: bad row" in capsys.readouterr().err
+
+
 def test_selftest_is_wired_to_the_selftest_module():
     from conflib.selftest import run_selftest
     assert runmod.run_selftest is run_selftest

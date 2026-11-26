@@ -989,7 +989,7 @@ def test_goal_ctrl_c_while_handling_the_end_disarms_once(tmp_path, robot, monkey
     assert [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)] == before
 
 
-def test_goal_other_exception_escaping_still_disarms_once(tmp_path, robot, monkeypatch):
+def test_goal_other_exception_escaping_still_disarms_once(tmp_path, robot, monkeypatch, capsys):
     armed_robot(tmp_path, robot)
     robot.goal_end = None
     orig, calls = live._ignore_signals, []
@@ -1000,9 +1000,9 @@ def test_goal_other_exception_escaping_still_disarms_once(tmp_path, robot, monke
             raise RuntimeError("escaped")
         orig()
     monkeypatch.setattr(live, "_ignore_signals", boom)
-    with pytest.raises(RuntimeError):
-        goal(tmp_path, 1.0, -0.2, 30)
+    assert goal(tmp_path, 1.0, -0.2, 30) == 2           # run.py: a crash is exit 2, not a verdict (final review F4)
     assert robot.cmds() == ["goal", "disarm"]
+    assert "internal error (not a verdict): RuntimeError: escaped" in capsys.readouterr().err
 
 
 def test_goal_sighup_is_ctrl_c(tmp_path, robot):

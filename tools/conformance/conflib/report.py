@@ -50,9 +50,15 @@ def level_reached(results):
     return reached
 
 
-def write_report(path, meta, results):
+_REACHED = object()
+
+
+def write_report(path, meta, results, level=_REACHED):
+    """{"meta", "level", "results"}; level: level_reached(results) by default, None (null) for a report that is no
+    conformance level at all (the selftest's)."""
+    lv = level_reached(results) if level is _REACHED else level
     with open(str(path), "w") as f:
-        json.dump({"meta": meta, "level": level_reached(results), "results": [asdict(r) for r in results]},
+        json.dump({"meta": meta, "level": lv, "results": [asdict(r) for r in results]},
                   f, indent=2, ensure_ascii=False)
         f.write("\n")
 

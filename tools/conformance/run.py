@@ -6,13 +6,16 @@
 check exit status: 0 the requested level was reached; 1 a FAIL, or the level was not reached; 2 usage or environment
 error (one line on stderr).
 selftest (conflib/selftest.py; needs vcan0, dora, the built tracer_dora_node and the Studio bridge; about 10 min):
-one line per case as it ends, the report in <work>/selftest_report.json; exit 0 every selftest.* PASS, 1 otherwise,
-2 usage or environment error (no report).
+one line per case as it ends, the report in <work>/selftest_report.json ("level": null: no conformance level); exit 0
+every selftest.* PASS, 1 otherwise, 2 usage or environment error (no report).
 live: one checklist step per call (preflight, arm, goal, disarm, estop, release, report), each only after the user's
-go; exit 0 PASS, 1 FAIL, 2 refused (nothing sent) or environment error."""
+go; exit 0 PASS, 1 FAIL, 2 refused (nothing sent) or environment error.
+Every command: an internal error (a bug in the tool, an unexpected OSError...) prints "internal error (not a
+verdict): <type>: <message>" and the traceback on stderr and exits 2, never 1 (1 is a verdict: FAIL)."""
 import argparse
 import os
 import sys
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -94,7 +97,7 @@ def cmd_selftest(args):
     report = args.report or os.path.join(work, "selftest_report.json")
     try:
         os.makedirs(os.path.dirname(os.path.abspath(report)), exist_ok=True)
-        write_report(report, {"kind": "selftest", "repo": repo, "work": work}, results)
+        write_report(report, {"kind": "selftest", "repo": repo, "work": work}, results, level=None)
     except OSError as e:
         raise EnvError("cannot write the report %s: %s" % (report, e.strerror or e))
     return 0 if results and n_pass == len(results) else 1
@@ -123,6 +126,10 @@ def main(argv=None):
         return args.fn(args)
     except EnvError as e:
         print("run.py: %s" % e, file=sys.stderr)
+        return 2
+    except Exception as e:   # noqa: BLE001  (a crash is no verdict: never exit 1, which means FAIL)
+        print("run.py: internal error (not a verdict): %s: %s" % (type(e).__name__, e), file=sys.stderr)
+        traceback.print_exc()
         return 2
 
 
