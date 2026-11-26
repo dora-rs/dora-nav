@@ -968,6 +968,35 @@ def test_run_case_double_dying_mid_run_names_the_chassis_node_log(faked):
     assert "the double exited" in msg and _names_the_node_log(msg, faked["work"]), msg
 
 
+# --- pre-phase-2 P6: every exit 2 after the dataflow started names the chassis node's log ----------------------------
+
+def test_run_case_cleanup_error_names_the_chassis_node_log(faked, monkeypatch):
+    def stop(name, grace_s=10):
+        raise EnvError("dora stop --name %s: still running after 10 s" % name)
+    monkeypatch.setattr(dora_util, "stop", stop)
+    with pytest.raises(EnvError) as e:
+        cs.run_case(faked["case"], faked["work"])
+    msg = str(e.value)
+    assert msg.startswith("cleanup after run 1: dora stop") and _names_the_node_log(msg, faked["work"]), msg
+
+
+def test_run_case_probe_log_without_ready_names_the_chassis_node_log(faked):
+    faked["logs"]["probe_ready"] = False
+    with pytest.raises(EnvError) as e:
+        cs.run_case(faked["case"], faked["work"])
+    msg = str(e.value)
+    assert "no ready record" in msg and _names_the_node_log(msg, faked["work"]), msg
+
+
+def test_run_case_monitor_miswired_names_the_chassis_node_log(faked):
+    faked["logs"]["monitor_state"] = False
+    with pytest.raises(EnvError) as e:
+        cs.run_case(faked["case"], faked["work"])
+    msg = str(e.value)
+    assert "state monitor logged no state" in msg and _names_the_node_log(msg, faked["work"]), msg
+    assert os.path.join(faked["work"], cs.L1_DIR, "run1_monitor.jsonl") in msg
+
+
 def test_run_case_env_errors_before_the_dataflow_name_no_node_log(faked):
     faked["popen"] = {"exit_code": 2}
     with pytest.raises(EnvError) as e:

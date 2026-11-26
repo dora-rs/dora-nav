@@ -723,24 +723,28 @@ def _run(case, work, n, timeline):
             if marks is not None:
                 _write_json(os.path.join(work, "run%d_marks.json" % n), marks)
             if errors:
-                if ok:
-                    raise EnvError("cleanup after run %d: %s" % (n, "; ".join(errors)))
+                if ok:                 # ok: the dataflow ran, so its uuid is known (P6: name the node's log)
+                    raise EnvError("cleanup after run %d: %s (%s)" % (n, "; ".join(errors), node_log_hint(
+                        dora_util.log_dir(work, uuid), case.node_block["id"])))
                 print("chassis_suite: cleanup after run %d: %s" % (n, "; ".join(errors)), file=sys.stderr)
     probe_events = _read_jsonl(probe_log)
     if not any(e.get("kind") == "ready" for e in probe_events):
-        # the probe answered pings, so it ran: its log is missing or unreadable -- a tool problem, not the driver's
-        raise EnvError("run %d: the probe log %s has no ready record (node logs: %s)"
-                       % (n, probe_log, dora_util.log_dir(work, uuid) if uuid else "?"))
+        # the probe answered pings, so it ran: its log is missing or unreadable -- most likely a tool problem, but the
+        # dataflow ran, so the chassis node's log is named too (P6)
+        raise EnvError("run %d: the probe log %s has no ready record (%s)"
+                       % (n, probe_log, node_log_hint(dora_util.log_dir(work, uuid), case.node_block["id"])
+                          if uuid else "node logs: ?"))
     return marks, double.events(), probe_events, _read_jsonl(monitor_log), dora_util.log_dir(work, uuid)
 
 
-def _check_monitor(probe_events, monitor_events, t_exit, work, logs):
+def _check_monitor(probe_events, monitor_events, t_exit, work, logs, node_id):
     """M5: the probe saw states before C8 but the monitor saw none -> the monitor is not wired or not logging (an
-    environment problem). When neither saw a state the driver published none: C1 / C2 FAIL, not an EnvError."""
+    environment problem). When neither saw a state the driver published none: C1 / C2 FAIL, not an EnvError. The
+    error names the monitor's log and the chassis node's (node_log_hint, P6)."""
     seen = lambda evs: any(e.get("kind") == "state" and e["t"] <= t_exit for e in evs)   # noqa: E731
     if seen(probe_events) and not seen(monitor_events):
-        raise EnvError("run 1: the state monitor logged no state although the probe did (see %s and the node logs "
-                       "in %s)" % (os.path.join(work, "run1_monitor.jsonl"), logs))
+        raise EnvError("run 1: the state monitor logged no state although the probe did (see %s; %s)"
+                       % (os.path.join(work, "run1_monitor.jsonl"), node_log_hint(logs, node_id)))
 
 
 def run_case(case, work, events=None):
@@ -773,7 +777,7 @@ def run_case(case, work, events=None):
     os.makedirs(run_dir, exist_ok=True)
 
     m1, d1, p1, mon1, logs1 = _run(case, run_dir, 1, lambda s, td, tr, stop: timeline_run1(s, case, names, td, tr))
-    _check_monitor(p1, mon1, m1["upstream"]["t_exit"], run_dir, logs1)
+    _check_monitor(p1, mon1, m1["upstream"]["t_exit"], run_dir, logs1, case.node_block["id"])
     m2, d2, _, _, _ = _run(case, run_dir, 2, lambda s, td, tr, stop: timeline_run2(s, tr, stop))
     results = judge_run1(m1, d1, p1, case.chassis_cfg, _caps(case), monitor_events=mon1) + judge_run2(m2, d2)
     clause = "contract rule 3: chassis-side events"
