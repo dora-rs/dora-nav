@@ -113,6 +113,17 @@ def _imu_in_lidar(robot):
     return compose(inverse(_pose(lidar["mount"])), _pose(imu["mount"])), "sensors.lidar.mount / sensors.imu.mount"
 
 
+def check_imu_source(robot, lidar_driver):
+    """A robot whose lidar has no imu output (no built-in IMU) needs a separate IMU (sensors.imu)."""
+    if robot["sensors"]["imu"] is None and "imu" not in (lidar_driver["node"].get("outputs") or []):
+        name = lidar_driver["name"]
+        raise ProfileError("%s: sensors.imu: missing -- %s: node.outputs has no imu (the lidar %s has no built-in "
+                           "IMU), so %s/imu, which super_lio and hdl read, does not exist; a robot with this lidar "
+                           "needs a separate IMU (sensors.imu)"
+                           % (_robot_file(robot), os.path.join(DRIVERS_DIR, name + ".yaml"), name,
+                              lidar_driver["node"].get("id")))
+
+
 def _derive_hdl(robot, site, ctx=None):
     lidar = robot["sensors"]["lidar"]
     mount = _pose(lidar["mount"])
@@ -417,6 +428,7 @@ def render_configs(robot, site, env, repo):
                                % (_robot_file(robot), name, ", ".join(sorted(_MODULES))))
     files = {}
     ctx = {"lidar_driver": load_driver(robot["sensors"]["lidar"]["driver"], os.path.join(str(repo), DRIVERS_DIR))}
+    check_imu_source(robot, ctx["lidar_driver"])
     for name in sorted(_MODULES):
         gen, doc = _render_module(name, robot, site, repo, ctx)
         files[gen] = doc

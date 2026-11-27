@@ -136,3 +136,43 @@ def test_tracer_dataflow_imu_wiring_unchanged():
     text = render_dataflow(load_robot(TRACER), load_site(SITE), REPO)
     assert text.count("imu: {source: livox/imu, queue_size: 400}") == 2
     assert "@IMU" not in text
+
+
+# --- the Helios-16P driver (Task 1.3) ---
+
+HELIOS_NET = {"nic": "eno1", "host_ip": "192.168.2.50", "lidar_ip": "192.168.2.200", "msop_port": 6699,
+              "difop_port": 7788}
+
+
+def _helios(with_imu=True):
+    doc = _separate({"xyz": [0.10, 0.0, 0.60]}, {"xyz": [0.0, 0.05, 0.40]})
+    doc["sensors"]["lidar"]["driver"] = "rslidar_helios16p"
+    doc["sensors"]["lidar"]["network"] = dict(HELIOS_NET)
+    if not with_imu:
+        doc["sensors"].pop("imu")
+    return doc
+
+
+def test_helios_lidar_config(tmp_path):
+    files = render_configs(load_robot(_write(tmp_path, _helios())), load_site(SITE), {}, REPO)
+    cfg = files["lidar.json"]
+    d = cfg["lidar"][0]["driver"]
+    assert d["lidar_type"] == "RSHELIOS_16P" and d["host_address"] == "192.168.2.50"
+    assert d["msop_port"] == 6699 and d["difop_port"] == 7788 and d["imu_port"] == 0
+    assert d["use_lidar_clock"] is False and d["ts_first_point"] is True
+    assert cfg["common"] == {"msg_source": 1, "send_point_cloud_dora": True}
+    assert "_comment" not in cfg
+
+
+def test_helios_hdl_input_format_xyzitrr(tmp_path):
+    files = render_configs(load_robot(_write(tmp_path, _helios())), load_site(SITE), {}, REPO)
+    assert files["hdl.json"]["scan_matching"]["input_format"] == "XYZITRR"
+
+
+def test_lidar_without_imu_needs_separate_imu(tmp_path):    # Review Focus 5 (neither, for a lidar with no IMU)
+    robot = load_robot(_write(tmp_path, _helios(with_imu=False)))
+    for render in (lambda: render_configs(robot, load_site(SITE), {}, REPO),
+                   lambda: render_dataflow(robot, load_site(SITE), REPO)):
+        with pytest.raises(ProfileError) as e:
+            render()
+        assert "sensors.imu" in str(e.value) and "rslidar_helios16p" in str(e.value)

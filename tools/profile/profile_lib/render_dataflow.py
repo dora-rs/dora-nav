@@ -20,7 +20,7 @@ import shlex
 
 import yaml
 
-from .render_configs import DRIVERS_DIR, _robot_file
+from .render_configs import DRIVERS_DIR, _robot_file, check_imu_source
 from .schema import ProfileError, load_driver
 
 TEMPLATES = "tools/profile/templates"
@@ -274,6 +274,7 @@ def render_dataflow(robot, site, repo, render_id=None):
         raise ProfileError("%s: map.pcd: expected a one-line path" % _site_file(site))
 
     lidar, lfile = drivers["lidar"]
+    check_imu_source(robot, lidar)
     lidar_id = lidar["node"].get("id")
     if not isinstance(lidar_id, str) or not ID_RE.fullmatch(lidar_id):
         raise ProfileError("%s: node.id: expected the lidar node's id (letters, digits, _ and -), got %r"
