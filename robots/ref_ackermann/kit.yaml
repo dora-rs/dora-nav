@@ -1,0 +1,10 @@
+# Conformance kit for ref_ackermann, the conformance tool's Ackermann reference robot (tools/conformance;
+# docs/ROBOT_KIT.md): a made-up car on a made-up test protocol, never a real one. One file per robot: what level this
+# robot claims and the approved deviations. The chassis double lives in the driver description
+# (robots/_drivers/ref_ackermann.yaml, double:).
+kit_version: 1                    # schema version of this file
+robot: ref_ackermann              # must equal this directory's name
+stack: lio3d                      # the only stack the kit knows: LIO 3D localization + Nav2-style navigation
+claims: 0                         # nothing claimed yet: 2 once L2 passes in sim_box_3p2x4p6 (Hunter SE plan 2, Task 12).
+                                  # The level this kit asserts (0, 1, 2 or 4); never 4: there is no such car
+exceptions: []                    # none needed: the double raises all three events and both not-ready states

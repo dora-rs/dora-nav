@@ -771,7 +771,7 @@ TARGET = {"B1": "C1.boot_disarmed", "B2": "C4.timeout_zero", "B3": "C5.disarm_st
 def test_target_ids_are_the_selftest_groups():
     from conflib.selftest import SELFTEST
     assert {b: {cid.split(".")[0]} for b, cid in TARGET.items()} == {b: g for b, g in SELFTEST.items()
-                                                                     if b.startswith("B")}
+                                                                     if b in md.BADS}   # B13-B15: Ackermann's
 
 
 @pytest.mark.parametrize("bad", sorted(TARGET))
@@ -809,5 +809,5 @@ def test_simulated_l1_a_dead_driver_is_never_caught(tracer_case):
     for case in SELFTEST:
         v = selftest_verdict(case, rs)
         assert v.result == "FAIL", (case, v.evidence)
-        if case != "good":
+        if SELFTEST[case]:                              # a bad case (good, good_ackermann: no target)
             assert v.evidence["caught_by"] == [], (case, v.evidence)

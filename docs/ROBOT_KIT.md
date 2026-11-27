@@ -215,7 +215,7 @@ test_goals:
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0   # 不需要别的东西
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 1   # 要 vcan0、dora、驱动二进制，约几分钟
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 2   # 还要 Studio 桥和工具，TCP 7452、UDP 19997 空闲
-python3 tools/conformance/run.py selftest --site <场地>                         # 检查本身的自检，约 14 分钟，要 17/17
+python3 tools/conformance/run.py selftest --site <场地>                         # 检查本身的自检，约 18 分钟，要 21/21
 ```
 
 - 跑一个等级会连带跑比它低的所有等级。每个检查一行 `PASS|FAIL|SKIP|EXEMPT <编号> — <证据>`，最后一行 `level: L2`。完整报告在 `<work>/report.json`。
@@ -271,7 +271,7 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 
 **L4**（实车，只能用户在场时跑，见"做完的定义"）：`L4.trust`、`L4.refine`、`L4.chassis`（开始前状态）、`L4.arm`、`L4.goal`、`L4.disarm`、`L4.estop`、`L4.release`。
 
-**selftest** 17 个：`selftest.guard`、`selftest.guard_double_args`、`selftest.good`、`selftest.B1` … `selftest.B12`、`selftest.tracer_timeout_5s`、`selftest.sim_robot_id`。它们证明检查自己抓得住 12 种坏驱动，所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 17/17。
+**selftest** 21 个：`selftest.guard`、`selftest.guard_double_args`、`selftest.good`、`selftest.B1` … `selftest.B12`、`selftest.tracer_timeout_5s`、`selftest.good_ackermann`、`selftest.B13` … `selftest.B15`、`selftest.sim_robot_id`。它们证明检查自己抓得住 15 种坏驱动（`B13`–`B15` 是阿克曼的，用参考车 `robots/ref_ackermann`：自编的测试协议，不是真车），所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 21/21。
 
 ## 规则
 
@@ -302,7 +302,7 @@ exceptions:
 ## 做完的定义
 
 1. L0、L1、L2 都通过：`run.py check --level 2` 退出码 0，最后一行 `level: L2`，没有 FAIL，没有 SKIP（已批准例外变成的 EXEMPT 除外；SKIP 不算通过，比如没声明 `not_ready` 的 `C10.not_ready`）。
-2. `run.py selftest` 仍然 17/17 PASS。
+2. `run.py selftest` 仍然 21/21 PASS。
 3. 审查员（另一个代理或人）按下面的检查表看过。
 4. 单元测试仍然全过：`python3 -m pytest -q tools/conformance/tests tools/profile/tests`，以及 `cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`；你的替身自己的测试也全过：`python3 -m pytest -q modules/chassis/<驱动>_dora/double/tests`。
 5. `kit.yaml` 的 `claims` 只写已经达到的等级（做完是 2）。`claims: 4` 要等 L4 在实车上通过才写。

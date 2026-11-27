@@ -1,0 +1,7 @@
+{
+  "_comment": "Driver ref_ackermann's default (robots/_drivers/ref_ackermann.yaml): the conformance tool's Ackermann reference on a made-up test protocol (tools/conformance/selftest/ackermann_can.py), never a real car. tools/profile renders the chassis node config from this file, then the robot profile's chassis.params (port), then max_v / max_reverse / wheelbase / max_steering_angle from kinematics. The driver's own defaults cover the rest (min_battery_v 22.0, link_fresh_s 0.15).",
+  "port": null,
+  "cmd_timeout_s": 0.5,
+  "stop_hold_s": 0.5,
+  "base_silent_s": 1.0
+}

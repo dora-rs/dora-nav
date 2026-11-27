@@ -17,7 +17,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 |---|---|
 | `new_kit.py` | 生成 `robots/<车>/robot.yaml`（物理量是 `TODO`）和 `kit.yaml`（`claims: 0`）。带 `--new-driver` 再生成驱动描述（`implemented: false`）、`modules/chassis/<驱动>_dora/README.md` 和替身骨架 `double/fake_<驱动>.py`。目标已存在就什么也不写，退出码 2 |
 | `run.py check` | 跑到 `--level` 为止的所有等级，打印每个检查一行和 `level: L<n>`，报告写到 `<work>/report.json`（`--report` 可改）。工作目录默认 `$TMPDIR/conformance/<车>`，不许在仓库的 `apps/` 里。等级 4 在这里被拒绝，用 `live` |
-| `run.py selftest` | 17 个用例：`guard`、`guard_double_args`、`good`、`B1`–`B12`、`tracer_timeout_5s`、`sim_robot_id`。证明检查抓得住 12 种坏驱动、不会误伤好驱动。约 14 分钟，报告 `<work>/selftest_report.json`。`--site` 是所有用例用的 Tracer 场地，默认 `garage_20261121`（Orin 的地图路径）；别的机器用自己的场地，比如 opt5 用 `garage_20261121_opt5` |
+| `run.py selftest` | 21 个用例：`guard`、`guard_double_args`、`good`、`B1`–`B12`、`tracer_timeout_5s`、`good_ackermann`、`B13`–`B15`、`sim_robot_id`。证明检查抓得住 15 种坏驱动、不会误伤两个好驱动（`B13`–`B15` 和 `good_ackermann` 用阿克曼参考车 `ref_ackermann`，自编的测试协议）。约 18 分钟，报告 `<work>/selftest_report.json`。`--site` 是所有用例用的场地（阿克曼的 L1 用例也用它，L1 不在地图上开），默认 `garage_20261121`（Orin 的地图路径）；别的机器用自己的场地，比如 opt5 用 `garage_20261121_opt5` |
 | `run.py live` | L4 实车清单，一次一步，只在用户说 go 之后运行。参数见 `run.py live --help` 和 `live <步骤> --help` |
 
 `live` 的步骤：`preflight`（只读，查定位可信、重定位跟踪、底盘未武装无故障）、`arm`、`goal --x --y --yaw-deg [--id]`（一个目标，距离不超过 `kit.yaml` 的 `live.max_goal_dist_m`；被打断或目标 ABORTED / CANCELED 时先撤防）、`disarm`、`estop`（车要静止：`chassis_state` 未武装且 1 s 内收到，1 s 内 `map_base` 散布 < 5 cm、至少 2 个位姿；定位静止时也抖 2–3 cm）、`release`、`report --robot R --site S`（把 `live.json` 合进检查报告，写 `report_l4.json`）。它们默认连 UDP 9998，读 `$NAV_LOG_DIR`（默认 `~/nvme/tracer_nav/dora_logs`）里的 `nav_logger` 记录。
@@ -41,7 +41,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | 命令 | 0 | 1 | 2 |
 |---|---|---|---|
 | `check` | 达到了要求的等级 | 有 FAIL，或没达到 | 用法或环境问题（stderr 一行原因，不产生检查结果） |
-| `selftest` | 17 个全 PASS | 有 FAIL | 用法或环境问题（没有报告） |
+| `selftest` | 21 个全 PASS | 有 FAIL | 用法或环境问题（没有报告） |
 | `live` | 这一步 PASS | 这一步 FAIL | 被拒绝（什么也没发）、环境问题或工具内部错误；**不一定什么也没发**，见下 |
 | `new_kit.py` | 写好了 | 不用 | 目标已存在、名字不合法、`--repo` 不对（什么也没写） |
 
@@ -94,5 +94,6 @@ sudo ip link set up vcan0
 | `conflib/` | 检查、运行、报告、自检、L4 |
 | `nodes/` | L1 用的 Dora 测试节点：`contract_probe.py`（代替安全门发指令并记录 `state`）、`state_monitor.py` |
 | `selftest/minimal_tracer_driver.py` | 自检的参考驱动，带 12 种可以打开的错误（`BAD=B1`…`B12`；`B12` 收到后退指令时向前开） |
+| `selftest/minimal_ackermann_driver.py`、`fake_ackermann_base.py`、`ackermann_can.py`、`ref_ackermann_default.json` | 阿克曼参考车 `robots/ref_ackermann` 的驱动、替身、协议和默认配置。**协议是自编的测试协议，不对应任何真实硬件**。驱动带 3 种可以打开的错误（`BAD=B13` 不限转向角、`B14` 倒车不限到 `max_reverse`、`B15` 收到 v = 0、w ≠ 0 时往前挪着转） |
 | `templates/mission_idle.json` | L2 里空闲的定位任务 |
 | `tests/` | 本工具的单元测试：`python3 -m pytest -q tools/conformance/tests tools/profile/tests` |

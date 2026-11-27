@@ -1,0 +1,33 @@
+# Chassis driver: the conformance tool's Ackermann reference (tools/conformance). It speaks a MADE-UP test protocol
+# (tools/conformance/selftest/ackermann_can.py) that matches no real hardware: this is never a real car's driver and
+# no real car runs it. It exists so the Ackermann checks (C3.steer_capped, C3.no_turn_in_place, the reverse cap) have a
+# known-good driver (minimal_ackermann_driver.py) and known-bad variants (selftest B13-B15) to run against.
+# Interface as docs/CHASSIS_CONTRACT.md: cmd_vel / arm / estop / tick in, state out.
+name: ref_ackermann
+kind: chassis
+implemented: true
+config:                           # gen/chassis.json = default <- robot chassis.params <- from_profile
+  default: tools/conformance/selftest/ref_ackermann_default.json
+  required_params: [port]         # chassis.params must give the CAN interface
+  from_profile:                   # config key: profile field (that field is the only source)
+    max_v: kinematics.max_linear
+    max_reverse: kinematics.max_reverse
+    wheelbase: kinematics.wheelbase
+    max_steering_angle: kinematics.max_steering_angle
+# no bringup_link_param: no real link to wait for (the driver accepts only a vcan interface)
+node:                             # the dataflow node block; its id is the profile's chassis.node_id
+  path: ../../tools/conformance/selftest/minimal_ackermann_driver.py
+  args: "@GEN@/chassis.json"
+  inputs:
+    cmd_vel: cmd_gate/cmd_vel
+    arm: navcmd/arm
+    estop: navcmd/estop
+    tick: dora/timer/millis/20
+  outputs: [state]                # no odom (optional in the contract)
+double:                           # the conformance kit's stand-in for the base (tools/conformance), runs on vcan0
+  program: tools/conformance/selftest/fake_ackermann_base.py   # relative to the repo
+  args: [--iface, vcan0]
+  bind: {params: {port: vcan0}}   # chassis.params overrides for the test run (never the profile's link)
+  requires: [vcan0]               # host prerequisites the runner checks first (exit 2 when missing)
+  events: {base_silent: base_silent, rc_override: rc_override, base_fault: base_fault}   # event: the reason the driver reports for it (C7)
+  not_ready: [no_feedback, low_battery]   # states in which the base reports not ready

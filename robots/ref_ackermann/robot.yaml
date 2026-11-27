@@ -1,0 +1,62 @@
+# ref_ackermann: the conformance tool's Ackermann REFERENCE robot. It does not exist: a made-up car whose chassis
+# speaks a made-up test protocol (robots/_drivers/ref_ackermann.yaml; tools/conformance/selftest/ackermann_can.py)
+# that matches no real hardware. It lets the conformance checks run an Ackermann kit end to end: L1 on vcan0 with the
+# fake base, L2 in simulation (sim_box_3p2x4p6; the simulation stands in for the lidar), and the selftest's
+# good_ackermann / B13-B15. Never a template for a real car's values: every number below is a test value.
+# Laid out as robots/tracer_mini/robot.yaml; angles in radians. All body-fixed values are in base_footprint = the
+# rear axle centre on the ground (an Ackermann car turns about a point on its rear axle line).
+robot: ref_ackermann
+robot_id: ref_ackermann           # Studio / Zenoh dviz/ref_ackermann/..., L2 dataflow conf-ref_ackermann-sim
+# apps_dir / dataflow_name left out (the defaults): no boot scripts, no real car
+
+base:
+  footprint: [[0.67, 0.32], [0.67, -0.32], [-0.15, -0.32], [-0.15, 0.32]]   # body 0.82 x 0.64 m, rear axle 0.15 m
+                                  # in front of the rear edge, front axle at x = wheelbase
+
+kinematics:
+  type: ackermann
+  wheelbase: 0.6                  # m
+  max_steering_angle: 0.30628     # rad: minimum turning radius wheelbase / tan(max_steering_angle) = 1.9 m (derived)
+  max_linear: 0.3                 # m/s forward: RPP desired speed, cmd_gate and chassis caps
+  max_reverse: 0.2                # m/s backwards
+  # max_angular left out: derived max_linear / min_turning_radius
+
+chassis:
+  driver: ref_ackermann
+  node_id: base
+  params: {port: can_ref}         # the "real link" of a car that does not exist: the test binds port to vcan0
+                                  # (double.bind.params), and the driver refuses anything but a vcan interface
+
+sensors:
+  lidar:
+    driver: livox_mid360          # L2 replaces it with the simulation; nothing here talks to a lidar
+    mount: {xyz: [0.30, 0, 0.45], rpy: [0, 0, 0]}                      # a test value: on top, mid-body
+    imu_in_lidar: {xyz: [0.011, 0.02329, -0.04412], rpy: [0, 0, 0]}    # Mid-360 manual (as tracer_mini)
+    imu_accel_unit: g
+    network: {nic: eno1, host_ip: 192.0.2.50, lidar_ip: 192.0.2.158}   # TEST-NET-1 (RFC 5737): never a real device
+
+obstacles:                        # cloud_to_scan, in base_footprint: the module defaults (tracer_mini's values)
+  z_band: [0.10, 0.60]
+  range: [0.15, 8.0]
+
+modules:                          # tuning over each module's default file (modules/.../config/*_default.*)
+  pure_pursuit:                   # tracer_mini's RPP tuning, goal tolerances widened for an Ackermann car
+    lookahead_dist: 0.6
+    min_lookahead_dist: 0.3
+    max_lookahead_dist: 0.9
+    regulated_linear_scaling_min_speed: 0.1
+    min_approach_linear_velocity: 0.1
+    use_collision_detection: true # collision_monitor PolygonStop (stop zone = footprint + 0.10 m, derived)
+    # Hybrid-A* paths end on a turning-radius manoeuvre: tracer_mini's 0.05 m / 0.1396 rad were too tight in the
+    # closed-loop probe of Hunter SE plan 2 Task 5 (a U-turn ABORTED final_heading at 0.178 rad); with these, all four
+    # box manoeuvres (straight, lateral, 90 deg, U-turn) succeeded
+    xy_goal_tolerance: 0.10
+    yaw_goal_tolerance: 0.20
+    path_timeout_s: 2.5           # the planner re-sends its path every 1 s (hybrid_astar resend_period_s)
+    scan_timeout_s: 1.0
+    pose_timeout_s: 0.5
+  # the global planner is Hybrid-A* (modules.hybrid_astar, chosen by kinematics.type): its module defaults; the
+  # footprint, turning radius and reverse come from this profile
+
+bringup:
+  conflicting_user_units: []

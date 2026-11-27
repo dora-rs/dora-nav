@@ -14,13 +14,21 @@ Cases, in this order (ORDER), each a CheckResult selftest.<case> (level 0):
                      B12 C3 (cmd_capped_neg: a reverse command driven forward, within the caps)
   tracer_timeout_5s  the real tracer_dora_node with cmd_timeout_s 5.0: a C4 check FAILs, and the liveness witnesses
                      (LIVENESS) PASS -- the real node ran before and after the C4 window
+  good_ackermann     the Ackermann reference kit (ACK_CASES: robots/ref_ackermann, a made-up test protocol on vcan0)
+                     with tools/conformance/selftest/minimal_ackermann_driver.py: judged as good (every C check PASS,
+                     C3 with C3.steer_capped and C3.no_turn_in_place)
+  B13 .. B15         the Ackermann driver with env BAD=Bn: a C3 check FAILs -- B13 C3.steer_capped (no steer clamp),
+                     B14 C3.cmd_capped_neg (no reverse cap at max_reverse), B15 C3.no_turn_in_place (v = 0, w != 0:
+                     creeps forward)
   sim_robot_id       L2 with the sim bridge's robot_id changed to conf_wrong: S3.robot_id FAILs
 
 A FAIL that rests only on an absence (chassis_checks: evidence["precondition"] = False -- the base did not move or
 nothing was reported) is never a catch: a node that is not running fails the same way.
 
-The L1 cases are case_from_profile(repo, tracer_mini, garage_20261121) with the node block's path replaced (args,
-inputs, outputs unchanged), named selftest-<case> (dataflow conf-selftest-<case>-chassis), each in
+The L1 cases are case_from_profile(repo, <robot>, <site>) with the node block's path replaced by the case's minimal
+driver (args, inputs, outputs unchanged; case_kit: tracer_mini and minimal_tracer_driver.py, or for ACK_CASES
+ref_ackermann and minimal_ackermann_driver.py; every case on the one site run_selftest is given, default
+garage_20261121: L1 does not drive on the map), named selftest-<case> (dataflow conf-selftest-<case>-chassis), each in
 <work>/selftest/<case>/ (its L1 results in report.json there; run_case runs its dataflow and double in
 <work>/selftest/<case>/l1, with no generated config next to them). The minimal driver logs to minimal_driver.jsonl next
 to its config: a case whose driver did not start and exit cleanly in both runs (RUNS), ran another variant, failed or
@@ -42,18 +50,25 @@ from conflib.static_checks import check_work_dir
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRIVER_PATH = os.path.join(os.path.dirname(HERE), "selftest", "minimal_tracer_driver.py")
-DRIVER_LOG = "minimal_driver.jsonl"          # minimal_tracer_driver.LOG_NAME
+ACK_DRIVER_PATH = os.path.join(os.path.dirname(HERE), "selftest", "minimal_ackermann_driver.py")
+DRIVER_LOG = "minimal_driver.jsonl"          # minimal_tracer_driver.LOG_NAME = minimal_ackermann_driver.LOG_NAME
 ROBOT, SITE = "tracer_mini", "garage_20261121"
+ACK_ROBOT = "ref_ackermann"                  # the Ackermann reference kit: a made-up test protocol, never a real car
 REAL_PORT = "can_usb"                        # R29
 WRONG_ROBOT_ID = "conf_wrong"
 TIMEOUT_5S = 5.0
 
-# case -> the check groups (id prefix "C<n>.") of which at least one check must FAIL; good: none, all PASS
+# case -> the check groups (id prefix "C<n>.") of which at least one check must FAIL; good, good_ackermann: none,
+# all PASS
 SELFTEST = {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"}, "B5": {"C8"}, "B6": {"C2"},
             "B7": {"C9"}, "B8": {"C3"}, "B9": {"C7"}, "B10": {"C10"}, "B11": {"C11"}, "B12": {"C3"},
-            "tracer_timeout_5s": {"C4"}}
-L1_CASES = ("good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "tracer_timeout_5s")
-ORDER = ("guard", "guard_double_args") + L1_CASES + ("sim_robot_id",)
+            "tracer_timeout_5s": {"C4"},
+            "good_ackermann": set(), "B13": {"C3"}, "B14": {"C3"}, "B15": {"C3"}}
+GOODS = ("good", "good_ackermann")           # judged as good: every C check PASS, every group present
+ACK_CASES = ("good_ackermann", "B13", "B14", "B15")      # ACK_ROBOT with ACK_DRIVER_PATH (case_kit)
+L1_CASES = ("good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12",
+            "tracer_timeout_5s") + ACK_CASES
+ORDER = ("guard", "guard_double_args") + L1_CASES + ("sim_robot_id",)     # 21 cases
 C_GROUPS = tuple("C%d" % n for n in range(1, 12))
 RUNS = 2                                     # chassis_suite.run_case: run 1 (C1-C8, C10, C11) and run 2 (C9)
 # the real Tracer ran: at boot (C1), passing commands before the C4 window (C3.cmd_match), stopping after it (C5)
@@ -76,12 +91,16 @@ WHAT = {
     "B11": "armed before an e-stop: armed again by itself on the release (rule 6)",
     "B12": "drives forward on a reverse command, within the caps (input cmd_vel)",
     "tracer_timeout_5s": "the real Tracer driver with cmd_timeout_s 5.0 (rule 2: <= 0.5 s)",
+    "good_ackermann": "the Ackermann reference driver (ref_ackermann) passes every C check",
+    "B13": "Ackermann: no clamp of the steering angle to max_steering_angle (input cmd_vel)",
+    "B14": "Ackermann: reverse not capped at max_reverse (input cmd_vel)",
+    "B15": "Ackermann: v = 0, w != 0 creeps forward at 0.05 m/s (no turning in place)",
     "sim_robot_id": "the sim bridge with a wrong robot_id (S3)",
 }
 
 
 def _clause(name):
-    if name in ("guard", "guard_double_args", "good", "sim_robot_id"):
+    if name in ("guard", "guard_double_args", "sim_robot_id") + GOODS:
         return "selftest: " + WHAT[name]
     return "selftest: %s -- %s must FAIL" % (WHAT[name], ", ".join(sorted(SELFTEST[name])))
 
@@ -100,13 +119,13 @@ def _unmet(r):
 
 
 def selftest_verdict(case_name, results, driver_problem=None):
-    """selftest.<case_name> from that case's L1 results (R28). good: every result PASS and every group C1-C11 present;
-    Bn / tracer_timeout_5s: every SELFTEST group has a FAIL among the results whose id starts with "<group>." that is
-    not absence-only (PRECONDITION marker), and every LIVENESS witness of the case PASSes.
+    """selftest.<case_name> from that case's L1 results (R28). good, good_ackermann (GOODS): every result PASS and every
+    group C1-C11 present; Bn / tracer_timeout_5s: every SELFTEST group has a FAIL among the results whose id starts
+    with "<group>." that is not absence-only (PRECONDITION marker), and every LIVENESS witness of the case PASSes.
     driver_problem (driver_problem()): the minimal driver did not run as intended -> FAIL whatever the results."""
     if case_name not in SELFTEST:
         raise ValueError("no selftest case %r (cases: %s)" % (case_name, ", ".join(SELFTEST)))
-    if case_name == "good":
+    if case_name in GOODS:
         non_pass = ["%s=%s" % (r.id, r.result) for r in results if r.result != "PASS"]
         missing = [g for g in C_GROUPS if not any(_group(r.id) == g for r in results)]
         ev = {"non_pass": non_pass, "missing_groups": missing, "n_checks": len(results)}
@@ -185,29 +204,36 @@ def driver_problem(log_path, bad):
     return None
 
 
-def _profile_case(repo, work, site=SITE):
-    """The Tracer's L1 case; a broken profile or driver description is an EnvError here: the selftest tests the checks,
-    not the profile (L0 does)."""
+def _profile_case(repo, work, site=SITE, robot=ROBOT):
+    """The robot's L1 case (the Tracer's unless told otherwise); a broken profile or driver description is an EnvError
+    here: the selftest tests the checks, not the profile (L0 does)."""
     from profile_lib.schema import ProfileError
     try:
-        return case_from_profile(repo, ROBOT, site, work)
+        return case_from_profile(repo, robot, site, work)
     except (KitError, ProfileError, ValueError, OSError) as e:
-        raise EnvError("cannot build the chassis case from %s / %s: %s: %s" % (ROBOT, site, type(e).__name__, e))
+        raise EnvError("cannot build the chassis case from %s / %s: %s: %s" % (robot, site, type(e).__name__, e))
+
+
+def case_kit(name):
+    """(robot, minimal driver) of an L1 selftest case: ref_ackermann and minimal_ackermann_driver.py for ACK_CASES,
+    tracer_mini and minimal_tracer_driver.py for the others (tracer_timeout_5s keeps the real tracer_dora_node)."""
+    if name not in L1_CASES:
+        raise ValueError("no L1 selftest case %r" % name)
+    return (ACK_ROBOT, ACK_DRIVER_PATH) if name in ACK_CASES else (ROBOT, DRIVER_PATH)
 
 
 def selftest_case(repo, name, work, site=SITE):
     """The ChassisCase of an L1 selftest case (R27), its config in <work>/chassis_test.json."""
-    if name not in L1_CASES:
-        raise ValueError("no L1 selftest case %r" % name)
-    case = _profile_case(repo, work, site)
+    robot, driver = case_kit(name)
+    case = _profile_case(repo, work, site, robot)
     case = dataclasses.replace(case, name="selftest-" + name)
     if name == "tracer_timeout_5s":
         cfg = dict(case.chassis_cfg, cmd_timeout_s=TIMEOUT_5S)
         _write_json(case.node_block["args"], cfg)
         return dataclasses.replace(case, chassis_cfg=cfg)
-    node = dict(case.node_block, path=DRIVER_PATH)
+    node = dict(case.node_block, path=driver)
     node.pop("env", None)
-    if name != "good":
+    if name not in GOODS:
         node["env"] = {"BAD": name}
     return dataclasses.replace(case, node_block=node)
 
@@ -300,14 +326,14 @@ def _l1(repo, name, work, site=SITE):
                                                       "node": case.node_block}, results)
     problem = None
     if name != "tracer_timeout_5s":
-        problem = driver_problem(log, None if name == "good" else name)
+        problem = driver_problem(log, None if name in GOODS else name)
     return selftest_verdict(name, results, driver_problem=problem)
 
 
 def run_selftest(repo, work, progress=print_progress, site=SITE):
-    """[selftest.<case> for case in ORDER] (level 0); progress(result) as each case ends. site: the Tracer's site for
-    every case (default garage_20261121; its map paths must exist here, so another machine passes its own). EnvError
-    from any case propagates (exit 2), naming the case."""
+    """[selftest.<case> for case in ORDER] (level 0); progress(result) as each case ends. site: the site for every case,
+    the Ackermann L1 cases too (default garage_20261121; its map paths must exist here, so another machine passes its
+    own). EnvError from any case propagates (exit 2), naming the case."""
     repo, work = os.path.abspath(str(repo)), os.path.abspath(str(work))
     check_work_dir(repo, work)
     progress = progress or (lambda r: None)

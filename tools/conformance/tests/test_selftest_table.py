@@ -11,6 +11,7 @@ from conflib.report import CheckResult, EnvError
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 DRIVER = os.path.join(REPO, "tools", "conformance", "selftest", "minimal_tracer_driver.py")
+ACK_DRIVER = os.path.join(REPO, "tools", "conformance", "selftest", "minimal_ackermann_driver.py")
 ALL_GROUPS = ["C%d" % n for n in range(1, 12)]
 
 
@@ -37,33 +38,60 @@ def with_result(results, cid, result):
 def test_selftest_table_is_the_plans():
     assert st.SELFTEST == {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"}, "B5": {"C8"},
                            "B6": {"C2"}, "B7": {"C9"}, "B8": {"C3"}, "B9": {"C7"}, "B10": {"C10"}, "B11": {"C11"},
-                           "B12": {"C3"}, "tracer_timeout_5s": {"C4"}}
+                           "B12": {"C3"}, "tracer_timeout_5s": {"C4"},
+                           "good_ackermann": set(), "B13": {"C3"}, "B14": {"C3"}, "B15": {"C3"}}
 
 
 def test_every_bad_driver_targets_one_group_of_c1_to_c11():
     bads = [k for k in st.SELFTEST if k.startswith("B")]
-    assert bads == ["B%d" % n for n in range(1, 13)]
+    assert bads == ["B%d" % n for n in range(1, 16)]
     for k in bads:
         assert len(st.SELFTEST[k]) == 1, k
         (g,) = st.SELFTEST[k]
         assert g in {"C%d" % n for n in range(1, 12)}, (k, g)
     assert {next(iter(st.SELFTEST[k])) for k in bads} == {"C%d" % n for n in range(1, 12)}   # every rule C1-C11
-    assert [k for k in bads if st.SELFTEST[k] == {"C3"}] == ["B8", "B12"]  # C3: no cap; reverse driven forward
+    # C3: no cap; reverse driven forward; Ackermann: no steer cap, no reverse cap, turning without moving
+    assert [k for k in bads if st.SELFTEST[k] == {"C3"}] == ["B8", "B12", "B13", "B14", "B15"]
 
 
-def test_order_is_guard_good_bad_timeout_sim():
+def test_order_is_guard_good_bad_timeout_ackermann_sim():
     assert st.ORDER == ("guard", "guard_double_args", "good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8",
-                        "B9", "B10", "B11", "B12", "tracer_timeout_5s", "sim_robot_id")
+                        "B9", "B10", "B11", "B12", "tracer_timeout_5s", "good_ackermann", "B13", "B14", "B15",
+                        "sim_robot_id")
     assert set(st.L1_CASES) == set(st.SELFTEST)
 
 
-def test_the_driver_exists_and_shares_the_log_name():
+def _load(path, name):
     import importlib.util
-    assert st.DRIVER_PATH == DRIVER and os.path.isfile(DRIVER)
-    spec = importlib.util.spec_from_file_location("minimal_tracer_driver_t", DRIVER)
+    spec = importlib.util.spec_from_file_location(name, path)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
+    return m
+
+
+def test_the_driver_exists_and_shares_the_log_name():
+    assert st.DRIVER_PATH == DRIVER and os.path.isfile(DRIVER)
+    m = _load(DRIVER, "minimal_tracer_driver_t")
     assert m.LOG_NAME == st.DRIVER_LOG and m.BADS == tuple("B%d" % n for n in range(1, 13))
+    assert st.ACK_DRIVER_PATH == ACK_DRIVER and os.path.isfile(ACK_DRIVER)
+    a = _load(ACK_DRIVER, "minimal_ackermann_driver_t")
+    assert a.LOG_NAME == st.DRIVER_LOG and a.BADS == ("B13", "B14", "B15")
+
+
+def test_selftest_table_21():
+    """21 cases; B13-B15 target C3; good_ackermann, B13-B15 run robots/ref_ackermann with the Ackermann reference
+    driver; the Tracer's 17 are as before."""
+    assert len(st.ORDER) == 21 and len(set(st.ORDER)) == 21
+    assert {k: st.SELFTEST[k] for k in ("B13", "B14", "B15")} == {"B13": {"C3"}, "B14": {"C3"}, "B15": {"C3"}}
+    assert st.ACK_CASES == ("good_ackermann", "B13", "B14", "B15")
+    for name in st.L1_CASES:
+        want = (st.ACK_ROBOT, ACK_DRIVER) if name in st.ACK_CASES else (st.ROBOT, DRIVER)
+        assert st.case_kit(name) == want, name
+    assert st.ACK_ROBOT == "ref_ackermann" and st.ROBOT == "tracer_mini"
+    tracer = ["guard", "guard_double_args", "good"] + ["B%d" % n for n in range(1, 13)] + ["tracer_timeout_5s"]
+    assert [n for n in st.ORDER if n not in st.ACK_CASES] == tracer + ["sim_robot_id"]
+    with pytest.raises(ValueError):
+        st.case_kit("guard")
 
 
 # --- verdicts -------------------------------------------------------------------------------------------------------
@@ -146,7 +174,32 @@ def test_a_driver_problem_is_never_a_catch():
 
 def test_unknown_case_is_an_error():
     with pytest.raises(ValueError):
-        st.selftest_verdict("B13", all_pass())
+        st.selftest_verdict("B16", all_pass())
+
+
+def ack_all_pass():
+    """One PASS per check id a full L1 run of an Ackermann case produces."""
+    return all_pass() + [r("C3.steer_capped"), r("C3.no_turn_in_place")]
+
+
+@pytest.mark.parametrize("case, cid", [("B13", "C3.steer_capped"), ("B14", "C3.cmd_capped_neg"),
+                                       ("B15", "C3.no_turn_in_place")])
+def test_b13_to_b15_are_caught_by_their_check(case, cid):
+    assert st.selftest_verdict(case, ack_all_pass()).result == "FAIL"
+    v = st.selftest_verdict(case, with_result(ack_all_pass(), cid, "FAIL"))
+    assert v.id == "selftest." + case and v.result == "PASS" and v.evidence["caught_by"] == [cid]
+    v = st.selftest_verdict(case, with_result(ack_all_pass(), "C4.timeout_zero", "FAIL"))
+    assert v.result == "FAIL" and v.evidence["caught_by"] == []          # another group failing is no catch
+
+
+def test_good_ackermann_is_judged_as_good():
+    v = st.selftest_verdict("good_ackermann", ack_all_pass())
+    assert v.id == "selftest.good_ackermann" and v.result == "PASS" and v.evidence["non_pass"] == []
+    v = st.selftest_verdict("good_ackermann", with_result(ack_all_pass(), "C3.no_turn_in_place", "FAIL"))
+    assert v.result == "FAIL" and "C3.no_turn_in_place=FAIL" in v.evidence["non_pass"]
+    assert st.selftest_verdict("good_ackermann", [x for x in ack_all_pass() if not x.id.startswith("C7.")]
+                               ).result == "FAIL"
+    assert st.selftest_verdict("good_ackermann", ack_all_pass(), driver_problem="x").result == "FAIL"
 
 
 # --- the driver's own log -------------------------------------------------------------------------------------------
@@ -216,6 +269,24 @@ def test_case_for_the_good_driver_has_no_bad_env(tmp_path):
     assert case.name == "selftest-good" and case.node_block["path"] == DRIVER and "env" not in case.node_block
 
 
+@pytest.mark.parametrize("name", ["good_ackermann", "B13", "B14", "B15"])
+def test_case_for_an_ackermann_driver(tmp_path, name):
+    work = str(tmp_path / "w")
+    ack = st.case_from_profile(REPO, "ref_ackermann", "garage_20261121", str(tmp_path / "a"))
+    case = st.selftest_case(REPO, name, work)
+    assert case.name == "selftest-" + name
+    nb = case.node_block
+    assert nb["path"] == ACK_DRIVER and os.path.isabs(nb["path"])
+    assert nb["args"] == os.path.join(work, "chassis_test.json")
+    assert nb.get("env") == (None if name == "good_ackermann" else {"BAD": name})
+    assert nb["id"] == ack.node_block["id"] == "base"
+    assert nb["inputs"] == ack.node_block["inputs"] and nb["outputs"] == ack.node_block["outputs"]
+    assert case.chassis_cfg == ack.chassis_cfg and case.chassis_cfg["port"] == "vcan0"
+    assert case.real_link == {"port": "can_ref"} and case.double == ack.double
+    assert case.double["program"].endswith(os.path.join("selftest", "fake_ackermann_base.py"))
+    assert case.kinematics["type"] == "ackermann" and case.kinematics["wheelbase"] == 0.6
+
+
 def test_case_tracer_timeout_5s_is_the_real_driver(tmp_path, monkeypatch):
     monkeypatch.setenv("DORA_NAV", str(tmp_path / "dn"))
     work = tmp_path / "w"
@@ -262,7 +333,7 @@ def test_wrong_robot_id_mutation():
 
 def bad_of(case_name):
     n = case_name[len("selftest-"):]
-    return None if n == "good" else n
+    return None if n in ("good", "good_ackermann") else n
 
 
 @pytest.fixture
@@ -394,9 +465,11 @@ def replace(results, new):
                                        ("B6", "C2.state_rate"), ("B7", "C9.stop_zero"), ("B8", "C3.cmd_capped"),
                                        ("B9", "C7.rc_override"), ("B10", "C10.no_feedback"),
                                        ("B11", "C11.after_estop"), ("B12", "C3.cmd_capped_neg"),
-                                       ("tracer_timeout_5s", "C4.timeout_zero")])
+                                       ("tracer_timeout_5s", "C4.timeout_zero"), ("B13", "C3.steer_capped"),
+                                       ("B14", "C3.cmd_capped_neg"), ("B15", "C3.no_turn_in_place")])
 def test_a_precondition_fail_is_never_a_catch(case, cid):
-    v = st.selftest_verdict(case, replace(all_pass(), marked(cid)))
+    full = ack_all_pass() if case in ("B13", "B14", "B15") else all_pass()
+    v = st.selftest_verdict(case, replace(full, marked(cid)))
     assert v.result == "FAIL" and v.evidence["caught_by"] == [] and v.evidence["precondition_fails"] == [cid]
 
 
