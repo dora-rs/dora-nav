@@ -76,3 +76,17 @@ TEST(ConfigManager, AccelerationUnitUnknownIsError) {
   ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"imu": {"acceleration_unit": "furlongs"}})")));
   EXPECT_THROW(c.imuAccelerationScale(), std::runtime_error);
 }
+
+TEST(ConfigManager, InputFormatXyzitrrAccepted) {   // Hunter SE plan 1, Task 1.6
+  auto& c = hdl_localization::ConfigManager::getInstance();
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"scan_matching": {"input_format": "XYZITRR"}})")));
+  EXPECT_EQ(c.getScanInputFormat(), "XYZITRR");
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"scan_matching": {"input_format": "MID360"}})")));
+  EXPECT_EQ(c.getScanInputFormat(), "MID360");
+}
+
+TEST(ConfigManager, InputFormatUnknownThrows) {   // an unknown name is an error, not a silent XYZI
+  auto& c = hdl_localization::ConfigManager::getInstance();
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"scan_matching": {"input_format": "XYZ"}})")));
+  EXPECT_THROW(c.getScanInputFormat(), std::runtime_error);
+}

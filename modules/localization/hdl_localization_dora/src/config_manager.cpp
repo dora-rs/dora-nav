@@ -127,7 +127,9 @@ double ConfigManager::getScanMatchingMaxRange() const {
 }
 
 std::string ConfigManager::getScanInputFormat() const {
-    return config_.value("scan_matching", nlohmann::json::object()).value("input_format", std::string("XYZI"));
+    const std::string f = config_.value("scan_matching", nlohmann::json::object()).value("input_format", std::string("XYZI"));
+    if (f == "XYZI" || f == "MID360" || f == "XYZITRR") return f;
+    throw std::runtime_error("scan_matching.input_format must be \"XYZI\", \"MID360\" or \"XYZITRR\", got \"" + f + "\"");
 }
 
 double ConfigManager::getScanMatchingTimeOffset() const {

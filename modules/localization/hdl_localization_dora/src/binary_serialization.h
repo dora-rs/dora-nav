@@ -114,6 +114,41 @@ mid360ToPointCloud(const char* data, size_t len, double& timestamp)
     return cloud;
 }
 
+/**
+ * @brief Deserialize XYZITRR (FLIO v1, rslidar_sdk serializeXyzitrr, Hunter SE plan 1): "FLIO", version 1, header_size
+ *        40, stride 24, count and payload at bytes 24 and 28, f64 stamp at 16; per point f32 x, y, z, intensity, time,
+ *        u16 ring, u16 reserved. Non-finite points are dropped.
+ * @return the cloud (x, y, z, intensity), or nullptr on a malformed buffer.
+ */
+inline pcl::PointCloud<pcl::PointXYZI>::Ptr
+xyzitrrToPointCloud(const char* data, size_t len, double& timestamp)
+{
+    constexpr size_t HEADER = 40, POINT = 24;
+    if (!data || len < HEADER || std::memcmp(data, "FLIO", 4) != 0 || data[4] != 1) return nullptr;
+    uint16_t header_size = 0, stride = 0;
+    uint32_t count = 0, payload = 0;
+    std::memcpy(&header_size, data + 8, 2); std::memcpy(&stride, data + 10, 2);
+    std::memcpy(&count, data + 24, 4); std::memcpy(&payload, data + 28, 4);
+    if (header_size != HEADER || stride != POINT || static_cast<uint64_t>(count) * POINT != payload ||
+        len != HEADER + static_cast<size_t>(payload)) return nullptr;
+    std::memcpy(&timestamp, data + 16, sizeof(double));
+    if (!std::isfinite(timestamp) || timestamp < 0) return nullptr;  // the u64 stamp cast below needs a sane value
+    auto cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZI>>();
+    cloud->points.reserve(count);
+    cloud->header.stamp = static_cast<uint64_t>(timestamp * 1e6);
+    const char* ptr = data + HEADER;
+    for (size_t i = 0; i < count; ++i, ptr += POINT) {
+        float v[4];
+        std::memcpy(v, ptr, sizeof v);
+        if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) continue;  // dropped: the cloud is dense
+        pcl::PointXYZI p;
+        p.x = v[0]; p.y = v[1]; p.z = v[2]; p.intensity = v[3];
+        cloud->points.push_back(p);
+    }
+    cloud->width = static_cast<uint32_t>(cloud->points.size()); cloud->height = 1; cloud->is_dense = true;
+    return cloud;
+}
+
 } // namespace hdl_localization
 
 #endif // BINARY_SERIALIZATION_H

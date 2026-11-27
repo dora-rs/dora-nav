@@ -71,3 +71,50 @@ TEST(BinarySerialization, Mid360DropsNonFinitePointsAndRejectsBadStamp) {
     EXPECT_FALSE(hdl_localization::mid360ToPointCloud(s.data(), s.size(), t)) << bad;
   }
 }
+
+// --- XYZITRR (FLIO v1, rslidar_sdk serializeXyzitrr; Hunter SE plan 1, Task 1.6) ---
+namespace {
+std::string xyzitrr(double stamp, const std::vector<std::array<float, 4>>& pts, char magic0 = 'F') {
+  std::string b;
+  b.push_back(magic0); b.append("LIO");
+  put<uint8_t>(b, 1); put<uint8_t>(b, 0); put<uint8_t>(b, 1); put<uint8_t>(b, 0x03);
+  put<uint16_t>(b, 40); put<uint16_t>(b, 24); put<uint32_t>(b, 9); put<double>(b, stamp);
+  put<uint32_t>(b, static_cast<uint32_t>(pts.size())); put<uint32_t>(b, static_cast<uint32_t>(pts.size() * 24));
+  b.push_back(3); b.append(7, '\0');
+  float t = 0.f;
+  for (const auto& p : pts) {
+    for (float v : p) put<float>(b, v);
+    put<float>(b, t += 0.001f); put<uint16_t>(b, 4); put<uint16_t>(b, 0);
+  }
+  return b;
+}
+}  // namespace
+
+TEST(BinarySerialization, XyzitrrRoundTrip) {
+  const auto b = xyzitrr(100.5, {{1.f, 2.f, 3.f, 40.f}, {4.f, 5.f, 6.f, 50.f}, {7.f, 8.f, 9.f, 60.f}});
+  double ts = 0;
+  const auto cloud = hdl_localization::xyzitrrToPointCloud(b.data(), b.size(), ts);
+  ASSERT_TRUE(cloud);
+  EXPECT_DOUBLE_EQ(ts, 100.5);
+  ASSERT_EQ(cloud->size(), 3u);
+  EXPECT_FLOAT_EQ(cloud->points[1].x, 4.f);
+  EXPECT_FLOAT_EQ(cloud->points[2].intensity, 60.f);
+}
+
+TEST(BinarySerialization, XyzitrrMalformed) {
+  double ts = 0;
+  const auto bad = xyzitrr(1.0, {{1.f, 2.f, 3.f, 4.f}}, 'X');
+  EXPECT_FALSE(hdl_localization::xyzitrrToPointCloud(bad.data(), bad.size(), ts));
+  const auto ok = xyzitrr(1.0, {{1.f, 2.f, 3.f, 4.f}});
+  EXPECT_FALSE(hdl_localization::xyzitrrToPointCloud(ok.data(), ok.size() - 2, ts));
+  EXPECT_FALSE(hdl_localization::xyzitrrToPointCloud(ok.data(), 30, ts));
+}
+
+TEST(BinarySerialization, XyzitrrDropsNaN) {   // Review Focus 1
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const auto b = xyzitrr(2.0, {{1.f, 2.f, 3.f, 4.f}, {nan, 2.f, 3.f, 4.f}, {5.f, 6.f, 7.f, 8.f}});
+  double ts = 0;
+  const auto cloud = hdl_localization::xyzitrrToPointCloud(b.data(), b.size(), ts);
+  ASSERT_TRUE(cloud);
+  EXPECT_EQ(cloud->size(), 2u);
+}
