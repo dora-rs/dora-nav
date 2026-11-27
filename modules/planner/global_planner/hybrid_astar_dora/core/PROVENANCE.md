@@ -12,3 +12,76 @@
   - Class `ReedsShepp` with `distance(a, b)` and `interpolate(a, b, t, int* dir)`; `dir` is the new output (+1 forward, -1 reverse at that point of the path, from the sign of the current segment length).
   - Path-word math (the 48 path words, `reedsShepp(x, y, phi)`) is unchanged, except `std::` qualifiers and `pi` as a literal; the path type table and path struct moved into an anonymous namespace.
   - `interpolate` yaw wrap uses `mod2pi` (same result as OMPL's `SO2::enforceBounds`).
+
+## Hybrid-A* core: a_star.hpp, a_star.tpp, node_se2.hpp, node_se2.cpp, node_basic.hpp, collision_checker.hpp, constants.hpp, types.hpp, options.hpp
+
+- Upstream: https://github.com/bmegli/hybrid-a-star, commit `5e3a10e499fa8b223a0e43fe9d43a9ef755570ec` (2022-07-09), files
+  at the repository root. bmegli's code is a ROS-free rewrite of navigation2's `nav2_smac_planner` (2020).
+- License: Apache-2.0 (Copyright (c) 2020 Samsung Research America; a_star.* and node_se2.cpp also (c) 2020 Applied
+  Electric Vehicles Pty Ltd; modifications (c) 2021 Bartosz Meglicki). The license headers are kept verbatim; each file
+  has a "Modified for DORA_NAV hybrid_astar_dora (2026)" notice under them (Apache-2.0 section 4(b)). The license
+  text is `LICENSE-Apache-2.0` in this directory.
+- Reference copy (outside the repo): `~/nvme/dora-lab/hunter/vendor/hybrid-a-star/`
+- Not vendored: `smoother.hpp`, `smoother_cost_function.hpp` (Ceres, Eigen), `examples/` (OpenCV), `maps/`,
+  `CMakeLists.txt`. Nothing here needs OMPL, Ceres, OpenCV or Eigen.
+- In every file: namespace `nav2_smac_planner` -> `hybrid_astar` (doc comments too); include guards
+  `NAV2_SMAC_PLANNER__*` -> `HYBRID_ASTAR__*`. Everything else is copied as is, except:
+  - `a_star.hpp`: `#include <Eigen/Core>` and `squaredDistance(Eigen::Vector2d, Eigen::Vector2d)` removed (the
+    function has no caller here; it was the only use of Eigen).
+  - `a_star.tpp`:
+    - the OMPL includes (upstream lines 18-20) are replaced by `<algorithm>`, `<cmath>`, `<limits>`;
+    - `getAnalyticPath` (upstream lines 276-304) builds `SE2` poses and calls `ReedsShepp::distance` /
+      `ReedsShepp::interpolate` instead of `ompl::base::ScopedState` and the OMPL state space (same poses: yaw =
+      theta bin x bin size; interpolate returns yaw in [-pi, pi], wrapped into [0, bins) as before);
+    - `tryAnalyticExpansion` checks only `MotionModel::REEDS_SHEPP` (Dubins removed);
+    - bug fix: `possible_nodes.reserve(num_intervals)` instead of `reserve(num_intervals - 1)`. With the goal closer
+      than sqrt(2) cells (`num_intervals` 0) the unsigned subtraction wrapped to UINT_MAX and the reserve threw
+      `std::bad_alloc` (test `HybridCore.GoalNextToStartDoesNotThrow`). Later nav2_smac_planner reserves
+      `num_intervals` the same way.
+  - `node_se2.hpp`: `#include <ompl/base/StateSpace.h>` (upstream line 25) -> `"reeds_shepp.h"`;
+    `MotionTable::state_space` (upstream line 127) is `std::shared_ptr<ReedsShepp>`; `initDubin` removed.
+  - `node_se2.cpp`:
+    - the OMPL includes (upstream lines 23-25) are replaced by `<limits>`, `<stdexcept>`;
+    - `initDubin` removed; its comments explaining the primitive angle and deflections moved into `initReedsShepp`,
+      whose comment pointed at them; `initReedsShepp` creates `std::make_shared<ReedsShepp>(minimum_turning_radius)`
+      (upstream line 146);
+    - `getHeuristicCost` (upstream lines 256-266) calls `ReedsShepp::distance` on `SE2` poses;
+    - `initMotionModel`: no Dubins case; the `throw` for any other model is kept, its message names only Reeds-Shepp.
+  - `constants.hpp`: `MotionModel` keeps `UNKNOWN = 0` and `REEDS_SHEPP = 4`; `VON_NEUMANN`, `MOORE`, `DUBIN` and their
+    `toString` / `fromString` branches removed (only Reeds-Shepp is implemented for `NodeSE2`).
+  - `collision_checker.hpp`: the base class is `FootprintCollisionChecker` from this namespace (was `fcc::`), included
+    from this directory (was `footprint-collision-checker/footprint_collision_checker.hpp`).
+  - `node_basic.hpp`, `types.hpp`, `options.hpp`: namespace and include guard only. Nothing in the core includes
+    `options.hpp` (it holds the smoother's and Ceres' parameter structs); it is here because the plan lists it.
+- The core's `throw std::runtime_error(...)`s are kept (no costmap, no start/goal, goal or start in collision, a
+  node without a collision cost, unknown motion model); the adapter catches them.
+
+## Footprint collision checker: footprint_collision_checker.hpp, footprint_collision_checker.tpp
+
+- Upstream: https://github.com/bmegli/footprint-collision-checker, commit
+  `71ff80515f796cb9dbd8b432bd29c9d69ca750de` (2021-02-15), the `footprint-collision-checker` submodule of the
+  hybrid-a-star commit above (itself extracted from navigation2's `nav2_costmap_2d` footprint collision checker).
+- License: Apache-2.0 (Copyright (c) 2019 Intel Corporation; modified by Shivang Patel and Bartosz Meglicki). Headers
+  kept verbatim, plus the DORA_NAV notice. License text: `LICENSE-Apache-2.0`.
+- Modifications: namespace `fcc` -> `hybrid_astar`; `LineIterator` from this namespace (was `nav2_util::`); include
+  guards `FCC__*` -> `HYBRID_ASTAR__*` (the `.tpp`'s `#error` check follows the new guard name).
+
+## line_iterator.hpp
+
+- Upstream: same submodule and commit as the footprint collision checker (navigation2's `nav2_util/line_iterator.hpp`).
+- License: BSD (the 3-clause text its header calls "BSD License 2.0"; Copyright (c) 2012, Willow Garage, Inc.). The
+  header is kept verbatim, plus the DORA_NAV notice.
+- Modifications: namespace `nav2_util` -> `hybrid_astar`; include guard `NAV2_UTIL__LINE_ITERATOR_HPP_` ->
+  `HYBRID_ASTAR__LINE_ITERATOR_HPP_`.
+
+## Upstream behaviour kept as is (not bugs we fixed)
+
+- `NodeSE2::motion_table`, `neutral_cost` and the wavefront heuristic are static: one planner configuration per
+  process at a time (each `AStarAlgorithm::createGraph` on a new planner re-initialises the motion table).
+- `NodeSE2::computeWavefrontHeuristic`: the neighbour offsets are a function-local `static` built from the first
+  map's width, so a later map of another width in the same process gets a wrong wavefront heuristic (bounds checks
+  use the current size, so no out-of-range access); and it tests the cost of the current cell, not the neighbour's.
+- `backtracePath` returns the path goal-first, without the start node, and `false` for a one-pose path (so a goal
+  reached from the start in one step, e.g. a Reeds-Shepp length under 2 sqrt(2) cells, is "not found").
+- The search is bounded by `max_iterations` only; there is no time limit in the core.
+- `createPath`'s neighbour getter tests `index < 0` on an unsigned value (a `-Wtype-limits` warning).
