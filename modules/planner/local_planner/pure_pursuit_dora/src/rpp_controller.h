@@ -37,7 +37,8 @@
 //    again keeps the place along it
 //  - collisionAhead follows the sign of v (reversing sweeps backwards); the stop zone all round is unchanged
 // final_heading_in_place false: with the position latched, SUCCEEDED within yaw_goal_tolerance, else ABORTED
-// "final_heading" (no turn in place). max_curvature > 0 clamps kappa in either mode (default 0 = off).
+// "final_heading" (no turn in place). max_curvature > 0 clamps kappa in the Ackermann mode only (the differential path
+// never reads it; default 0 = off).
 #pragma once
 
 #include <array>

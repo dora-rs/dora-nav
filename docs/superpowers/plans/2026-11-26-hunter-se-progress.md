@@ -20,7 +20,7 @@
 | 1.5 super_lio 读 XYZITRR | 完成 | `63e62eb`；GTest 6；`super_lio_provenance` 过（核心没动） |
 | 1.6 hdl 读 XYZITRR | 完成 | `2fe957d`；GTest 3；不认识的 `input_format` 启动时报错 |
 | 1.7 传感器档案和台架 | 第 1–3 步完成，第 4–5 步等硬件和 go | `da40a17`；台架文件在 `~/nvme/dora-lab/hunter/bench/` |
-| 1.8 回归和进度 | 第 1、2、4 步完成，第 3 步（Tracer L2）等 vcan0 | 完整编译 8 分 23 秒；ctest 380/380；pytest 985；viz_overlay 76；四个新的或改过的节点 `ldd` 里没有 `/opt/ros` |
+| 1.8 回归和进度 | 完成（第 3 步由计划 2 Task 12 补上） | 完整编译 8 分 23 秒；ctest 380/380；pytest 985；viz_overlay 76；四个新的或改过的节点 `ldd` 里没有 `/opt/ros`。第 3 步（Tracer L2）：计划 2 Task 12 在 `7411c0e`（包含计划 1 的全部提交）跑过，退出码 0，`level: L2`，43 PASS |
 
 ## 计划 2：阿克曼框架（`2026-11-27-hunter-se-p2-ackermann.md`）
 
