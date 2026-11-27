@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""pcd_to_grid -- point-cloud map + mapping trajectory -> trinary occupancy grid (map.pgm + map.yaml), no ROS.
+
+Ported from ~/nvme/superlio/superlio_stack/superlio_map_tools/superlio_map_tools/pcd_to_pgm.py (numpy only).
+Kept from the original: the PCD reader (ascii / binary), the height-band projection, the ray-traced free space
+(free = cells on a ray from a trajectory position to an occupied cell within --max-range, endpoint excluded; the
+rest stays unknown), the --free-bounds clip, the floor-height histogram, and the PGM / yaml layout.
+Changed: several --pcd fragments are merged; NaN / inf points are dropped; --trajectory is required for free
+cells and also takes nav_logger's lio_odom.jsonl ({"recv","msg"} rows, msg.pose.position.x/y; rows that are not
+odometry or malformed are skipped and counted); isolated occupied cells (no occupied 8-neighbour) are listed
+with their x,y and --drop-isolated turns them into free cells (before ray casting, so they carve no rays);
+input errors exit 2 with the reason on stderr; the unused --xy-bounds crop is gone. Without --trajectory every
+non-occupied cell is free, as in the original.
+
+Output: occupied 0, free 254, unknown 205; yaml mode trinary, negate 0, occupied_thresh 0.65, free_thresh 0.196,
+origin = lower-left corner of the grid (nav_costmap::loadMapYaml reads PGM row r as grid row h-1-r).
+Usage: python3 tools/map/pcd_to_grid.py --pcd F [F ...] --out DIR --z-min Z --z-max Z [--res 0.05]
+       [--trajectory T] [--max-range 8.0] [--free-bounds XMIN YMIN XMAX YMAX] [--drop-isolated]
+Exit codes: 0 ok, 2 input error."""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+_NP = {("F", 4): "<f4", ("F", 8): "<f8", ("U", 1): "u1", ("U", 2): "<u2", ("U", 4): "<u4",
+       ("I", 1): "i1", ("I", 2): "<i2", ("I", 4): "<i4"}
+
+
+class InputError(Exception):
+    pass
+
+
+def read_pcd_xyz(path):
+    """(N, 3) float array of the finite points of one .pcd (ascii or binary)."""
+    try:
+        f = open(path, "rb")
+    except OSError as e:
+        raise InputError(f"cannot read {path}: {e.strerror}")
+    with f:
+        hdr = {}
+        while True:
+            line = f.readline()
+            if not line:
+                raise InputError(f"{path}: no DATA line, not a .pcd")
+            parts = line.decode("ascii", "replace").split()
+            if not parts or parts[0].startswith("#"):
+                continue
+            hdr[parts[0].upper()] = parts[1:]
+            if parts[0].upper() == "DATA":
+                break
+        try:
+            fields = hdr["FIELDS"]
+            counts = [int(c) for c in hdr.get("COUNT", ["1"] * len(fields))]
+            n = int(hdr["POINTS"][0])
+            kind = hdr["DATA"][0].lower()
+            if not {"x", "y", "z"} <= set(fields):
+                raise InputError(f"{path}: FIELDS {' '.join(fields)} has no x y z")
+            if kind == "ascii":
+                cols = np.loadtxt(f, ndmin=2) if n else np.zeros((0, sum(counts)))
+                idx, k = {}, 0
+                for name, c in zip(fields, counts):
+                    idx[name] = k
+                    k += c
+                pts = cols[:, [idx["x"], idx["y"], idx["z"]]].astype(float)
+            elif kind == "binary":
+                dt = np.dtype([(name, _NP[(t, int(s))]) if c == 1 else (name, _NP[(t, int(s))], (c,))
+                               for name, t, s, c in zip(fields, hdr["TYPE"], hdr["SIZE"], counts)])
+                buf = f.read(n * dt.itemsize)
+                if len(buf) < n * dt.itemsize:
+                    raise InputError(f"{path}: truncated ({len(buf)} of {n * dt.itemsize} bytes)")
+                a = np.frombuffer(buf, dt, n)
+                pts = np.stack([a["x"], a["y"], a["z"]], axis=1).astype(float)
+            else:
+                raise InputError(f"{path}: DATA {kind} not supported (binary or ascii)")
+        except (KeyError, ValueError, IndexError) as e:
+            raise InputError(f"{path}: bad .pcd ({e})")
+    return pts[np.isfinite(pts).all(axis=1)]
+
+
+def project(points, z_min, z_max, res=0.05, pad=1.0):
+    """Occupied = any point with z_min <= z <= z_max in the cell. Returns (occ[h, w] with row 0 = lowest y, (ox, oy))."""
+    band = points[(points[:, 2] >= z_min) & (points[:, 2] <= z_max)]
+    if len(band) == 0:
+        raise InputError(f"no points in the height band {z_min} <= z <= {z_max} (see the z histogram above)")
+    x_min, y_min = band[:, 0].min(), band[:, 1].min()
+    x_max, y_max = band[:, 0].max(), band[:, 1].max()
+    ox = float(np.floor((x_min - pad) / res) * res)
+    oy = float(np.floor((y_min - pad) / res) * res)
+    w = int(np.ceil((x_max + pad - ox) / res)) + 1
+    h = int(np.ceil((y_max + pad - oy) / res)) + 1
+    occ = np.zeros((h, w), bool)
+    cols = np.floor((band[:, 0] - ox) / res + 1e-9).astype(int)
+    rows = np.floor((band[:, 1] - oy) / res + 1e-9).astype(int)
+    occ[rows, cols] = True
+    return occ, (ox, oy)
+
+
+def read_trajectory(path):
+    """Sensor positions (N, 2) in the map frame from an x,y csv (header line / bad lines skipped) or a nav_logger
+    lio_odom.jsonl. Returns (positions, skipped_rows)."""
+    try:
+        text = Path(path).read_text()
+    except OSError as e:
+        raise InputError(f"cannot read trajectory {path}: {e.strerror}")
+    rows, skipped = [], 0
+    lines = [l for l in text.splitlines() if l.strip()]
+    if lines and lines[0].lstrip().startswith("{"):
+        for line in lines:
+            try:
+                p = json.loads(line)["msg"]["pose"]["position"]
+                x, y = float(p["x"]), float(p["y"])
+                if not (np.isfinite(x) and np.isfinite(y)):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                skipped += 1
+                continue
+            rows.append([x, y])
+    else:
+        for i, line in enumerate(lines):
+            try:
+                x, y = (float(v) for v in line.split(",")[:2])
+            except ValueError:
+                if i:                      # the first line may be a header
+                    skipped += 1
+                continue
+            rows.append([x, y])
+    if not rows:
+        raise InputError(f"trajectory {path} has no pose rows ({skipped} rows skipped)")
+    return np.array(rows, float), skipped
+
+
+def free_from_rays(occ, origin_xy, res, sensor_xy, max_range=8.0):
+    """free = cells a ray from some sensor position to an occupied cell within max_range passes through, endpoints
+    excluded. Everything else stays unknown, so a planner with unknown_is_lethal cannot route into unseen space."""
+    h, w = occ.shape
+    free = np.zeros_like(occ, bool)
+    oy, ox = np.nonzero(occ)
+    tx = origin_xy[0] + (ox + 0.5) * res
+    ty = origin_xy[1] + (oy + 0.5) * res
+    for sx, sy in sensor_xy:
+        d = np.hypot(tx - sx, ty - sy)
+        keep = (d <= max_range) & (d > res)
+        if not keep.any():
+            continue
+        ex, ey, dk = tx[keep], ty[keep], d[keep]
+        n = int(np.ceil(dk.max() / (res * 0.5))) + 1
+        f = np.linspace(0.0, 1.0, n)[None, :] * np.maximum(0.0, 1.0 - res / dk)[:, None]   # stop short of the hit
+        px = sx + (ex - sx)[:, None] * f
+        py = sy + (ey - sy)[:, None] * f
+        c = np.floor((px - origin_xy[0]) / res).astype(int).ravel()
+        r = np.floor((py - origin_xy[1]) / res).astype(int).ravel()
+        ok = (c >= 0) & (c < w) & (r >= 0) & (r < h)
+        free[r[ok], c[ok]] = True
+    return free & ~occ
+
+
+def clip_free(free, origin_xy, res, bounds):
+    """Keep free cells only inside bounds = (xmin, ymin, xmax, ymax) in map metres; outside becomes unknown."""
+    h, w = free.shape
+    xs = origin_xy[0] + (np.arange(w) + 0.5) * res
+    ys = origin_xy[1] + (np.arange(h) + 0.5) * res
+    inside = ((ys[:, None] >= bounds[1]) & (ys[:, None] <= bounds[3]) &
+              (xs[None, :] >= bounds[0]) & (xs[None, :] <= bounds[2]))
+    return free & inside
+
+
+def isolated_cells(occ):
+    """Boolean mask of occupied cells with no occupied cell in their 8-neighbourhood."""
+    p = np.pad(occ, 1)
+    h, w = occ.shape
+    n = sum(p[1 + dr:1 + dr + h, 1 + dc:1 + dc + w].astype(int)
+            for dr in (-1, 0, 1) for dc in (-1, 0, 1) if dr or dc)
+    return occ & (n == 0)
+
+
+def write_map(out_dir, occ, origin_xy, res, free=None):
+    """free None: every non-occupied cell is free. free given: occupied 0, free 254, unknown 205 (trinary)."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    if free is None:
+        img = np.where(occ[::-1], 0, 254).astype(np.uint8)     # row 0 of the image = highest y
+    else:
+        img = np.where(occ, 0, np.where(free, 254, 205))[::-1].astype(np.uint8)
+    h, w = img.shape
+    pgm = out / "map.pgm"
+    pgm.write_bytes(f"P5\n{w} {h}\n255\n".encode() + img.tobytes())
+    yml = out / "map.yaml"
+    yml.write_text(f"image: map.pgm\nmode: trinary\nresolution: {res}\n"
+                   f"origin: [{origin_xy[0]}, {origin_xy[1]}, 0.0]\n"
+                   "negate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n")
+    return pgm, yml
+
+
+def _run(a):
+    pts = np.vstack([read_pcd_xyz(p) for p in a.pcd])
+    if len(pts) == 0:
+        raise InputError("no finite points in " + " ".join(a.pcd))
+    hist, edges = np.histogram(pts[:, 2], bins=np.arange(np.floor(pts[:, 2].min()), pts[:, 2].max() + 0.2, 0.1))
+    print("z histogram (0.1 m bins; the floor is the densest low bin):")
+    for c, e in zip(hist, edges):
+        if c:
+            print(f"  {e:6.2f} {c}")
+    occ, origin = project(pts, a.z_min, a.z_max, a.res, a.pad)
+    iso = isolated_cells(occ)
+    rr, cc = np.nonzero(iso)
+    print(f"isolated occupied cells: {len(rr)}")
+    for r, c in zip(rr, cc):
+        print(f"  ({origin[0] + (c + 0.5) * a.res:.2f}, {origin[1] + (r + 0.5) * a.res:.2f})")
+    if a.drop_isolated:
+        occ = occ & ~iso
+    free = None
+    if a.trajectory:
+        traj, skipped = read_trajectory(a.trajectory)
+        print(f"trajectory: {len(traj)} poses, {skipped} skipped")
+        free = free_from_rays(occ, origin, a.res, traj, a.max_range)
+        if a.free_bounds:
+            free = clip_free(free, origin, a.res, a.free_bounds)
+        if a.drop_isolated:
+            free |= iso
+        print(f"ray-traced free cells: {free.sum()} (unknown: {occ.size - free.sum() - occ.sum()})")
+    pgm, yml = write_map(a.out, occ, origin, a.res, free=free)
+    n_free = int(free.sum()) if free is not None else int(occ.size - occ.sum())
+    print(f"{len(pts)} points; band [{a.z_min}, {a.z_max}] -> {occ.sum()} occupied, {n_free} free, "
+          f"{occ.size - occ.sum() - n_free} unknown of {occ.size} cells; origin {origin}; wrote {pgm} {yml}")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--pcd", nargs="+", required=True, help="one or more .pcd fragments, merged")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--z-min", type=float, required=True, help="map-frame metres")
+    ap.add_argument("--z-max", type=float, required=True, help="map-frame metres")
+    ap.add_argument("--res", type=float, default=0.05)
+    ap.add_argument("--pad", type=float, default=1.0)
+    ap.add_argument("--trajectory", default=None,
+                    help="x,y csv or nav_logger lio_odom.jsonl of sensor positions (map frame); only ray-traced "
+                         "cells become free, the rest unknown (default: every non-occupied cell is free)")
+    ap.add_argument("--max-range", type=float, default=8.0)
+    ap.add_argument("--free-bounds", type=float, nargs=4, default=None, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
+                    help="with --trajectory: free only inside these map-frame bounds")
+    ap.add_argument("--drop-isolated", action="store_true", help="turn isolated occupied cells into free cells")
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code else 0
+    try:
+        _run(a)
+    except InputError as e:
+        print(f"pcd_to_grid: error: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
