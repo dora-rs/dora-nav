@@ -6,8 +6,9 @@ set_target_properties(hybrid_astar_core PROPERTIES CXX_STANDARD 17 CXX_STANDARD_
 target_include_directories(hybrid_astar_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
 
 enable_testing()
+# grep exits 1 on "no match", 0 on a match, 2 on an error (e.g. a missing dir): only 1 passes.
 add_test(NAME no_ros_in_hybrid_astar_dora
-    COMMAND sh -c "! grep -rnE 'rclcpp|ros/|ompl|nav2_|tf2' --include=*.cpp --include=*.h --include=*.hpp ${CMAKE_CURRENT_SOURCE_DIR}/core ${CMAKE_CURRENT_SOURCE_DIR}/src")
+    COMMAND sh -c "grep -rnE --include=*.cpp --include=*.h --include=*.hpp '#include *[<\"](rclcpp|ros/|ompl|nav2_|tf2|sensor_msgs|nav_msgs|geometry_msgs)' ${CMAKE_CURRENT_SOURCE_DIR}/core ${CMAKE_CURRENT_SOURCE_DIR}/src; test \$? -eq 1")
 
 find_package(GTest)
 if(GTest_FOUND)
