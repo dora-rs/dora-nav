@@ -87,6 +87,7 @@ endif()
 
 if(BUILD_GLOBAL_PLANNER)
     add_subdirectory(modules/planner/global_planner/astar_planner_dora)
+    add_subdirectory(modules/planner/global_planner/hybrid_astar_dora)
 endif()
 
 if(BUILD_LOCAL_PLANNER)
