@@ -1,0 +1,53 @@
+// HybridPlanner -- Hybrid-A* (core/: bmegli's search from Nav2 Smac, Reeds-Shepp primitives and analytic expansion,
+// polygon footprint check) on a nav_costmap::Costmap2D (static map + scan obstacle layer + inflation, as the astar
+// planner's). A footprint pose collides when its outline touches a lethal cell, or an unknown one with
+// unknown_is_lethal. Each plan() builds a fresh search (the core's motion table is static, shared by every planner
+// in the process).
+//   plan: start_off_map / start_in_lethal (footprint at the start collides) / goal_off_map; a start within
+//   goal_tolerance_xy / _yaw of the goal is a one-pose path (the goal); goal_blocked (footprint at the goal
+//   collides); a goal within one lattice step (Reeds-Shepp length < 2 sqrt(2) cells, which the core reports as not
+//   found) is the Reeds-Shepp curve itself; otherwise the search, from the exact start to the goal's cell and heading
+//   bin (so the path ends within one cell and one bin of the goal). A failed search is search_limit when it used
+//   max_iterations or max_planning_time_s, else no_path; an exception from the core is no_path. allow_reverse false:
+//   a path that reverses is no_path (the core always searches forward and reverse).
+//   path: from the exact start; a Reeds-Shepp cusp between two of the search's poses becomes a pose; dir of a pose is
+//   the direction the car moves to reach it (+1 forward, -1 reverse: the step's projection on the heading; the first
+//   pose takes the second's), so a cusp is the last pose of its run; resampled every resample_m, restarting at each
+//   cusp, keeping every cusp and the last pose; yaw in [-pi, pi].
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "costmap2d.h"
+#include "hybrid_config.h"
+#include "occupancy_grid.h"
+#include "pose2d.h"
+
+namespace hybrid_astar {
+
+struct PathPose { double x, y, yaw; int dir; };
+
+struct HybridResult {
+  bool ok = false;
+  std::string reason;
+  std::vector<PathPose> poses;
+  int iterations = 0;  // the search's expansions (0 when it did not run)
+  double time_s = 0;   // time in plan()
+};
+
+class HybridPlanner {
+ public:
+  HybridPlanner(HybridConfig cfg, const nav_costmap::OccupancyGrid& map);
+  void onScan(const nav_costmap::Pose2D& robot, const nav_costmap::LaserScan& scan);
+  void clearObstacles();
+  HybridResult plan(const nav_costmap::Pose2D& start, const nav_costmap::Pose2D& goal) const;
+  const nav_costmap::Costmap2D& costmap() const { return costmap_; }
+  const HybridConfig& config() const { return cfg_; }
+
+ private:
+  HybridConfig cfg_;
+  nav_costmap::Costmap2D costmap_;
+};
+
+}  // namespace hybrid_astar

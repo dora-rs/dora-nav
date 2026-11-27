@@ -16,9 +16,11 @@
 // Modifications copyright (C) 2021 Bartosz Meglicki <meglickib@gmail.com>
 //
 // Modified for DORA_NAV hybrid_astar_dora (2026): namespace hybrid_astar; the analytic expansion uses
-// ReedsShepp (reeds_shepp.h) instead of OMPL; Dubins removed. See PROVENANCE.md.
+// ReedsShepp (reeds_shepp.h) instead of OMPL; Dubins removed; planning deadline and the analytic expansion's pose
+// handling from navigation2 Humble. See PROVENANCE.md.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -32,6 +34,7 @@ AStarAlgorithm<CostmapT, CollisionCheckerT>::AStarAlgorithm(
   const SearchInfo & search_info)
 : _traverse_unknown(true),
   _max_iterations(0),
+  _max_planning_time(0),
   _x_size(0),
   _y_size(0),
   _search_info(search_info),
@@ -53,11 +56,13 @@ template<typename CostmapT, typename CollisionCheckerT>
 void AStarAlgorithm<CostmapT, CollisionCheckerT>::initialize(
   const bool & allow_unknown,
   int & max_iterations,
-  const int & max_on_approach_iterations)
+  const int & max_on_approach_iterations,
+  const double & max_planning_time)
 {
   _traverse_unknown = allow_unknown;
   _max_iterations = max_iterations;
   _max_on_approach_iterations = max_on_approach_iterations;
+  _max_planning_time = max_planning_time;
 }
 
 template<typename CostmapT, typename CollisionCheckerT>
@@ -163,6 +168,7 @@ bool AStarAlgorithm<CostmapT, CollisionCheckerT>::createPath(
   CoordinateVector & path, int & iterations,
   const float & tolerance)
 {
+  std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
   _tolerance = tolerance * NodeSE2::neutral_cost;
   _best_heuristic_node = {std::numeric_limits<float>::max(), 0};
   clearQueue();
@@ -199,6 +205,16 @@ bool AStarAlgorithm<CostmapT, CollisionCheckerT>::createPath(
     };
 
   while (iterations < getMaxIterations() && !_queue.empty()) {
+    // Check for planning timeout only on every Nth iteration
+    if (iterations % _timing_interval == 0) {
+      std::chrono::duration<double> planning_duration =
+        std::chrono::duration_cast<std::chrono::duration<double>>(
+        std::chrono::steady_clock::now() - start_time);
+      if (static_cast<double>(planning_duration.count()) >= _max_planning_time) {
+        return false;
+      }
+    }
+
     // 1) Pick Nbest from O s.t. min(f(Nbest)), remove from queue
     current_node = getNextNode();
 
@@ -287,11 +303,24 @@ typename AStarAlgorithm<CostmapT, CollisionCheckerT>::NodePtr AStarAlgorithm<Cos
   static const float sqrt_2 = std::sqrt(2.);
   unsigned int num_intervals = std::floor(d / sqrt_2);
 
-  using PossibleNode = std::pair<NodePtr, Coordinates>;
+  // DORA_NAV: the node, its pose before this expansion, its pose on the curve (as navigation2 Humble)
+  struct PossibleNode
+  {
+    NodePtr node;
+    Coordinates initial, proposed;
+  };
   std::vector<PossibleNode> possible_nodes;
   // We won't store this node or the goal. DORA_NAV: not (num_intervals - 1), which wraps to UINT_MAX when
   // the goal is closer than sqrt(2) cells and throws std::bad_alloc.
   possible_nodes.reserve(num_intervals);
+  // DORA_NAV: every sampled node gets its pose before this expansion back; in reverse, so a node sampled twice
+  // ends with its original pose
+  auto restore_poses = [&possible_nodes]()
+    {
+      for (auto it = possible_nodes.rbegin(); it != possible_nodes.rend(); ++it) {
+        it->node->setPose(it->initial);
+      }
+    };
   // Pre-allocate
   unsigned int index = 0;
   NodePtr next(nullptr);
@@ -320,35 +349,33 @@ typename AStarAlgorithm<CostmapT, CollisionCheckerT>::NodePtr AStarAlgorithm<Cos
       next->setPose(proposed_coordinates);
       if (next->isNodeValid(_traverse_unknown, _collision_checker) && next != prev) {
         // Save the node, and its previous coordinates in case we need to abort
-        possible_nodes.emplace_back(next, initial_node_coords);
+        possible_nodes.push_back({next, initial_node_coords, proposed_coordinates});
         prev = next;
       } else {
         next->setPose(initial_node_coords);
-        for (const auto & node_pose : possible_nodes) {
-          const auto & n = node_pose.first;
-          n->setPose(node_pose.second);
-        }
+        restore_poses();
         return NodePtr(nullptr);
       }
     } else {
       // Abort
-      for (const auto & node_pose : possible_nodes) {
-        const auto & n = node_pose.first;
-        n->setPose(node_pose.second);
-      }
+      restore_poses();
       return NodePtr(nullptr);
     }
   }
-  // Legitimate path - set the parent relationships - poses already set
+  // Legitimate path - set the parent relationships and poses. DORA_NAV (as navigation2 Humble): a node the search
+  // has visited keeps its pose (it may be on the path being expanded from, even its origin), and the goal keeps the
+  // goal's coordinates; upstream left both at a sample's pose.
+  restore_poses();
   prev = node;
-  for (const auto & node_pose : possible_nodes) {
-    const auto & n = node_pose.first;
-    if (!n->wasVisited()) {
+  for (const auto & p : possible_nodes) {
+    const auto & n = p.node;
+    if (!n->wasVisited() && n != _goal) {
       // Make sure this node has not been visited by the regular algorithm.
       // If it has been, there is the (slight) chance that it is in the path we are expanding
       // from, so we should skip it.
       // Skipping to the next node will still create a kinematically feasible path.
       n->parent = prev;
+      n->setPose(p.proposed);
       n->visited();
       prev = n;
     }

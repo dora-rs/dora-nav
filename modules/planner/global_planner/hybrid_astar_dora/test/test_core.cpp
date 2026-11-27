@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 using namespace hybrid_astar;
 
@@ -115,7 +116,7 @@ struct Search
     Search()
     {
         int max_iterations = 10000;
-        a_star.initialize(false, max_iterations, 1000);
+        a_star.initialize(false, max_iterations, 1000, 5.0);
         // Hunter SE outline (m) around the rear axle: the polygon (not radius) collision check
         a_star.setFootprint({{0.67, 0.32}, {0.67, -0.32}, {-0.15, -0.32}, {-0.15, 0.32}}, false);
         EmptyMap* m = &map;
@@ -218,4 +219,72 @@ TEST(HybridCore, WavefrontFollowsMapWidth)
     EXPECT_GT(h_first, NodeSE2::neutral_cost * 80.0);
     EXPECT_GT(h_second, NodeSE2::neutral_cost * 80.0) << "wavefront on the 60-wide map used the 100-wide offsets";
     EXPECT_NEAR(h_second, h_first, 1e-3 * h_first);
+}
+
+namespace
+{
+// The analytic expansion from a visited origin node at (50, 50, bin 0) towards (gx, gy, gt), on a graph of its own
+// (the getter); the goal's index gives the planner's own goal node, as the search's graph does.
+struct Expansion
+{
+    Search s;
+    std::unordered_map<unsigned int, NodeSE2> graph;  // node pointers stay valid as it grows
+    NodeSE2* origin = nullptr;
+    NodeSE2* result = nullptr;
+
+    Expansion(unsigned int gx, unsigned int gy, unsigned int gt)
+    {
+        s.a_star.setStart(50, 50, 0);
+        s.a_star.setGoal(gx, gy, gt);
+        const unsigned int goal_index = NodeSE2::getIndex(gx, gy, gt);
+        NodeSE2* goal = s.a_star.getGoal();
+        Planner::NodeGetter getter = [&, goal_index, goal](const unsigned int& index, NodeSE2*& node)
+        {
+            node = index == goal_index ? goal : &graph.emplace(index, NodeSE2(index)).first->second;
+            return true;
+        };
+        getter(NodeSE2::getIndex(50, 50, 0), origin);
+        origin->setPose(NodeSE2::Coordinates(50, 50, 0));
+        origin->visited();
+        result = s.a_star.getAnalyticPath(origin, getter);
+    }
+
+    // parent steps from the result back to the origin, or -1 (no origin within 100 steps: a cycle or a broken chain)
+    int stepsToOrigin() const
+    {
+        const NodeSE2* n = result;
+        for (int steps = 0; steps < 100 && n != nullptr; ++steps, n = n->parent)
+            if (n == origin)
+                return steps;
+        return -1;
+    }
+};
+}  // namespace
+
+// The analytic expansion puts each sample's pose on the node it falls in. A node the search has visited is not taken
+// into the path and must keep its pose: here the expansion's own origin, which the curve to (58, 51, bin 1) re-enters
+// (same cell and heading bin) at its second sample. Upstream left the origin at that sample's pose, which put a
+// spurious back-and-forth into the path through it.
+TEST(HybridCore, AnalyticExpansionKeepsVisitedPoses)
+{
+    Expansion e(58, 51, 1);
+    ASSERT_NE(e.result, nullptr);
+    EXPECT_FLOAT_EQ(e.origin->pose.x, 50.0f);
+    EXPECT_FLOAT_EQ(e.origin->pose.y, 50.0f);
+    EXPECT_FLOAT_EQ(e.origin->pose.theta, 0.0f);
+    EXPECT_GE(e.stepsToOrigin(), 3);
+}
+
+// The curve to (34, 47, bin 0) passes through the goal's own cell and heading bin two samples before its end. The
+// goal stays the end of the path, at the goal's coordinates; upstream chained the goal node there and then made it
+// the parent of a later sample, a parent cycle that backtracePath never leaves.
+TEST(HybridCore, AnalyticExpansionThroughGoalCellEndsAtGoal)
+{
+    Expansion e(34, 47, 0);
+    ASSERT_NE(e.result, nullptr);
+    EXPECT_EQ(e.result, e.s.a_star.getGoal());
+    EXPECT_GE(e.stepsToOrigin(), 3);
+    EXPECT_FLOAT_EQ(e.result->pose.x, 34.0f);
+    EXPECT_FLOAT_EQ(e.result->pose.y, 47.0f);
+    EXPECT_FLOAT_EQ(e.result->pose.theta, 0.0f);
 }

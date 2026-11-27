@@ -27,7 +27,9 @@
 - In every file: namespace `nav2_smac_planner` -> `hybrid_astar` (doc comments too); include guards
   `NAV2_SMAC_PLANNER__*` -> `HYBRID_ASTAR__*`. Everything else is copied as is, except:
   - `a_star.hpp`: `#include <Eigen/Core>` and `squaredDistance(Eigen::Vector2d, Eigen::Vector2d)` removed (the
-    function has no caller here; it was the only use of Eigen).
+    function has no caller here; it was the only use of Eigen). Planning deadline (Task 3), as navigation2 Humble
+    (`nav2_smac_planner` 1.1.20, `include/nav2_smac_planner/a_star.hpp` lines 89-96, 235, 241): `initialize` takes a
+    fourth parameter `max_planning_time` (s), stored in `_max_planning_time`; `_timing_interval = 5000`.
   - `a_star.tpp`:
     - the OMPL includes (upstream lines 18-20) are replaced by `<algorithm>`, `<cmath>`, `<limits>`;
     - `getAnalyticPath` (upstream lines 276-304) builds `SE2` poses and calls `ReedsShepp::distance` /
@@ -38,6 +40,24 @@
       than sqrt(2) cells (`num_intervals` 0) the unsigned subtraction wrapped to UINT_MAX and the reserve threw
       `std::bad_alloc` (test `HybridCore.GoalNextToStartDoesNotThrow`). Later nav2_smac_planner reserves
       `num_intervals` the same way.
+    - planning deadline (Task 3), as navigation2 Humble (`nav2_smac_planner` 1.1.20, `src/a_star.cpp` lines 230 and
+      268-274): `createPath` records `std::chrono::steady_clock` at its start and, every `_timing_interval`
+      iterations (also before the first), returns `false` once the elapsed time reaches `_max_planning_time`;
+      `initialize` stores it, the constructor sets it to 0. The adapter calls a `false` with the iterations or the
+      time used up `search_limit` (tests `HybridPlanner.SearchLimitIsAnError`, `.SearchTimeLimitIsAnError`).
+    - bug fix (Task 3), `getAnalyticPath`'s poses, as navigation2 Humble (`nav2_smac_planner` 1.1.20,
+      `src/analytic_expansion.cpp` lines 199-203 "Reset to initial poses", 219-236 `setAnalyticPath`): each sampled
+      node is stored with its pose before the expansion and its sample's pose; every sampled node gets its original
+      pose back (on abort as before, and now also on success), then the nodes taken into the path get their sample's
+      pose; the goal's own node is never taken in mid-curve (Humble's `getIndex() != goal_node->getIndex()`).
+      Upstream left a node the search had visited at a sample's pose when the curve re-entered its cell and heading
+      bin -- even the expansion's origin, which is on the returned path (in `HybridPlanner.UTurnInBox` that put a
+      7 cm forward-back wiggle, two extra cusps, into the path) -- and chained the goal's node mid-curve and then
+      made it the parent of a later sample, a parent cycle `backtracePath` never leaves. Tests
+      `HybridCore.AnalyticExpansionKeepsVisitedPoses`, `.AnalyticExpansionThroughGoalCellEndsAtGoal`. Unlike Humble,
+      the poses are restored in reverse order (so a node sampled twice ends with its original pose), and visited
+      nodes are still skipped (upstream bmegli), not replaced by detached copies: the path then has a gap there,
+      which the adapter follows on the Reeds-Shepp curve (src/hybrid_planner.cpp `insertCusps`).
   - `node_se2.hpp`: `#include <ompl/base/StateSpace.h>` (upstream line 25) -> `"reeds_shepp.h"`;
     `MotionTable::state_space` (upstream line 127) is `std::shared_ptr<ReedsShepp>`; `initDubin` removed.
     `computeWavefrontHeuristic`: the neighbour offsets (`neighborhood`) are a plain local, not `static const`
@@ -82,10 +102,13 @@
 
 - `NodeSE2::motion_table`, `neutral_cost` and the wavefront heuristic are static: one planner configuration per
   process at a time (each `AStarAlgorithm::createGraph` on a new planner re-initialises the motion table).
-- `NodeSE2::computeWavefrontHeuristic`: the neighbour offsets are a function-local `static` built from the first
-  map's width, so a later map of another width in the same process gets a wrong wavefront heuristic (bounds checks
-  use the current size, so no out-of-range access); and it tests the cost of the current cell, not the neighbour's.
+- `NodeSE2::computeWavefrontHeuristic` tests the cost of the current cell, not the neighbour's. (Its neighbour
+  offsets were a function-local `static`; fixed, see node_se2.hpp above.)
 - `backtracePath` returns the path goal-first, without the start node, and `false` for a one-pose path (so a goal
-  reached from the start in one step, e.g. a Reeds-Shepp length under 2 sqrt(2) cells, is "not found").
-- The search is bounded by `max_iterations` only; there is no time limit in the core.
+  reached from the start in one step, e.g. a Reeds-Shepp length under 2 sqrt(2) cells, is "not found"; the adapter
+  plans such goals itself).
+- `getAnalyticPath` samples its Reeds-Shepp curve at even steps (a cusp usually falls between two samples) and skips
+  samples on visited nodes (a gap in the path); the adapter finds the cusps on the curve between two poses.
+- Poses are `float` map cells, so the Reeds-Shepp word between two consecutive poses can carry ~1e-5 m segments of
+  either sign at its ends (the adapter does not read directions there).
 - `createPath`'s neighbour getter tests `index < 0` on an unsigned value (a `-Wtype-limits` warning).

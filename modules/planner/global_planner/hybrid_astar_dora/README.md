@@ -1,0 +1,66 @@
+# hybrid_astar_dora
+
+阿克曼车（会倒车）的全局规划：Hybrid-A*，状态是 (x, y, 朝向)，运动基元是前进、倒退各配左满舵、直行、右满舵，用 Reeds-Shepp 曲线收尾，终点带朝向。输入输出和 `astar_planner_dora` 一样，数据流按档案的 `kinematics.type` 把它放进全局规划器的位置（节点 id 仍是 `astar_planner`）。不依赖 ROS，也不依赖 OMPL。
+
+## 代码从哪来
+
+- `core/`：搜索核心拷自 [bmegli/hybrid-a-star](https://github.com/bmegli/hybrid-a-star)（Apache-2.0，2020 年 Nav2 Smac 的无 ROS 版本），Reeds-Shepp 拷自 OMPL 1.7.0（BSD）。逐文件的来源、提交、许可证和改动见 `core/PROVENANCE.md`；对照 Nav2 Humble 的改动有：规划时间上限、analytic expansion 不再改动已访问节点的位姿。
+- `src/`：适配层（本仓库写的）。
+
+## 行为
+
+- **代价地图**和 astar 一样（`nav_costmap::Costmap2D`：静态图 + `scan` 障碍层 + 膨胀，内切半径取车体外廓的）。
+- **碰撞**：按车体外廓（多边形，原点是后轴中心）在代价地图上查，外廓压到障碍格（或 `unknown_is_lethal` 时的未知格）就算碰撞。膨胀只影响代价（离障碍越近越贵），不挡路；和墙要留多少余量，由档案推导时把外廓放大来定。
+- **每次规划新建一个搜索**：核心的运动表是静态的（整个进程共用），这样不同配置的规划器在一个进程里互不干扰。
+- **起点、终点检查**（按这个顺序）：`start_off_map`、`start_in_lethal`（起点外廓碰撞）、`goal_off_map`；起点离目标已在 `goal_tolerance_xy` / `goal_tolerance_yaw` 以内时，直接给只有一个点（目标）的路径，`dir` +1；然后 `goal_blocked`（终点外廓碰撞）。
+- **目标就在一步之内**（Reeds-Shepp 长度 < 2√2 格，核心会把它报成“没找到”）：直接用 Reeds-Shepp 曲线。
+- **搜索**：从精确的起点搜到目标所在的格和朝向分箱，所以路径终点离目标不超过一格、一个分箱（0.05 m 格、72 个分箱时 ≤ 0.071 m、≤ 0.087 rad）。
+- **失败**：发 `error: true` 和理由，不抛异常。搜到 `max_iterations` 或 `max_planning_time_s` 还没找到是 `search_limit`，搜完了没有路是 `no_path`；核心抛出的异常也当 `no_path`。`allow_reverse` 为假时，要倒车的路径也是 `no_path`（核心总是前进、倒车一起搜）。
+- **失败恢复**（同 astar）：`no_path`、`goal_blocked`、`start_in_lethal` 时先清掉扫描障碍，再试一次，还不行才发错误路径。
+- **目标朝向**：`goal` 带 `yaw` 就用它；不带时取第一次规划时从车到目标的方向，之后重规划不变。
+
+## 路径
+
+- 每个点是 `{"x","y","yaw","dir"}`。只读 x、y 的读者不用改。
+- `dir`：车走到这个点时的方向，+1 前进，−1 倒车（这一步的位移在车头方向上的投影为负就是 −1；第一个点取第二个点的）。所以**换向点是它那一段的最后一个点**，下一个点的 `dir` 已经反过来了。
+- 换向点是真正的掉头处：核心的 Reeds-Shepp 收尾是等距取样的，掉头处一般落在两个样点之间；适配层在相邻两点之间的 Reeds-Shepp 曲线上找到它，单独作为一个点。
+- 按 `resample_m` 重采样（每段从换向点重新起算），换向点和终点原样保留；`resample_m` ≤ 0 时不重采样。
+
+## 输入 / 输出
+
+| id | 方向 | 内容 |
+|---|---|---|
+| `pose` | 输入 | pose_fuser `map_base` 或 hdl 位姿 JSON |
+| `goal` | 输入 | `{"id"?,"x","y","yaw"?}` |
+| `cancel` | 输入 | 安全门的取消 |
+| `goal_status` | 输入 | 控制器的目标状态（可选；终态停止重规划） |
+| `scan` | 输入 | LaserScan 二进制（可选，障碍层） |
+| `tick` | 输入 | 定时器（可选；没有时每个输入事件后检查要不要规划） |
+| `costmap` | 输出 | 全局代价地图，格式同 astar（`msg/README.md`）：有变化时最多 1 Hz，另每 5 s 补发 |
+| `path` | 输出 | `{"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y","yaw","dir"}],"error",("reason")}` |
+
+## 参数
+
+`argv[1]` = JSON，默认 `config/hybrid_astar_default.json`；环境变量 `PLANNER_MAP` 覆盖地图路径。默认文件不针对哪台车：`map_yaml`、`footprint`、`minimum_turning_radius`、`allow_reverse` 由 tools/profile 从档案推导（转弯半径 = 轴距 / tan(最大转向角)，只在加载档案时算一次），所以单独用默认文件启动会报错（`minimum_turning_radius` 必须 > 0）。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `map_yaml` | — | 地图（必填） |
+| `footprint` | — | 车体外廓 `[[x,y],...]`，至少 3 个点，后轴中心为原点 |
+| `minimum_turning_radius` | — | 最小转弯半径（m，> 0） |
+| `allow_reverse` | true | 假：要倒车的路径算 `no_path` |
+| `inflation_radius` / `cost_scaling` | 0.35 / 3.0 | 膨胀 |
+| `unknown_is_lethal` | true | 未知格算障碍 |
+| `obstacle` | 3.5 / 4.0 | 障碍层的 `obstacle_max_range` / `raytrace_max_range`（m） |
+| `replan_period_s` | 0 | 0 = 每个目标只规划一次 |
+| `goal_tolerance_xy` / `goal_tolerance_yaw` | 0.10 / 0.10 | 起点已在这个范围内就不搜索 |
+| `reverse_penalty`、`change_penalty`、`non_straight_penalty`、`cost_penalty` | 2.0、1.0、1.2、2.0 | 搜索代价（含义同 Nav2 Smac） |
+| `analytic_expansion_ratio` | 3.5 | 离目标越近越常试 Reeds-Shepp 收尾 |
+| `angle_bins` | 72 | 朝向分箱（5°） |
+| `max_iterations` / `max_planning_time_s` | 200000 / 2.0 | 搜索上限，到了报 `search_limit` |
+| `max_on_approach_iterations` | 1000 | 传给核心；核心只在有终点容差时用它，适配层要求到达目标的格和分箱（容差 0），所以现在不起作用 |
+| `resample_m` | 0.10 | 重采样间距（m） |
+
+## 测试
+
+`ctest --test-dir build -R "HybridPlanner|HybridCore|HybridConfig|ReedsShepp|no_ros_in_hybrid"`。`HybridPlanner.*` 用内存里的 3.2 × 4.6 m 盒子（四周 0.10 m 墙，外面 0.25 m 未知，0.05 m 格）、Hunter SE 的外廓和 R = 1.9 m，打印每条路径的点数、换向次数、搜索次数和用时。
