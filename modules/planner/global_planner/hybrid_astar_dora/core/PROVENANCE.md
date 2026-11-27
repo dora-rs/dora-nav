@@ -71,6 +71,11 @@
       (upstream line 146);
     - `getHeuristicCost` (upstream lines 256-266) calls `ReedsShepp::distance` on `SE2` poses;
     - `initMotionModel`: no Dubins case; the `throw` for any other model is kept, its message names only Reeds-Shepp.
+    - bug fix (Task 3 fix round 1), `getTraversalCost` (upstream line 244): the reverse penalty multiplies the cost
+      of a step whose own motion primitive reverses (`child->getMotionPrimitiveIndex() > 2`), as navigation2 Humble
+      (`nav2_smac_planner` 1.1.20, `src/node_hybrid.cpp` line 337). Upstream tested the parent's primitive, so the
+      reversing step cost nothing extra and the forward step after it paid instead. Only this condition is taken
+      from Humble (its other cost terms are not). Test `HybridCore.ReversePenaltyOnTheReversingStep`.
   - `constants.hpp`: `MotionModel` keeps `UNKNOWN = 0` and `REEDS_SHEPP = 4`; `VON_NEUMANN`, `MOORE`, `DUBIN` and their
     `toString` / `fromString` branches removed (only Reeds-Shepp is implemented for `NodeSE2`).
   - `collision_checker.hpp`: the base class is `FootprintCollisionChecker` from this namespace (was `fcc::`), included

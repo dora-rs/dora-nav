@@ -78,6 +78,17 @@ void checkPath(const char* name, const HybridResult& r, const Pose2D& start, con
 }
 
 const Pose2D kStraight{2.0, 1.6, 0.0}, kLateral{2.5, 2.1, 0.0}, kTurn90{2.3, 1.6, kPi / 2}, kUTurn{1.0, 1.6, kPi};
+
+// The footprint at q lies in the box's free area. The footprint is convex and the area an axis-aligned rectangle of
+// free cells, so its vertices decide.
+bool footprintInBox(const PathPose& q) {
+  for (const auto& v : hunter().footprint) {
+    const double x = q.x + v[0] * std::cos(q.yaw) - v[1] * std::sin(q.yaw);
+    const double y = q.y + v[0] * std::sin(q.yaw) + v[1] * std::cos(q.yaw);
+    if (!(x > 0 && x < 4.6 && y > 0 && y < 3.2)) return false;
+  }
+  return true;
+}
 }  // namespace
 
 TEST(HybridPlanner, StraightInBox) {
@@ -210,16 +221,68 @@ TEST(HybridPlanner, GoalWithinToleranceIsOnePose) {
   EXPECT_EQ(r.poses[0].dir, 1);
 }
 
-TEST(HybridPlanner, GoalOneStepAwayIsReedsShepp) {  // 0.12 m ahead: beyond the tolerance, under 2 sqrt(2) cells
+TEST(HybridPlanner, GoalOneStepAwayIsReedsShepp) {  // 0.12 m ahead: beyond the tolerance; its node is 0.10 m ahead
   HybridPlanner p(hunter(), box());
   const Pose2D g{1.12, 1.6, 0.0};
   const auto r = p.plan(kStart, g);
   ASSERT_TRUE(r.ok) << r.reason;
   ASSERT_GE(r.poses.size(), 2u);
   EXPECT_DOUBLE_EQ(r.poses.front().x, kStart.x);
-  EXPECT_NEAR(r.poses.back().x, g.x, 1e-9); EXPECT_NEAR(r.poses.back().y, g.y, 1e-9);
+  EXPECT_NEAR(r.poses.back().x, 1.10, 1e-9); EXPECT_NEAR(r.poses.back().y, g.y, 1e-9);  // the goal's cell corner
   for (const auto& q : r.poses) EXPECT_EQ(q.dir, 1);
   EXPECT_EQ(r.iterations, 0);
+}
+
+// The one-step path near a wall (review of Task 3): the node of this goal is 0.05 m ahead, but the goal itself is
+// 0.048 m to the side, a 0.77 m manoeuvre whose footprint hits the top wall. The path goes to the node and every pose
+// of it is checked.
+TEST(HybridPlanner, ShortPathNearWallIsCollisionFree) {
+  HybridPlanner p(hunter(), box());
+  const Pose2D start{1.000, 2.798, 0.0}, goal{1.090, 2.846, 0.0};
+  const auto r = p.plan(start, goal);
+  ASSERT_TRUE(r.ok) << r.reason;
+  double len = 0;
+  for (size_t i = 0; i < r.poses.size(); ++i) {
+    EXPECT_TRUE(footprintInBox(r.poses[i])) << "pose " << i << " (" << r.poses[i].x << ", " << r.poses[i].y << ")";
+    if (i > 0) len += std::hypot(r.poses[i].x - r.poses[i - 1].x, r.poses[i].y - r.poses[i - 1].y);
+  }
+  EXPECT_LE(std::hypot(r.poses.back().x - goal.x, r.poses.back().y - goal.y), 0.10);
+  EXPECT_LT(len, 2 * std::sqrt(2.0) * 0.05);
+}
+
+// The paths the planner builds itself near the top wall: starts 1-2 mm off a cell row (as a robot stopped near its
+// goal is), goals across the goal node's cell. Every pose of a one-step path (to the node) or a one-pose path (start
+// within tolerance) is collision-free. max_iterations 1 keeps the sweep fast; the core's paths are not checked here.
+TEST(HybridPlanner, ShortPathsNearWallAreCollisionFree) {
+  auto c = hunter();
+  c.max_iterations = 1;
+  HybridPlanner p(c, box());
+  int one_step = 0, one_pose = 0;
+  for (const double sy : {2.798, 2.799, 2.801})
+    for (int ix = -14; ix <= 14; ++ix)
+      for (int iy = 0; iy < 8; ++iy)
+        for (const double yaw : {0.0, 0.04, 0.08}) {
+          const Pose2D start{1.0, sy, 0.0}, goal{1.0 + 0.01 * ix, 2.80 + 0.007 * iy, yaw};
+          const auto r = p.plan(start, goal);
+          const bool own = r.ok && (r.iterations == 0);
+          if (!own) continue;
+          (r.poses.size() == 1 ? one_pose : one_step)++;
+          for (const auto& q : r.poses)
+            ASSERT_TRUE(footprintInBox(q)) << "start y " << sy << ", goal (" << goal.x << ", " << goal.y << ", "
+                                           << goal.yaw << "): pose (" << q.x << ", " << q.y << ", " << q.yaw << ")";
+        }
+  std::printf("  %d one-step and %d one-pose paths near the wall\n", one_step, one_pose);
+  EXPECT_GT(one_step, 100);
+  EXPECT_GT(one_pose, 100);
+}
+
+TEST(HybridPlanner, GoalWithinToleranceInWallIsBlocked) {  // the robot is near its goal, but the goal is in the wall
+  HybridPlanner p(hunter(), box());
+  const Pose2D start{1.0, 2.86, 0.0}, goal{1.0, 2.90, 0.0};  // footprint top edge 3.18 / 3.22; the wall is at 3.2
+  ASSERT_TRUE(footprintInBox({start.x, start.y, start.yaw, 1}));
+  const auto r = p.plan(start, goal);
+  EXPECT_FALSE(r.ok);
+  EXPECT_EQ(r.reason, "goal_blocked");
 }
 
 TEST(HybridPlanner, StartOffTheLatticeIsFollowedExactly) {  // the search starts at the pose, not at its cell / bin

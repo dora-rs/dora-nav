@@ -12,8 +12,8 @@
 - **代价地图**和 astar 一样（`nav_costmap::Costmap2D`：静态图 + `scan` 障碍层 + 膨胀，内切半径取车体外廓的）。
 - **碰撞**：按车体外廓（多边形，原点是后轴中心）在代价地图上查，外廓压到障碍格（或 `unknown_is_lethal` 时的未知格）就算碰撞。膨胀只影响代价（离障碍越近越贵），不挡路；和墙要留多少余量，由档案推导时把外廓放大来定。
 - **每次规划新建一个搜索**：核心的运动表是静态的（整个进程共用），这样不同配置的规划器在一个进程里互不干扰。
-- **起点、终点检查**（按这个顺序）：`start_off_map`、`start_in_lethal`（起点外廓碰撞）、`goal_off_map`；起点离目标已在 `goal_tolerance_xy` / `goal_tolerance_yaw` 以内时，直接给只有一个点（目标）的路径，`dir` +1；然后 `goal_blocked`（终点外廓碰撞）。
-- **目标就在一步之内**（Reeds-Shepp 长度 < 2√2 格，核心会把它报成“没找到”）：直接用 Reeds-Shepp 曲线。
+- **起点、终点检查**（按这个顺序）：`start_off_map`、`start_in_lethal`（起点外廓碰撞）、`goal_off_map`、`goal_blocked`（目标处外廓碰撞）；起点离目标已在 `goal_tolerance_xy` / `goal_tolerance_yaw` 以内时，直接给只有一个点（目标）的路径，`dir` +1；否则路径终点（目标所在格和朝向分箱）处外廓碰撞也是 `goal_blocked`。
+- **目标就在一步之内**（到目标所在格和朝向分箱的 Reeds-Shepp 长度 < 2√2 格，核心会把它报成“没找到”）：直接用到那个格和分箱的 Reeds-Shepp 曲线，每隔一格查一次外廓，碰撞就是 `no_path`。（到精确目标的曲线可能是一段长得多的掉头动作，所以不走它。）
 - **搜索**：从精确的起点搜到目标所在的格和朝向分箱，所以路径终点离目标不超过一格、一个分箱（0.05 m 格、72 个分箱时 ≤ 0.071 m、≤ 0.087 rad）。
 - **失败**：发 `error: true` 和理由，不抛异常。搜到 `max_iterations` 或 `max_planning_time_s` 还没找到是 `search_limit`，搜完了没有路是 `no_path`；核心抛出的异常也当 `no_path`。`allow_reverse` 为假时，要倒车的路径也是 `no_path`（核心总是前进、倒车一起搜）。
 - **失败恢复**（同 astar）：`no_path`、`goal_blocked`、`start_in_lethal` 时先清掉扫描障碍，再试一次，还不行才发错误路径。

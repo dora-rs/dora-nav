@@ -16,7 +16,8 @@
 // Modifications copyright (C) 2021 Bartosz Meglicki <meglickib@gmail.com>
 //
 // Modified for DORA_NAV hybrid_astar_dora (2026): namespace hybrid_astar; ReedsShepp (reeds_shepp.h)
-// instead of OMPL for the heuristic; Dubins (initDubin) removed. See PROVENANCE.md.
+// instead of OMPL for the heuristic; Dubins (initDubin) removed; reverse penalty on the reversing step (as
+// navigation2 Humble). See PROVENANCE.md.
 
 #include <vector>
 #include <memory>
@@ -199,8 +200,8 @@ float NodeSE2::getTraversalCost(const NodePtr & child)
     }
   }
 
-  if (getMotionPrimitiveIndex() > 2) {
-    // reverse direction
+  if (child->getMotionPrimitiveIndex() > 2) {
+    // reverse direction. DORA_NAV: the child's primitive (the step that reverses), as navigation2 Humble
     travel_cost *= motion_table.reverse_penalty;
   }
 

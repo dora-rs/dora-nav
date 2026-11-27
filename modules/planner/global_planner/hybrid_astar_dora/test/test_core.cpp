@@ -288,3 +288,27 @@ TEST(HybridCore, AnalyticExpansionThroughGoalCellEndsAtGoal)
     EXPECT_FLOAT_EQ(e.result->pose.y, 47.0f);
     EXPECT_FLOAT_EQ(e.result->pose.theta, 0.0f);
 }
+
+// The reverse penalty is on the step that moves in reverse: the child's motion primitive (3-5), as navigation2
+// Humble's node_hybrid.cpp. Upstream took the parent's, so a reversing step cost nothing extra and the forward step
+// after it paid instead.
+TEST(HybridCore, ReversePenaltyOnTheReversingStep)
+{
+    Search s;  // motion table from searchInfo(): reverse_penalty 2
+    Checker checker(&s.map);
+    checker.setFootprint({{0.67, 0.32}, {0.67, -0.32}, {-0.15, -0.32}, {-0.15, 0.32}}, false);
+    auto node = [&](unsigned int primitive)
+    {
+        NodeSE2 n(0);
+        n.setPose(NodeSE2::Coordinates(50, 50, 0));
+        EXPECT_TRUE(n.isNodeValid(false, checker));  // its cell cost: 0 on the empty map
+        n.setMotionPrimitiveIndex(primitive);
+        return n;
+    };
+    NodeSE2 forward = node(0), reverse = node(3);  // straight primitives: no turning penalties
+    const float straight = static_cast<float>(NodeSE2::neutral_cost);
+    EXPECT_FLOAT_EQ(forward.getTraversalCost(&reverse), 2.0f * straight);  // forward, then a reversing step
+    EXPECT_FLOAT_EQ(reverse.getTraversalCost(&forward), straight);         // reversing, then a forward step
+    EXPECT_FLOAT_EQ(reverse.getTraversalCost(&reverse), 2.0f * straight);
+    EXPECT_FLOAT_EQ(forward.getTraversalCost(&forward), straight);
+}

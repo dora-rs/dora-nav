@@ -156,27 +156,32 @@ HybridResult run(const HybridConfig& cfg, const nav_costmap::Costmap2D& cm, cons
   const double sx = (start.x - ox) / res, sy = (start.y - oy) / res;
   if (collides(sx, sy, start.yaw)) return fail("start_in_lethal");
   if (!cm.worldToMap(goal.x, goal.y, mx, my)) return fail("goal_off_map");
+  const double gcx = (goal.x - ox) / res, gcy = (goal.y - oy) / res;
+  if (collides(gcx, gcy, goal.yaw)) return fail("goal_blocked");
   if (std::hypot(goal.x - start.x, goal.y - start.y) <= cfg.goal_tolerance_xy &&
       std::fabs(wrapPi(goal.yaw - start.yaw)) <= cfg.goal_tolerance_yaw) {  // already there
     r.ok = true;
     r.poses = {{goal.x, goal.y, wrapPi(goal.yaw), 1}};
     return r;
   }
-  const double gcx = (goal.x - ox) / res, gcy = (goal.y - oy) / res;
   // The search ends at the goal's node: its cell and heading bin (+1e-6: a goal on a cell or bin edge stays in its own
   // cell and bin despite rounding). Any pose of that node is within one cell and one bin of the goal.
   const unsigned int gx = static_cast<unsigned int>(std::min(cm.width() - 1, static_cast<int>(std::floor(gcx + 1e-6))));
   const unsigned int gy = static_cast<unsigned int>(std::min(cm.height() - 1, static_cast<int>(std::floor(gcy + 1e-6))));
   const unsigned int gb = static_cast<unsigned int>(std::floor(wrap2Pi(goal.yaw) / bin + 1e-6)) % bins;
-  if (collides(gcx, gcy, goal.yaw) || collides(gx, gy, gb * bin)) return fail("goal_blocked");
+  if (collides(gx, gy, gb * bin)) return fail("goal_blocked");  // the pose the path ends at
 
   const ReedsShepp rs(cfg.minimum_turning_radius);
-  const SE2 s{start.x, start.y, start.yaw}, g{goal.x, goal.y, goal.yaw};
+  const SE2 s{start.x, start.y, start.yaw};
   const SE2 goal_node{ox + gx * res, oy + gy * res, gb * bin};
   std::vector<SE2> way;
   if (rs.distance(s, goal_node) < 2 * std::sqrt(2.0) * res) {
-    // within one lattice step the core finds the goal but reports "not found" (its backtrace needs two poses)
-    way = sampleCurve(rs, s, g, std::sqrt(2.0) * res);
+    // Within one lattice step the core finds the goal node but reports "not found" (its backtrace needs two poses),
+    // and would check no pose in between. The Reeds-Shepp curve to the goal node (not to the goal: that can be a much
+    // longer manoeuvre), every cell of it checked; a collision is no_path (the core cannot plan this goal either).
+    way = sampleCurve(rs, s, goal_node, res);
+    for (const SE2& q : way)
+      if (collides((q.x - ox) / res, (q.y - oy) / res, q.yaw)) return fail("no_path");
   } else {
     SearchInfo info;
     info.minimum_turning_radius = static_cast<float>(cfg.minimum_turning_radius / res);  // in cells

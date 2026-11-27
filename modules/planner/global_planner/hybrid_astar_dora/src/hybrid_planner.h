@@ -3,13 +3,14 @@
 // planner's). A footprint pose collides when its outline touches a lethal cell, or an unknown one with
 // unknown_is_lethal. Each plan() builds a fresh search (the core's motion table is static, shared by every planner
 // in the process).
-//   plan: start_off_map / start_in_lethal (footprint at the start collides) / goal_off_map; a start within
-//   goal_tolerance_xy / _yaw of the goal is a one-pose path (the goal); goal_blocked (footprint at the goal
-//   collides); a goal within one lattice step (Reeds-Shepp length < 2 sqrt(2) cells, which the core reports as not
-//   found) is the Reeds-Shepp curve itself; otherwise the search, from the exact start to the goal's cell and heading
-//   bin (so the path ends within one cell and one bin of the goal). A failed search is search_limit when it used
-//   max_iterations or max_planning_time_s, else no_path; an exception from the core is no_path. allow_reverse false:
-//   a path that reverses is no_path (the core always searches forward and reverse).
+//   plan: start_off_map / start_in_lethal (footprint at the start collides) / goal_off_map / goal_blocked (footprint
+//   at the goal collides); a start within goal_tolerance_xy / _yaw of the goal is a one-pose path (the goal);
+//   goal_blocked (footprint at the goal's node collides). The path ends at the goal's node: its cell and heading bin
+//   (within one cell and one bin of the goal). A node within one lattice step (Reeds-Shepp length < 2 sqrt(2) cells,
+//   which the core reports as not found) is reached on the Reeds-Shepp curve, each cell of it collision-checked (a
+//   collision is no_path); otherwise by the search, from the exact start. A failed search is search_limit when it
+//   used max_iterations or max_planning_time_s, else no_path; an exception from the core is no_path.
+//   allow_reverse false: a path that reverses is no_path (the core always searches forward and reverse).
 //   path: from the exact start; a Reeds-Shepp cusp between two of the search's poses becomes a pose; dir of a pose is
 //   the direction the car moves to reach it (+1 forward, -1 reverse: the step's projection on the heading; the first
 //   pose takes the second's), so a cusp is the last pose of its run; resampled every resample_m, restarting at each
