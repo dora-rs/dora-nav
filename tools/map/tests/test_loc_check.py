@@ -1,0 +1,180 @@
+"""loc_check: judge a localization run from nav_logger's records (Hunter SE plan 3, Task 4).
+Runs are synthesised in a temp dir: <run>/<input id>.jsonl, one {"recv": s, "msg": ...} per line."""
+import json
+import math
+
+from loc_check import main
+
+
+def _w(path, rows):
+    with open(path, "w") as f:
+        for r in rows:
+            f.write((r if isinstance(r, str) else json.dumps(r)) + "\n")
+
+
+def _odom(x, y, yaw_deg):
+    h = math.radians(yaw_deg) / 2
+    return {"pose": {"position": {"x": x, "y": y, "z": 0.0},
+                     "orientation": {"x": 0.0, "y": 0.0, "z": math.sin(h), "w": math.cos(h)}}}
+
+
+def make_run(tmp_path, dur=90.0, track_at=3.0, hz=1.0, states=None, status=None, reason=None,
+             pose=None, drop=("trust", "refine_state", "map_base"), extra_lines=()):
+    """dur seconds of 1/hz rows. states(t)->state, status(t)->int, reason(t)->str|None, pose(t)->(x,y,yaw)."""
+    states = states or (lambda t: "TRACKING" if t >= track_at else "RELOCALIZING")
+    status = status or (lambda t: 0)
+    reason = reason or (lambda t: None)
+    pose = pose or (lambda t: (1.0, 2.0, 30.0))
+    ts = [i / hz for i in range(int(dur * hz) + 1)]
+    t0 = 1000.0
+    rows = {
+        "trust": [{"recv": t0 + t, "msg": {"timestamp": t0 + t, "status": status(t), "reason": reason(t),
+                                           "lio": {"status": 0, "reason": None}}} for t in ts],
+        "refine_state": [{"recv": t0 + t, "msg": {"timestamp": 0, "state": states(t), "reason": ""}} for t in ts],
+        "map_base": [{"recv": t0 + t, "msg": _odom(*pose(t))} for t in ts],
+    }
+    for k, v in rows.items():
+        if k in drop:
+            _w(tmp_path / (k + ".jsonl"), v + list(extra_lines))
+    return str(tmp_path)
+
+
+def run(tmp_path, capsys, phase, extra=(), **kw):
+    d = make_run(tmp_path, **kw)
+    code = main([d, "--phase", phase, *extra])
+    return code, capsys.readouterr().out
+
+
+def test_still_pass(tmp_path, capsys):
+    jit = lambda t: (1.0 + 0.01 * (int(t) % 2), 2.0, 30.0 + 0.2 * (int(t) % 2))
+    code, out = run(tmp_path, capsys, "still", pose=jit)
+    assert code == 0, out
+    lines = [l for l in out.splitlines() if l.startswith(("PASS", "FAIL"))]
+    assert [l.split(":")[0] for l in lines] == ["PASS window_long", "PASS tracking", "PASS trusted",
+                                                "PASS spread_xy", "PASS spread_yaw"]
+
+
+def test_still_spread_fails(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", pose=lambda t: (1.0 + (0.08 if t == 40 else 0.0), 2.0, 30.0))
+    assert code == 1
+    assert "FAIL spread_xy: 0.0" in out   # distance from the mean, a bit under the 0.08 jump
+    assert "PASS spread_yaw" in out
+
+
+def test_still_spread_exact_value(tmp_path, capsys):
+    # two points 0.16 m apart, 82 rows in the window = equal counts -> every point is 0.080 from the mean
+    code, out = run(tmp_path, capsys, "still", dur=89.0,
+                    pose=lambda t: (1.0 + (0.16 if int(t) % 2 else 0.0), 2.0, 30.0))
+    assert code == 1
+    assert "FAIL spread_xy: 0.080" in out
+
+
+def test_still_yaw_wraps(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", pose=lambda t: (1.0, 2.0, 179.8 if int(t) % 2 else -179.8))
+    assert code == 0, out   # 0.4 deg apart across the wrap, not 359.6
+    assert "PASS spread_yaw" in out
+
+
+def test_still_yaw_fails(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", pose=lambda t: (1.0, 2.0, 30.0 + (3.0 if int(t) % 2 else 0.0)))
+    assert code == 1
+    assert "FAIL spread_yaw" in out
+
+
+def test_still_never_tracking(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", states=lambda t: "RELOCALIZING")
+    assert code == 1
+    assert "FAIL tracking" in out
+
+
+def test_still_tracking_lapse_fails(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", states=lambda t: "CONVERGING" if t == 50 else
+                    ("TRACKING" if t >= 3 else "RELOCALIZING"))
+    assert code == 1
+    assert "FAIL tracking" in out
+
+
+def test_still_too_short(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", dur=38.0)   # TRACKING at 3 s, settle 5 s -> 30 s window
+    assert code == 1
+    assert "FAIL window_long: 30" in out
+
+
+def test_still_untrusted_fails(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", status=lambda t: 1 if 20 <= t < 30 else 0)
+    assert code == 1
+    assert "FAIL trusted" in out
+
+
+def test_settle_arg(tmp_path, capsys):
+    # RELOCALIZING rows right after first TRACKING are inside the default settle but outside --settle-s 0
+    st = lambda t: "TRACKING" if t == 3 else ("TRACKING" if t >= 8 else "CONVERGING")
+    code, out = run(tmp_path, capsys, "still", states=st)
+    assert code == 0, out
+    code, out = run(tmp_path, capsys, "still", states=st, extra=["--settle-s", "0"])
+    assert code == 1 and "FAIL tracking" in out
+
+
+def test_drive_pass(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "drive", dur=60.0, status=lambda t: 1 if int(t) % 20 == 7 else 0,
+                    pose=lambda t: (0.04, -0.03, 1.5) if t >= 59 else (t / 10, 0.0, 0.0),
+                    states=lambda t: "CONVERGING" if 20 <= t < 22 else ("TRACKING" if t >= 3 else "WAIT_DATA"))
+    assert code == 0, out
+    assert "PASS end_pose" in out and "PASS no_jump" in out
+    assert "PASS window_long" not in out and "spread" not in out   # still-only criteria
+
+
+def test_drive_jump_fails(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (0.0, 0.0, 0.0),
+                    status=lambda t: 1 if t == 30 else 0, reason=lambda t: "jump" if t == 30 else None)
+    assert code == 1
+    assert "FAIL no_jump" in out
+
+
+def test_drive_failed_state_fails(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (0.0, 0.0, 0.0),
+                    states=lambda t: "FAILED" if t == 40 else ("TRACKING" if t >= 3 else "WAIT_DATA"))
+    assert code == 1
+    assert "FAIL tracking" in out
+
+
+def test_drive_end_pose_fails_and_expect(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (2.0, 1.0, 90.0))
+    assert code == 1 and "FAIL end_pose" in out
+    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (2.0, 1.0, 90.0), extra=["--expect", "2.05", "1", "89"])
+    assert code == 0, out
+
+
+def test_drive_end_pose_yaw_wraps(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (0.0, 0.0, -179.0),
+                    extra=["--expect", "0", "0", "180"])
+    assert code == 0, out
+
+
+def test_drive_low_trust_fails(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (0.0, 0.0, 0.0),
+                    status=lambda t: 1 if int(t) % 5 == 0 else 0)   # ~80 % trusted
+    assert code == 1 and "FAIL trusted" in out
+
+
+def test_missing_file_is_exit_2(tmp_path, capsys):
+    d = make_run(tmp_path, drop=("refine_state", "map_base"))
+    code = main([d, "--phase", "still"])
+    cap = capsys.readouterr()
+    assert code == 2
+    assert "trust.jsonl" in cap.out + cap.err
+
+
+def test_empty_file_is_not_enough_data(tmp_path, capsys):
+    d = make_run(tmp_path)
+    (tmp_path / "map_base.jsonl").write_text("")
+    code = main([d, "--phase", "still"])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "FAIL spread_xy" in out
+
+
+def test_malformed_lines_skipped_and_counted(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", extra_lines=["{not json", '{"recv": 1, "msg": 5}', ""])
+    assert code == 0, out
+    assert "malformed_lines: 6" in out   # 2 per file x 3 (blank lines ignored)

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""loc_check: judge one localization run from the records nav_logger writes (Hunter SE plan 3, Task 4).
+
+    loc_check.py RUN_DIR --phase still|drive [--expect X Y YAW_DEG] [--settle-s 5]
+
+Reads RUN_DIR/trust.jsonl, refine_state.jsonl and map_base.jsonl (one {"recv": host s, "msg": ...} per line).
+Everything is timed on each row's `recv`; msg.timestamp is ignored. The judged window starts --settle-s seconds
+after the first TRACKING row of refine_state and runs to the last record of any of the three files.
+Prints one `PASS|FAIL <name>: <value>` line per criterion. Exit 0 all pass, 1 any FAIL, 2 missing/unreadable file.
+Malformed lines are skipped and counted (`INFO malformed_lines: N`)."""
+import argparse
+import json
+import math
+import os
+import sys
+
+FILES = ("trust", "refine_state", "map_base")
+STILL_MIN_WINDOW_S = 60.0
+STILL_TRUSTED, DRIVE_TRUSTED = 0.95, 0.90
+STILL_SPREAD_XY_M, STILL_SPREAD_YAW_DEG = 0.05, 1.0
+END_XY_M, END_YAW_DEG = 0.10, 3.0
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def wrap_deg(a):
+    """Angle wrapped to [-180, 180)."""
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def _yaw_deg(q):
+    return math.degrees(math.atan2(2 * (q["w"] * q["z"] + q["x"] * q["y"]), 1 - 2 * (q["y"] ** 2 + q["z"] ** 2)))
+
+
+def _parse_trust(msg):
+    if not _num(msg.get("status")):
+        return None
+    return {"status": msg["status"], "reason": msg.get("reason")}
+
+
+def _parse_refine(msg):
+    return {"state": msg["state"]} if isinstance(msg.get("state"), str) else None
+
+
+def _parse_pose(msg):
+    try:
+        p = msg["pose"]
+        v = (float(p["position"]["x"]), float(p["position"]["y"]), _yaw_deg(p["orientation"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return v if all(math.isfinite(x) for x in v) else None
+
+
+PARSERS = {"trust": _parse_trust, "refine_state": _parse_refine, "map_base": _parse_pose}
+
+
+def load(path, parse):
+    """-> (rows [(recv, parsed)] in time order, malformed count). Blank lines are ignored."""
+    rows, bad = [], 0
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                d = json.loads(line)
+                recv, msg = d["recv"], d["msg"]
+                v = parse(msg) if _num(recv) and isinstance(msg, dict) else None
+            except (ValueError, KeyError, TypeError, AttributeError):
+                v = None
+            if v is None:
+                bad += 1
+            else:
+                rows.append((float(recv), v))
+    rows.sort(key=lambda r: r[0])
+    return rows, bad
+
+
+def _fmt(ok, name, value):
+    return "%s %s: %s" % ("PASS" if ok else "FAIL", name, value)
+
+
+def _spread(poses):
+    """(max xy distance from the mean, max |yaw - circular mean| in deg) or None."""
+    if not poses:
+        return None
+    n = len(poses)
+    mx, my = sum(p[0] for p in poses) / n, sum(p[1] for p in poses) / n
+    sx = sum(math.sin(math.radians(p[2])) for p in poses)
+    cx = sum(math.cos(math.radians(p[2])) for p in poses)
+    myaw = math.degrees(math.atan2(sx, cx))
+    return (max(math.hypot(p[0] - mx, p[1] - my) for p in poses),
+            max(abs(wrap_deg(p[2] - myaw)) for p in poses))
+
+
+def judge(data, phase, expect, settle_s):
+    trust, refine, base = data["trust"], data["refine_state"], data["map_base"]
+    out = []
+    t0 = next((t for t, v in refine if v["state"] == "TRACKING"), None)
+    t_end = max((rows[-1][0] for rows in (trust, refine, base) if rows), default=None)
+    start = None if t0 is None else t0 + settle_s
+    win = (lambda rows: [(t, v) for t, v in rows if start is not None and start <= t <= t_end])
+    wt, wr, wb = win(trust), win(refine), win(base)
+    length = (t_end - start) if start is not None and t_end >= start else None
+    nodata = "no data (never TRACKING or window empty)"
+
+    if phase == "still":
+        out.append(_fmt(length is not None and length >= STILL_MIN_WINDOW_S, "window_long",
+                        ("%.1f s" % length) if length is not None else nodata))
+    # tracking
+    if not wr:
+        out.append(_fmt(False, "tracking", nodata))
+    elif phase == "still":
+        bad = [v["state"] for _, v in wr if v["state"] != "TRACKING"]
+        out.append(_fmt(not bad, "tracking", "%d of %d rows not TRACKING" % (len(bad), len(wr))))
+    else:
+        bad = [v["state"] for _, v in wr if v["state"] in ("FAILED", "RELOCALIZING")]
+        out.append(_fmt(not bad, "tracking", "%d of %d rows FAILED/RELOCALIZING" % (len(bad), len(wr))))
+    # trusted
+    need = STILL_TRUSTED if phase == "still" else DRIVE_TRUSTED
+    if not wt:
+        out.append(_fmt(False, "trusted", nodata))
+    else:
+        frac = sum(1 for _, v in wt if v["status"] == 0) / len(wt)
+        out.append(_fmt(frac >= need, "trusted", "%.1f%% (need >= %g%%)" % (100 * frac, 100 * need)))
+
+    if phase == "still":
+        sp = _spread([v for _, v in wb])
+        if sp is None:
+            out.append(_fmt(False, "spread_xy", nodata))
+            out.append(_fmt(False, "spread_yaw", nodata))
+        else:
+            out.append(_fmt(sp[0] < STILL_SPREAD_XY_M, "spread_xy", "%.3f m (need < %g)" % (sp[0], STILL_SPREAD_XY_M)))
+            out.append(_fmt(sp[1] < STILL_SPREAD_YAW_DEG, "spread_yaw",
+                            "%.2f deg (need < %g)" % (sp[1], STILL_SPREAD_YAW_DEG)))
+    else:
+        if not wt:
+            out.append(_fmt(False, "no_jump", nodata))
+        else:
+            n = sum(1 for _, v in wt if v["reason"] == "jump")
+            out.append(_fmt(n == 0, "no_jump", "%d jump rows" % n))
+        if not base:
+            out.append(_fmt(False, "end_pose", "no map_base data"))
+        else:
+            x, y, yaw = base[-1][1]
+            d = math.hypot(x - expect[0], y - expect[1])
+            dy = abs(wrap_deg(yaw - expect[2]))
+            out.append(_fmt(d <= END_XY_M and dy <= END_YAW_DEG, "end_pose",
+                            "%.3f m, %.1f deg (need <= %g m, %g deg)" % (d, dy, END_XY_M, END_YAW_DEG)))
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("run_dir")
+    ap.add_argument("--phase", required=True, choices=("still", "drive"))
+    ap.add_argument("--expect", nargs=3, type=float, default=[0.0, 0.0, 0.0], metavar=("X", "Y", "YAW_DEG"),
+                    help="drive: where the run should end in the map frame (default 0 0 0)")
+    ap.add_argument("--settle-s", type=float, default=5.0, help="seconds after the first TRACKING before judging")
+    a = ap.parse_args(argv)
+
+    data, bad = {}, 0
+    for name in FILES:
+        path = os.path.join(a.run_dir, name + ".jsonl")
+        try:
+            data[name], b = load(path, PARSERS[name])
+        except OSError as e:
+            print("loc_check: cannot read %s: %s" % (path, e.strerror or e), file=sys.stderr)
+            print("ERROR cannot read %s" % path)
+            return 2
+        except UnicodeDecodeError as e:
+            print("loc_check: cannot read %s: %s" % (path, e), file=sys.stderr)
+            print("ERROR cannot read %s" % path)
+            return 2
+        bad += b
+    lines = judge(data, a.phase, a.expect, a.settle_s)
+    print("\n".join(lines))
+    print("INFO malformed_lines: %d" % bad)
+    return 1 if any(l.startswith("FAIL") for l in lines) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
