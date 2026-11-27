@@ -20,7 +20,7 @@ import shlex
 
 import yaml
 
-from .render_configs import DRIVERS_DIR, _robot_file, check_imu_source
+from .render_configs import DRIVERS_DIR, _robot_file, check_imu_source, planner_for
 from .schema import ProfileError, load_driver
 
 TEMPLATES = "tools/profile/templates"
@@ -303,7 +303,8 @@ def render_dataflow(robot, site, repo, render_id=None):
         if not isinstance(imu_id, str) or not ID_RE.fullmatch(imu_id) or imu_id in (lidar_id, chassis_id):
             raise ProfileError("%s: node.id: expected the IMU node's id (letters, digits, _ and -; not the lidar's "
                                "or the chassis's), got %r" % (ifile, imu_id))
-    subst = {"@GEN@": GEN_DIR, "@LIDAR@": lidar_id, "@CHASSIS@": chassis_id, "@IMU@": imu_id}
+    planner_config, planner_bin = planner_for(robot)
+    subst = {"@GEN@": GEN_DIR, "@PLANNER_CONFIG@": planner_config, "@PLANNER_PATH@": "../../build/" + planner_bin, "@LIDAR@": lidar_id, "@CHASSIS@": chassis_id, "@IMU@": imu_id}
     blocks = {
         "@IMU_NODE@": _emit_node(_node_block("imu", imu, ifile, imu_id, subst)) if ifile else "",
         "@LIDAR_NODE@": _emit_node(_node_block("lidar", lidar, lfile, lidar_id, subst)),

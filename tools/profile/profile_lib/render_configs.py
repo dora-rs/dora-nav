@@ -21,6 +21,7 @@ from .geometry import compose, inverse, quat, rot
 from .schema import ProfileError, load_driver
 
 STOP_ZONE_MARGIN = 0.10   # m: the collision stop zone is the footprint grown by this (Nav2 collision_monitor PolygonStop)
+PLAN_CLEARANCE = 0.05     # m: the planner keeps the controller's stop zone clear of obstacles with this much to spare
 IMU_ACCEL_UNITS = ("g", "mps2")   # hdl imu.acceleration_unit (config_manager.cpp)
 
 _DELETE = object()        # a derived "value" that removes the key
@@ -35,6 +36,8 @@ _MODULES = {
     "goal_resume": ("goal_resume.json", "modules/interface/goal_resume_dora/config/goal_resume_default.json"),
     "astar_planner": ("astar_planner.json",
                       "modules/planner/global_planner/astar_planner_dora/config/astar_planner_config.json"),
+    "hybrid_astar": ("hybrid_astar.json",
+                     "modules/planner/global_planner/hybrid_astar_dora/config/hybrid_astar_default.json"),
     "pure_pursuit": ("pure_pursuit.json",
                      "modules/planner/local_planner/pure_pursuit_dora/config/pure_pursuit_default.json"),
     "cmd_gate": ("cmd_gate.json", "modules/safety/cmd_gate_dora/config/cmd_gate_default.json"),
@@ -42,6 +45,18 @@ _MODULES = {
 _SIM2D_DEFAULT = "modules/simulation/sim2d_dora/config/sim2d_default.json"
 _DRIVERS = {"chassis": "chassis.json", "lidar": "lidar.json", "imu": "imu.json"}   # driver kind -> file in gen/
 DRIVERS_DIR = os.path.join("robots", "_drivers")
+
+
+_PLANNERS = {   # kinematics type -> (module name, node binary relative to the build directory)
+    "differential": ("astar_planner", "modules/planner/global_planner/astar_planner_dora/astar_planner_dora_node"),
+    "ackermann": ("hybrid_astar", "modules/planner/global_planner/hybrid_astar_dora/hybrid_astar_dora_node"),
+}
+
+
+def planner_for(robot):
+    """(file in gen/, node binary relative to the build directory) of this robot's global planner, by kinematics."""
+    name, binary = _PLANNERS[robot["kinematics"]["type"]]
+    return _MODULES[name][0], binary
 
 
 # --- small helpers ---
@@ -184,10 +199,31 @@ def _derive_astar(robot, site, ctx=None):
     ]
 
 
+def _derive_hybrid(robot, site, ctx=None):
+    k = robot["kinematics"]
+    return [
+        (("map_yaml",), site["map"]["grid_yaml"], "the site's map.grid_yaml"),
+        # grown like the controller's stop zone (+ PLAN_CLEARANCE): the planner's collision check only rejects a
+        # footprint on lethal cells, so a raw footprint could hug a wall the controller then stops in front of
+        (("footprint",), _grow(robot["base"]["footprint"], STOP_ZONE_MARGIN + PLAN_CLEARANCE), "base.footprint"),
+        (("minimum_turning_radius",), k["min_turning_radius"], "kinematics.wheelbase / kinematics.max_steering_angle"),
+        (("allow_reverse",), k["max_reverse"] > 0, "kinematics.max_reverse"),
+    ]
+
+
 def _derive_pure_pursuit(robot, site, ctx=None):
     k = robot["kinematics"]
     fp = robot["base"]["footprint"]
-    return [
+    ackermann = []
+    if k["type"] == "ackermann":
+        ackermann = [
+            (("allow_reversing",), True, "kinematics.type"),
+            (("max_reverse_vel",), k["max_reverse"], "kinematics.max_reverse"),
+            (("max_curvature",), 1.0 / k["min_turning_radius"], "kinematics.wheelbase / kinematics.max_steering_angle"),
+            (("use_rotate_to_heading",), False, "kinematics.type"),
+            (("final_heading_in_place",), False, "kinematics.type"),
+        ]
+    return ackermann + [
         (("footprint",), copy.deepcopy(fp), "base.footprint"),
         (("stop_zone",), _grow(fp, STOP_ZONE_MARGIN), "base.footprint"),
         (("desired_linear_vel",), k["max_linear"], "kinematics.max_linear"),
@@ -202,8 +238,9 @@ def _derive_pure_pursuit(robot, site, ctx=None):
 
 def _derive_cmd_gate(robot, site, ctx=None):
     k = robot["kinematics"]
+    reverse = [(("min_vx",), -k["max_reverse"] + 0.0, "kinematics.max_reverse")] if k["type"] == "ackermann" else []
     return [(("max_vx",), k["max_linear"], "kinematics.max_linear"),
-            (("max_wz",), k["max_angular"], "kinematics.max_angular")]
+            (("max_wz",), k["max_angular"], "kinematics.max_angular")] + reverse
 
 
 def _derive_none(robot, site, ctx=None):
@@ -213,6 +250,7 @@ def _derive_none(robot, site, ctx=None):
 _DERIVE = {
     "hdl": _derive_hdl, "super_lio": _derive_super_lio, "loc_refine": _derive_loc_refine,
     "loc_trust": _derive_none, "goal_resume": _derive_none, "astar_planner": _derive_astar,
+    "hybrid_astar": _derive_hybrid,
     "pure_pursuit": _derive_pure_pursuit, "cmd_gate": _derive_cmd_gate,
 }
 
@@ -410,6 +448,10 @@ def _render_sim2d(robot, site, chassis_doc, repo):
     doc["map_yaml"] = site["map"]["grid_yaml"]
     doc["start"] = [sp["x"], sp["y"], sp["yaw_deg"]]
     doc["footprint"] = [list(p) for p in robot["base"]["footprint"]]
+    k = robot["kinematics"]
+    if k["type"] == "ackermann":
+        doc["kinematics"] = {"type": "ackermann", "wheelbase": k["wheelbase"],
+                             "max_steering_angle": k["max_steering_angle"]}
     doc["sensor_xy"] = [_r(v) for v in robot["sensors"]["lidar"]["mount"]["xyz"][:2]]
     if chassis_doc and "cmd_timeout_s" in chassis_doc:
         doc["cmd_timeout_s"] = chassis_doc["cmd_timeout_s"]
@@ -423,14 +465,19 @@ def render_configs(robot, site, env, repo):
     """Node configs for (robot, site): {file name in gen/: dict}. robot / site as loaded by schema.load_robot /
     load_site; repo = the repository root (module defaults, robots/_drivers). env is the declared environment
     (NAV_VIZ_*); no node config depends on it, and nothing here reads os.environ."""
+    mine = _PLANNERS[robot["kinematics"]["type"]][0]
     for name in sorted(robot["modules"]):
         if name not in _MODULES:
             raise ProfileError("%s: modules.%s: unknown module (known: %s)"
                                % (_robot_file(robot), name, ", ".join(sorted(_MODULES))))
+        if name in {p for p, _ in _PLANNERS.values()} and name != mine:
+            raise ProfileError("%s: modules.%s: this robot's planner is %s (kinematics.type: %s); set modules.%s instead"
+                               % (_robot_file(robot), name, mine, robot["kinematics"]["type"], mine))
     files = {}
     ctx = {"lidar_driver": load_driver(robot["sensors"]["lidar"]["driver"], os.path.join(str(repo), DRIVERS_DIR))}
     check_imu_source(robot, ctx["lidar_driver"])
-    for name in sorted(_MODULES):
+    other = {p for p, _ in _PLANNERS.values()} - {mine}
+    for name in sorted(set(_MODULES) - other):
         gen, doc = _render_module(name, robot, site, repo, ctx)
         files[gen] = doc
     files["cloud_to_scan.json"] = _render_cloud_to_scan(robot, site)

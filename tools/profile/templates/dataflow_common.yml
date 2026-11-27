@@ -8,6 +8,10 @@
 ##                                  or the separate IMU's node (sensors.imu)
 ##   @IMU_NODE@                     (alone on a line) the separate IMU driver's node block; the line is dropped
 ##                                  without a separate IMU
+##   @PLANNER_PATH@ / @PLANNER_CONFIG@  the global planner's binary (../../build/..., by the robot's kinematics: grid A*
+##                                  for differential, Hybrid-A* for ackermann) and its config file in gen/. The node
+##                                  block below is the global planner's slot; its id stays astar_planner for
+##                                  compatibility (the inputs and outputs are the same for both planners)
 ##   @GEN@                          the directory of the generated node configs, relative to the dataflow: gen
 ##   @MAP_PCD@                      the site's map.pcd (absolute)
 ## Node paths are relative to apps/<apps_dir>/ (Dora runs every node there). Keep "nodes:" the last top-level key:
@@ -92,8 +96,8 @@ nodes:
       tick: dora/timer/millis/100
     outputs: [goal]
   - id: astar_planner
-    path: ../../build/modules/planner/global_planner/astar_planner_dora/astar_planner_dora_node
-    args: @GEN@/astar_planner.json
+    path: @PLANNER_PATH@
+    args: @GEN@/@PLANNER_CONFIG@
     inputs:
       pose: pose_fuser/map_base
       goal: goal_resume/goal

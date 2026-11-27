@@ -139,10 +139,10 @@ def module_map(v):
     return v
 
 
-def differential_only(v):
+def kinematics_type(v):
     string(v)
-    if v != "differential":
-        raise _Fail("kinematics type %r is not implemented (only 'differential')" % v)
+    if v not in ("differential", "ackermann"):
+        raise _Fail("kinematics type %r is not implemented (expected 'differential' or 'ackermann')" % v)
     return v
 
 
@@ -175,9 +175,14 @@ ROBOT_SPEC = {
         "base_link": _pose(False, True),
     },
     "kinematics": {
-        "type": Field(differential_only, required=True),
+        "type": Field(kinematics_type, required=True),
         "max_linear": Field(_num, required=True),
-        "max_angular": Field(_num, required=True),
+        # required for a differential robot; an Ackermann robot may leave it out (derived: max_linear / min_turning_radius)
+        "max_angular": Field(_num, default=None),
+        # Ackermann only (a differential robot giving one is an error); min_turning_radius is derived at load
+        "wheelbase": Field(_num, default=None),
+        "max_steering_angle": Field(_num, default=None),     # rad, 0 < a < pi/2
+        "max_reverse": Field(_num, default=None),            # m/s, 0 <= v <= max_linear; default 0 (no reversing)
         "min_linear": Field(_num, default=0.0),
         "rotate_to_heading": {
             "min_angle": Field(_num, default=0.785),
@@ -374,14 +379,39 @@ def load_robot(path):
     if p["dataflow_name"] is None:
         p["dataflow_name"] = p["robot_id"] + "-nav"
     k = p["kinematics"]
+    if k["max_linear"] <= 0:
+        fail("kinematics.max_linear", "must be positive")
+    if k["type"] == "differential":
+        for f in ("wheelbase", "max_steering_angle", "max_reverse"):
+            if k[f] is not None:
+                fail("kinematics." + f, "only an Ackermann robot (kinematics.type: ackermann) has this field")
+        if k["max_angular"] is None:
+            fail("kinematics.max_angular", "missing required field")
+        k["max_reverse"], k["min_turning_radius"] = 0.0, None
+    else:
+        for f in ("wheelbase", "max_steering_angle"):
+            if k[f] is None:
+                fail("kinematics." + f, "missing required field (kinematics.type: ackermann)")
+        if k["wheelbase"] <= 0:
+            fail("kinematics.wheelbase", "must be positive")
+        if not 0 < k["max_steering_angle"] < math.pi / 2:
+            fail("kinematics.max_steering_angle", "expected an angle in (0, pi/2) rad, got %g" % k["max_steering_angle"])
+        if k["max_reverse"] is None:
+            k["max_reverse"] = 0.0
+        if not 0 <= k["max_reverse"] <= k["max_linear"]:
+            fail("kinematics.max_reverse", "expected 0 <= max_reverse <= kinematics.max_linear (%g), got %g"
+                 % (k["max_linear"], k["max_reverse"]))
+        # the one place the minimum turning radius is computed
+        k["min_turning_radius"] = k["wheelbase"] / math.tan(k["max_steering_angle"])
+        if k["max_angular"] is None:
+            k["max_angular"] = k["max_linear"] / k["min_turning_radius"]
+    if k["max_angular"] <= 0:
+        fail("kinematics.max_angular", "must be positive")
     if k["rotate_to_heading"]["angular_vel"] is None:
         k["rotate_to_heading"]["angular_vel"] = k["max_angular"]
     if k["min_linear"] > k["max_linear"]:
         fail("kinematics.min_linear", "%g exceeds kinematics.max_linear %g"
              % (k["min_linear"], k["max_linear"]))
-    if k["max_linear"] <= 0 or k["max_angular"] <= 0:
-        fail("kinematics.max_linear" if k["max_linear"] <= 0 else "kinematics.max_angular",
-             "must be positive")
     model = p["studio"].get("model")
     if model is not None:
         def mfail(field, reason):
