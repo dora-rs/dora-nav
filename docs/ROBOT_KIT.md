@@ -240,7 +240,7 @@ test_goals:
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0   # 不需要别的东西
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 1   # 要 vcan0、dora、驱动二进制，约几分钟
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 2   # 还要 Studio 桥和工具，TCP 7452、UDP 19997 空闲；阿克曼车的场地和 `test_goals` 见第 5 步
-python3 tools/conformance/run.py selftest --site <场地>                         # 检查本身的自检，约 18 分钟，要 21/21
+python3 tools/conformance/run.py selftest --site <场地>                         # 检查本身的自检，约 15 分钟，要 21/21
 ```
 
 - 跑一个等级会连带跑比它低的所有等级。每个检查一行 `PASS|FAIL|SKIP|EXEMPT <编号> — <证据>`，最后一行 `level: L2`。完整报告在 `<work>/report.json`。

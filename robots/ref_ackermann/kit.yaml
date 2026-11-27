@@ -5,6 +5,8 @@
 kit_version: 1                    # schema version of this file
 robot: ref_ackermann              # must equal this directory's name
 stack: lio3d                      # the only stack the kit knows: LIO 3D localization + Nav2-style navigation
-claims: 0                         # nothing claimed yet: 2 once L2 passes in sim_box_3p2x4p6 (Hunter SE plan 2, Task 12).
-                                  # The level this kit asserts (0, 1, 2 or 4); never 4: there is no such car
+claims: 2                         # L2 reached on the Orin 2026-11-27 (run.py check --site sim_box_3p2x4p6 --level 2,
+                                  # double + simulation, goals A-D). The level this kit asserts (0, 1, 2 or 4): a
+                                  # reviewer compares it with the report's level; run.py does not enforce it. Never 4:
+                                  # there is no such car
 exceptions: []                    # none needed: the double raises all three events and both not-ready states

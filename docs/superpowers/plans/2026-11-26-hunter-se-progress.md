@@ -22,6 +22,72 @@
 | 1.7 传感器档案和台架 | 第 1–3 步完成，第 4–5 步等硬件和 go | `da40a17`；台架文件在 `~/nvme/dora-lab/hunter/bench/` |
 | 1.8 回归和进度 | 第 1、2、4 步完成，第 3 步（Tracer L2）等 vcan0 | 完整编译 8 分 23 秒；ctest 380/380；pytest 985；viz_overlay 76；四个新的或改过的节点 `ldd` 里没有 `/opt/ros` |
 
+## 计划 2：阿克曼框架（`2026-11-27-hunter-se-p2-ackermann.md`）
+
+计划提交 `991be80`；子代理驱动执行（用户 2026-11-27 定）；只用仿真和 vcan0。测试数字取自执行账本（`.superpowers/sdd/2026-11-27-hunter-se-p2-ackermann/progress.md`，不进 git）。
+
+| 任务 | 状态 | 提交 / 结果 |
+|---|---|---|
+| 1 Reeds-Shepp（拷自 OMPL 1.7.0） | 完成 | `fd1b465`，修复 `b6d0eff`（`no_ros` ctest 原来是空过的）；评审 1 轮修复后通过 |
+| 2 Hybrid-A* 核心（拷自 bmegli） | 完成 | `a193295`，修复 `87f4d94`；GTest 12/12 → 13/13（新增 `HybridCore.WavefrontFollowsMapWidth`，RED 56.57 对 127.28）；上游 analytic expansion 的 `reserve` 错修了，记进 PROVENANCE |
+| 3 规划器适配层和节点 | 完成 | `4a27035`，修复 `5324409`（短 Reeds-Shepp 路径做碰撞检查；倒车惩罚按 Humble 算在倒车那一步）；GTest 35/35 → 39/39（打乱顺序跑 3 遍）；`ldd` 0 个 `/opt/ros`。盒子里从起点、R = 1.9 m：直走换向 0 次，侧移 2，转 90° 2，掉头 8 |
+| 4 档案的阿克曼运动学、规划器的位置 | 完成 | `ac7a786`；`test_ackermann_profile.py` 17 个用例；profile + conformance 996 过；golden 不变（golden + 阿克曼 123 过） |
+| 5 控制器的阿克曼模式 | 完成 | `de6a5fc`、`a8ca68c`，修复 `f50e9fd`（回环路径的到达锁存；最近点只在弧长窗口里找）；ctest 45/45 + `no_ros`，pytest 52；差速模式在 720,600 个随机闭环输出上和改前逐字节相同；2,000 个随机阿克曼场景（106 万步）0 次违例 |
+| 5b 规划半径余量、重发路径（主控插入） | 完成 | `32ba001`；hybrid ctest 43/43，profile 测试 185，`ldd` 0；余量 0.2（R 2.1）时从起点转 90° 换向 6 次、掉头 8 次 |
+| 6 安全门的倒车下限 | 完成 | `11d94ab`；ctest Gate 47/47，pytest 52 |
+| 7 sim2d 的单车模型 | 完成 | `26f501b`；ctest Sim2D / SimConfig / SimGarage 16/16，`test_sim2d_render.py` 4 |
+| 8 合成场地 3.2 × 4.6 m | 完成 | `b4b41f1`；profile 测试 189；地图不进仓库，在 `~/nvme/dora-lab/hunter/maps/sim_box_3p2x4p6`（106 × 78 格，点云 3120 点） |
+| 9 一致性检查认识阿克曼 | 完成 | `23e85cb`，修复 `e50ca94`（转向探测之后再走一段，C4 才有运动中的底盘）；conformance + profile 1011 → 1012 过 |
+| 10 阿克曼参考车 `ref_ackermann` 和 selftest | 完成 | `3b6c511`；conformance + profile 1102 过；进程内 L1：`good_ackermann` 24/24，B13–B15 各自只有 C3 FAIL。第 4 步（要 vcan0）在 Task 12 里做：L1 退出码 0，`level: L1`，33 PASS，没有 FAIL / SKIP，45 秒 |
+| 11 指南和契约 | 完成 | `7411c0e`；conformance + profile 1102 过 |
+| 12 整体验证 | 完成 | 见下；`kit.yaml` 的 `claims` 改成 2 |
+
+Task 12（HEAD `7411c0e`，代码没改，没调参：档案就是 Task 10 的值）：
+
+- 第 1 步：完整编译；ctest 449/449；pytest（conformance、profile、wit_imu 工具）1108 过；`test_viz_overlay.py` 76 过。
+- 第 4 步：`hybrid_astar_dora_node`、`pure_pursuit_dora_node`、`cmd_gate_dora_node`、`sim2d_dora_node` 的 `ldd` 里 0 个 `/opt/ros`。
+- 第 2 步：`run.py check --robot ref_ackermann --site sim_box_3p2x4p6 --level 2` 退出码 0，`level: L2`，46 PASS，没有 FAIL / SKIP，137 秒。
+- 第 3 步：Tracer `run.py check --robot tracer_mini --site garage_20261121 --level 2` 退出码 0，`level: L2`，43 PASS，149 秒；`run.py selftest` 21/21 PASS，884 秒；`run.py`、`tools/conformance/README.md`、`docs/ROBOT_KIT.md` 里写的"约 18 分钟"按这次改成"约 15 分钟"。
+
+L2 的四个目标（一个接一个，从上一个目标的终点出发；限时每个 60 秒）：
+
+| 目标 | 用时 | 换向（停车）次数 |
+|---|---|---|
+| A 直走 (2.0, 1.6, 0°) | 4.4 s | 0 |
+| B 侧移 (3.5, 2.1, 0°) | 13.1 s | 3 |
+| C 转 90° (2.3, 1.6, 90°) | 20.7 s | 3 |
+| D 掉头 (1.0, 1.6, 180°) | 23.9 s | 5 |
+
+用时是 `sim_cmds.log` 里每个 `S2.goal.*` 的 `elapsed_s`（发目标到收到 SUCCEEDED）。规划器不记路径、仿真不记轨迹，所以换向次数数的是控制器日志 `out/<uuid>/log_pure_pursuit.jsonl` 里每个目标 ACTIVE 到 SUCCEEDED 之间进入 `cusp_stop` 的次数（节点只在原因变化时打一行），即车在换向点停下的次数。它可能比路径里 `dir` 的变化少：短于 `cusp_tolerance`（0.03 m）的段不再停一次；最后一段在目标容差里就不开。到达时的 xy / 偏航误差没有记录，只知道在 0.10 m / 0.20 rad 以内。
+
+### 计划 2 执行中的裁定（详见执行账本）
+
+- Task 1：`no_ros` 检查保留计划给的词（`rclcpp|ros/|ompl|nav2_|tf2`），但按 `#include *[<"](...)` 匹配，和现有模块一样（`astar_planner_dora/CMakeLists.txt:18`）：规格要的是不用 ROS 头文件、不用 OMPL。
+- Task 2：上游 `a_star.tpp` 的 `reserve(num_intervals - 1)` 错（目标离起点不到 √2 格时回绕，`bad_alloc`）在范围内修，记进 PROVENANCE，带 RED 回归测试：规格让对照 Humble Smac 修 analytic expansion 的错。
+- Task 2：`NodeSE2::computeWavefrontHeuristic` 里函数内 `static` 的邻格偏移去掉（同一进程里换一张宽度不同的地图，启发值就错），带回归测试。
+- Task 3：`max_planning_time_s`：核心加上从 Nav2 Humble 移植的规划时限（每 N 次迭代看一次时间），记进 PROVENANCE；适配层把失败分成 `search_limit`（用满了次数或时间）和 `no_path`。
+- Task 3：每次 `plan()` 新建一个 `AStarAlgorithm`：核心的运动表是静态的，重用的实例可能用别的规划器的运动表。
+- Task 3：起点已在目标容差里：成功，路径只有一个位姿（目标，dir +1）；目标在一个格点步以内（Reeds-Shepp 长度 < 2√2 格）但在容差外：适配层自己用 `ReedsShepp::interpolate` 出路径（核心对只有一个位姿的路径报找不到）。
+- Task 3：接受移植 Humble 的 `getAnalyticPath` 位姿处理（`a_star.tpp` 约 25 行，PROVENANCE，两个 RED→GREEN 核心测试）：去掉掉头里 7 cm 的来回和 `backtracePath` 可能的死循环。
+- Task 3：`allow_reverse false` 只把要倒车的路径判成 `no_path`，是已知限制、不是缺陷（用户选的是能倒车的方案 B，Dubins 在 Task 2 去掉了）；Task 11 的文档写明 `max_reverse` 为 0 的阿克曼档案，规划器拒绝任何要倒车的路径。
+- Task 3：适配层插在核心采样之间的换向点不做碰撞检查，保持原样：所有 Hybrid-A* 的采样之间都不查；最坏 1.6 mm，不到 5 cm 格子的 1/30，Task 4 又把规划用的外廓外扩 0.15 m。
+- Task 4：Hybrid 规划器的外廓按外扩后的生成：`render_configs.py` 里在 `STOP_ZONE_MARGIN` 旁边加 `PLAN_CLEARANCE = 0.05`，`_derive_hybrid` 的外廓 = `_grow(base.footprint, STOP_ZONE_MARGIN + PLAN_CLEARANCE)`：设计 §3 要规划器让 RPP 的停车圈空着。
+- Task 5：阿克曼模式下 xy 的到达锁存只在最后一个方向段上生效（掉头路径的终点就是起点）；加一个掉头形状路径的测试。
+- Task 5：短于 `cusp_tolerance` 的段：车到换向点、停够了、下一段的终点已在 `cusp_tolerance` 以内，就不开这段、也不再停，直接往后走；是最后一段就交给到达检查。加一个中间短段的测试。
+- Task 5（疑虑 1）：倒车障碍的测试点放在外廓和停车区之外、倒车扫过的区域之内（外廓后 0.17 m）；计划写的 0.3 m 在 0.2 m/s × 1.0 s 下扫不到。
+- Task 5（疑虑 3，控制器）：`cusp_tolerance` 默认 0.03（计划写 0.10）：0.10 会在每个换向点前 0.10 m 就停，下一段从路径外起步。
+- Task 5（疑虑 3，规划器）→ 主控插入 Task 5b：`turning_radius_margin`（默认 0.2，在默认文件里，可用 `modules.hybrid_astar` 调），规划用 R_min + 余量，控制器仍按 1/R_min 限曲率；R_min 仍只在档案里。
+- Task 5（疑虑 4）→ Task 5b：`replan_period_s` 为 0 时，节点每 `resend_period_s`（默认 1.0，新键）重发当前目标上一次成功的路径（新时间戳和 seq），控制器收到相同路径保留段的进度；`path_timeout_s` 仍是规划器的活性检查，Tracer 不变。
+- Task 6：计划的行号过时，按实际位置实现：vx 限幅在 `gate_logic.cpp:30` 的 `if (p_.max_vx)` 里，公式照计划；模块 README 的配置键一行也更新。
+- Task 6：接受实现者的更正：读取在 `src/cmd_gate_node.cpp` 的 `loadParams`（上一条对读取位置的判断错了）；读取函数没加 gtest（在匿名命名空间里，要重构），用节点读临时 JSON 的手动运行作证据。
+- Task 6：评审的小问题"Tracer 的启动日志多打印 `min_vx off`"和规格"Tracer 的日志不变"冲突 → 最终评审的修复波次里必须改：只在设了 `min_vx` 时打印。
+- Task 9：转向探测（0.0, 0.2，1.0 s）只在阿克曼的用例里跑（只给 `C3.no_turn_in_place` 用），Tracer 的 L1 命令序列和时间不变。
+- Task 9：接受 `C3.no_turn_in_place` 的判定窗从 `t_tip + RESPONSE_S` 开始：别的窗口也这样，免得把前一步倒车的减速算进来。
+- Task 9（计划带来的问题）：转向探测仍在 C3 之后，但阿克曼车在它后面、`stream_off()` 之前再走一段 `(cmd_v, cmd_w)`（`CMD_WINDOW_S`），C4 的触发才来自运动中的底盘；加测试。
+- Task 10：`test_bads` 里"B13：cmd (0.3, 1.0) 得 steer 0.9"是笔误：B13 不限转向角，steer = atan(0.6 × 1.0 / 0.3) = atan 2 ≈ 1.107，测试断言这个值。
+- Task 10：到第 4 步时没有 vcan0，就先提交其余部分，第 4 步记为待做（在 Task 12 里做了，见上）。
+- Task 11：最终评审的修复波次里必须改（只是文档和注释）：(a) `ROBOT_KIT.md` 第 5 步"场地要放得下最小转弯圆加车身"对参考场地不成立（宽 3.2 m，圆 3.8 m），改成留出倒一把再前进的空间；(b) `robots/ref_ackermann/robot.yaml:51` 和 `kit.yaml:8` 注释里的"Hunter SE"（`kit.yaml` 那一处在 Task 12 改 `claims` 时已经去掉）；(c) 文档要说 `sim_box_3p2x4p6` 的地图在仓库外、怎么重新生成（`make_box_site.py`）。
+
 ## 用户的决定
 
 - 2026-11-26：设计批准（`49e1f05`）；路线图和计划 1 批准，由主控在会话里执行（`acea55b`）。
