@@ -1,6 +1,9 @@
 #include "wire_format.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <nlohmann/json.hpp>
 
 namespace super_lio_dora {
@@ -53,6 +56,52 @@ bool toLidarData(double stamp, const std::vector<Mid360Point>& pts, int filter_r
   }
   out.start_time = stamp;
   out.end_time = out.start_time + offset_time;
+  return true;
+}
+
+bool isXyzitrr(const char* data, size_t len) {
+  return data != nullptr && len >= 4 && std::memcmp(data, "FLIO", 4) == 0;
+}
+
+bool parseXyzitrr(const char* data, size_t len, double& stamp, std::vector<XyzitrrPoint>& pts) {
+  constexpr size_t kHeader = 40, kPoint = 24;
+  if (len < kHeader || !isXyzitrr(data, len) || data[4] != 1) return false;
+  if (get<uint16_t>(data + 8) != kHeader || get<uint16_t>(data + 10) != kPoint) return false;
+  const uint32_t count = get<uint32_t>(data + 24), payload = get<uint32_t>(data + 28);
+  if (static_cast<uint64_t>(count) * kPoint != payload || len != kHeader + static_cast<size_t>(payload)) return false;
+  stamp = get<double>(data + 16);
+  pts.resize(count);
+  for (size_t i = 0; i < count; ++i) {
+    const char* o = data + kHeader + i * kPoint;
+    auto& p = pts[i];
+    p.x = get<float>(o); p.y = get<float>(o + 4); p.z = get<float>(o + 8); p.intensity = get<float>(o + 12);
+    p.time = get<float>(o + 16); p.ring = get<uint16_t>(o + 20);
+  }
+  return true;
+}
+
+bool xyzitrrToLidarData(double stamp, const std::vector<XyzitrrPoint>& pts, int filter_rate, double blind2,
+                        double maxrange2, LI2Sup::LidarData& out) {
+  if (pts.size() < 10) return false;                        // as the Livox handler: if (point_num < 10) return
+  double t0 = std::numeric_limits<double>::infinity();
+  for (const auto& p : pts)
+    if (std::isfinite(p.time) && p.time < t0) t0 = p.time;
+  if (!std::isfinite(t0)) return false;
+  const size_t step = filter_rate > 0 ? static_cast<size_t>(filter_rate) : 1;
+  out.pc.reset(new pcl::PointCloud<LI2Sup::PointXTZIT>());
+  out.pc->reserve(pts.size() / step + 1);
+  for (size_t i = 0; i < pts.size(); i += step) {
+    const auto& p = pts[i];
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !std::isfinite(p.time)) continue;
+    const double d2 = double(p.x) * p.x + double(p.y) * p.y + double(p.z) * p.z;
+    if (d2 <= blind2 || d2 >= maxrange2) continue;
+    out.pc->emplace_back(p.x, p.y, p.z, p.intensity, p.time - t0);
+  }
+  if (out.pc->empty()) return false;
+  std::sort(out.pc->points.begin(), out.pc->points.end(),
+            [](const LI2Sup::PointXTZIT& a, const LI2Sup::PointXTZIT& b) { return a.offset_time < b.offset_time; });
+  out.start_time = stamp + t0;
+  out.end_time = out.start_time + out.pc->points.back().offset_time;
   return true;
 }
 

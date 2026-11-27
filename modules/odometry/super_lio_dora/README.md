@@ -8,6 +8,7 @@
 | 名称 | 方向 | 格式 |
 |---|---|---|
 | `pointcloud` | 输入 | DORA_NAV **MID360** 二进制：`[u32 seq][4 pad][f64 时间戳 s][u8 lidar_id][3 pad]` + 每点 24 字节（`f32 x,y,z,intensity`、`u32` 相对时间 ns、`u8 tag`、`u8 line`、2 pad）。`livox_driver` 设 `POINT_CLOUD_FORMAT=MID360` |
+| `pointcloud`（RoboSense） | 输入 | 也接受 **XYZITRR**（FLIO v1，`rslidar_sdk` 设 `POINT_CLOUD_FORMAT=XYZITRR`）：按开头的 `FLIO` 区分；预处理照上游 `parseAiry`（最早的有限时间为 t0，按 `filter_rate` 抽点，去掉非有限点和盲区、量程以外的点，按时间排序；起止时间 = 帧时间 + t0、+ 最后一个点）。核心不读 `lio.sensor.lidar_type`，不用设它 |
 | `imu` | 输入 | DORA_NAV IMU JSON：`header.timestamp`、`linear_acceleration`（Mid-360 单位 **g**，原样透传）、`angular_velocity` |
 | `odom` | 输出 | 雷达频率，`lio.ros.robot_frame` 在 `lio.ros.global_frame` 下的位姿（Odometry JSON：`header{timestamp,seq,frame_id,child_frame_id}`、`pose{position,orientation}`、`twist{linear,angular}`；`twist.linear` 为机体系速度） |
 | `odom_imu` | 输出 | 同上，IMU 频率（ESKF 预测）；`twist.linear` / `twist.angular` 都是机体系，取自 IMU 状态（ESKF 的机器人状态只填位姿） |

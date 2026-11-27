@@ -35,6 +35,26 @@ bool parseMid360(const char* data, size_t len, double& stamp, std::vector<Mid360
 bool toLidarData(double stamp, const std::vector<Mid360Point>& pts, int filter_rate, double blind2,
                  double maxrange2, LI2Sup::LidarData& out);
 
+// XYZITRR (FLIO v1, rslidar_sdk serializeXyzitrr): "FLIO", version 1, header 40 bytes, stride 24; per point
+// f32 x, y, z, intensity, time (s, relative to the frame stamp), u16 ring, u16 reserved.
+struct XyzitrrPoint {
+  float x, y, z, intensity, time;
+  uint16_t ring;
+};
+
+// The first four bytes are "FLIO".
+bool isXyzitrr(const char* data, size_t len);
+
+// False unless the header is FLIO v1 with header_size 40 and stride 24 and len == 40 + count * 24 == 40 + payload.
+bool parseXyzitrr(const char* data, size_t len, double& stamp, std::vector<XyzitrrPoint>& pts);
+
+// Mirrors Super-LIO's parseAiry (RoboSense, include/ros/airy_parser.h upstream): < 10 points -> false; t0 = the
+// earliest finite point time; every filter_rate-th point is kept when finite and blind2 < d^2 < maxrange2, with
+// offset_time = time - t0; points sorted by offset_time; start_time = stamp + t0, end_time = start_time + the last
+// offset; false when no point is left.
+bool xyzitrrToLidarData(double stamp, const std::vector<XyzitrrPoint>& pts, int filter_rate, double blind2,
+                        double maxrange2, LI2Sup::LidarData& out);
+
 // IMU acceleration is passed through untouched (Mid-360: g); false on malformed JSON / missing fields.
 bool parseImuJson(const char* data, size_t len, LI2Sup::IMUData& out);
 
