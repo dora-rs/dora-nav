@@ -224,3 +224,21 @@ def test_dataflow_with_separate_imu(tmp_path):
     for consumer in ("super_lio", "hdl"):
         assert nodes[consumer]["inputs"]["imu"]["source"] == "imu/imu"
         assert nodes[consumer]["inputs"]["pointcloud"]["source"] == "rslidar/pointcloud"
+
+
+# --- the phase 1-2 sensor profile robots/sensor_rig_helios_wit (Task 1.7) ---
+
+RIG = os.path.join(REPO, "robots", "sensor_rig_helios_wit", "robot.yaml")
+
+
+def test_sensor_rig_renders():
+    robot = load_robot(RIG)
+    files = render_configs(robot, load_site(SITE), {}, REPO)
+    for name in ("lidar.json", "imu.json", "super_lio.yaml", "hdl.json"):
+        assert name in files, name
+    assert files["imu.json"]["port"] == robot["sensors"]["imu"]["params"]["port"]
+    assert files["lidar.json"]["lidar"][0]["driver"]["lidar_type"] == "RSHELIOS_16P"
+    assert files["hdl.json"]["scan_matching"]["input_format"] == "XYZITRR"
+    text = render_dataflow(robot, load_site(SITE), REPO)
+    nodes = {n["id"] for n in yaml.safe_load(text)["nodes"]}
+    assert {"rslidar", "imu", "super_lio", "hdl"} <= nodes
