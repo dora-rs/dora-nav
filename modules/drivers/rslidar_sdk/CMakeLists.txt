@@ -54,3 +54,19 @@ target_link_libraries(${PROJECT_NAME}
 )
 
 message(STATUS "rslidar_dora_node: Point type XYZIRT, output selected by POINT_CLOUD_FORMAT, IMU parsing ${ENABLE_IMU_DATA_PARSE}")
+
+#========================
+# Tests (Hunter SE plan 1): the config path from argv[1]; no ROS in the node's own sources
+#========================
+enable_testing()
+add_test(NAME no_ros_rslidar_sdk
+    COMMAND sh -c "! grep -rnE '#include *[<\"](rclcpp|ros/|sensor_msgs|nav_msgs|geometry_msgs|tf2|pcl_conversions)' ${CMAKE_CURRENT_SOURCE_DIR}/node ${CMAKE_CURRENT_SOURCE_DIR}/src/manager ${CMAKE_CURRENT_SOURCE_DIR}/src/source ${CMAKE_CURRENT_SOURCE_DIR}/src/utility ${CMAKE_CURRENT_SOURCE_DIR}/src/point_cloud_format.hpp")
+find_package(GTest)
+if(GTest_FOUND)
+  include(GoogleTest)
+  add_executable(test_rslidar_dora_node test/test_config_path.cpp)
+  set_target_properties(test_rslidar_dora_node PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+  target_include_directories(test_rslidar_dora_node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/node)
+  target_link_libraries(test_rslidar_dora_node yaml-cpp GTest::gtest_main)
+  gtest_discover_tests(test_rslidar_dora_node)
+endif()

@@ -37,6 +37,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <iostream>
 #include <cstdlib>
 #include "point_cloud_format.hpp"
+#include "config_path.h"
 
 extern "C" {
 #include "node_api.h"
@@ -83,7 +84,7 @@ int main(int argc, char** argv) {
   // ──────────────────────────────────────────────────────────────────────────
   // 加载配置文件
   // ──────────────────────────────────────────────────────────────────────────
-  std::string config_path = "../modules/drivers/rslidar_sdk/config/config.yaml";
+  std::string config_path = rslidar_dora::configPath(argc, argv);
 
   YAML::Node config;
   try {
