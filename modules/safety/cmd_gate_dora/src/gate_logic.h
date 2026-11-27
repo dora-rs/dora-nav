@@ -17,7 +17,10 @@ struct Twist { double vx = 0, vy = 0, wz = 0; };
 
 struct GateParams {
   double stale_cmd_s = 0.5, stale_status_s = 0.5, cancel_after_s = 2.0;
-  std::optional<double> max_vx, max_wz;  // caps (Plan 5a; unset = off): vx clamped to [0, max_vx] -- no reversing
+  std::optional<double> max_vx, max_wz;  // caps (Plan 5a; unset = off): vx clamped to [min_vx or 0, max_vx]
+  // Reverse floor (<= 0), read only for Ackermann robots (profile max_reverse). Unset = no reversing (vx floor 0, as the
+  // differential Tracer). Applies only together with max_vx.
+  std::optional<double> min_vx;
 };
 
 class GateLogic {

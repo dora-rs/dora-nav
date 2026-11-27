@@ -208,3 +208,19 @@ TEST(GateLogic, NoCapsByDefault) {
   GateLogic g; g.on_status(0.0, 0); g.on_cmd(0.0, 0.9, 0.0, 2.0);
   auto o = g.output(0.1); expectTwist(o.first, 0.9, 0.0, 2.0); EXPECT_EQ(o.second, "ok");
 }
+
+TEST(GateLogic, MinVxAllowsReverseToFloor) {  // Ackermann: max_vx 0.3, min_vx -0.2
+  GateParams p; p.max_vx = 0.3; p.min_vx = -0.2;
+  GateLogic g(p); g.on_status(0.0, 0);
+  g.on_cmd(0.0, -0.5, 0.0, 0.0);
+  auto o = g.output(0.1); expectTwist(o.first, -0.2, 0.0, 0.0); EXPECT_EQ(o.second, "ok");
+  g.on_cmd(0.1, -0.1, 0.0, 0.0);
+  o = g.output(0.2); expectTwist(o.first, -0.1, 0.0, 0.0); EXPECT_EQ(o.second, "ok");
+}
+
+TEST(GateLogic, NoMinVxStillForwardOnly) {  // differential: no min_vx -> reverse clamped to 0 (as CapsClampWhenSet)
+  GateParams p; p.max_vx = 0.3;
+  GateLogic g(p); g.on_status(0.0, 0);
+  g.on_cmd(0.0, -0.1, 0.0, 0.0);
+  auto o = g.output(0.1); expectTwist(o.first, 0.0, 0.0, 0.0); EXPECT_EQ(o.second, "ok");
+}

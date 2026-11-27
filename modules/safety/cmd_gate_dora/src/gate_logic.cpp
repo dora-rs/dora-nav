@@ -27,7 +27,7 @@ std::pair<Twist, std::string> GateLogic::output(double t) const {
   if (!cmd_) return {zero, "no_cmd"};
   if (t - cmd_->first > p_.stale_cmd_s) return {zero, "stale_cmd"};
   Twist v = cmd_->second;
-  if (p_.max_vx) v.vx = std::min(std::max(v.vx, 0.0), *p_.max_vx);
+  if (p_.max_vx) v.vx = std::min(std::max(v.vx, p_.min_vx.value_or(0.0)), *p_.max_vx);
   if (p_.max_wz) v.wz = std::min(std::max(v.wz, -*p_.max_wz), *p_.max_wz);
   return {v, "ok"};
 }

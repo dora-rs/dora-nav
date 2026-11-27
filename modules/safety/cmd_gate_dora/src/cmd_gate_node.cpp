@@ -44,6 +44,7 @@ bool loadParams(const std::string& path, GateParams& p, double& chassis_arm_grac
     std::optional<double>& cap = std::strcmp(k, "max_vx") == 0 ? p.max_vx : p.max_wz;
     if (j.contains(k) && j[k].is_number() && j[k].get<double>() > 0) cap = j[k].get<double>();
   }
+  if (j.contains("min_vx") && j["min_vx"].is_number() && j["min_vx"].get<double>() <= 0) p.min_vx = j["min_vx"].get<double>();
   return true;
 }
 
@@ -67,7 +68,8 @@ int main(int argc, char** argv) {
   }
   std::cout << "[cmd_gate_dora] " << cfg << ": stale_cmd " << params.stale_cmd_s << " s, stale_status "
             << params.stale_status_s << " s, cancel_after " << params.cancel_after_s << " s, max_vx "
-            << (params.max_vx ? std::to_string(*params.max_vx) : "off") << ", max_wz "
+            << (params.max_vx ? std::to_string(*params.max_vx) : "off") << ", min_vx "
+            << (params.min_vx ? std::to_string(*params.min_vx) : "off") << ", max_wz "
             << (params.max_wz ? std::to_string(*params.max_wz) : "off") << "; starts DISARMED" << std::endl;
   GateNodeCore core(params, chassis_arm_grace_s);
   void* ctx = init_dora_context_from_env();

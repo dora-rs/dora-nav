@@ -1,6 +1,6 @@
 # cmd_gate_dora
 
-底盘前的最后一道门：速度指令只有在“已武装、没急停、定位可信、指令新鲜”时才放行，并按 Tracer 限速、不倒车；定位连续丢失 2 s 时取消当前目标一次。逻辑 `GateLogic` 是 superlio_stack `superlio_nav/gate.py` 的逐行移植（Apache-2.0），ROS 版 21 条 pytest 用例 + M3 留下的 2 条“跳变 → 经安全门取消目标”交叉用例都移植成了 GoogleTest。
+底盘前的最后一道门：速度指令只有在“已武装、没急停、定位可信、指令新鲜”时才放行，并按 Tracer 限速、不倒车（阿克曼车的配置可带 `min_vx`，见下）；定位连续丢失 2 s 时取消当前目标一次。逻辑 `GateLogic` 是 superlio_stack `superlio_nav/gate.py` 的逐行移植（Apache-2.0），ROS 版 21 条 pytest 用例 + M3 留下的 2 条“跳变 → 经安全门取消目标”交叉用例都移植成了 GoogleTest。
 
 ## 判断顺序
 
@@ -35,7 +35,7 @@ Dora 版比 ROS 版多的（`GateNodeCore`，设计 §4.5）：开机**未武装
 
 ## 参数
 
-`argv[1]` = JSON（默认 `config/cmd_gate_default.json`，不含限速；车上用的 `apps/tracer/gen/cmd_gate.json` 由机器人档案生成，限速取自 `kinematics`，见 `docs/ROBOT_PROFILE.md`）：`stale_cmd_s` 0.5、`stale_status_s` 0.5、`cancel_after_s` 2.0、`max_vx` 0.2、`max_wz` 0.6（≤ 0、null 或不写 = 不限）、`chassis_arm_grace_s` 0.5（武装后多久才相信底盘的"未武装"）。来源：superlio_bringup `nav_tracer_map.launch.py`。时间用本节点的单调时钟（收到时间，同 ROS 节点）。
+`argv[1]` = JSON（默认 `config/cmd_gate_default.json`，不含限速；车上用的 `apps/tracer/gen/cmd_gate.json` 由机器人档案生成，限速取自 `kinematics`，见 `docs/ROBOT_PROFILE.md`）：`stale_cmd_s` 0.5、`stale_status_s` 0.5、`cancel_after_s` 2.0、`max_vx` 0.2、`max_wz` 0.6（≤ 0、null 或不写 = 不限）、`min_vx`（可选，≤ 0 的数才读入，如 -0.2：倒车下限，vx 夹在 [min_vx, max_vx]；不写或正数 = 不倒车，只有阿克曼车的生成配置带它，差速车的配置没有；需同时有 `max_vx`）、`chassis_arm_grace_s` 0.5（武装后多久才相信底盘的"未武装"）。来源：superlio_bringup `nav_tracer_map.launch.py`。时间用本节点的单调时钟（收到时间，同 ROS 节点）。
 
 ## 测试
 
