@@ -494,7 +494,7 @@ void NodeSE2::computeWavefrontHeuristic(
   unsigned int idx = goal_index;
   _wavefront_heuristic[idx] = 2;
 
-  static const std::vector<int> neighborhood = {1, -1,  // left right
+  const std::vector<int> neighborhood = {1, -1,  // left right
     size_x_int, -size_x_int,  // up down
     size_x_int + 1, size_x_int - 1,  // upper diagonals
     -size_x_int + 1, -size_x_int - 1};  // lower diagonals

@@ -52,6 +52,33 @@ public:
     }
 };
 
+// width x height, free, except a wall at column wall_x from row 0 up to (not including) row gap_y.
+class WallMap
+{
+public:
+    static constexpr double UNKNOWN = 255;
+    static constexpr double OCCUPIED = 254;
+    static constexpr double INSCRIBED = 253;
+    static constexpr double FREE = 0;
+
+    WallMap(unsigned int w, unsigned int h, unsigned int wall_x, unsigned int gap_y)
+        : w_(w), h_(h), wall_x_(wall_x), gap_y_(gap_y)
+    {
+    }
+    unsigned int getSizeInCellsX() const { return w_; }
+    unsigned int getSizeInCellsY() const { return h_; }
+    double getCost(unsigned int mx, unsigned int my) const
+    {
+        if (mx >= w_ || my >= h_)
+            return OCCUPIED;
+        return (mx == wall_x_ && my < gap_y_) ? OCCUPIED : FREE;
+    }
+    double getCost(unsigned int idx) const { return getCost(idx % w_, idx / w_); }
+
+private:
+    unsigned int w_, h_, wall_x_, gap_y_;
+};
+
 struct Point
 {
     double x, y;
@@ -166,4 +193,29 @@ TEST(HybridCore, GoalNextToStartDoesNotThrow)
     Search s;
     NodeSE2::CoordinateVector path;
     EXPECT_NO_THROW(s.plan(50, 50, 0, 51, 50, 0, path));
+}
+
+// The wavefront offsets must follow each map's width: two maps of different widths in one process.
+TEST(HybridCore, WavefrontFollowsMapWidth)
+{
+    SearchInfo info = searchInfo();
+    unsigned int bins = kBins;
+    auto wavefront_h = [&](WallMap& map)
+    {
+        unsigned int w = map.getSizeInCellsX(), h = map.getSizeInCellsY();
+        NodeSE2::initMotionModel(MotionModel::REEDS_SHEPP, w, h, bins, info);
+        WallMap* m = &map;
+        const unsigned int sx = 10, sy = 10, gx = 50, gy = 10;
+        NodeSE2::computeWavefrontHeuristic(m, sx, sy, gx, gy);
+        return NodeSE2::getHeuristicCost(NodeSE2::Coordinates(sx, sy, 0), NodeSE2::Coordinates(gx, gy, 0));
+    };
+
+    WallMap first(100, 100, 30, 55);   // 100 wide: sets the (formerly static) offsets
+    WallMap second(60, 100, 30, 55);   // 60 wide, same wall: the path from (10,10) to (50,10) detours over row 55
+    const float h_first = wavefront_h(first);
+    const float h_second = wavefront_h(second);
+    // the detour over the wall (8-connected) is about 90 cells, the straight Reeds-Shepp distance is 40
+    EXPECT_GT(h_first, NodeSE2::neutral_cost * 80.0);
+    EXPECT_GT(h_second, NodeSE2::neutral_cost * 80.0) << "wavefront on the 60-wide map used the 100-wide offsets";
+    EXPECT_NEAR(h_second, h_first, 1e-3 * h_first);
 }

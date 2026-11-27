@@ -8,7 +8,7 @@ target_include_directories(hybrid_astar_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 enable_testing()
 # grep exits 1 on "no match", 0 on a match, 2 on an error (e.g. a missing dir): only 1 passes.
 add_test(NAME no_ros_in_hybrid_astar_dora
-    COMMAND sh -c "grep -rnE --include=*.cpp --include=*.h --include=*.hpp '#include *[<\"](rclcpp|ros/|ompl|nav2_|tf2|sensor_msgs|nav_msgs|geometry_msgs)' ${CMAKE_CURRENT_SOURCE_DIR}/core ${CMAKE_CURRENT_SOURCE_DIR}/src; test \$? -eq 1")
+    COMMAND sh -c "grep -rnE --include=*.cpp --include=*.h --include=*.hpp --include=*.tpp --include=*.cc --include=*.cxx '#include *[<\"](rclcpp|ros/|ompl|nav2_|tf2|sensor_msgs|nav_msgs|geometry_msgs)' ${CMAKE_CURRENT_SOURCE_DIR}/core ${CMAKE_CURRENT_SOURCE_DIR}/src; test \$? -eq 1")
 
 find_package(GTest)
 if(GTest_FOUND)

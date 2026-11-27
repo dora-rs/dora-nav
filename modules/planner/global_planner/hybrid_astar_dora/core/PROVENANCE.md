@@ -40,6 +40,10 @@
       `num_intervals` the same way.
   - `node_se2.hpp`: `#include <ompl/base/StateSpace.h>` (upstream line 25) -> `"reeds_shepp.h"`;
     `MotionTable::state_space` (upstream line 127) is `std::shared_ptr<ReedsShepp>`; `initDubin` removed.
+    `computeWavefrontHeuristic`: the neighbour offsets (`neighborhood`) are a plain local, not `static const`
+    (upstream line 497 of the vendored file). Upstream computes them once from the first map's width, so a later map
+    of another width in the same process got a wrong wavefront heuristic; they are now rebuilt from each map's width.
+    Covered by `HybridCore.WavefrontFollowsMapWidth`.
   - `node_se2.cpp`:
     - the OMPL includes (upstream lines 23-25) are replaced by `<limits>`, `<stdexcept>`;
     - `initDubin` removed; its comments explaining the primitive angle and deflections moved into `initReedsShepp`,
