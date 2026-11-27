@@ -27,7 +27,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | 等级 | 内容 | 需要 |
 |---|---|---|
 | L0 | 静态：`static.*` | 只要仓库 |
-| L1 | 底盘契约：`C1`–`C11`（比如 C3 是 `C3.cmd_match`、`C3.cmd_capped` 和反向限速、收到后退指令不许向前开的 `C3.cmd_capped_neg`） | `vcan0`、`dora`、驱动的二进制、替身 |
+| L1 | 底盘契约：`C1`–`C11`（比如 C3 是 `C3.cmd_match`、`C3.cmd_capped` 和反向限速、收到后退指令不许向前开的 `C3.cmd_capped_neg`；阿克曼车另有 `C3.steer_capped`、`C3.no_turn_in_place`，见下面"阿克曼"） | `vcan0`、`dora`、驱动的二进制、替身 |
 | L2 | 仿真整链：`S1`–`S3` | `dora`、Studio 桥（`$STUDIO_BRIDGE_DIR`）、`$DORA_NAV/build/` 里的节点 |
 | L3 | 录包回放（可选） | 没有实现，不参与 |
 | L4 | 实车清单：`L4.*` | 真车、用户在场、每一步用户说 go |
@@ -35,6 +35,21 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 - 顺序是 0、1、2、4。跑一个等级会连带跑所有更低的等级。
 - **SKIP 不算通过。** 没有 `approved_by` 的例外按 FAIL 处理（`kit.exception.<检查编号>`）。有 `approved_by` 的例外把 FAIL 或 SKIP 变成 `EXEMPT`，算通过。
 - 检查编号、证明的内容和对应的契约条款：`docs/ROBOT_KIT.md` 的"期望的结果"。代码在 `conflib/`：`static_checks.py`、`chassis_checks.py`（判定）、`chassis_suite.py`（L1 的运行）、`sim_checks.py` 和 `sim_suite.py`（L2）、`live.py`（L4）、`selftest.py`、`stop_signals.py`（清理期间推迟停止信号）。
+
+## 阿克曼
+
+档案 `kinematics.type: ackermann` 的车，L1 和 L2 按它的运动学做（差速车的检查和探针不变）：
+
+- **L1 的探针指令按转弯半径选**：档案里 `min_turning_radius = wheelbase / tan(max_steering_angle)` 是派生值。正常指令的曲率是 1/(2·`min_turning_radius`)，超限指令的曲率是 2/`min_turning_radius`（所以必然碰到转向限幅），不发车做不到的曲率。
+- **替身的 `motion` 事件报 `steer`**（前轮转角，rad，等效中心角），不报 `w`；工具把它换成 `w = v·tan(steer)/wheelbase` 再判（`conflib/chassis_checks.py` 的 `steer_to_w`）。
+- **新增检查**：`C3.steer_capped`（超限曲率指令，硬件收到的 \|steer\| ≤ `max_steering_angle`，余量 0.01 rad）、`C3.no_turn_in_place`（v = 0、w = 0.2 的指令不产生任何非零运动）；`C3.cmd_capped_neg` 的倒车下限是 −`max_reverse`（差速车是 −`max_v`）。
+- **L2**：仿真用单车模型（`sim2d.json` 的 `kinematics`），全局规划器按运动学选（阿克曼车是 Hybrid-A*，节点 id 仍是 `astar_planner`）。
+- **参考车 `ref_ackermann`**：一致性工具自带的阿克曼参考套件（档案 `robots/ref_ackermann/`，驱动描述 `robots/_drivers/ref_ackermann.yaml`）。车和它的 CAN 协议（`selftest/ackermann_can.py`）都是**自编的测试协议**，不对应任何真实硬件，所有数值都是测试值。`selftest` 的 `good_ackermann` 和 `B13`–`B15` 用它。要对它跑检查：
+
+  ```bash
+  python3 tools/conformance/run.py check --robot ref_ackermann --site sim_box_3p2x4p6 --level 1   # 要 vcan0；L1 不用地图
+  python3 tools/conformance/run.py check --robot ref_ackermann --site sim_box_3p2x4p6 --level 2   # 仿真；场地是自编的 3.2 x 4.6 m 方盒子（`sim_box_3p2x4p6`），它的 test_goals 有直行、横移、转 90 度、掉头
+  ```
 
 ## 退出码
 

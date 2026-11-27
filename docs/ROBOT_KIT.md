@@ -2,7 +2,7 @@
 
 这份文件给一个 AI 代理：你只拿到这份文件、仓库和厂商资料，要做出一台新车的**套件**，不用问任何人。做不到的事（批准例外、上实车）这里都写明了谁来做。
 
-背景：`docs/ROBOT_PROFILE.md`（档案）、`docs/CHASSIS_CONTRACT.md`（底盘接口约定）、`tools/conformance/README.md`（测试工具）。设计：`docs/superpowers/specs/2026-11-25-robot-kit-conformance-design.md`。参考实现：`tracer_mini`（L1、L2 已通过；L4 要用户在车旁时才跑）；腿式机器人：`go2_mid360` + 驱动 `go2_twist`（L0–L2 已通过，L4 还没做）。
+背景：`docs/ROBOT_PROFILE.md`（档案）、`docs/CHASSIS_CONTRACT.md`（底盘接口约定）、`tools/conformance/README.md`（测试工具）。设计：`docs/superpowers/specs/2026-11-25-robot-kit-conformance-design.md`。参考实现：`tracer_mini`（L1、L2 已通过；L4 要用户在车旁时才跑）；腿式机器人：`go2_mid360` + 驱动 `go2_twist`（L0–L2 已通过，L4 还没做）；阿克曼：`ref_ackermann` + 驱动 `ref_ackermann`（一致性工具的**参考车**：车和它的底盘协议 `tools/conformance/selftest/ackermann_can.py` 都是自编的测试协议，不对应任何真实硬件，只用于测试，数值不要抄进真车。看它是怎么满足阿克曼要求的：档案 `robots/ref_ackermann/robot.yaml`、驱动描述 `robots/_drivers/ref_ackermann.yaml`、驱动 `tools/conformance/selftest/minimal_ackermann_driver.py`、替身 `tools/conformance/selftest/fake_ackermann_base.py`、场地 `sites/sim_box_3p2x4p6`）。
 
 ## 套件是什么
 
@@ -16,7 +16,7 @@
 | `modules/chassis/<驱动>_dora/double/` | 硬件替身程序 | 你 |
 | `sites/<场地>/site.yaml` 的 `test_goals` | 仿真用目标点 | 你 |
 
-v1 只认一种管线：`stack: lio3d`（Mid-360 + LIO 三维定位 + Nav2 式导航），差速底盘（`kinematics.type: differential`），雷达驱动 `livox_mid360`。别的雷达、全向和阿克曼车不在范围内：先停下来问用户。
+只认一种管线：`stack: lio3d`（三维雷达 + LIO 三维定位 + Nav2 式导航）。底盘运动学是差速（`kinematics.type: differential`，腿式机器人也按差速用）或阿克曼（`kinematics.type: ackermann`，见 3a 的"阿克曼车"）；全向不在范围内：先停下来问用户。雷达和 IMU 用 `robots/_drivers/` 里已有的驱动描述（`kind: lidar` / `kind: imu`）；要用的传感器没有驱动描述，就停下来问用户。
 
 ## 第 0 步：收集资料
 
@@ -26,7 +26,9 @@ v1 只认一种管线：`stack: lio3d`（Mid-360 + LIO 三维定位 + Nav2 式�
 |---|---|
 | 车体尺寸和轮廓（URDF 或手册） | `base.footprint`（凸多边形，相对 `base_footprint`） |
 | 转向中心或身体参考点的位置 | `base_footprint` 的定义，所有车体量都相对它 |
-| 最大线速度、最大角速度（厂商限值；先按保守值） | `kinematics.max_linear` / `max_angular` |
+| 最大线速度、最大角速度（厂商限值；先按保守值）。阿克曼车不需要最大角速度，由转弯半径推出 | `kinematics.max_linear` / `max_angular` |
+| 阿克曼车：轴距（前后轴距）、最大转向角（要知道是内轮角、外轮角还是等效中心角，以及它怎么换算）、最大倒车速度、后轴中点在车体上的位置 | `kinematics.wheelbase`、`max_steering_angle`（**等效中心角**）、`max_reverse`；`base_footprint` 取后轴中点 |
+| 独立 IMU（雷达没有内置 IMU 时）：型号、接口和参数、安装位置和姿态（相对 `base_footprint`）、加速度单位 | `sensors.imu` |
 | 雷达安装位置和姿态（相对 `base_footprint`） | `sensors.lidar.mount` |
 | 雷达和主机的 IP、网口 | `sensors.lidar.network` |
 | 底盘怎么通信：协议、接口名、波特率或网络参数 | `chassis.params`、驱动 |
@@ -48,6 +50,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 - **车已经有草稿**（`robots/<车>/` 已经存在）：不用 `new_kit.py` 生成档案，直接在草稿上填。要对照模板，就生成到一个只有空 `robots/` 目录的临时目录（`mkdir -p <临时目录>/robots`，再 `new_kit.py <车> --new-driver <驱动> --repo <临时目录>`），把需要的部分合进草稿。
 - 草稿有自己的共享测试时（比如第一期的 `tools/profile/tests/test_go2_draft.py`，写死了"驱动未实现"），填完草稿它会失败。规则 7 不许你改它：停下来写进报告，由用户更新（计入人工改动）。写草稿测试的人不要写死"未实现"这类草稿状态。
 - 此时 `python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0` 必然失败：`static.profile` 的证据是 `TODO left: kinematics.max_linear, chassis.params, ...`，列出的就是你要填的字段。`robot.yaml` 的字段写原路径，`kit.yaml` 的前面有 `kit.yaml:`，驱动的前面有 `<驱动>:`。
+- 脚手架的档案是**差速模板**：`kinematics.type: differential`，`modules` 里有 `astar_planner`，雷达是 `livox_mid360` 并带 `imu_in_lidar`。做阿克曼车或换雷达，要自己改，见第 2 步。
 - 填完 YAML 里的 `TODO` 以后，再对 `double/fake_<驱动>.py` 和节点源码执行 `grep -rn TODO`：这些 `TODO` 工具扫不到，要自己清掉。
 
 ## 第 2 步：档案 `robot.yaml`
@@ -55,13 +58,20 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 字段表见 `docs/ROBOT_PROFILE.md`。你要做的：
 
 1. 填 `base.footprint`、`kinematics.max_linear` / `max_angular`、`chassis.params`、`sensors.lidar.mount` 和 `network`、`obstacles`。角度用弧度，位姿写 `{xyz: [x, y, z], rpy: [r, p, y]}`。
+   - **阿克曼车**：`kinematics.type` 改成 `ackermann`，加 `wheelbase`（m）、`max_steering_angle`（rad，**等效中心角**，范围 (0, π/2)）、`max_reverse`（m/s，0 ≤ … ≤ `max_linear`，不写 = 0 = 不倒车）；`max_angular` 可以删掉（派生为 `max_linear / min_turning_radius`），不要自己写最小转弯半径（派生值 `min_turning_radius = wheelbase / tan(max_steering_angle)`，写了报错）。`base_footprint` 取**后轴中点**在地面上的投影，`base.footprint` 的坐标都相对它（车头在 +x）。差速车写这几个字段，或阿克曼车缺任何一个必填字段，都报错。
+   - **规划器**：把 `modules.astar_planner`（脚手架里有）**换成** `modules.hybrid_astar`，或者直接删掉：阿克曼车写 `astar_planner` 报错（它的规划器是 Hybrid-A*）。`hybrid_astar` 的键见 `modules/planner/global_planner/hybrid_astar_dora/README.md`，多数车不用调，默认值就能用（`turning_radius_margin` 默认 0.2 m、`resend_period_s` 默认 1 s）。
+   - **目标容差**：阿克曼车的 `modules.pure_pursuit` 要放宽到 `xy_goal_tolerance: 0.10`、`yaw_goal_tolerance: 0.20`（`robots/ref_ackermann/robot.yaml` 的值，那里写了为什么），不然掉头类目标会 `ABORTED`；`path_timeout_s` 保持 2.5（规划器每 1 s 重发一次路径）。`cusp_dwell_s`、`cusp_tolerance` 用代码默认值，档案不能调。
+   - **已知限制**：`max_reverse` 为 0 的阿克曼车，规划器对需要倒车才能到的目标直接报 `no_path`（没有只前进的搜索），所以 `test_goals`（第 5 步）只能选不用倒车就能到的点。
+   - **独立 IMU**：雷达没有内置 IMU（雷达驱动描述的 `node.outputs` 里没有 `imu`）时，必须写 `sensors.imu: {driver, mount, accel_unit, params}`（`mount` 在 `base_footprint` 下；`params` 是 IMU 驱动要的键，如串口），并**去掉** `sensors.lidar.imu_in_lidar`（同时写两个是错误）；没写时生成报错，指出缺 `sensors.imu`。雷达到 IMU 的外参、super_lio 和 hdl 的外参都由两个 `mount` 派生，不要手写。
+   - **非 Livox 的雷达**：`sensors.lidar.driver` 写它的驱动描述名；该驱动描述的 `point_format`（`MID360`、`XYZITRR`、`XYZI`）决定 hdl 按什么格式读点云，已有的驱动描述写好了。写新的雷达驱动描述时必须写 `point_format`，并且雷达节点输出的格式要和它一致。`sensors.lidar.network` 里要写哪些键（比如端口）看驱动描述的 `config.from_profile`。
+   - 脚手架里的 `imu_in_lidar` 是 Mid-360 手册的值，只适用于内置 IMU 的 Mid-360；别的雷达要去掉它。
 2. `chassis.driver` 写驱动描述的名字；`chassis.node_id` 是数据流里底盘节点的 id（字母或 `_` 开头）。
 3. `modules` 的安全项**一项不能少**（模板里已有）：`use_collision_detection: true`、`stop_zone_max_points`、`max_allowed_time_to_collision`、`path_timeout_s`、`scan_timeout_s`、`pose_timeout_s`。模块的中性默认值不做碰撞检查、不查路径和激光是否过期，只给仿真用。`static.rpp_safety` 会检查。
-4. `astar_planner` 的 `inflation_radius`、`goal_tolerance` 按车体和通道定，对照 `robots/tracer_mini/robot.yaml` 里的注释。
+4. 差速车：`astar_planner` 的 `inflation_radius`、`goal_tolerance` 按车体和通道定，对照 `robots/tracer_mini/robot.yaml` 里的注释。阿克曼车：见上面的 `hybrid_astar` 和目标容差，对照 `robots/ref_ackermann/robot.yaml`。
 5. 有模型就加 `studio.model`（模板里是注释）。
 6. 不写 `apps_dir` 和 `dataflow_name`：开机脚本现在只服务 `tracer`（见 `ROBOT_PROFILE.md` "开机"）。
 
-**物理量只写在档案里。** 限速、轮廓、安装位姿、IP 都只有这一处；`modules.*` 里写了派生值（比如 `pure_pursuit.max_angular_vel`）生成器会报错，并告诉你该改哪个字段。别在驱动配置、节点代码或脚本里再写一份。
+**物理量只写在档案里。** 限速、轮廓、轴距、最大转向角、倒车限速、安装位姿、IP 都只有这一处；`modules.*` 里写了派生值（比如 `pure_pursuit.max_angular_vel`）生成器会报错，并告诉你该改哪个字段。别在驱动配置、节点代码或脚本里再写一份。
 
 ### `kit.yaml` 的字段
 
@@ -88,7 +98,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 |---|---|---|
 | 启动时撤防 | 启动和崩溃重启后只听，不向硬件发运动指令，直到收到 `arm`；`state` 里 `armed:false` | C1 |
 | `state` 输出 | 变化时立即发，平时至少每 0.2 s 一次，带 `armed` 和 `reason`；带 `error_code` 时 0 = 没故障（`live preflight` 这样读），硬件自己的状态码放别的字段（见契约） | C2 |
-| `cmd_vel` | 传给硬件，并按配置的 `max_v` / `max_w` 再限一次（差速车不倒车就 v ≥ 0）；收到后退指令时绝不向前开 | C3 |
+| `cmd_vel` | 传给硬件，并按配置的 `max_v` / `max_w` 再限一次（差速车不倒车就 v ≥ 0）；收到后退指令时绝不向前开。阿克曼车见下面"阿克曼车" | C3 |
 | 命令超时 | 武装时最新 `cmd_vel` 比 `cmd_timeout_s` 旧就发零速。**`cmd_timeout_s` ≤ 0.5 s** | C4 |
 | 撤防 | `arm:false` 后车停住：持续发零速，或先发零速再切到不接受运动的状态 | C5, C11 |
 | 急停 | `estop:true`（电平信号）立即撤防停车，持续有效；松开后仍撤防；松开后的 `arm` 才能动；急停期间的 `arm` 不生效 | C6, C11 |
@@ -104,6 +114,20 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 - 节点输出里有 `state`，否则 L1 直接 FAIL（`chassis.case`）。
 - 配置默认文件 `modules/chassis/<驱动>_dora/config/<驱动>_default.json` 里要有 `cmd_timeout_s`。`max_v`、`max_w` 只由驱动描述的 `config.from_profile` 从档案的 `kinematics` 派生：默认文件里不写（或写 `null`），节点拿不到数字就拒绝启动（规则 1：物理量只有一处）。
 - 节点是 C++ 时，二进制要在 `$DORA_NAV/build/` 里（`DORA_NAV` 默认 `~/nvme/DORA_NAV`）。Python 节点放在仓库里，节点块的 `path` 相对 `apps/<apps_dir>/`（比如 `../../modules/chassis/<驱动>_dora/<节点>.py`）。
+
+#### 阿克曼车
+
+契约的"阿克曼"一节（`docs/CHASSIS_CONTRACT.md`）是要求，这里是驱动要做的和测它的检查。参考驱动 `tools/conformance/selftest/minimal_ackermann_driver.py` 是一份对着做的例子（协议是自编的，只学结构，不学协议）：
+
+- **换算。** `cmd_vel` 的 (v, w) → 速度 v 和转向角 δ = atan(轴距 · w / v)。倒车（v < 0）用同一个公式（w / v 是曲率）。
+- **转向角限幅。** |δ| ≤ `max_steering_angle`。检查 `C3.steer_capped`：发一条曲率超过最小转弯半径的指令，硬件收到的 |steer| 不能超过 `max_steering_angle`（余量 0.01 rad）。
+- **v ≈ 0 时不动。** v 为零（或绝对值很小）、w ≠ 0 时发零速度，不求 atan（不能出 NaN），也不能往前挪着转。检查 `C3.no_turn_in_place`：发 (v, w) = (0, 0.2)，之后没有任何非零运动帧。
+- **倒车限到 −`max_reverse`。** v ∈ [−`max_reverse`, `max_v`]。检查 `C3.cmd_capped_neg`：反向超限指令到硬件时，v 不向前，也不低于 −`max_reverse`（余量 0.002）。`max_reverse` 为 0 的车，后退指令发 v = 0。
+- **转向角的约定由驱动换算。** 档案里的 `max_steering_angle` 是等效中心角；硬件用别的量（内轮角、方向盘角、电机编码值）时，驱动自己换成中心角再比较和限幅。换算公式写进待确认清单（手册或实测）。
+- **停车只看速度。** 撤防、急停、超时后发零速度；转向角不一定要回零，检查也不看它。
+- **配置里的物理量**：`wheelbase`、`max_steering_angle`、`max_reverse`、`max_v` 都不写进驱动的默认配置，由驱动描述的 `config.from_profile` 从档案的 `kinematics` 派生（见 3b）；节点拿不到数字就拒绝启动。
+
+L1 对阿克曼车（`kinematics.type: ackermann`）的探针指令按档案的最小转弯半径选：正常指令的曲率是最小曲率的一半（不发做不到的曲率），超限指令的曲率是它的两倍（所以 `C3.steer_capped` 必然碰到限幅）。L1 不需要地图。
 
 #### 内嵌 ROS 2 的节点
 
@@ -131,7 +155,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 
 ### 3b 驱动描述
 
-补全 `robots/_drivers/<驱动>.yaml`：填 `node.path`，加 `config:`（`default`、`required_params`、`from_profile`：至少 `max_v: kinematics.max_linear`、`max_w: kinematics.max_angular`），链路是一个网口或 CAN 口、并且是 `chassis.params` 的一个键时加 `bringup_link_param`（开机脚本等这个口 UP；DDS 这类链路参数是 domain 和配置文件的，不加），然后改成 `implemented: true`。字段见 `ROBOT_PROFILE.md` "驱动描述"，范例 `robots/_drivers/tracer_agilex.yaml`。
+补全 `robots/_drivers/<驱动>.yaml`：填 `node.path`，加 `config:`（`default`、`required_params`、`from_profile`：至少 `max_v: kinematics.max_linear`、`max_w: kinematics.max_angular`；阿克曼车改成 `max_v`、`max_reverse: kinematics.max_reverse`、`wheelbase: kinematics.wheelbase`、`max_steering_angle: kinematics.max_steering_angle`，范例 `robots/_drivers/ref_ackermann.yaml`），链路是一个网口或 CAN 口、并且是 `chassis.params` 的一个键时加 `bringup_link_param`（开机脚本等这个口 UP；DDS 这类链路参数是 domain 和配置文件的，不加），然后改成 `implemented: true`。字段见 `ROBOT_PROFILE.md` "驱动描述"，范例 `robots/_drivers/tracer_agilex.yaml`。
 
 **硬件链路必须是 `config.required_params` 的键，并由 `double.bind.params` 绑到替身。** 链路指驱动连硬件用的一切参数：CAN 口、串口、网卡、IP 和端口、DDS 的 domain 和配置文件。Tracer 的做法是 `required_params: [port]`、档案里 `chassis.params: {port: can_usb}`、`double.bind.params: {port: vcan0}`。
 
@@ -167,7 +191,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
   - `{"cmd":"quit"}`。
 - **stdout**，每行一条 JSON，都带 `"t": time.monotonic()`：
   - `{"kind":"ready"}`：启动好以后发一次（5 s 内，否则 L1 退出码 2）；
-  - `{"kind":"motion","v":…,"w":…}`：驱动发给"硬件"的每一条运动指令。可选字段：`steer`（rad，前轮转角；阿克曼车的替身报 `v` 和 `steer`，不报 `w`，工具按 `w = v·tan(steer)/轴距` 自己换算，只对 `kinematics.type: ackermann` 的车做）、`y`（横向速度，硬件收到了就写；`y ≠ 0` 也算运动，停车检查不会把它当零速）、`api`（硬件指令编号，比如 Go2 的 1008 Move、1003 StopMove；工具不读，只为在日志里分出停止指令和零速运动）；
+  - `{"kind":"motion","v":…,"w":…}`：驱动发给"硬件"的每一条运动指令。**阿克曼车的替身报 `{"kind":"motion","v":…,"steer":…}`，不报 `w`**：`steer` 是前轮转角（rad，等效中心角：硬件的转向量要由替身换成它；报硬件实际收到的转向角，不是驱动的意图），工具按 `w = v·tan(steer)/轴距` 自己换算（只对 `kinematics.type: ackermann` 的车做；轴距取自档案）；`C3.steer_capped` 直接读 `steer`。可选字段：`y`（横向速度，硬件收到了就写；`y ≠ 0` 也算运动，停车检查不会把它当零速）、`api`（硬件指令编号，比如 Go2 的 1008 Move、1003 StopMove；工具不读，只为在日志里分出停止指令和零速运动）；
   - `{"kind":"mode","mode":"command"|"standby"}`：驱动切换硬件模式（没有这个概念的硬件，只发 `motion`）。
 
 **替身最低要模拟的事件：**
@@ -206,6 +230,7 @@ test_goals:
 - 至少 2 个点，其中两点相距 ≥ 0.5 m（L2 用它们测急停取消目标）。一个都没有时 `S2.*` 是 SKIP，等级就达不到。
 - 点必须在栅格地图的自由空间里，从冷启动位姿 `start_pose` 能规划过去。看着地图选，不要猜。
 - 新车用已有场地时不需要改 `site.yaml`，已有的 `test_goals` 照用。
+- **阿克曼车**的点要能用会倒车的规划到达：车不能原地转，换朝向要靠前进、倒车交替（三点掉头）。场地要大到能放下一次掉头（转弯半径 `min_turning_radius` 的圆加车体），目标朝向不同于车头朝向的点要有，规划才有可测的倒车。参考场地 `sites/sim_box_3p2x4p6` 的 `test_goals` 有直行（A）、横移（B）、转 90°（C）、掉头（D）四种，照着选。目标点同样要在栅格地图自由空间里，并且离墙至少车体加停车区 0.10 m 再加规划余量 0.05 m。`max_reverse` 为 0 时规划器不倒车（已知限制，见第 2 步），要选前进就能到的点。
 
 ## 第 6 步：运行和对照期望
 
@@ -214,7 +239,7 @@ test_goals:
 ```bash
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0   # 不需要别的东西
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 1   # 要 vcan0、dora、驱动二进制，约几分钟
-python3 tools/conformance/run.py check --robot <车> --site <场地> --level 2   # 还要 Studio 桥和工具，TCP 7452、UDP 19997 空闲
+python3 tools/conformance/run.py check --robot <车> --site <场地> --level 2   # 还要 Studio 桥和工具，TCP 7452、UDP 19997 空闲；阿克曼车的场地和 `test_goals` 见第 5 步
 python3 tools/conformance/run.py selftest --site <场地>                         # 检查本身的自检，约 18 分钟，要 21/21
 ```
 
@@ -258,6 +283,15 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 | `C10.<名字>` | 底盘没准备好时 `arm` 被拒绝（`arm_refused:`），且不动；没声明 `not_ready` 时是 `C10.not_ready` SKIP，L1 达不到 |
 | `C11.after_disarm`、`C11.after_estop`、`C11.after_<事件>` | 撤防、急停、事件之后没有新的 `arm` 就不动、不报武装 |
 
+阿克曼车（`kinematics.type: ackermann`）在 C3 里另有两条，倒车的下限也不同：
+
+| 编号 | 证明什么 |
+|---|---|
+| `C3.steer_capped` | 超过最小转弯半径的曲率指令，硬件收到的 \|steer\| ≤ `max_steering_angle`（余量 0.01 rad），并且至少有一帧带 `steer`（替身要报 `steer`） |
+| `C3.no_turn_in_place` | 指令 v = 0、w = 0.2 时，硬件没有任何非零运动帧（不动、也不往前挪着转） |
+| `C3.cmd_capped_neg`（阿克曼车） | 倒车下限是 −`max_reverse`（差速车是 −`max_v`）：反向超限指令到硬件时 v ≥ −`max_reverse`（余量 0.002），v 不向前，w 保持负号 |
+| `C3.cmd_match`、`C3.cmd_capped`（阿克曼车） | 换算成 w 之后（`w = v·tan(steer)/轴距`）判断，上限是 `max_v` 和档案的 `max_angular`（派生值） |
+
 每条停车检查都先要求触发前车确实在动：从不动的驱动过不了停车检查。FAIL 带 `precondition: false` 的，说明是"该动的没动"这类缺失，常见原因是节点根本没起来：先看 `<work>/l1/out/<uuid>/` 下节点日志。
 
 **L2**（仿真整链）：
@@ -271,7 +305,7 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 
 **L4**（实车，只能用户在场时跑，见"做完的定义"）：`L4.trust`、`L4.refine`、`L4.chassis`（开始前状态）、`L4.arm`、`L4.goal`、`L4.disarm`、`L4.estop`、`L4.release`。
 
-**selftest** 21 个：`selftest.guard`、`selftest.guard_double_args`、`selftest.good`、`selftest.B1` … `selftest.B12`、`selftest.tracer_timeout_5s`、`selftest.good_ackermann`、`selftest.B13` … `selftest.B15`、`selftest.sim_robot_id`。它们证明检查自己抓得住 15 种坏驱动（`B13`–`B15` 是阿克曼的，用参考车 `robots/ref_ackermann`：自编的测试协议，不是真车），所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 21/21。
+**selftest** 21 个（原来 Tracer 的 17 个，加阿克曼的 `good_ackermann`、`B13`–`B15` 共 4 个）：`selftest.guard`、`selftest.guard_double_args`、`selftest.good`、`selftest.B1` … `selftest.B12`、`selftest.tracer_timeout_5s`、`selftest.good_ackermann`、`selftest.B13` … `selftest.B15`、`selftest.sim_robot_id`。它们证明检查自己抓得住 15 种坏驱动（`B13`–`B15` 是阿克曼的，用参考车 `robots/ref_ackermann`：自编的测试协议，不是真车），所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 21/21。
 
 ## 规则
 
@@ -345,6 +379,8 @@ L4 发往 UDP 9998（实车的 `nav_command`），一次一步，从不自动接
 - [ ] 每个例外都有出处，`approved_by` 是用户或用户指定的人，不是 AI 填的。
 - [ ] 模型的许可允许放进仓库，`NOTICE.md` 写了来源。
 - [ ] `test_goals` 的点在地图自由空间里。
+- [ ] **阿克曼车**：轴距、最大转向角（是等效中心角，不是内轮角）、最大倒车速度都有出处；驱动里的转向角换算（内轮角、方向盘角、电机编码值 → 中心角）有依据；`base_footprint` 在后轴中点；驱动里限了转向角、倒车下限，v ≈ 0 时不动（没有 atan(w / 0)）；替身报的是硬件实际收到的 `steer`；`modules` 里是 `hybrid_astar` 不是 `astar_planner`，目标容差放宽过；`test_goals` 有需要倒车或掉头的点。
+- [ ] **独立 IMU / 非 Livox 雷达**：`sensors.imu` 的 `mount`、`accel_unit`、`params` 有出处，档案里没有 `imu_in_lidar`；雷达驱动描述的 `point_format` 和雷达节点真实输出的格式一致。
 - [ ] 没有改 `tools/conformance/`、别的车的档案、`apps/`；`git diff --stat` 只有这台车的文件。
 - [ ] 没有残留的 `TODO`：`grep -rn TODO robots/<车> modules/chassis/<驱动>_dora`。
 - [ ] 待用户确认清单是全的：猜过的值、拿不到出处的值、契约里做不到的条目（比如机器人一侧的命令超时）、对契约的解释（比如撤防后静默）、只能在实车上验证的假设。

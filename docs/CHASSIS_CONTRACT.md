@@ -6,13 +6,13 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 - 节点块（可执行文件、输入、输出、重启策略）写在驱动描述 `robots/_drivers/<驱动>.yaml` 的 `node:` 里，见 `docs/ROBOT_PROFILE.md`。
 - 生成器检查数据流：别的节点要用的 `<底盘节点>/state` 必须是底盘节点的输出，否则报错，指明驱动描述文件。
 
-现有的实现：`tracer_agilex`（`modules/chassis/tracer_dora_node`，AgileX Tracer / Tracer Mini，走 CAN），已经符合本约定。`go2_twist`（`modules/chassis/go2_twist_dora`，Unitree Go2，走 DDS）在替身和仿真上符合本约定（L0–L2 已通过），实车（L4）还没验证。
+现有的实现：`tracer_agilex`（`modules/chassis/tracer_dora_node`，AgileX Tracer / Tracer Mini，走 CAN），已经符合本约定。`go2_twist`（`modules/chassis/go2_twist_dora`，Unitree Go2，走 DDS）在替身和仿真上符合本约定（L0–L2 已通过），实车（L4）还没验证。阿克曼车见下面"阿克曼"一节；该节的参考实现 `ref_ackermann`（`tools/conformance/selftest/minimal_ackermann_driver.py`）用自编的测试协议，不对应任何真实硬件，只用来测一致性检查。
 
 ## 输入
 
 | 输入 | 来源（生成的数据流） | 内容 |
 |---|---|---|
-| `cmd_vel` | `cmd_gate/cmd_vel` | `{"linear":{"x","y","z"},"angular":{"x","y","z"}}`，m/s 和 rad/s，机体系（`base_footprint`）。缺的字段按 0。差速车只用 `linear.x` 和 `angular.z`，其余忽略。安全门已经限过速，底盘节点仍要按自己的上限再限一次（Tracer：v ∈ [0, `max_v`]、\|w\| ≤ `max_w`，不倒车）。收到后退指令时绝不向前开：能倒车的车限到 `-max_v`，不倒车的车发 v = 0（L1 的 C3 检查这一条） |
+| `cmd_vel` | `cmd_gate/cmd_vel` | `{"linear":{"x","y","z"},"angular":{"x","y","z"}}`，m/s 和 rad/s，机体系（`base_footprint`）。缺的字段按 0。差速车只用 `linear.x` 和 `angular.z`，其余忽略。安全门已经限过速，底盘节点仍要按自己的上限再限一次（Tracer：v ∈ [0, `max_v`]、\|w\| ≤ `max_w`，不倒车）。收到后退指令时绝不向前开：能倒车的车限到 `-max_v`（阿克曼车限到 `-max_reverse`，见"阿克曼"一节），不倒车的车发 v = 0（L1 的 C3 检查这一条） |
 | `arm` | `navcmd/arm` | `{"arm":true}` 请求武装，`{"arm":false}` 撤防。武装前底盘节点自己检查能不能动（Tracer：底盘有反馈、无故障、不在遥控模式、电量够、没有急停），不满足就拒绝，在 `state` 里报理由 |
 | `estop` | `navcmd/estop` | `{"estop":bool}`，**电平信号**：`true` 一直有效，直到收到 `false`。急停同时撤防；松开以后仍是撤防，要重新 `arm`。格式不对的 `estop` 消息（空消息、不是 JSON、没有 `estop` 键、值不是布尔）按 `true` 处理：坏的急停消息要让车停，不能被丢掉 |
 | `tick` | `dora/timer/millis/20` | 定时器。底盘节点在 tick 里发指令、判断超时、发 `odom` 和 `state` |
@@ -45,8 +45,21 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 - **和别的控制源共用运动话题时**（Go2 的遥控器、App 也发运动请求）：撤防、急停后先发 `stop_hold_s` 的停止指令再静默，算满足第 2 条（持续发会和遥控器、App 抢话题）；武装中命令超时仍然每个 tick 发。机器人能不能站住要在 L4 验证。
 - 现在只按差速使用：`linear.y` 不发。
 
+## 阿克曼
+
+前轮转向、不能原地转的车（档案 `kinematics.type: ackermann`）。`cmd_vel` 仍是 (v, w)：控制器已经按最小转弯半径限过曲率，驱动要把它换算成硬件的"速度 + 转向角"，并守下面几条。上面"必须做到"的 6 条（撤防、急停、命令超时、上游没了、退出前停车、显式重新武装）一条不少，规定和差速车一样。
+
+- **换算。** 转向角 δ = atan(L·w / v)，L 是轴距（档案 `kinematics.wheelbase`）。倒车（v < 0）时同一个公式：w / v 是曲率，倒车不改变它的符号，所以同一条弧线倒车和前进的 δ 相同。
+- **限幅到最大转向角。** |δ| ≤ `max_steering_angle`（档案 `kinematics.max_steering_angle`），超出的指令把 δ 限到边界，不能把超限的角度发给硬件。L1 的 `C3.steer_capped` 检查这一条。
+- **v ≈ 0 时不动。** 阿克曼车原地转不了：|v| 很小（参考驱动取 1e-6 m/s）而 w ≠ 0 时，驱动发零速度，也不要去算 atan(L·w / v)（除以零、NaN）；转向角可以保持不变也可以回零，但车不能动，也不能"往前挪着转"。L1 的 `C3.no_turn_in_place` 发 (0, 0.2) 检查这一条。
+- **倒车限到 −`max_reverse`。** v 限在 [−`max_reverse`, `max_v`]（档案 `kinematics.max_reverse` 和 `kinematics.max_linear`，驱动描述的 `config.from_profile` 把它们派生进驱动配置）。`max_reverse` 为 0 的车不倒车，后退指令发 v = 0，不向前开。L1 的 `C3.cmd_capped_neg` 按这个下限检查：反向超限指令到硬件时每一帧 v ≥ −`max_reverse`，并且 v 不向前。
+- **转向角的定义由驱动换算。** 档案里的 `max_steering_angle` 是等效单车模型的**中心角**（前轴中点那个虚拟前轮的角度，`tan δ = L / R`，R 是后轴中点的转弯半径）。硬件用的是内轮角、外轮角、方向盘转角、转向电机的编码值或别的量时，由驱动换成中心角再比较、限幅，或把限幅值换成硬件的量，档案和控制器不管硬件的约定。换算的依据（手册公式或实测）写进待确认清单。
+- **停车判据只看速度。** 转向执行有延迟，转向角没到位时车已经停下是正常的。撤防、急停、命令超时之后的"停了"（L1 的 C4、C5、C6 等）只看发给硬件的速度为零（或待机），不看转向角。
+- **替身报 `steer`。** 替身的 `motion` 事件报 `v` 和 `steer`（前轮转角，rad，中心角），不报 `w`；一致性工具按 `w = v·tan(steer) / 轴距` 换算（只对 `kinematics.type: ackermann` 的车做）。`steer` 报硬件实际收到的转向角，所以替身要把硬件的量换成中心角报出来。字段见 `docs/ROBOT_KIT.md` 的 3c。
+- `odom` 照旧可选。`state` 和差速车相同。
+
 ## 和档案的关系
 
-- 底盘节点的配置文件由驱动描述的 `config:` 生成：先取驱动的默认配置，再并入档案的 `chassis.params`，最后写入派生值（比如 Tracer 的 `max_v` / `max_w` 取自 `kinematics.max_linear` / `max_angular`）。
+- 底盘节点的配置文件由驱动描述的 `config:` 生成：先取驱动的默认配置，再并入档案的 `chassis.params`，最后写入派生值（比如 Tracer 的 `max_v` / `max_w` 取自 `kinematics.max_linear` / `max_angular`；阿克曼车的驱动描述还派生 `max_reverse`、`wheelbase`、`max_steering_angle`，参考实现 `robots/_drivers/ref_ackermann.yaml`）。
 - 底盘要等一条链路起来才能用时（Tracer 的 CAN 口），驱动描述写 `bringup_link_param: <参数名>`，开机脚本就会等 `chassis.params.<参数名>` 这条链路 UP。
 - 驱动描述写 `implemented: false` 时，生成器拒绝生成数据流（"not implemented"），但 `--configs-only` 照样生成其他节点的配置。

@@ -11,15 +11,15 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `robots/<档案名>/robot.yaml` | 机器人档案：车体、运动、底盘、传感器、按模块的调参、开机条件、Studio 模型 |
 | `sites/<场地名>/site.yaml` | 场地档案：地图、冷启动位姿 |
 | `robots/_drivers/<驱动>.yaml` | 驱动描述：底盘或雷达驱动在数据流里的节点块、它的配置怎么生成、是否已实现 |
-| 各模块的 `config/*_default.*` | 模块的中性默认配置（不含任何车或场地的值）。`astar_planner` 的是 `astar_planner_config.json` |
+| 各模块的 `config/*_default.*` | 模块的中性默认配置（不含任何车或场地的值）。`astar_planner` 的是 `astar_planner_config.json`，`hybrid_astar` 的是 `modules/planner/global_planner/hybrid_astar_dora/config/hybrid_astar_default.json` |
 | `tools/profile/templates/` | 数据流模板 `dataflow_common.yml`（雷达和底盘以外的全部节点）、桥配置模板 `bridge.json` |
 | `tests/golden/tracer_mini/` | 档案化以前 Tracer 手写的配置和数据流（06fac01 的原样拷贝）和车上装的桥配置。只给一致性测试用 |
 
-现有档案：`robots/tracer_mini`（AgileX Tracer Mini + Mid-360，车上在用）、`robots/go2_mid360`（Unitree Go2 + Mid-360，第二期做成的套件：替身和仿真上过了 L0–L2，L4 还没做，开机脚本还不支持）。现有场地：`sites/garage_20261121`（Orin 上的路径）、`sites/garage_20261121_opt5`（同一张地图，opt5 上的路径）。
+现有档案：`robots/tracer_mini`（AgileX Tracer Mini + Mid-360，车上在用）、`robots/go2_mid360`（Unitree Go2 + Mid-360，第二期做成的套件：替身和仿真上过了 L0–L2，L4 还没做，开机脚本还不支持）、`robots/ref_ackermann`（一致性工具的阿克曼**参考车**：车和它的底盘协议都是自编的，不对应任何真实硬件，所有数都是测试值，只用来跑阿克曼的检查，不是真车的模板）。现有场地：`sites/garage_20261121`（Orin 上的路径）、`sites/garage_20261121_opt5`（同一张地图，opt5 上的路径）、`sites/sim_box_3p2x4p6`（自编的 3.2 × 4.6 m 方盒子房间，只在仿真里用，`ref_ackermann` 的 L2 用它；生成器 `tools/profile/make_box_site.py`）。
 
 ## 约定（不进档案）
 
-- 全局坐标系 `map`。车体坐标系 `base_footprint`：车体参考点在地面上的投影。差速车取转向中心，腿式机器人取机身中心正下方。轮廓、传感器安装、障碍物高度范围都相对 `base_footprint`。
+- 全局坐标系 `map`。车体坐标系 `base_footprint`：车体参考点在地面上的投影。差速车取转向中心，阿克曼车取**后轴中点**在地面上的投影（阿克曼车绕后轴线上的一点转弯，规划器和仿真都按这个原点算外廓和转弯），腿式机器人取机身中心正下方。轮廓、传感器安装、障碍物高度范围都相对 `base_footprint`。
 - 档案里的角度都是**弧度**，位姿写成 `{xyz: [x, y, z], rpy: [roll, pitch, yaw]}`，旋转 R = Rz(yaw)·Ry(pitch)·Rx(roll)。`pitch` 为正是机头朝下。
 - 两个名字：档案名（`tracer_mini`）只用来选档案，必须和目录名相同；`robot_id`（`tracer`）用于 Studio、Zenoh 话题前缀 `dviz/<robot_id>/…` 和数据流名的默认前缀。
 
@@ -35,8 +35,12 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `dataflow_name` | 默认 `<robot_id>-nav` | 数据流名（`dora start --name`），也是文件名 `<dataflow_name>.gen.yml` |
 | `base.footprint` | 必填 | 车体轮廓，凸多边形，≥ 3 个点 `[x, y]` |
 | `base.base_link` | 默认不变换 | `base_link` 在 `base_footprint` 下的位姿（Go2：机身中心离地 0.30 m） |
-| `kinematics.type` | 必填 | 只接受 `differential`（全向、阿克曼报"未实现"） |
-| `kinematics.max_linear` / `max_angular` | 必填，> 0 | m/s、rad/s。限速的唯一来源：控制器、安全门、底盘节点都从这里取 |
+| `kinematics.type` | 必填 | `differential` 或 `ackermann`（全向报"未实现"） |
+| `kinematics.max_linear` / `max_angular` | `max_linear` 必填，> 0；`max_angular` 差速车必填，阿克曼车可不写 | m/s、rad/s。限速的唯一来源：控制器、安全门、底盘节点都从这里取。阿克曼车不写 `max_angular` 时派生为 `max_linear / min_turning_radius`（写了就用写的） |
+| `kinematics.wheelbase` | 阿克曼必填，> 0 | m，前后轴距。差速车写了报错 |
+| `kinematics.max_steering_angle` | 阿克曼必填，(0, π/2) | rad，**等效单车模型的中心角**（不是内轮角、方向盘角）。硬件的转向量怎么换成它由驱动负责（`docs/CHASSIS_CONTRACT.md` "阿克曼"）。差速车写了报错 |
+| `kinematics.max_reverse` | 阿克曼默认 0，范围 0 ≤ … ≤ `max_linear` | m/s，最大倒车速度；0 = 不倒车。差速车写了报错（差速车的值按 0） |
+| `kinematics.min_turning_radius` | 派生，不能写 | `wheelbase / tan(max_steering_angle)`，只在加载档案时算这一处；差速车没有。写了会报字段未知 |
 | `kinematics.min_linear` | 默认 0 | 行走的最低线速度（死区），≤ `max_linear`。Go2 是 0.2 |
 | `kinematics.rotate_to_heading` | `{min_angle: 0.785, angular_vel: max_angular}` | 行进中先原地转向的角度门限和角速度 |
 | `kinematics.final_heading` | `{min_angular_vel: 0.15, gain: 1.5}` | 到点后原地转到目标朝向 |
@@ -45,9 +49,14 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `chassis.params` | 默认 `{}` | 原样并入底盘节点的配置（Tracer：`port: can_usb`） |
 | `sensors.lidar.driver` | 必填 | 雷达驱动描述的名字 |
 | `sensors.lidar.mount` | 必填 | 雷达坐标系（`livox_frame`）在 `base_footprint` 下的位姿 |
-| `sensors.lidar.imu_in_lidar` | 默认不变换 | 雷达内置 IMU 在雷达坐标系下的位姿（Mid-360 手册：(0.011, 0.02329, −0.04412)） |
-| `sensors.lidar.imu_accel_unit` | 默认 `g` | IMU 加速度单位：`g` 或 `mps2` |
-| `sensors.lidar.network` | 默认 `{}` | `nic`、`host_ip`、`lidar_ip`。`host_ip` / `lidar_ip` 写进雷达配置，`lidar_ip` 也是开机要 ping 的地址；`nic` 现在只作说明 |
+| `sensors.lidar.imu_in_lidar` | 默认不变换 | 雷达内置 IMU 在雷达坐标系下的位姿（Mid-360 手册：(0.011, 0.02329, −0.04412)）。写了 `sensors.imu` 就不能再写它（两个来源，报错） |
+| `sensors.lidar.imu_accel_unit` | 默认 `g` | 雷达内置 IMU 的加速度单位：`g` 或 `mps2`（独立 IMU 用 `sensors.imu.accel_unit`） |
+| `sensors.lidar.network` | 默认 `{}` | `nic`、`host_ip`、`lidar_ip`，驱动要的话还有别的键（比如 `msop_port`、`difop_port`）。驱动描述的 `config.from_profile` 用到哪些就写哪些进雷达配置；`lidar_ip` 也是开机要 ping 的地址；`nic` 现在只作说明 |
+| `sensors.imu` | 可不写 | **独立 IMU**（雷达没有内置 IMU 时必须写：雷达驱动的 `node.outputs` 里没有 `imu`，又没写 `sensors.imu`，生成时报错）。没有这一项时 IMU 就是雷达内置的那个（`sensors.lidar.imu_in_lidar`） |
+| `sensors.imu.driver` | 必填 | IMU 驱动描述的名字（`kind: imu`） |
+| `sensors.imu.mount` | 必填 | IMU 坐标系在 `base_footprint` 下的位姿（和 `sensors.lidar.mount` 一样的写法）。生成器由它和 `sensors.lidar.mount` 算出雷达到 IMU 的外参 |
+| `sensors.imu.accel_unit` | 默认 `g` | IMU 的加速度单位：`g` 或 `mps2` |
+| `sensors.imu.params` | 默认 `{}` | 原样并入 IMU 节点的配置（像 `chassis.params`）：串口、波特率等。驱动描述的 `config.required_params` 里的键必须有 |
 | `obstacles.z_band` | 默认 `[0.10, 0.60]` | 点云转激光的高度范围（相对 `base_footprint`） |
 | `obstacles.range` | 默认 `[0.15, 8.0]` | 点云转激光的距离范围 |
 | `modules.<模块>` | 默认无 | 按模块的调参，见下 |
@@ -57,10 +66,13 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 
 ### `modules`：只放调参
 
-`modules.<模块>` 覆盖该模块中性默认配置里的键（Nav2 参数文件式的深合并）。模块名：`hdl`、`super_lio`、`loc_refine`、`loc_trust`、`goal_resume`、`astar_planner`、`pure_pursuit`、`cmd_gate`。
+`modules.<模块>` 覆盖该模块中性默认配置里的键（Nav2 参数文件式的深合并）。模块名：`hdl`、`super_lio`、`loc_refine`、`loc_trust`、`goal_resume`、`astar_planner`、`hybrid_astar`、`pure_pursuit`、`cmd_gate`。
+
+**全局规划器按运动学二选一：** 差速车用 `astar_planner`，阿克曼车用 `hybrid_astar`（Hybrid-A*，会倒车，终点带朝向）。只能写自己那一个的调参：阿克曼车写 `modules.astar_planner`（或差速车写 `modules.hybrid_astar`）报错，并指出该写哪个。数据流里规划器的节点 id 不变，仍是 `astar_planner`，只有可执行文件和配置文件（`gen/hybrid_astar.json`，差速车是 `gen/astar_planner.json`）换了，下游接线不用动（生成器的 `planner_for(robot)` 决定）。键见 `modules/planner/global_planner/hybrid_astar_dora/README.md` 和 `config/hybrid_astar_default.json`，常调的有：`turning_radius_margin`（默认 0.2 m：规划按 `min_turning_radius + 这个余量` 转弯，给控制器的曲率限幅留余地）、`resend_period_s`（默认 1 s：没有重规划时每隔这么久把同一条路径重发一次，让控制器的 `path_timeout_s` 检查通过，所以档案的 `modules.pure_pursuit.path_timeout_s`（2.5 s）要大于它）、`reverse_penalty` / `change_penalty` / `non_straight_penalty` / `cost_penalty`（搜索代价）、`max_iterations` / `max_planning_time_s`（搜索上限，到了发 `search_limit`）、`inflation_radius`、`goal_tolerance_xy` / `goal_tolerance_yaw`。`allow_reverse` 不能写，它由 `max_reverse` 派生。已知限制：`max_reverse` 为 0（`allow_reverse` 为假）时，需要倒车才能到的目标，规划器直接报 `no_path`，没有只前进的搜索。
 
 - 只能写默认配置里已有的键，值的类型要相同（拼错键名会报错）。要加新的可调参数，先把它按代码默认值加进模块的默认配置。
 - **物理量不许写在这里。** 下面"派生值"里的键由档案的物理字段决定，写了就报错，并告诉你该改哪个字段，比如 `modules.pure_pursuit.max_angular_vel: is derived from the profile; set kinematics.max_angular instead`。这样同一个量不会有两处来源。
+- 阿克曼车的控制器 `modules.pure_pursuit` 照常写（安全项、前视距离等）。**目标容差要放宽**：Hybrid-A* 的路径终点是一段按转弯半径走的动作，差速车的 0.05 m / 0.1396 rad 太紧，会让掉头类目标以 `ABORTED` 结束；`robots/ref_ackermann/robot.yaml` 用 `xy_goal_tolerance: 0.10`、`yaw_goal_tolerance: 0.20`，在它的仿真里直行、横移、90° 转、掉头四种都能到，新的阿克曼车从这两个值起步再按实车调。`cusp_dwell_s`（换向点停多久，默认 0.5 s）、`cusp_tolerance`（离换向点多近算到，默认 0.03 m）是控制器代码里的默认值，不在默认配置文件里，不能经 `modules.pure_pursuit` 调。
 - Tracer 的 `modules` 只有 `pure_pursuit` 和 `astar_planner` 的调参。规划器的 `clearance_radius`（0.35 m）属于调参：停车区伸到车侧 0.30 m（半宽 0.20 + 外扩 0.10），再加一个栅格 0.05 m。改了轮廓要按这个规则重算。
 
 ### 派生值（生成器算，不许手写第二份）
@@ -70,18 +82,23 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `hdl.json` | `transform.lidar_to_base_link` | `mount` 的逆变换 |
 | | `initial_pose` | 场地 `start_pose` 和 `mount` 复合（雷达在地图下的位姿） |
 | | `map.pcd_file` | 场地 `map.pcd` |
-| | `imu.acceleration_unit` | `imu_accel_unit` |
-| `super_lio.yaml` | `lio.extrinsic.lidar_imu` | `imu_in_lidar` 的逆：平移 + 3×3 旋转（按列写，Eigen 的读法） |
-| | `lio.extrinsic.odom_robo` | `mount` 和 `imu_in_lidar` 复合，即 IMU 在 `base_footprint` 下的位姿：平移 + roll/pitch/yaw（**度**） |
+| | `imu.acceleration_unit` | `imu_accel_unit`（有 `sensors.imu` 时是它的 `accel_unit`） |
+| | `scan_matching.input_format` | 雷达驱动描述的 `point_format`；驱动没写就保持 hdl 的默认（`MID360`） |
+| `super_lio.yaml` | `lio.extrinsic.lidar_imu` | `imu_in_lidar` 的逆：平移 + 3×3 旋转（按列写，Eigen 的读法）。有 `sensors.imu` 时，IMU 在雷达下的位姿由 `sensors.lidar.mount` 和 `sensors.imu.mount` 算（`mount` 的逆乘 `sensors.imu.mount`） |
+| | `lio.extrinsic.odom_robo` | `mount` 和 `imu_in_lidar` 复合，即 IMU 在 `base_footprint` 下的位姿：平移 + roll/pitch/yaw（**度**）。有 `sensors.imu` 时就是 `sensors.imu.mount` |
 | `loc_refine.yaml` | （地图） | 数据流的环境变量 `MAP_PCD` = 场地 `map.pcd` |
 | `astar_planner.json` | `map_yaml`、`footprint` | 场地 `map.grid_yaml`、`base.footprint`（删掉默认配置的 `robot_radius`，否则规划器优先用圆） |
+| `hybrid_astar.json`（阿克曼） | `map_yaml`、`footprint`、`minimum_turning_radius`、`allow_reverse` | 场地 `map.grid_yaml`；`base.footprint` **外扩 0.15 m**（停车区的 0.10 m 加 0.05 m 余量，`render_configs.py` 的 `STOP_ZONE_MARGIN + PLAN_CLEARANCE`，让规划出的路径离障碍至少一个停车区，控制器不会一上路就在墙前停住）；`min_turning_radius`；`max_reverse > 0` |
 | `pure_pursuit.json` | `footprint`、`stop_zone` | `base.footprint`；停车区 = 轮廓外扩 0.10 m（尖角延长） |
 | | `desired_linear_vel`、`max_angular_vel`、`min_linear_vel`、`rotate_to_heading_*`、`final_heading_*` | `kinematics` |
+| | 只给阿克曼车：`allow_reversing`（true）、`max_reverse_vel`、`max_curvature`（= 1 / `min_turning_radius`）、`use_rotate_to_heading`（false）、`final_heading_in_place`（false） | `kinematics`；只写给阿克曼车，差速车的生成结果不变（前三个和 `final_heading_in_place` 差速车的配置里没有，`use_rotate_to_heading` 差速车保持模块默认的 true）。这些键写在 `modules.pure_pursuit` 里报错 |
 | `cmd_gate.json` | `max_vx`、`max_wz` | `kinematics.max_linear` / `max_angular` |
+| | `min_vx`（只给阿克曼车） | `-kinematics.max_reverse`；差速车的配置里没有这个键，下限仍是 0 |
 | `cloud_to_scan.json` | `z_min`、`z_max`、`range_min`、`range_max` | `obstacles` |
-| `chassis.json` | 驱动描述 `config.from_profile` 列的键 | Tracer：`max_v`、`max_w` ← `kinematics`；`port` ← `chassis.params` |
+| `chassis.json` | 驱动描述 `config.from_profile` 列的键 | Tracer：`max_v`、`max_w` ← `kinematics`；`port` ← `chassis.params`。阿克曼参考驱动：`max_v`、`max_reverse`、`wheelbase`、`max_steering_angle` ← `kinematics` |
+| `imu.json`（有 `sensors.imu` 时） | 驱动的默认配置，并入 `sensors.imu.params` | `sensors.imu.params`；`accel_unit` 不进这个文件，进 `hdl.json` |
 | `lidar.json` | 主机和雷达 IP | `sensors.lidar.network`。默认配置的 `_comment` 不写进去：解析它的是预编译的 Livox SDK2，没核对过它怎么对待未知成员 |
-| `sim2d.json` | `map_yaml`、`start`、`footprint`、`sensor_xy`、`cmd_timeout_s` | 场地 `map.grid_yaml`；场地 `start_pose`（`[x, y, yaw_deg]`，仿真从冷启动位姿出发，不是手写文件的 P5 原点）；`base.footprint`；`sensors.lidar.mount` 的 xy；`chassis.json` 的 `cmd_timeout_s`（没有就用默认 0.5）。sim2d 不接受调参（没有 `modules.sim2d`） |
+| `sim2d.json` | `map_yaml`、`start`、`footprint`、`sensor_xy`、`cmd_timeout_s`，阿克曼车还有 `kinematics: {type, wheelbase, max_steering_angle}`（仿真按单车模型积分，δ = atan(L·w / v) 限幅到最大转向角，v ≈ 0 时不动） | 场地 `map.grid_yaml`；场地 `start_pose`（`[x, y, yaw_deg]`，仿真从冷启动位姿出发，不是手写文件的 P5 原点）；`base.footprint`；`sensors.lidar.mount` 的 xy；`chassis.json` 的 `cmd_timeout_s`（没有就用默认 0.5）。sim2d 不接受调参（没有 `modules.sim2d`） |
 | `bridge.json` | `robot_id`、`map_yaml`、`map_pcd`、`footprint`、`robot_model*` | 档案和场地；模型的 sha256 由生成器算 |
 | | `cmd.goal_enabled` | 只有环境里 `NAV_VIZ_CMD_GOAL_ENABLED=1` 时为 true |
 
@@ -100,10 +117,11 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | 字段 | 说明 |
 |---|---|
 | `name` | 驱动名，等于文件名 |
-| `kind` | `chassis` 或 `lidar` |
+| `kind` | `chassis`、`lidar` 或 `imu` |
+| `point_format` | 只有雷达驱动写：`pointcloud` 输出的点云格式，取 `MID360`、`XYZITRR`、`XYZI` 之一。生成器把它写进 `hdl.json` 的 `scan_matching.input_format`，让定位按这种格式解点云。没写就用 hdl 的默认（`MID360`，Livox Mid-360 的格式）。非 Livox 的雷达必须写，并且雷达节点自己输出的格式要和它一致（`node.env` 里按驱动的约定设，比如 `POINT_CLOUD_FORMAT`）。`XYZITRR` 是 x, y, z, 强度, 每个点相对帧时间戳的时间, 线号 |
 | `implemented` | `false` 时生成数据流会拒绝（"driver X is not implemented"），`--configs-only` 照常 |
-| `node` | 数据流里的节点块：`id`（只有雷达写；底盘的 id 是档案的 `chassis.node_id`）、`path`、`restart_policy`、`restart_delay`、`max_restart_delay`、`args`、`env`、`inputs`、`outputs`。占位符：`@GEN@`（`gen`）、`@LIDAR@`、`@CHASSIS@`（两个节点的 id）。未知字段报错 |
-| `config` | 节点配置怎么生成：`default`（默认配置，相对仓库）、`from_profile`（`配置里的路径: 档案字段`，列表元素写 `[0]` 或 `[*]`）、`required_params`（底盘：`chassis.params` 必须有的键）。没写 `config` 的驱动不生成配置文件；已实现的驱动必须有 |
+| `node` | 数据流里的节点块：`id`（雷达和 IMU 写；底盘的 id 是档案的 `chassis.node_id`；雷达、IMU、底盘的 id 互不相同）、`path`、`restart_policy`、`restart_delay`、`max_restart_delay`、`args`、`env`、`inputs`、`outputs`。占位符：`@GEN@`（`gen`）、`@LIDAR@`、`@CHASSIS@`（两个节点的 id）、`@IMU@`（IMU 节点的 id：有 `sensors.imu` 时是它，没有时是雷达的 id，因为 IMU 就是雷达的 `imu` 输出）。未知字段报错 |
+| `config` | 节点配置怎么生成：`default`（默认配置，相对仓库）、`from_profile`（`配置里的路径: 档案字段`，列表元素写 `[0]` 或 `[*]`）、`required_params`（底盘：`chassis.params` 必须有的键；IMU：`sensors.imu.params` 必须有的键）。没写 `config` 的驱动不生成配置文件；已实现的驱动必须有 |
 | `bringup_link_param` | 底盘：`chassis.params` 里哪个参数是开机要等 UP 的网口（Tracer：`port`） |
 | `double` | 底盘：一致性测试（`tools/conformance`）用的硬件替身。`program`（相对仓库）、`args`、`bind.params`（测试时覆盖 `chassis.params` 的每个键，不许等于真实值）、`requires`（现在只认 `vcan0`）、`events`（`{事件: 驱动对它报的 reason}`，reason 互不相同）、`not_ready`（至少 `no_feedback`）。只是测试用，不进生成结果。详见 `docs/ROBOT_KIT.md` 的 3b |
 
@@ -115,7 +133,7 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
 
 - **完整生成**写到 `apps/<apps_dir>/`：
   - `<dataflow_name>.gen.yml`：数据流。在这个目录里运行：`dora start tracer-nav.gen.yml --name tracer-nav`（开机时由 `autostart.sh` 做）；
-  - `gen/`：各节点配置（`hdl.json`、`super_lio.yaml`、`loc_refine.yaml`、`loc_trust.json`、`goal_resume.json`、`astar_planner.json`、`pure_pursuit.json`、`cmd_gate.json`、`cloud_to_scan.json`、`chassis.json`、`lidar.json`，以及仿真 `sim2d` 用的 `sim2d.json`）、桥配置 `bridge.json`、开机参数 `bringup.env`。
+  - `gen/`：各节点配置（`hdl.json`、`super_lio.yaml`、`loc_refine.yaml`、`loc_trust.json`、`goal_resume.json`、`astar_planner.json`（阿克曼车是 `hybrid_astar.json`，二选一）、`pure_pursuit.json`、`cmd_gate.json`、`cloud_to_scan.json`、`chassis.json`、`lidar.json`，有 `sensors.imu` 时还有 `imu.json`，以及仿真 `sim2d` 用的 `sim2d.json`）、桥配置 `bridge.json`、开机参数 `bringup.env`。
   - 都是生成文件，不进版本库，不要手改：下次生成会覆盖。
 - `--configs-only`：只生成节点配置和 `bridge.json`，不生成数据流和 `bringup.env`；底盘驱动没实现也不报错。
 - `--out DIR`：只能和 `--configs-only` 一起用，写到 `DIR` 而不是 `apps/<apps_dir>/gen/`。仿真和测试用它，不碰车上用的 `gen/`。比如 `apps/nav_sim2d.yml` 和 `apps/super_lio.yml` 读 `apps/sim_gen/`，运行前在 `apps/` 下先跑：
@@ -170,6 +188,8 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
          pose_timeout_s: 0.5
      ```
      其中 `stop_zone_max_points` 和 `max_allowed_time_to_collision` 和默认值相同，也写出来，免得默认值改了悄悄影响这台车。
+   - **阿克曼车**：`kinematics.type: ackermann`，写 `wheelbase`、`max_steering_angle`、`max_reverse`（`max_angular` 可不写），`base_footprint` 取后轴中点；规划器的调参写 `modules.hybrid_astar`（不是 `astar_planner`）；目标容差放宽（见上）。可抄的完整例子是 `robots/ref_ackermann/robot.yaml`（测试用的参考车，数值是测试值，不要抄进真车）；
+   - **独立 IMU**：雷达没有内置 IMU 时写 `sensors.imu`（驱动、`mount`、`accel_unit`、`params`），并去掉 `sensors.lidar.imu_in_lidar` / `imu_accel_unit`；非 Livox 的雷达驱动描述要写 `point_format`；
    - 再逐个看要用的模块的默认配置（`modules/.../config/*_default.*`、`astar_planner_config.json`，里面的 `_comment` 或注释说明了这些值的来历），和 Tracer 档案的 `modules` 对比：超时、容差、膨胀半径之类按新车定；物理量（限速、轮廓、外参）不在这里写，由档案派生。
 2. **驱动。** 底盘或雷达和现有的不同，就加一个驱动描述 `robots/_drivers/<驱动>.yaml`（先 `implemented: false`），实现底盘节点时守 `docs/CHASSIS_CONTRACT.md`，再补 `config:` 和节点块，改成 `implemented: true`。
 3. **场地。** 新地图就加 `sites/<场地>/site.yaml`（地图用绝对路径）。
