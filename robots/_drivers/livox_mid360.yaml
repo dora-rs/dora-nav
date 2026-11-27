@@ -2,6 +2,7 @@
 name: livox_mid360
 kind: lidar
 implemented: true
+point_format: MID360             # the pointcloud output's wire format (hdl scan_matching.input_format)
 config:                           # gen/lidar.json = default <- from_profile
   default: modules/drivers/livox_driver/config/MID360_default.json
   from_profile:                   # config path (key.key, [i] / [*] for list items): profile field

@@ -41,7 +41,8 @@ SOURCE_RE = re.compile(r"dora/timer/(millis|secs)/[0-9]+|[A-Za-z_][A-Za-z0-9_-]*
 PLACEHOLDER_RE = re.compile(r"@[A-Z_]+@")
 
 DRIVER_KEYS = ("name", "kind", "implemented", "config", "node", "bringup_link_param",
-               "double")   # double: conformance kit only (tools/conformance/conflib/kit.py), ignored here
+               "double",   # double: conformance kit only (tools/conformance/conflib/kit.py), ignored here
+               "point_format")   # lidar drivers: their pointcloud wire format (render_configs: hdl input_format)
 NODE_KEYS = ("id", "path", "restart_policy", "restart_delay", "max_restart_delay", "args", "env", "inputs", "outputs")
 RESTART_POLICIES = ("never", "on-failure", "always")
 WAIT_KINDS = ("ping", "link_up")
@@ -278,7 +279,9 @@ def render_dataflow(robot, site, repo, render_id=None):
         raise ProfileError("%s: node.id: expected the lidar node's id (letters, digits, _ and -), got %r"
                            % (lfile, lidar_id))
     chassis_id = robot["chassis"]["node_id"]
-    subst = {"@GEN@": GEN_DIR, "@LIDAR@": lidar_id, "@CHASSIS@": chassis_id}
+    # @IMU@: the node whose imu output super_lio and hdl read -- the lidar's built-in IMU (a separate IMU's
+    # node block comes with the imu drivers)
+    subst = {"@GEN@": GEN_DIR, "@LIDAR@": lidar_id, "@CHASSIS@": chassis_id, "@IMU@": lidar_id}
     blocks = {
         "@LIDAR_NODE@": _emit_node(_node_block("lidar", lidar, lfile, lidar_id, subst)),
         "@CHASSIS_NODE@": _emit_node(_node_block("chassis", drivers["chassis"][0], drivers["chassis"][1],

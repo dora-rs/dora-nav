@@ -104,13 +104,24 @@ def _grow(footprint, d):
 
 # --- derived values: [(path in the node's parameters, value, the profile field that is its source)] ---
 
-def _derive_hdl(robot, site):
+def _imu_in_lidar(robot):
+    """(pose of the IMU in the lidar frame, the profile field(s) it comes from): the lidar's built-in IMU
+    (sensors.lidar.imu_in_lidar), or a separate IMU (sensors.imu.mount, in base_footprint) seen from the lidar."""
+    lidar, imu = robot["sensors"]["lidar"], robot["sensors"]["imu"]
+    if imu is None:
+        return _pose(lidar["imu_in_lidar"]), "sensors.lidar.imu_in_lidar"
+    return compose(inverse(_pose(lidar["mount"])), _pose(imu["mount"])), "sensors.lidar.mount / sensors.imu.mount"
+
+
+def _derive_hdl(robot, site, ctx=None):
     lidar = robot["sensors"]["lidar"]
     mount = _pose(lidar["mount"])
-    unit = lidar["imu_accel_unit"]
+    imu = robot["sensors"]["imu"]
+    unit, unit_field = ((lidar["imu_accel_unit"], "sensors.lidar.imu_accel_unit") if imu is None
+                        else (imu["accel_unit"], "sensors.imu.accel_unit"))
     if unit not in IMU_ACCEL_UNITS:
-        raise ProfileError("%s: sensors.lidar.imu_accel_unit: expected one of %s, got %r"
-                           % (_robot_file(robot), list(IMU_ACCEL_UNITS), unit))
+        raise ProfileError("%s: %s: expected one of %s, got %r"
+                           % (_robot_file(robot), unit_field, list(IMU_ACCEL_UNITS), unit))
     l2b = inverse(mount)
     lidar_in_map = compose(_site_pose(site), mount)      # hdl's initial pose is the lidar's pose
     q = quat(lidar_in_map[1])
@@ -122,30 +133,38 @@ def _derive_hdl(robot, site):
         }, "the site's start_pose (and sensors.lidar.mount)"),
         (("transform", "lidar_to_base_link"), dict(
             zip(("x", "y", "z", "roll", "pitch", "yaw"), (_r(c) for c in l2b[0] + l2b[1]))), "sensors.lidar.mount"),
-        (("imu", "acceleration_unit"), unit, "sensors.lidar.imu_accel_unit"),
-    ]
+        (("imu", "acceleration_unit"), unit, unit_field),
+    ] + _input_format(ctx)
 
 
-def _derive_super_lio(robot, site):
+def _input_format(ctx):
+    """hdl's scan_matching.input_format from the lidar driver's point_format (none declared: the module default)."""
+    d = (ctx or {}).get("lidar_driver")
+    if d is None or "point_format" not in d:
+        return []
+    return [(("scan_matching", "input_format"), d["point_format"], "the lidar driver's point_format (%s)" % d["name"])]
+
+
+def _derive_super_lio(robot, site, ctx=None):
     lidar = robot["sensors"]["lidar"]
-    imu = _pose(lidar["imu_in_lidar"])
+    imu, imu_field = _imu_in_lidar(robot)
     li = inverse(imu)                 # the lidar in the IMU frame: maps lidar points into the IMU frame
     R = rot(li[1])
     col_major = [R[i][j] for j in range(3) for i in range(3)]   # Eigen M3(ptr) reads column-major (param_loader.cpp)
     imu_in_base = compose(_pose(lidar["mount"]), imu)
     return [
-        (("lio.extrinsic.lidar_imu",), [_r(c) for c in list(li[0]) + col_major], "sensors.lidar.imu_in_lidar"),
+        (("lio.extrinsic.lidar_imu",), [_r(c) for c in list(li[0]) + col_major], imu_field),
         # IMU pose in base_footprint; angles in degrees, R = Rz(yaw) Ry(pitch) Rx(roll), as param_loader.cpp:82-86
         (("lio.extrinsic.odom_robo",), [_r(c) for c in list(imu_in_base[0]) + [math.degrees(a) for a in imu_in_base[1]]],
-         "sensors.lidar.mount / sensors.lidar.imu_in_lidar"),
+         "sensors.lidar.mount / " + imu_field.split(" / ")[-1]),
     ]
 
 
-def _derive_loc_refine(robot, site):
+def _derive_loc_refine(robot, site, ctx=None):
     return [(("map_pcd",), _ELSEWHERE, "the site's map.pcd (the dataflow passes it in env MAP_PCD)")]
 
 
-def _derive_astar(robot, site):
+def _derive_astar(robot, site, ctx=None):
     return [
         (("map_yaml",), site["map"]["grid_yaml"], "the site's map.grid_yaml"),
         (("footprint",), copy.deepcopy(robot["base"]["footprint"]), "base.footprint"),
@@ -154,7 +173,7 @@ def _derive_astar(robot, site):
     ]
 
 
-def _derive_pure_pursuit(robot, site):
+def _derive_pure_pursuit(robot, site, ctx=None):
     k = robot["kinematics"]
     fp = robot["base"]["footprint"]
     return [
@@ -170,13 +189,13 @@ def _derive_pure_pursuit(robot, site):
     ]
 
 
-def _derive_cmd_gate(robot, site):
+def _derive_cmd_gate(robot, site, ctx=None):
     k = robot["kinematics"]
     return [(("max_vx",), k["max_linear"], "kinematics.max_linear"),
             (("max_wz",), k["max_angular"], "kinematics.max_angular")]
 
 
-def _derive_none(robot, site):
+def _derive_none(robot, site, ctx=None):
     return []
 
 
@@ -257,11 +276,11 @@ def _comment(robot, site, source):
             "(change the profiles or the default, then render again)." % (robot["robot"], site["site"], source))
 
 
-def _render_module(name, robot, site, repo):
+def _render_module(name, robot, site, repo, ctx=None):
     gen, rel = _MODULES[name]
     doc = _read(repo, rel, "module %s" % name)
     params = _ros_params(doc, rel) if gen.endswith(".yaml") else doc
-    derived = _DERIVE[name](robot, site)
+    derived = _DERIVE[name](robot, site, ctx)
     owned = [(path, field) for path, _, field in derived]
     _merge(params, robot["modules"].get(name, {}), owned, robot, "modules." + name, rel)
     _apply(params, derived)
@@ -397,8 +416,9 @@ def render_configs(robot, site, env, repo):
             raise ProfileError("%s: modules.%s: unknown module (known: %s)"
                                % (_robot_file(robot), name, ", ".join(sorted(_MODULES))))
     files = {}
+    ctx = {"lidar_driver": load_driver(robot["sensors"]["lidar"]["driver"], os.path.join(str(repo), DRIVERS_DIR))}
     for name in sorted(_MODULES):
-        gen, doc = _render_module(name, robot, site, repo)
+        gen, doc = _render_module(name, robot, site, repo, ctx)
         files[gen] = doc
     files["cloud_to_scan.json"] = _render_cloud_to_scan(robot, site)
     for kind, name, field in (("chassis", robot["chassis"]["driver"], "chassis.driver"),

@@ -159,6 +159,12 @@ class _PoseNode:
         self.required, self.default_identity = required, default_identity
 
 
+class _Optional:
+    """A section that may be left out: None when absent, else validated against `spec`."""
+    def __init__(self, spec):
+        self.spec = spec
+
+
 ROBOT_SPEC = {
     "robot": Field(string, required=True),
     "robot_id": Field(string, required=True),
@@ -195,6 +201,13 @@ ROBOT_SPEC = {
             "imu_accel_unit": Field(string, default="g"),
             "network": Field(mapping, default={}),
         },
+        # a separate IMU (not the lidar's built-in one); then sensors.lidar.imu_in_lidar must not be given
+        "imu": _Optional({
+            "driver": Field(string, required=True),
+            "mount": _pose(True, False),                # in base_footprint
+            "accel_unit": Field(string, default="g"),
+            "params": Field(mapping, default={}),       # merged into the IMU driver's config (like chassis.params)
+        }),
     },
     "obstacles": {
         "z_band": Field(num_list(2), default=[0.10, 0.60]),
@@ -236,7 +249,10 @@ DRIVER_SPEC = {
     "kind": Field(lambda v: _one_of(v, ("chassis", "lidar")), required=True),
     "implemented": Field(boolean, required=True),
     "node": Field(mapping, required=True),
+    # lidar drivers: the point cloud wire format of their pointcloud output (hdl's scan_matching.input_format)
+    "point_format": Field(lambda v: _one_of(v, POINT_FORMATS), default=_MISSING),
 }
+POINT_FORMATS = ("MID360", "XYZITRR", "XYZI")
 # Driver files may carry further free-form sections validated by later tasks (open_ended).
 
 
@@ -266,6 +282,13 @@ def _validate(spec, value, path, fail, open_ended=False):
             if sub is None:
                 sub = {}
             out[key] = _validate(node, sub, p, fail)
+        elif isinstance(node, _Optional):
+            if not present or value[key] is None:
+                out[key] = None
+            elif not isinstance(value[key], dict):
+                fail(p, "expected a mapping, got %r" % (value[key],))
+            else:
+                out[key] = _validate(node.spec, value[key], p, fail)
         elif isinstance(node, _PoseNode):
             if not present:
                 if node.required:
@@ -315,7 +338,7 @@ def _find_duplicate(node, path=""):
     return None
 
 
-def _load(path, spec, open_ended=False):
+def _load(path, spec, open_ended=False, with_raw=False):
     path = str(path)
 
     def fail(field, reason):
@@ -334,11 +357,18 @@ def _load(path, spec, open_ended=False):
         fail("(file)", "invalid YAML: %s" % str(e).replace("\n", " "))
     if not isinstance(data, dict):
         fail("(file)", "top level must be a mapping")
-    return _validate(spec, data, "", fail, open_ended), fail
+    out = _validate(spec, data, "", fail, open_ended)
+    return (out, fail, data) if with_raw else (out, fail)
 
 
 def load_robot(path):
-    p, fail = _load(path, ROBOT_SPEC)
+    p, fail, raw = _load(path, ROBOT_SPEC, with_raw=True)
+    # an IMU source is either the lidar's built-in one (sensors.lidar.imu_in_lidar, identity when left out) or a
+    # separate one (sensors.imu); writing both would leave two sources for the same extrinsic
+    raw_lidar = ((raw.get("sensors") or {}).get("lidar") or {})
+    if p["sensors"]["imu"] is not None and isinstance(raw_lidar, dict) and "imu_in_lidar" in raw_lidar:
+        fail("sensors.imu", "a separate IMU and sensors.lidar.imu_in_lidar (the lidar's built-in IMU) are both "
+             "given: keep the one the robot uses")
     if p["apps_dir"] is None:
         p["apps_dir"] = p["robot_id"]
     if p["dataflow_name"] is None:
