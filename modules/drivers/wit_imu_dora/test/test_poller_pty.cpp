@@ -1,0 +1,131 @@
+// wit::Poller against a fake HWT9073 on a pseudo terminal (Hunter SE plan 1, Task 1.4; Review Focus 3 and 4).
+#include <gtest/gtest.h>
+
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <memory>
+#include <optional>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "modbus_rtu.h"
+#include "poller.h"
+
+namespace {
+
+enum class Mode { Valid, BadCrc, Silent };
+
+// The sensor side of a pty: answers each 8-byte read request of slave 0x50 according to `mode`.
+class FakeSensor {
+ public:
+  FakeSensor() {
+    master_ = posix_openpt(O_RDWR | O_NOCTTY);
+    if (master_ < 0 || grantpt(master_) != 0 || unlockpt(master_) != 0) std::abort();
+    slave_ = ptsname(master_);
+    thread_ = std::thread([this] { run(); });
+  }
+  ~FakeSensor() { close_master(); }
+  void close_master() {
+    stop_ = true;
+    if (thread_.joinable()) thread_.join();
+    if (master_ >= 0) ::close(master_);
+    master_ = -1;
+  }
+  const std::string& slave() const { return slave_; }
+  std::atomic<Mode> mode{Mode::Valid};
+
+ private:
+  void run() {
+    std::vector<uint8_t> buf;
+    while (!stop_) {
+      pollfd p{master_, POLLIN, 0};
+      if (::poll(&p, 1, 10) <= 0 || !(p.revents & POLLIN)) continue;
+      uint8_t b[64];
+      const ssize_t n = ::read(master_, b, sizeof b);
+      if (n <= 0) continue;
+      buf.insert(buf.end(), b, b + n);
+      while (buf.size() >= 8) {
+        std::vector<uint8_t> req(buf.begin(), buf.begin() + 8);
+        buf.erase(buf.begin(), buf.begin() + 8);
+        if (req[0] != 0x50 || req[1] != 0x03) continue;
+        if (mode == Mode::Silent) continue;
+        std::vector<uint8_t> f = {0x50, 0x03, 12};
+        for (int16_t r : {2048, 0, 0, 0, 0, 1638}) {
+          f.push_back(static_cast<uint8_t>(static_cast<uint16_t>(r) >> 8));
+          f.push_back(static_cast<uint8_t>(static_cast<uint16_t>(r) & 0xFF));
+        }
+        uint16_t crc = modbus::crc16(f.data(), f.size());
+        if (mode == Mode::BadCrc) crc ^= 0xFFFF;
+        f.push_back(crc & 0xFF);
+        f.push_back(crc >> 8);
+        if (::write(master_, f.data(), f.size()) < 0) return;
+      }
+    }
+  }
+  int master_ = -1;
+  std::string slave_;
+  std::atomic<bool> stop_{false};
+  std::thread thread_;
+};
+
+}  // namespace
+
+TEST(Poller, PtyHappyPath) {
+  FakeSensor s;
+  wit::Poller p(s.slave(), 115200, 0x50, 50, 0.0);
+  for (int i = 0; i < 5; ++i) {
+    const auto sample = p.pollOnce();
+    ASSERT_TRUE(sample.has_value()) << "poll " << i;
+    EXPECT_NEAR(sample->acc[0], 1.0, 1e-9);
+    EXPECT_GT(sample->t, 1.6e9);   // host wall clock (CLOCK_REALTIME), seconds
+  }
+  const auto& c = p.counters();
+  EXPECT_EQ(c.timeouts + c.bad_crc + c.bad_slave + c.short_frames + c.open_failures, 0u);
+}
+
+TEST(Poller, PtyTimeoutAndBadCrc) {  // Review Focus 3: errors are counted, no sample comes out of a bad frame
+  FakeSensor s;
+  wit::Poller p(s.slave(), 115200, 0x50, 50, 0.0);
+  ASSERT_TRUE(p.pollOnce().has_value());
+  s.mode = Mode::Silent;
+  EXPECT_FALSE(p.pollOnce().has_value());
+  EXPECT_EQ(p.counters().timeouts, 1u);
+  s.mode = Mode::BadCrc;
+  EXPECT_FALSE(p.pollOnce().has_value());
+  EXPECT_EQ(p.counters().bad_crc, 1u);
+  s.mode = Mode::Valid;
+  const auto sample = p.pollOnce();
+  ASSERT_TRUE(sample.has_value());
+  EXPECT_NEAR(sample->gyr[2], 1.7450, 1e-3);
+}
+
+TEST(Poller, ReopensAfterUnplug) {  // Review Focus 4: the device goes away and comes back; no exit, no stale sample
+  char dir_tmpl[] = "/tmp/wit_pty_XXXXXX";
+  const std::string dir = mkdtemp(dir_tmpl);
+  const std::string link = dir + "/imu";
+  auto s1 = std::make_unique<FakeSensor>();
+  ASSERT_EQ(::symlink(s1->slave().c_str(), link.c_str()), 0);
+  wit::Poller p(link, 115200, 0x50, 50, 0.0);
+  ASSERT_TRUE(p.pollOnce().has_value());
+
+  s1->close_master();                              // unplugged
+  EXPECT_FALSE(p.pollOnce().has_value());
+  EXPECT_FALSE(p.pollOnce().has_value());          // reopening fails while nothing is there
+  EXPECT_GE(p.counters().open_failures, 1u);
+
+  FakeSensor s2;                                   // plugged back in (maybe another /dev/pts number)
+  ::unlink(link.c_str());
+  ASSERT_EQ(::symlink(s2.slave().c_str(), link.c_str()), 0);
+  std::optional<wit::ImuSample> sample;
+  for (int i = 0; i < 3 && !sample; ++i) sample = p.pollOnce();
+  ASSERT_TRUE(sample.has_value());
+  EXPECT_NEAR(sample->acc[0], 1.0, 1e-9);
+  ::unlink(link.c_str());
+  ::rmdir(dir.c_str());
+}

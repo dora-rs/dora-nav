@@ -54,6 +54,7 @@ option(BUILD_SIM2D              "Build the 2D kinematic simulator"  ON)
 if(BUILD_DRIVER)
     add_subdirectory(modules/drivers/livox_driver)
     add_subdirectory(modules/drivers/rslidar_sdk)
+    add_subdirectory(modules/drivers/wit_imu_dora)       # WitMotion HWT9073-485 IMU (Modbus RTU)
 endif()
 
 if(BUILD_CHASSIS)

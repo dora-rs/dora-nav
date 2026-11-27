@@ -1,0 +1,8 @@
+{
+  "_comment": "Driver wit_hwt9073's robot-neutral default (robots/_drivers/wit_hwt9073.yaml): tools/profile renders gen/imu.json from this file and the robot profile's sensors.imu.params. port has no default (the profile must give it, a /dev/serial/by-id/ path). baud 115200 and slave_id 80 (0x50) are what tools/wit_config.py sets; timeout_ms 8: one read of 6 registers is 25 bytes on the wire (about 2.2 ms at 115200) plus the sensor's reply delay.",
+  "port": null,
+  "baud": 115200,
+  "slave_id": 80,
+  "timeout_ms": 8,
+  "frame_id": "imu"
+}

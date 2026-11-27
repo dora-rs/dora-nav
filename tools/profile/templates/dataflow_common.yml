@@ -5,6 +5,9 @@
 ##                                  robots/_drivers/<driver>.yaml `node:`
 ##   @LIDAR@ / @CHASSIS@            the lidar node's id (its driver's node.id) / the chassis node's id (chassis.node_id)
 ##   @IMU@                          the node whose imu output super_lio and hdl read: the lidar node (its built-in IMU)
+##                                  or the separate IMU's node (sensors.imu)
+##   @IMU_NODE@                     (alone on a line) the separate IMU driver's node block; the line is dropped
+##                                  without a separate IMU
 ##   @GEN@                          the directory of the generated node configs, relative to the dataflow: gen
 ##   @MAP_PCD@                      the site's map.pcd (absolute)
 ## Node paths are relative to apps/<apps_dir>/ (Dora runs every node there). Keep "nodes:" the last top-level key:
@@ -14,6 +17,7 @@
 # zero until a person arms both (tools/tracer_ctl.py arm).
 nodes:
 @LIDAR_NODE@
+@IMU_NODE@
   - id: super_lio
     path: ../../build/modules/odometry/super_lio_dora/super_lio_dora_node
     restart_policy: on-failure   # exits 3 on an IMU loop-back; dora restarts it

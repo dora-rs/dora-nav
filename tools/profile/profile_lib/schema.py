@@ -246,7 +246,7 @@ SITE_SPEC = {
 
 DRIVER_SPEC = {
     "name": Field(string, required=True),
-    "kind": Field(lambda v: _one_of(v, ("chassis", "lidar")), required=True),
+    "kind": Field(lambda v: _one_of(v, ("chassis", "lidar", "imu")), required=True),
     "implemented": Field(boolean, required=True),
     "node": Field(mapping, required=True),
     # lidar drivers: the point cloud wire format of their pointcloud output (hdl's scan_matching.input_format)

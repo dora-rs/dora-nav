@@ -40,7 +40,7 @@ _MODULES = {
     "cmd_gate": ("cmd_gate.json", "modules/safety/cmd_gate_dora/config/cmd_gate_default.json"),
 }
 _SIM2D_DEFAULT = "modules/simulation/sim2d_dora/config/sim2d_default.json"
-_DRIVERS = {"chassis": "chassis.json", "lidar": "lidar.json"}   # driver kind -> file in gen/
+_DRIVERS = {"chassis": "chassis.json", "lidar": "lidar.json", "imu": "imu.json"}   # driver kind -> file in gen/
 DRIVERS_DIR = os.path.join("robots", "_drivers")
 
 
@@ -373,15 +373,16 @@ def _render_driver(kind, name, field, robot, site, repo):
     rel = cfg["default"]
     doc = _read(repo, rel, dfile)
     targets = [(_parse_cfg_path(k, "%s: config.from_profile.%s" % (dfile, k)), v) for k, v in sorted(from_profile.items())]
-    if kind == "chassis":
-        params = robot["chassis"]["params"]
+    if kind in ("chassis", "imu"):
+        params, where = ((robot["chassis"]["params"], "chassis.params") if kind == "chassis"
+                         else (robot["sensors"]["imu"]["params"], "sensors.imu.params"))
         for p in required:
             if p not in params:
-                raise ProfileError("%s: chassis.params.%s: missing (driver %s needs it)" % (_robot_file(robot), p, name))
+                raise ProfileError("%s: %s.%s: missing (driver %s needs it)" % (_robot_file(robot), where, p, name))
         base = dict(doc)
         for p in required:
             base.setdefault(p, params[p])   # allowed although the default does not have it
-        _merge(base, params, [(path, f) for path, f in targets], robot, "chassis.params", rel)
+        _merge(base, params, [(path, f) for path, f in targets], robot, where, rel)
         doc = base
     for path, f in targets:
         _set_cfg(doc, path, _profile_get(robot, f, name), "%s: config.from_profile.%s" % (dfile, _dotted(path)))
@@ -433,8 +434,11 @@ def render_configs(robot, site, env, repo):
         gen, doc = _render_module(name, robot, site, repo, ctx)
         files[gen] = doc
     files["cloud_to_scan.json"] = _render_cloud_to_scan(robot, site)
-    for kind, name, field in (("chassis", robot["chassis"]["driver"], "chassis.driver"),
-                              ("lidar", robot["sensors"]["lidar"]["driver"], "sensors.lidar.driver")):
+    drivers = [("chassis", robot["chassis"]["driver"], "chassis.driver"),
+               ("lidar", robot["sensors"]["lidar"]["driver"], "sensors.lidar.driver")]
+    if robot["sensors"]["imu"] is not None:
+        drivers.append(("imu", robot["sensors"]["imu"]["driver"], "sensors.imu.driver"))
+    for kind, name, field in drivers:
         gen, doc = _render_driver(kind, name, field, robot, site, repo)
         if gen:
             files[gen] = doc

@@ -148,6 +148,7 @@ def _helios(with_imu=True):
     doc = _separate({"xyz": [0.10, 0.0, 0.60]}, {"xyz": [0.0, 0.05, 0.40]})
     doc["sensors"]["lidar"]["driver"] = "rslidar_helios16p"
     doc["sensors"]["lidar"]["network"] = dict(HELIOS_NET)
+    doc["sensors"]["imu"]["params"] = {"port": "/dev/serial/by-id/usb-FTDI_test-if00-port0"}   # wit_hwt9073 needs it
     if not with_imu:
         doc["sensors"].pop("imu")
     return doc
@@ -176,3 +177,50 @@ def test_lidar_without_imu_needs_separate_imu(tmp_path):    # Review Focus 5 (ne
         with pytest.raises(ProfileError) as e:
             render()
         assert "sensors.imu" in str(e.value) and "rslidar_helios16p" in str(e.value)
+
+
+# --- the IMU driver wit_hwt9073: gen/imu.json and the IMU node in the dataflow (Task 1.4) ---
+
+IMU_PORT = "/dev/serial/by-id/usb-FTDI_test-if00-port0"
+
+
+def _helios_wit(params=None):
+    doc = _helios()
+    doc["sensors"]["imu"]["params"] = {"port": IMU_PORT} if params is None else params
+    return doc
+
+
+def test_imu_config_rendered(tmp_path):
+    files = render_configs(load_robot(_write(tmp_path, _helios_wit({"port": IMU_PORT, "baud": 230400}))),
+                           load_site(SITE), {}, REPO)
+    imu = dict(files["imu.json"])
+    assert imu.pop("_comment")
+    assert imu == {"port": IMU_PORT, "baud": 230400, "slave_id": 80, "timeout_ms": 8, "frame_id": "imu"}
+
+
+def test_imu_port_required(tmp_path):
+    with pytest.raises(ProfileError) as e:
+        render_configs(load_robot(_write(tmp_path, _helios_wit({}))), load_site(SITE), {}, REPO)
+    assert "sensors.imu.params.port" in str(e.value)
+
+
+def test_imu_unknown_param_rejected(tmp_path):
+    with pytest.raises(ProfileError) as e:
+        render_configs(load_robot(_write(tmp_path, _helios_wit({"port": IMU_PORT, "speed": 1}))),
+                       load_site(SITE), {}, REPO)
+    assert "sensors.imu.params.speed" in str(e.value)
+
+
+def test_dataflow_with_separate_imu(tmp_path):
+    text = render_dataflow(load_robot(_write(tmp_path, _helios_wit())), load_site(SITE), REPO)
+    assert "@IMU" not in text
+    nodes = {n["id"]: n for n in yaml.safe_load(text)["nodes"]}
+    assert nodes["rslidar"]["args"] == "gen/lidar.json"
+    assert nodes["rslidar"]["env"]["POINT_CLOUD_FORMAT"] == "XYZITRR"
+    imu = nodes["imu"]
+    assert imu["path"] == "../../build/modules/drivers/wit_imu_dora/wit_imu_dora_node"
+    assert imu["args"] == "gen/imu.json" and imu["outputs"] == ["imu"]
+    assert imu["inputs"]["tick"] == {"source": "dora/timer/millis/5", "queue_size": 1}
+    for consumer in ("super_lio", "hdl"):
+        assert nodes[consumer]["inputs"]["imu"]["source"] == "imu/imu"
+        assert nodes[consumer]["inputs"]["pointcloud"]["source"] == "rslidar/pointcloud"

@@ -61,22 +61,32 @@ def _driver_file(name):
 def check_names(robot):
     """The profile's names that become directories, files, node ids and shell words."""
     rfile = _robot_file(robot)
-    for field, value, what in (("robot", robot["robot"], NAME_RE), ("robot_id", robot["robot_id"], NAME_RE),
-                               ("apps_dir", robot["apps_dir"], NAME_RE),
-                               ("dataflow_name", robot["dataflow_name"], NAME_RE),
-                               ("chassis.node_id", robot["chassis"]["node_id"], ID_RE),
-                               ("chassis.driver", robot["chassis"]["driver"], NAME_RE),
-                               ("sensors.lidar.driver", robot["sensors"]["lidar"]["driver"], NAME_RE)):
+    names = [("robot", robot["robot"], NAME_RE), ("robot_id", robot["robot_id"], NAME_RE),
+             ("apps_dir", robot["apps_dir"], NAME_RE),
+             ("dataflow_name", robot["dataflow_name"], NAME_RE),
+             ("chassis.node_id", robot["chassis"]["node_id"], ID_RE),
+             ("chassis.driver", robot["chassis"]["driver"], NAME_RE),
+             ("sensors.lidar.driver", robot["sensors"]["lidar"]["driver"], NAME_RE)]
+    if robot["sensors"]["imu"] is not None:
+        names.append(("sensors.imu.driver", robot["sensors"]["imu"]["driver"], NAME_RE))
+    for field, value, what in names:
         if not what.fullmatch(value):
             raise ProfileError("%s: %s: %r: only letters, digits and %s, not starting with %s"
                                % (rfile, field, value, "_-" if what is ID_RE else "_.-",
                                   "a digit or -" if what is ID_RE else ". or -"))
 
 
+_DRIVER_FIELDS = {"chassis": ("chassis", "driver"), "lidar": ("sensors", "lidar", "driver"),
+                  "imu": ("sensors", "imu", "driver")}
+
+
 def _driver(kind, robot, repo):
-    """(descriptor, its file name) of the robot's chassis or lidar driver; its top-level fields checked."""
-    field = "chassis.driver" if kind == "chassis" else "sensors.lidar.driver"
-    name = robot["chassis"]["driver"] if kind == "chassis" else robot["sensors"]["lidar"]["driver"]
+    """(descriptor, its file name) of the robot's chassis, lidar or (separate) IMU driver; top-level fields checked."""
+    path = _DRIVER_FIELDS[kind]
+    field = ".".join(path)
+    name = robot
+    for k in path:
+        name = name[k]
     dfile = _driver_file(name)
     d = load_driver(name, os.path.join(str(repo), DRIVERS_DIR))
     for key in d:
@@ -91,8 +101,10 @@ def _driver(kind, robot, repo):
 
 
 def load_drivers(robot, repo):
-    """Both drivers of the robot, checked as _driver does: {"lidar": (descriptor, file), "chassis": (...)}."""
-    return {kind: _driver(kind, robot, repo) for kind in ("lidar", "chassis")}
+    """The robot's drivers, checked as _driver does: {"lidar": (descriptor, file), "chassis": (...)}, and "imu" when
+    the robot has a separate IMU (sensors.imu)."""
+    kinds = ("lidar", "chassis") + (("imu",) if robot["sensors"]["imu"] is not None else ())
+    return {kind: _driver(kind, robot, repo) for kind in kinds}
 
 
 # --- YAML text ---
@@ -264,7 +276,9 @@ def render_dataflow(robot, site, repo, render_id=None):
     check_names(robot)
     rfile = _robot_file(robot)
     drivers = load_drivers(robot, repo)
-    for kind, field in (("lidar", "sensors.lidar.driver"), ("chassis", "chassis.driver")):
+    for kind, field in (("lidar", "sensors.lidar.driver"), ("chassis", "chassis.driver"), ("imu", "sensors.imu.driver")):
+        if kind not in drivers:
+            continue
         d, dfile = drivers[kind]
         if not d["implemented"]:
             raise ProfileError("%s: %s: driver %s is not implemented (%s: implemented: false)"
@@ -280,10 +294,18 @@ def render_dataflow(robot, site, repo, render_id=None):
         raise ProfileError("%s: node.id: expected the lidar node's id (letters, digits, _ and -), got %r"
                            % (lfile, lidar_id))
     chassis_id = robot["chassis"]["node_id"]
-    # @IMU@: the node whose imu output super_lio and hdl read -- the lidar's built-in IMU (a separate IMU's
-    # node block comes with the imu drivers)
-    subst = {"@GEN@": GEN_DIR, "@LIDAR@": lidar_id, "@CHASSIS@": chassis_id, "@IMU@": lidar_id}
+    # @IMU@: the node whose imu output super_lio and hdl read -- the lidar (its built-in IMU), or the separate IMU's
+    # node (sensors.imu), whose block goes where @IMU_NODE@ is (that line is dropped without a separate IMU)
+    imu_id, ifile = lidar_id, None
+    if "imu" in drivers:
+        imu, ifile = drivers["imu"]
+        imu_id = imu["node"].get("id")
+        if not isinstance(imu_id, str) or not ID_RE.fullmatch(imu_id) or imu_id in (lidar_id, chassis_id):
+            raise ProfileError("%s: node.id: expected the IMU node's id (letters, digits, _ and -; not the lidar's "
+                               "or the chassis's), got %r" % (ifile, imu_id))
+    subst = {"@GEN@": GEN_DIR, "@LIDAR@": lidar_id, "@CHASSIS@": chassis_id, "@IMU@": imu_id}
     blocks = {
+        "@IMU_NODE@": _emit_node(_node_block("imu", imu, ifile, imu_id, subst)) if ifile else "",
         "@LIDAR_NODE@": _emit_node(_node_block("lidar", lidar, lfile, lidar_id, subst)),
         "@CHASSIS_NODE@": _emit_node(_node_block("chassis", drivers["chassis"][0], drivers["chassis"][1],
                                                  chassis_id, subst)),
@@ -298,7 +320,8 @@ def render_dataflow(robot, site, repo, render_id=None):
             if line.strip() in placed:
                 raise ProfileError("%s: %s: more than once" % (DATAFLOW_TEMPLATE, line.strip()))
             placed.add(line.strip())
-            lines.append(blocks[line.strip()])
+            if blocks[line.strip()]:
+                lines.append(blocks[line.strip()])
             continue
         for k, v in inline.items():
             line = line.replace(k, v)
@@ -313,7 +336,7 @@ def render_dataflow(robot, site, repo, render_id=None):
     banner = [
         "# Generated by tools/profile/render.py from robots/%s/robot.yaml and sites/%s/site.yaml; do not edit."
         % (robot["robot"], site["site"]),
-        "# Change the profiles, the drivers (%s, %s)" % (lfile, drivers["chassis"][1]),
+        "# Change the profiles, the drivers (%s)" % ", ".join([lfile] + ([ifile] if ifile else []) + [drivers["chassis"][1]]),
         "# or the template (%s), then render again." % DATAFLOW_TEMPLATE,
         "# Run from this directory (nodes use paths relative to it): dora start %s%s --name %s  (or autostart.sh)"
         % (name, DATAFLOW_SUFFIX, name),
@@ -322,8 +345,11 @@ def render_dataflow(robot, site, repo, render_id=None):
         banner.append("# render id: %s" % _render_id(render_id))
     text = "\n".join(banner + lines) + "\n"
     cfile = drivers["chassis"][1]
-    _check_graph(text, {lidar_id: (lfile, "node.id"), chassis_id: (rfile, "chassis.node_id")},
-                 {lidar_id: lfile, chassis_id: cfile})
+    owners = {lidar_id: (lfile, "node.id"), chassis_id: (rfile, "chassis.node_id")}
+    files = {lidar_id: lfile, chassis_id: cfile}
+    if ifile:
+        owners[imu_id], files[imu_id] = (ifile, "node.id"), ifile
+    _check_graph(text, owners, files)
     return text
 
 
