@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """render.py --robot NAME --site NAME [--configs-only [--out DIR]] [--repo DIR] [--env-file FILE]
+render.py --robot NAME --flow mapping --map-dir DIR [--repo DIR]
+render.py --robot NAME --site NAME --flow localization [--log-dir DIR] [--repo DIR]
 
 Renders robots/<robot>/robot.yaml and sites/<site>/site.yaml (with robots/_drivers/, the module defaults and
 tools/profile/templates/) into apps/<apps_dir>/ of the repository:
@@ -10,6 +12,14 @@ tools/profile/templates/) into apps/<apps_dir>/ of the repository:
 All are generated files: git-ignored, never edited. The dataflow's banner ("# render id: <id>") and bringup.env
 (RENDER_ID=<id>) carry the same render id: 16 hex digits of a sha256 over every file of the render (without the id).
 
+--flow          nav (the default: everything above), mapping or localization. Neither of the last two has a chassis, a
+                planner or a controller (the car is driven by its RC remote), and neither writes bringup.env:
+  mapping       no --site (none exists before a map is made); needs --map-dir DIR, absolute: super_lio saves
+                DIR/map.pcd when dora stops the dataflow gracefully, nav_logger writes DIR/log. Writes
+                <dataflow_name>-mapping.gen.yml and gen/{lidar.json, imu.json (a separate IMU), super_lio_mapping.yaml}.
+  localization  needs --site; --log-dir DIR (absolute) is nav_logger's NAV_LOG_DIR (default: nav_logger's own).
+                Writes <dataflow_name>-localization.gen.yml and the node configs and bridge.json of the nav render.
+                Not with --configs-only.
 --configs-only  the node configs and bridge.json only (no dataflow, no bringup.env); a driver that is not
                 implemented yet is no error then.
 --out DIR       with --configs-only only: write them into DIR instead of apps/<apps_dir>/gen/ (sims and tests,
@@ -37,8 +47,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from profile_lib.render_configs import dumps_config, render_configs  # noqa: E402
-from profile_lib.render_dataflow import (DATAFLOW_SUFFIX, DECLARED_ENV, GEN_DIR, NAME_RE, check_names,  # noqa: E402
+from profile_lib.render_configs import dumps_config, render_configs, render_mapping_configs  # noqa: E402
+from profile_lib.render_dataflow import (DATAFLOW_SUFFIX, DECLARED_ENV, FLOWS, GEN_DIR, NAME_RE, check_names,  # noqa: E402
                                          load_drivers, render_bridge, render_bringup_env, render_dataflow)
 from profile_lib.schema import ProfileError, load_robot, load_site  # noqa: E402
 
@@ -81,16 +91,19 @@ def declared_env(env_file, environ):
 
 
 def load_profiles(repo, robot_name, site_name):
-    """robots/<robot_name>/robot.yaml and sites/<site_name>/site.yaml; each must name its own directory."""
+    """robots/<robot_name>/robot.yaml and sites/<site_name>/site.yaml; each must name its own directory. site_name
+    None (the mapping flow): (robot, None)."""
     for flag, name, kind in (("--robot", robot_name, "robots"), ("--site", site_name, "sites")):
-        if not NAME_RE.fullmatch(name):
+        if name is not None and not NAME_RE.fullmatch(name):
             raise ProfileError("%s: %r is not a profile name (a directory in %s/)" % (flag, name, kind))
     robot_path = os.path.join(str(repo), "robots", robot_name, "robot.yaml")
-    site_path = os.path.join(str(repo), "sites", site_name, "site.yaml")
     robot = load_robot(robot_path)
     if robot["robot"] != robot_name:
         raise ProfileError("%s: robot: %r does not match its directory robots/%s/"
                            % (robot_path, robot["robot"], robot_name))
+    if site_name is None:
+        return robot, None
+    site_path = os.path.join(str(repo), "sites", site_name, "site.yaml")
     site = load_site(site_path)
     if site["site"] != site_name:
         raise ProfileError("%s: site: %r does not match its directory sites/%s/" % (site_path, site["site"], site_name))
@@ -106,27 +119,38 @@ def compute_render_id(files):
     return h.hexdigest()[:16]
 
 
-def render_outputs(repo, robot_name, site_name, env, configs_only=False, out_dir=None):
+def render_outputs(repo, robot_name, site_name, env, configs_only=False, out_dir=None, flow="nav", map_dir=None,
+                   log_dir=None):
     """One render, nothing written yet: (directory of the configs, [(path, text)] in the order write_outputs renames
-    them, render id). ProfileError on any profile error. out_dir: configs-only output somewhere else than gen/."""
+    them, render id). ProfileError on any profile error. out_dir: configs-only output somewhere else than gen/.
+    flow "mapping" / "localization": see render_dataflow; no bringup.env, and mapping has no site (site_name None)
+    and writes only the configs it needs (render_mapping_configs)."""
     robot, site = load_profiles(repo, robot_name, site_name)
     check_names(robot)
-    load_drivers(robot, repo)
+    nav = flow == "nav"
+    load_drivers(robot, repo, chassis=nav)
     app = os.path.join(str(repo), "apps", robot["apps_dir"])
     gen = os.path.abspath(out_dir) if out_dir is not None else os.path.join(app, GEN_DIR)
-    configs = {name: dumps_config(name, value) for name, value in render_configs(robot, site, env, repo).items()}
-    configs["bridge.json"] = dumps_config("bridge.json", render_bridge(robot, site, env, repo))
-    flow = robot["dataflow_name"] + DATAFLOW_SUFFIX
+    if flow == "mapping":
+        raw = render_mapping_configs(robot, repo, map_dir)
+    else:
+        raw = render_configs(robot, site, env, repo)
+    configs = {name: dumps_config(name, value) for name, value in raw.items()}
+    if flow != "mapping":
+        configs["bridge.json"] = dumps_config("bridge.json", render_bridge(robot, site, env, repo))
+    dataflow = robot["dataflow_name"] + ("" if nav else "-" + flow) + DATAFLOW_SUFFIX
+    kw = dict(flow=flow, map_dir=map_dir, log_dir=log_dir)
     named = {GEN_DIR + "/" + name: text for name, text in configs.items()}   # names relative to apps/<apps_dir>/
     if not configs_only:
-        named[flow] = render_dataflow(robot, site, repo)
-        named[GEN_DIR + "/bringup.env"] = render_bringup_env(robot, repo)
+        named[dataflow] = render_dataflow(robot, site, repo, **kw)
+        if nav:
+            named[GEN_DIR + "/bringup.env"] = render_bringup_env(robot, repo)
     rid = compute_render_id(named)
     files = []
     if not configs_only:          # first and last: a set renamed only in part shows as two different ids
-        files.append((os.path.join(app, flow), render_dataflow(robot, site, repo, render_id=rid)))
+        files.append((os.path.join(app, dataflow), render_dataflow(robot, site, repo, render_id=rid, **kw)))
     files += [(os.path.join(gen, name), configs[name]) for name in sorted(configs)]
-    if not configs_only:
+    if not configs_only and nav:
         files.append((os.path.join(gen, "bringup.env"), render_bringup_env(robot, repo, render_id=rid)))
     return gen, files, rid
 
@@ -211,20 +235,40 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="render.py", description="Render a robot profile and a site profile into "
                                      "apps/<apps_dir>/ (dataflow, gen/ node configs, bridge.json, bringup.env).")
     parser.add_argument("--robot", required=True, help="robots/<ROBOT>/robot.yaml")
-    parser.add_argument("--site", required=True, help="sites/<SITE>/site.yaml")
+    parser.add_argument("--site", help="sites/<SITE>/site.yaml (not with --flow mapping)")
+    parser.add_argument("--flow", choices=FLOWS, default="nav",
+                        help="nav (default), or mapping / localization: no chassis, planner or controller")
+    parser.add_argument("--map-dir", help="--flow mapping: absolute directory super_lio saves map.pcd into "
+                                          "(nav_logger writes MAP_DIR/log)")
+    parser.add_argument("--log-dir", help="--flow localization: absolute directory for nav_logger (NAV_LOG_DIR)")
     parser.add_argument("--configs-only", action="store_true",
                         help="node configs and bridge.json only; unimplemented drivers are no error")
     parser.add_argument("--out", help="with --configs-only: write into OUT instead of apps/<apps_dir>/gen/")
     parser.add_argument("--repo", default=default_repo(), help="repository root (default: %(default)s)")
     parser.add_argument("--env-file", help="KEY=VALUE file for NAV_VIZ_CMD_GOAL_ENABLED (default: the environment)")
     args = parser.parse_args(argv)
+    if args.flow != "nav" and args.configs_only:
+        parser.error("--configs-only does not go with --flow %s (that flow renders its dataflow and the configs it "
+                     "needs together)" % args.flow)
+    if args.flow == "mapping":
+        if args.site is not None:
+            parser.error("--site: not with --flow mapping (no site exists before a map is made)")
+        if args.map_dir is None:
+            parser.error("--flow mapping needs --map-dir DIR (an absolute directory for the map)")
+    elif args.site is None:
+        parser.error("the following arguments are required: --site")
+    if args.map_dir is not None and args.flow != "mapping":
+        parser.error("--map-dir goes with --flow mapping only")
+    if args.log_dir is not None and args.flow != "localization":
+        parser.error("--log-dir goes with --flow localization only")
     if args.out is not None and (not args.configs_only or not args.out):
         parser.error("--out DIR needs --configs-only (a full render writes apps/<apps_dir>/gen/, which the dataflow "
                      "names)" if not args.configs_only else "--out: empty directory name")
     repo = os.path.abspath(args.repo)
     try:
         env = declared_env(args.env_file, os.environ)
-        gen, files, rid = render_outputs(repo, args.robot, args.site, env, args.configs_only, args.out)
+        gen, files, rid = render_outputs(repo, args.robot, args.site, env, args.configs_only, args.out,
+                                         args.flow, args.map_dir, args.log_dir)
     except ProfileError as e:
         print("render.py: %s" % str(e).replace("\n", " "), file=sys.stderr)
         return 2
@@ -235,8 +279,9 @@ def main(argv=None):
         return 1
     flow = [os.path.basename(p) for p, _ in files if p.endswith(DATAFLOW_SUFFIX)]
     in_gen = sum(1 for p, _ in files if os.path.dirname(p) == gen)
-    print("render.py: robots/%s + sites/%s -> %s%s (%d files), render id %s"
-          % (args.robot, args.site, flow[0] + " + " if flow else "", gen, in_gen, rid))
+    print("render.py: robots/%s%s -> %s%s (%d files), render id %s"
+          % (args.robot, " + sites/" + args.site if args.site else "", flow[0] + " + " if flow else "", gen, in_gen,
+             rid))
     return 0
 
 

@@ -20,12 +20,18 @@ import shlex
 
 import yaml
 
-from .render_configs import DRIVERS_DIR, _robot_file, check_imu_source, planner_for
+from .render_configs import DRIVERS_DIR, _robot_file, check_abs_dir, check_imu_source, planner_for
 from .schema import ProfileError, load_driver
 
 TEMPLATES = "tools/profile/templates"
 DATAFLOW_TEMPLATE = TEMPLATES + "/dataflow_common.yml"
 BRIDGE_TEMPLATE = TEMPLATES + "/bridge.json"
+FLOWS = ("nav", "mapping", "localization")      # nav: the navigation dataflow; the others never move the car
+FLOW_TEMPLATES = {"nav": DATAFLOW_TEMPLATE, "mapping": TEMPLATES + "/dataflow_mapping.yml",
+                  "localization": TEMPLATES + "/dataflow_localization.yml"}
+NAV_LOGGER_PATH = "../tracer/nav_logger.py"   # the new flows' @NAV_LOGGER@: nav_logger.py lives in apps/tracer/, and
+                                              # nodes run in apps/<apps_dir>/ (the nav template's bare name only works
+                                              # for apps_dir tracer)
 GEN_DIR = "gen"                       # node configs, next to the dataflow: apps/<apps_dir>/gen/
 DATAFLOW_SUFFIX = ".gen.yml"
 DECLARED_ENV = ("NAV_VIZ_CMD_GOAL_ENABLED",)   # the only variables a render reads (NAV_VIZ_BRIDGE_CONFIG: autostart.sh)
@@ -100,10 +106,11 @@ def _driver(kind, robot, repo):
     return d, dfile
 
 
-def load_drivers(robot, repo):
+def load_drivers(robot, repo, chassis=True):
     """The robot's drivers, checked as _driver does: {"lidar": (descriptor, file), "chassis": (...)}, and "imu" when
-    the robot has a separate IMU (sensors.imu)."""
-    kinds = ("lidar", "chassis") + (("imu",) if robot["sensors"]["imu"] is not None else ())
+    the robot has a separate IMU (sensors.imu). chassis=False: no chassis driver (the mapping and localization flows
+    have no chassis)."""
+    kinds = ("lidar",) + (("chassis",) if chassis else ()) + (("imu",) if robot["sensors"]["imu"] is not None else ())
     return {kind: _driver(kind, robot, repo) for kind in kinds}
 
 
@@ -243,14 +250,14 @@ def _emit_node(node):
 
 # --- the dataflow ---
 
-def _check_graph(text, id_owner, node_owner):
+def _check_graph(text, id_owner, node_owner, template=DATAFLOW_TEMPLATE):
     """Unique node ids, and every input's source is an output of a node. So that an error names the file to fix:
     id_owner = {driver node id: (file, field) that sets the id}, node_owner = {driver node id: its driver file}."""
     nodes = yaml.safe_load(text)["nodes"]
     outputs = {}
     for n in nodes:
         if n["id"] in outputs:
-            f, field = id_owner.get(n["id"], (DATAFLOW_TEMPLATE, "nodes"))
+            f, field = id_owner.get(n["id"], (template, "nodes"))
             raise ProfileError("%s: %s: %r is already a node of the dataflow (%s)"
                                % (f, field, n["id"], ", ".join(m["id"] for m in nodes)))
         outputs[n["id"]] = set(n.get("outputs") or [])
@@ -267,15 +274,49 @@ def _check_graph(text, id_owner, node_owner):
                 raise ProfileError("%s: node.outputs: the dataflow's input %s.%s needs %s, which the driver's node "
                                    "does not output" % (node_owner[node], n["id"], name, src))
             raise ProfileError("%s: %s.inputs.%s: %s is not an output of any node"
-                               % (DATAFLOW_TEMPLATE, n["id"], name, src))
+                               % (template, n["id"], name, src))
 
 
-def render_dataflow(robot, site, repo, render_id=None):
+def _expand(repo, template, blocks, inline):
+    """The template's text as lines: "##" lines dropped; a line that is alone a key of blocks becomes that block (and
+    is dropped when the block is empty); the other lines get the inline placeholders filled."""
+    lines, placed = [], set()
+    for line in _read_text(repo, template).splitlines():
+        if line.startswith("##"):
+            continue                                   # notes on the template itself
+        if line.strip() in blocks:
+            if line.strip() in placed:
+                raise ProfileError("%s: %s: more than once" % (template, line.strip()))
+            placed.add(line.strip())
+            if blocks[line.strip()]:
+                lines.append(blocks[line.strip()])
+            continue
+        for k, v in inline.items():
+            line = line.replace(k, v)
+        m = PLACEHOLDER_RE.search(line)
+        if m:
+            raise ProfileError("%s: unknown placeholder %s" % (template, m.group()))
+        lines.append(line)
+    for k in sorted(set(blocks) - placed):
+        raise ProfileError("%s: %s: missing (the line where the driver's node goes)" % (template, k))
+    return lines
+
+
+def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None, log_dir=None):
     """The dataflow apps/<apps_dir>/<dataflow_name>.gen.yml as text. ProfileError when a driver is not implemented.
-    render_id (render.py): written into the banner as "# render id: <id>", as RENDER_ID into bringup.env."""
+    render_id (render.py): written into the banner as "# render id: <id>", as RENDER_ID into bringup.env.
+
+    flow: "nav" (the navigation dataflow, apps/<apps_dir>/<dataflow_name>.gen.yml), or "mapping" / "localization"
+    (<dataflow_name>-mapping.gen.yml / -localization.gen.yml): sensors, super_lio or the localization chain, and a
+    nav_logger -- no chassis, no planner, no controller. mapping: site is None (none exists before a map is made),
+    map_dir (absolute) is where super_lio saves map.pcd and nav_logger writes <map_dir>/log. localization: log_dir
+    (absolute, optional) is nav_logger's NAV_LOG_DIR; without it the logger keeps its own default, as in nav."""
+    if flow not in FLOWS:
+        raise ProfileError("--flow: expected one of %s, got %r" % (", ".join(FLOWS), flow))
+    nav = flow == "nav"
     check_names(robot)
     rfile = _robot_file(robot)
-    drivers = load_drivers(robot, repo)
+    drivers = load_drivers(robot, repo, chassis=nav)
     for kind, field in (("lidar", "sensors.lidar.driver"), ("chassis", "chassis.driver"), ("imu", "sensors.imu.driver")):
         if kind not in drivers:
             continue
@@ -283,9 +324,16 @@ def render_dataflow(robot, site, repo, render_id=None):
         if not d["implemented"]:
             raise ProfileError("%s: %s: driver %s is not implemented (%s: implemented: false)"
                                % (rfile, field, d["name"], dfile))
-    pcd = site["map"]["pcd"]
-    if "\n" in pcd:
-        raise ProfileError("%s: map.pcd: expected a one-line path" % _site_file(site))
+    if flow == "mapping":
+        if site is not None:
+            raise ProfileError("--site: a mapping render has no site")
+        check_abs_dir(map_dir, "--map-dir")
+    else:
+        pcd = site["map"]["pcd"]
+        if "\n" in pcd:
+            raise ProfileError("%s: map.pcd: expected a one-line path" % _site_file(site))
+        if log_dir is not None:
+            check_abs_dir(log_dir, "--log-dir")
 
     lidar, lfile = drivers["lidar"]
     check_imu_source(robot, lidar)
@@ -303,54 +351,56 @@ def render_dataflow(robot, site, repo, render_id=None):
         if not isinstance(imu_id, str) or not ID_RE.fullmatch(imu_id) or imu_id in (lidar_id, chassis_id):
             raise ProfileError("%s: node.id: expected the IMU node's id (letters, digits, _ and -; not the lidar's "
                                "or the chassis's), got %r" % (ifile, imu_id))
-    planner_config, planner_bin = planner_for(robot)
-    subst = {"@GEN@": GEN_DIR, "@PLANNER_CONFIG@": planner_config, "@PLANNER_PATH@": "../../build/" + planner_bin, "@LIDAR@": lidar_id, "@CHASSIS@": chassis_id, "@IMU@": imu_id}
+    subst = {"@GEN@": GEN_DIR, "@LIDAR@": lidar_id, "@IMU@": imu_id}
+    if nav:
+        planner_config, planner_bin = planner_for(robot)
+        subst.update({"@PLANNER_CONFIG@": planner_config, "@PLANNER_PATH@": "../../build/" + planner_bin,
+                      "@CHASSIS@": chassis_id})
     blocks = {
         "@IMU_NODE@": _emit_node(_node_block("imu", imu, ifile, imu_id, subst)) if ifile else "",
         "@LIDAR_NODE@": _emit_node(_node_block("lidar", lidar, lfile, lidar_id, subst)),
-        "@CHASSIS_NODE@": _emit_node(_node_block("chassis", drivers["chassis"][0], drivers["chassis"][1],
-                                                 chassis_id, subst)),
     }
-    inline = dict(subst, **{"@MAP_PCD@": _scalar(pcd)})
+    if nav:
+        blocks["@CHASSIS_NODE@"] = _emit_node(_node_block("chassis", drivers["chassis"][0], drivers["chassis"][1],
+                                                          chassis_id, subst))
+    inline = dict(subst)
+    if flow == "mapping":
+        inline["@NAV_LOGGER@"] = NAV_LOGGER_PATH
+        inline["@LOG_DIR@"] = _scalar(os.path.join(map_dir, "log"))
+    else:
+        inline["@MAP_PCD@"] = _scalar(pcd)
+    if flow == "localization":
+        inline["@NAV_LOGGER@"] = NAV_LOGGER_PATH
+        blocks["@NAV_LOGGER_ENV@"] = "    env:\n      NAV_LOG_DIR: %s" % _scalar(log_dir) if log_dir else ""
 
-    lines, placed = [], set()
-    for line in _read_text(repo, DATAFLOW_TEMPLATE).splitlines():
-        if line.startswith("##"):
-            continue                                   # notes on the template itself
-        if line.strip() in blocks:
-            if line.strip() in placed:
-                raise ProfileError("%s: %s: more than once" % (DATAFLOW_TEMPLATE, line.strip()))
-            placed.add(line.strip())
-            if blocks[line.strip()]:
-                lines.append(blocks[line.strip()])
-            continue
-        for k, v in inline.items():
-            line = line.replace(k, v)
-        m = PLACEHOLDER_RE.search(line)
-        if m:
-            raise ProfileError("%s: unknown placeholder %s" % (DATAFLOW_TEMPLATE, m.group()))
-        lines.append(line)
-    for k in sorted(set(blocks) - placed):
-        raise ProfileError("%s: %s: missing (the line where the driver's node goes)" % (DATAFLOW_TEMPLATE, k))
+    template = FLOW_TEMPLATES[flow]
+    lines = _expand(repo, template, blocks, inline)
 
-    name = robot["dataflow_name"]
+    name = robot["dataflow_name"] if nav else "%s-%s" % (robot["dataflow_name"], flow)
+    srcs = "robots/%s/robot.yaml and sites/%s/site.yaml" % (robot["robot"], site["site"]) if site else \
+        "robots/%s/robot.yaml" % robot["robot"]
     banner = [
-        "# Generated by tools/profile/render.py from robots/%s/robot.yaml and sites/%s/site.yaml; do not edit."
-        % (robot["robot"], site["site"]),
-        "# Change the profiles, the drivers (%s)" % ", ".join([lfile] + ([ifile] if ifile else []) + [drivers["chassis"][1]]),
-        "# or the template (%s), then render again." % DATAFLOW_TEMPLATE,
+        "# Generated by tools/profile/render.py from %s; do not edit." % srcs,
+        "# Change the profiles, the drivers (%s)" % ", ".join([lfile] + ([ifile] if ifile else [])
+                                                               + ([drivers["chassis"][1]] if nav else [])),
+        "# or the template (%s), then render again." % template,
         "# Run from this directory (nodes use paths relative to it): dora start %s%s --name %s  (or autostart.sh)"
         % (name, DATAFLOW_SUFFIX, name),
     ]
+    if not nav:
+        banner[-1] = banner[-1].replace("  (or autostart.sh)", "")
+        banner.append("# The %s flow has no chassis and no planner: the car is driven by the RC remote only."
+                      % flow)
     if render_id is not None:
         banner.append("# render id: %s" % _render_id(render_id))
     text = "\n".join(banner + lines) + "\n"
-    cfile = drivers["chassis"][1]
-    owners = {lidar_id: (lfile, "node.id"), chassis_id: (rfile, "chassis.node_id")}
-    files = {lidar_id: lfile, chassis_id: cfile}
+    owners = {lidar_id: (lfile, "node.id")}
+    files = {lidar_id: lfile}
+    if nav:
+        owners[chassis_id], files[chassis_id] = (rfile, "chassis.node_id"), drivers["chassis"][1]
     if ifile:
         owners[imu_id], files[imu_id] = (ifile, "node.id"), ifile
-    _check_graph(text, owners, files)
+    _check_graph(text, owners, files, template)
     return text
 
 
