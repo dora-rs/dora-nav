@@ -112,6 +112,49 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `start_pose` | 车体冷启动位姿 `{x, y, yaw_deg}`（角度单位是度）。hdl 的初始位姿由它和雷达安装复合得到 |
 | `test_goals` | 可不写，默认 `[]`。一致性仿真用的目标点列表 `[{id, x, y, yaw_deg}]`（地图坐标系，`id` 不重复，`yaw_deg` 默认 0，单位度） |
 
+## 做一个新场地（不用 ROS）
+
+没有现成的地图、也没有 ROS 的建图工具时，用传感器档案自己建图：建图数据流只有雷达（和独立 IMU）、`super_lio`（里程计，同时存点云地图）和 `nav_logger`（记轨迹）；没有底盘节点，也没有任何节点输出 `cmd_vel`，**车只由遥控器开**。再用 `tools/map/` 的两个工具做栅格地图、检查定位（工具本身的用法和判据见 `tools/map/README.md`）。下面的 `<档案>` 是装了雷达（和 IMU）的机器人档案，`<地图目录>` 是你选的**绝对路径**目录，`<场地>` 是新场地名。
+
+1. **生成建图数据流。**
+   ```bash
+   python3 tools/profile/render.py --robot <档案> --flow mapping --map-dir <地图目录>
+   ```
+   写 `apps/<apps_dir>/<dataflow_name>-mapping.gen.yml` 和 `apps/<apps_dir>/gen/` 里建图要的配置（雷达、IMU、`super_lio_mapping.yaml`）；没有 `bringup.env`。不要带 `--site`（建图时还没有场地）和 `--configs-only`（只给 `nav` 流用），带了退出码 2。
+   - **`lio.map.*` 五个键由生成器强制：** `save_map: true`、`save_map_dir: <地图目录>`、`map_name: map.pcd`、`if_filter: true`、`ds_size: 0.05`。`robot.yaml` 里 `modules.super_lio` 对这五个键写的任何值，建图流里都**不起作用**（不报错也不提示）；别的 `super_lio` 参数照常生效。
+   - 里程计轨迹由 `nav_logger`（`apps/tracer/nav_logger.py`，数据流里写成 `../tracer/nav_logger.py`）写到 `<地图目录>/log/<YYYYmmdd_HHMMSS>/lio_odom.jsonl`。
+2. **车停在起点标记上，启动。** 在 `apps/<apps_dir>/` 里：
+   ```bash
+   dora start <dataflow_name>-mapping.gen.yml --name <dataflow_name>-mapping
+   ```
+   车停的这一点就是建图起点：**地图原点 (0, 0) 和朝向就是这时 `base_footprint` 的位置和朝向**，不是别的什么点。之后每次定位运行都要从同一个标记出发，`site.yaml` 的 `start_pose` 才是 `{x: 0, y: 0, yaw_deg: 0}`。
+3. **遥控慢开一两圈，回到标记。** 慢（里程计靠匹配，快了会漂），把要用的区域都扫到，最后回到起点标记停住（闭环误差就是这时的回位偏差）。
+4. **用 `dora stop` 停，不要用 `dora kill`。**
+   ```bash
+   dora stop --name <dataflow_name>-mapping
+   ```
+   `super_lio` 只在收到正常的停止时才合并并写 `<地图目录>/map.pcd`；`dora kill`、进程崩溃、断电都不会存。别给 `dora stop` 加很短的 `--grace-duration`：超时会强杀，也存不下来。停完先看 `ls -l <地图目录>/map.pcd`。
+   - **没有 `map.pcd` 时：** 建图期间 `super_lio` 把分段点云写在 `<地图目录>/PCD/scans_<N>.pcd`。第 5 步的 `--pcd` 可以一次给好几个，合并着用：`--pcd <地图目录>/PCD/scans_*.pcd`。轨迹还在 `log/` 里，所以栅格照样能做。
+5. **点云地图 → 栅格地图。**
+   ```bash
+   python3 tools/map/pcd_to_grid.py --pcd <地图目录>/map.pcd --out <地图目录> --z-min <m> --z-max <m> \
+       --trajectory <地图目录>/log/<YYYYmmdd_HHMMSS>/lio_odom.jsonl
+   ```
+   写 `<地图目录>/map.pgm` 和 `map.yaml`。**高度带 `--z-min` / `--z-max` 是地图坐标系的高度，相对地面**（地图原点在建图起点的地面上，不是在雷达上）。先随便给个高度带跑一遍，看打印的地面高度直方图：地面（最密的低档）应在 z ≈ 0；差得多说明传感器档案里的安装量不对，要先改档案再重新建图。然后 `--z-min` 取地面以上、高过地面起伏和噪声的一点，`--z-max` 取略高于车体的高度，再跑一遍。打印的孤立障碍格要看一眼：是噪点就加 `--drop-isolated`。把栅格打开看（`map.pgm` 是普通的 PGM 图），不对就调高度带。
+6. **写 `sites/<场地>/site.yaml`。** 字段见上面"场地档案"。`map.pcd` 和 `map.grid_yaml` 写第 4、5 步的绝对路径；`start_pose: {x: 0.0, y: 0.0, yaw_deg: 0.0}`（原点就是建图起点）。注释里写怎么重新生成这张地图（第 1–5 步的命令）。地图不进仓库。
+7. **生成定位数据流，跑，检查。**
+   ```bash
+   python3 tools/profile/render.py --robot <档案> --flow localization --site <场地> [--log-dir <运行记录目录>]
+   ```
+   写 `apps/<apps_dir>/<dataflow_name>-localization.gen.yml` 和它要的 `gen/` 配置。数据流里有定位（`hdl`、`loc_refine`、`loc_trust`）、位姿融合和 `nav_logger`，没有底盘、规划器、控制器。`--log-dir` 是 `nav_logger` 的记录目录（绝对路径），不写就用 `nav_logger` 自己的默认目录。在 `apps/<apps_dir>/` 里 `dora start <dataflow_name>-localization.gen.yml --name <dataflow_name>-localization`，车停在建图起点标记上，跑够后 `dora stop --name <dataflow_name>-localization`，对记录目录下最新的 `<YYYYmmdd_HHMMSS>/` 判定：
+   ```bash
+   python3 tools/map/loc_check.py <运行记录目录>/<YYYYmmdd_HHMMSS> --phase still                  # 车不动，至少 60 s
+   python3 tools/map/loc_check.py <运行记录目录>/<YYYYmmdd_HHMMSS> --phase drive --expect 0 0 0   # 遥控开一圈，回到标记
+   ```
+   全部 PASS（退出码 0）才算这个场地能用。判据见 `tools/map/README.md`。
+
+`dora start` / `dora stop` 要接真的传感器，先要有协调器（`dora up`）；其余命令不碰硬件，可以先拿合成数据走一遍（`python3 tools/profile/make_box_site.py <目录>` 生成一个盒子房间的点云）。
+
 ## 驱动描述 `robots/_drivers/<驱动>.yaml`
 
 | 字段 | 说明 |
@@ -140,6 +183,7 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
   ```bash
   python3 ../tools/profile/render.py --robot tracer_mini --site garage_20261121 --configs-only --out sim_gen
   ```
+- `--flow nav|mapping|localization`：默认 `nav`，上面说的完整生成。`mapping` 和 `localization` 生成没有底盘、规划器、控制器的数据流，用法见"做一个新场地（不用 ROS）"；`mapping` 要 `--map-dir`、不要 `--site`，`localization` 要 `--site`、可带 `--log-dir`；`--configs-only` 只给 `nav`。
 - `--repo DIR`：从哪个 DORA_NAV 目录读、往哪写，默认是脚本所在的仓库。
 - `--env-file FILE`：从 KEY=VALUE 文件读 `NAV_VIZ_CMD_GOAL_ENABLED`；不给时从环境变量读。开机时不给：systemd 单元已经把 `~/.config/dora-nav/env` 读进环境。
 - **在车上手动生成**（车上的 `apps/tracer/` 就是正在用的结果）：
@@ -192,7 +236,7 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
    - **独立 IMU**：雷达没有内置 IMU 时写 `sensors.imu`（驱动、`mount`、`accel_unit`、`params`），并去掉 `sensors.lidar.imu_in_lidar` / `imu_accel_unit`；非 Livox 的雷达驱动描述要写 `point_format`；
    - 再逐个看要用的模块的默认配置（`modules/.../config/*_default.*`、`astar_planner_config.json`，里面的 `_comment` 或注释说明了这些值的来历），和 Tracer 档案的 `modules` 对比：超时、容差、膨胀半径之类按新车定；物理量（限速、轮廓、外参）不在这里写，由档案派生。
 2. **驱动。** 底盘或雷达和现有的不同，就加一个驱动描述 `robots/_drivers/<驱动>.yaml`（先 `implemented: false`），实现底盘节点时守 `docs/CHASSIS_CONTRACT.md`，再补 `config:` 和节点块，改成 `implemented: true`。
-3. **场地。** 新地图就加 `sites/<场地>/site.yaml`（地图用绝对路径）。
+3. **场地。** 新地图就加 `sites/<场地>/site.yaml`（地图用绝对路径）；没有地图、也没有 ROS 时，先按"做一个新场地（不用 ROS）"建图。
 4. **检查。**
    ```bash
    python3 tools/profile/render.py --robot <新档案名> --site <场地> --configs-only --out /tmp/check   # 校验 + 节点配置

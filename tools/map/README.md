@@ -1,0 +1,51 @@
+# tools/map：不用 ROS 做地图、检查定位
+
+两个只依赖标准库和 numpy 的脚本。做一个新场地的完整步骤见 `docs/ROBOT_PROFILE.md` 的"做一个新场地（不用 ROS）"，这里只写工具本身。测试：`python3 -m pytest -q tools/map/tests`。
+
+## `pcd_to_grid.py`：点云地图 + 建图轨迹 → 栅格地图
+
+```bash
+python3 tools/map/pcd_to_grid.py --pcd <map.pcd> [<更多 .pcd> ...] --out <目录> --z-min <m> --z-max <m> \
+    [--trajectory <lio_odom.jsonl 或 x,y 的 csv>] [--res 0.05] [--pad 1.0] [--max-range 8.0] \
+    [--free-bounds XMIN YMIN XMAX YMAX] [--drop-isolated]
+```
+
+写 `<目录>/map.pgm` 和 `<目录>/map.yaml`（`site.yaml` 的 `map.grid_yaml` 指它）。格式和 ROS 的 `map_server` 一致：占用 0、空闲 254、未知 205；`mode: trinary`，`occupied_thresh 0.65`，`free_thresh 0.196`；`origin` 是栅格左下角。
+
+- `--pcd`：一个或多个点云（ascii 或 binary 的 `.pcd`），合并后用。没有 `map.pcd`（建图没有正常停）时，传建图期间留下的分段文件 `<地图目录>/PCD/scans_*.pcd`，见 `docs/ROBOT_PROFILE.md`。
+- `--z-min` / `--z-max`：高度带，**地图坐标系**里的高度（米）。地图原点是建图起点，高度相对建图起点的地面，不是相对雷达。只有高度在带内的点算障碍。
+- `--trajectory`：建图期间传感器的位置。给了，只有从轨迹到障碍物的射线扫过的格子是空闲，其余是未知；不给，所有非障碍格都是空闲。认两种文件：`x,y` 的 csv，或 nav_logger 记的 `lio_odom.jsonl`（每行 `{"recv", "msg"}`，位置取 `msg.pose.position.x/y`；不是里程计的行、坏行跳过并计数，打印出来）。
+- `--max-range`：射线的最远距离（米，默认 8.0）。
+- `--free-bounds`：只在这个范围（地图坐标系，米）内算空闲，要有 `--trajectory`。
+- `--drop-isolated`：把孤立的障碍格（8 邻域里没有别的障碍格）改成空闲。不加只列出它们的坐标。
+- `--pad`：栅格在点云范围外多留的边（米，默认 1.0）。
+
+输出里先打印地面高度直方图（0.1 m 一档，最密的低档就是地面）、孤立障碍格的坐标，再打印格子数。**直方图是用来核对高度带的**：地面应该在 z ≈ 0 附近；偏得多，说明传感器档案里的安装量不对，先改档案、重新建图，不要靠把高度带挪开去凑。
+
+退出码：0 成功；2 输入有问题（文件打不开、不是 `.pcd`、没有点），原因写在 stderr。
+
+## `loc_check.py`：判定一次定位运行
+
+```bash
+python3 tools/map/loc_check.py <运行目录> --phase still|drive [--expect X Y YAW_DEG] [--settle-s 5]
+```
+
+`<运行目录>` 是定位数据流的 nav_logger 写的 `<log-dir>/<YYYYmmdd_HHMMSS>/`，里面要有 `trust.jsonl`、`refine_state.jsonl`、`map_base.jsonl`（每行 `{"recv": 主机时间, "msg": ...}`）。所有时间都用 `recv`，不用消息里的时间戳。判定窗口从 `refine_state` 第一次出现 `TRACKING` 之后 `--settle-s` 秒开始，到三个文件里最后一条记录为止。
+
+每个判据打印一行 `PASS|FAIL <名字>: <值>`，最后一行 `INFO malformed_lines: N`（坏行跳过并计数）。
+
+| 判据 | 阶段 | 通过条件 |
+|---|---|---|
+| `window_long` | still | 窗口 ≥ 60 s |
+| `stream_trust`、`stream_refine_state`、`stream_map_base` | 都有 | 窗口内每个流：最后一条离窗口末尾 ≤ 2.0 s，行与行之间（包括窗口开头到第一条）没有 > 2.0 s 的空档。一个流中途死了不能算通过 |
+| `tracking` | still | 窗口内 `refine_state` 全是 `TRACKING` |
+| | drive | 窗口内没有 `FAILED` 或 `RELOCALIZING` |
+| `trusted` | still | `trust` 里 `status == 0` 的比例 ≥ 95% |
+| | drive | ≥ 90% |
+| `spread_xy`、`spread_yaw` | still | 窗口内 `map_base` 位姿离平均位姿的最大偏差：位置 < 0.05 m，偏航 < 1° |
+| `no_jump` | drive | 窗口内 `trust` 里没有 `reason == "jump"`，也没有 `lio.reason == "jump"` |
+| `end_pose` | drive | 窗口内最后一条 `map_base` 离 `--expect X Y YAW_DEG`（地图坐标系，默认 `0 0 0`）≤ 0.10 m、≤ 3° |
+
+`still`：车静止停着，看定位稳不稳。`drive`：遥控开一圈，**回到建图起点的标记上停住**，再看终点对不对；地图原点就是建图起点，所以默认 `--expect 0 0 0`。
+
+退出码：0 全部通过；1 有 FAIL；2 文件缺失或读不了（打印 `ERROR cannot read <路径>`）。

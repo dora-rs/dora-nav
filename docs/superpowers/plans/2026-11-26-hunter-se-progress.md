@@ -107,6 +107,40 @@ L2 的四个目标（一个接一个，从上一个目标的终点出发；限�
   - 计划 4（严格规则的代理）：上面那条参考车数字的决定；来源标注、本机路径、`ugv_sdk`；`ROBOT_KIT.md:5`、`ROBOT_PROFILE.md:5` 指向 `docs/superpowers/`；`new_kit.py` 没有阿克曼脚手架；`minimal_tracer_driver.py` 收到坏急停不停车；规划器和控制器的到达容差分开设（M2）。
   - 计划 5（实车）：换向停顿按实测静止算（M8）；进度检查看不到多点掉头的进展（M9）；换向点上横向偏差、底盘滞后的控制器测试；`cusp_dwell_s` / `cusp_tolerance` 不能从档案调；车所在位置外扩外廓里有扫描点或地图斑点时报 `start_in_lethal`，恢复动作清掉全部扫描点再规划会忽略活障碍物；被挡住时重规划。
 
+## 计划 3：建图（`2026-11-27-hunter-se-p3-mapping.md`）
+
+计划提交 `27e5dbe`；子代理驱动执行（用户 2026-11-27 定）。阶段 A（Task 1–5）是代码和文档，不碰硬件；阶段 B（Task 6–9）是硬件，主会话做。测试数字取自执行账本（`.superpowers/sdd/2026-11-27-hunter-se-p3-mapping/progress.md`，不进 git）。
+
+| 任务 | 状态 | 提交 / 结果 |
+|---|---|---|
+| 1 Hybrid-A* 的目标取最近的格点、每次规划一行日志 | 完成 | `70ddc0b`，修复 `3ef592f`（`GoalInLastCellRoundsOnMap` 原来够不到夹取，改成局部全空闲栅格，去掉夹取后会失败）；hybrid ctest 56/56，`ldd` 0；`sim_box` L2 46 PASS，A 4.47 s / B 13.2 / C 20.75 / D 26.5（计划 2 Task 12 的 D 是 23.9） |
+| 2 `render.py --flow mapping\|localization` | 完成 | `3233c2b`；`test_flows.py` 14/14，profile + conformance 1127 过；`tracer_mini` 和 `go2_mid360` 的 nav 生成 30 个文件和基线 sha256 逐字节相同 |
+| 3 `tools/map/pcd_to_grid.py` | 完成 | `3c139ab`；`tools/map/tests` 9 过；garage 对照：占用 5022 / 空闲 12963 / 未知 20911（共 38896 格），原点 (-3.95, -6.25)，`map.pgm` 和 `map.yaml` 与 ROS 做的原件逐字节相同 |
+| 4 `tools/map/loc_check.py` | 完成 | `e7d854c`，修复 `9de9e4c`（每个流的存活判据、`end_pose` 取窗口内、LIO 的 `jump` 也算）；`tools/map/tests` 28 → 35 过（红 7） |
+| 5 文档和回归 | 完成（阶段 A 到此结束） | 本提交（回归数字见下）；`tools/map/README.md`、`docs/ROBOT_PROFILE.md` 的"做一个新场地（不用 ROS）" |
+| 6–9 硬件：台架装 Hunter、建图、栅格、定位检查 | 等硬件（计划 1 的硬件步骤先做完），每步要 go | |
+
+### 计划 3 执行中的裁定（详见执行账本）
+
+- 定位数据流的 `nav_logger` 沿用 nav 模板的输入 id（`refine_state`、`refine_initialpose`、`trust`、`map_base`、`hdl_pose`、`lio_odom`），文件名就是 `trust.jsonl`、`refine_state.jsonl`、`map_base.jsonl`，和 `loc_check` 读的一致。
+- `test_nav_flow_is_the_default` 照计划保留（`--flow` 默认 `nav` 后它近乎恒真）；Tracer 逐字节不变靠 golden 加 Task 2 第 4 步的 sha256 对比。
+- `--configs-only` 和 `--flow mapping|localization` 一起用是用法错误（退出码 2，信息点出两个参数）：两种流是为了生成数据流，`--configs-only` 只给 nav。
+- `loc_check` 的窗口按每行的 `recv`（主机收到的时间，三个文件共用）算，不用 `msg.timestamp`；坏行跳过并计数；文件在但没有可用行判 FAIL，文件缺失退出码 2；偏航差包到 [-180, 180)。
+- Task 1：`GoalInLastCellRoundsOnMap` 加强而不是照计划原样保留：它要真的够到夹取，否则钉不住"取整不会出图"。
+- Task 4 修复：三个流各自要有存活判据（最后一条离窗口末尾 ≤ 2.0 s，窗口内没有 > 2.0 s 的空档）；`end_pose` 取窗口内的 `map_base`；`no_jump` 也数 `lio.reason == "jump"`。依据：`loc_trust.cpp:94` 把 LIO 的问题写成顶层 `lio:<int>`，LIO 的跳变是 `msg.lio.reason == "jump"`（`lio_health.cpp:25`），原来的 `no_jump` 看不见。
+- 建图数据流强制 `lio.map.*` 五个键（`save_map`、`save_map_dir`、`map_name`、`if_filter`、`ds_size`），盖过 `modules.super_lio` 里的同名覆盖；不报错，写进 `ROBOT_PROFILE.md`（比改成报错便宜、而且可见）。
+- 阶段 B 由主会话做、每步要用户 go，要等计划 1 的硬件步骤做完；整支分支的最终评审在 Task 5 之后对阶段 A（`27e5dbe..HEAD`）做，阶段 B 的提交（台架安装量、场地、文档）在 Task 9 之后做一次范围评审。
+- 留下的小问题不修：`NAV_LOGGER_PATH` 写死 `apps/tracer`；`render_dataflow(flow="localization", site=None)` 直接调用会得到 `TypeError`（命令行挡住了）；`pcd_to_grid` 的 `--drop-isolated` 会把 `--free-bounds` 外的孤立格变成空闲、csv 轨迹接受 nan/inf、`--res <= 0` 之类没有检查；`loc_check` 遇到坏 UTF-8 整个文件退出 2、没有阈值边界上的测试；Task 1 的 `ShortPathNearWallIsCollisionFree` 改了目标之后不再证明精确目标的曲线会撞墙，`lastIterations()` 只报恢复那次的迭代数。
+- 存活判据的 2.0 s 假定流是约 1 Hz 或更快（`loc_refine` 每 0.5 s 发一次状态，`trust` 和 `map_base` 跟着里程计）；三个流同时死，只有 `window_long` 挡着。
+
+### 计划 3 阶段 A 的回归（Task 5，2026-11-27）
+
+- 编译：`build/` 已是最新，`cmake --build build -j4` 11 秒、无错；ctest 463/463（计划 2 结束时是 459）。
+- pytest（`tools/conformance/tests tools/profile/tests tools/map/tests modules/drivers/wit_imu_dora/tools`）1168 过，2 分 20 秒；`apps/tracer` 的 `test_viz_overlay.py` 76 过。
+- Tracer L2（`run.py check --robot tracer_mini --site garage_20261121 --level 2`）：43 PASS，0 FAIL，level L2，2 分 29 秒。第一次启动时测试用的可视化桥 30 秒内没起来（环境错误，退出码 2，没有判定；当时车上部署的 `tracer-nav` 在跑；原因没查），原样重跑一次通过；selftest 里同一座桥正常。
+- `run.py selftest`：21/21 PASS，14 分 44 秒。
+- 文档里的命令都跑过（用 `sensor_rig_helios_wit` 的建图 / 定位生成、合成盒子点云加合成 `lio_odom.jsonl` 走 `pcd_to_grid.py`、合成记录走 `loc_check.py`）；`dora start` / `dora stop` 只写没跑（不碰硬件）。
+
 ## 用户的决定
 
 - 2026-11-26：设计批准（`49e1f05`）；路线图和计划 1 批准，由主控在会话里执行（`acea55b`）。
