@@ -591,6 +591,56 @@ TEST(Ackermann, GoalCheckArmsOnLastSegmentOnly) {  // ruling 1: a U-turn path en
   }
 }
 
+namespace {
+// A teardrop loop, one forward segment without a cusp: right turn 60 deg, left turn 300 deg, right turn 60 deg, all of
+// radius R (centres (0, -R), (sqrt(3) R, 0), (0, R)). It starts at the origin facing +x and ends there facing -x;
+// near the origin its first and last poses run side by side, about s^2 / (2 R) apart.
+Path teardrop(double R) {
+  Path p{{0.0, 0.0}};
+  auto arc = [&](double cx, double cy, double from, double to, double side) {  // side +1 left turn, -1 right turn
+    const int n = static_cast<int>(std::ceil(R * std::fabs(to - from) / 0.1));
+    for (int i = 1; i <= n; ++i) {
+      const double h = from + (to - from) * i / n;  // heading
+      p.push_back({cx + side * R * std::sin(h), cy - side * R * std::cos(h)});
+    }
+  };
+  arc(0.0, -R, 0.0, -M_PI / 3, -1);
+  arc(std::sqrt(3.0) * R, 0.0, -M_PI / 3, 4 * M_PI / 3, 1);
+  arc(0.0, R, 4 * M_PI / 3, M_PI, -1);
+  return p;
+}
+}  // namespace
+
+TEST(Ackermann, LoopEndingAtStartIsDrivenFirst) {  // fix round 1: a U-turn without a cusp (one forward segment, a
+  // teardrop loop) ends where the robot starts, facing back -- the goal is decided at the end of the loop, not at t = 0
+  const double R = 2.5;
+  const DirPath loop{teardrop(R), std::vector<int>(teardrop(R).size(), 1)};
+  ASSERT_LE(std::hypot(loop.poses.back()[0], loop.poses.back()[1]), 1e-9);
+  {
+    RppController c(ackermann());
+    c.setGoal(0.0, "g1", 0.0, 0.0, M_PI);
+    const auto r = loopAck(c, {0, 0, 0}, loop, "g1", 150);
+    ASSERT_FALSE(r.steps.empty());
+    EXPECT_GT(r.steps[0].v, 0.0); EXPECT_EQ(r.steps[0].why, "follow");  // drives the loop's first turn
+    ASSERT_TRUE(hasEvent(r, "SUCCEEDED"));
+    EXPECT_GT(r.steps.back().t, 0.9 * (7 * M_PI / 3 * R) / 0.3);         // after the loop: 18.3 m at <= 0.3 m/s
+    EXPECT_LE(std::hypot(r.pose.x, r.pose.y), 0.05);
+  }
+  {  // the robot on the loop's last poses, 0.1 m from the origin, facing +x: its nearest pose stays at the loop's start
+     // (0.004 m away) instead of jumping to the end (0 m away), so it drives the loop at full speed, not the last 0.1 m
+    RppController c(ackermann());
+    c.setGoal(0.0, "g1", 0.0, 0.0, M_PI);
+    const auto& q = loop.poses[loop.poses.size() - 2];
+    const auto r = loopAck(c, {q[0], q[1], 0}, loop, "g1", 5);
+    ASSERT_FALSE(r.steps.empty());
+    EXPECT_NEAR(r.steps[0].v, 0.3, 1e-9);                               // 18 m to go, not 0.1 m
+    for (const auto& s : r.steps) { EXPECT_GT(s.v, 0.0) << "t " << s.t << " " << s.why; EXPECT_EQ(s.why, "follow"); }
+    EXPECT_TRUE(r.events.empty() || r.events.back().state == "ACTIVE");
+    EXPECT_GT(std::hypot(r.pose.x, r.pose.y), 1.2);                     // ~1.5 m along the first turn in 5 s
+    EXPECT_LT(r.pose.y, -0.3);
+  }
+}
+
 TEST(Ackermann, ShortSegmentAfterCuspIsSkipped) {  // ruling 2: a 0.02 m leg (< cusp_tolerance 0.03) between two forward
   // legs; after the dwell at the first cusp the robot already is within cusp_tolerance of that leg's end
   ASSERT_LT(0.02, ackermann().cusp_tolerance);

@@ -30,14 +30,18 @@
 //    cusp_tolerance of (the last one is left to the goal checker). Past the end of the last segment: hold (0, 0)
 //    ("overshot")
 //  - the direction of travel never changes before cusp_dwell_s at zero, also when a replanned path starts the other way
-//  - the goal checker arms on the last segment only (a U-turn path ends where the robot starts; a multi-point turn can
-//    pass its end point) and not before a path arrives; the same path sent again keeps the place along it
+//  - the goal checker arms on the last segment only, once the nearest pose is within a lookahead of its end along the
+//    path (a U-turn path ends where the robot starts, after several segments or one loop; a multi-point turn can pass
+//    its end point), and not before a path arrives. The nearest pose is searched within twice the longest lookahead
+//    past the last one, so it cannot jump to a later part of the path that runs beside the robot. The same path sent
+//    again keeps the place along it
 //  - collisionAhead follows the sign of v (reversing sweeps backwards); the stop zone all round is unchanged
 // final_heading_in_place false: with the position latched, SUCCEEDED within yaw_goal_tolerance, else ABORTED
 // "final_heading" (no turn in place). max_curvature > 0 clamps kappa in either mode (default 0 = off).
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <optional>
 #include <string>
 #include <vector>
@@ -74,10 +78,13 @@ class RppController {
   struct Segment { size_t begin, end; int dir; };  // path_[begin..end] driven in dir; begin = the previous one's cusp
   struct Command { double v = 0, w = 0; const char* why = ""; bool drive = false; };  // drive false: stop for `why`
   void buildSegments(const std::vector<int>& dirs);
-  double nearestOnSegment(const nav_costmap::Pose2D& pose);  // moves nearest_ along segs_[seg_]; returns its distance
+  double nearestOnSegment(const nav_costmap::Pose2D& pose);  // moves nearest_ along segs_[seg_] (windowed); distance
   bool pastSegmentEnd(const nav_costmap::Pose2D& pose) const;
   const char* trackSegments(double t, const nav_costmap::Pose2D& pose);  // cusp stop / next segment; a hold reason
   Command followSegment(double t, const nav_costmap::Pose2D& pose, double v_meas);
+  bool goalCheckArmed(double v_meas) const;
+  double lookahead(double v_meas) const;
+  double hop(size_t i) const { return std::hypot(path_[i][0] - path_[i - 1][0], path_[i][1] - path_[i - 1][1]); }
   bool dwelt(double t) const { return zero_since_ && t - *zero_since_ >= p_.cusp_dwell_s; }
   void noteCommand(double t, double v);
   ControllerParams p_;

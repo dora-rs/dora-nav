@@ -58,11 +58,19 @@ void RppController::buildSegments(const std::vector<int>& dirs) {
   segs_.push_back({begin, path_.size() - 1, dir(path_.size() > 1 ? path_.size() - 1 : 0)});
 }
 
-double RppController::nearestOnSegment(const nav_costmap::Pose2D& pose) {  // monotonic along the segment
+// Nearest pose on the current segment: monotonic, and searched only within a window of arc length past the last one
+// (as Nav2's max_robot_pose_search_dist), because a loop brings the path back beside itself and a pose there can be
+// nearer than the robot's own place (a teardrop U-turn: its first and last poses run side by side). Between updates
+// the robot gets ahead of its last nearest pose by one tick's travel, and on a new path by what it drove while the
+// planner planned from an older pose, both under a lookahead at these speeds; twice the longest lookahead covers them
+// and stays far shorter than any loop at the minimum turning radius (over pi R).
+double RppController::nearestOnSegment(const nav_costmap::Pose2D& pose) {
   const Segment& s = segs_[seg_];
   nearest_ = std::clamp(nearest_, s.begin, s.end);
-  double best = 1e18;
-  for (size_t i = nearest_; i <= s.end; ++i) {
+  const double window = 2.0 * std::max(p_.max_lookahead_dist, p_.lookahead_dist);
+  double best = 1e18, arc = 0;
+  for (size_t i = nearest_, from = nearest_; i <= s.end; ++i) {
+    if (i > from && (arc += hop(i)) > window) break;
     const double d = std::hypot(path_[i][0] - pose.x, path_[i][1] - pose.y);
     if (d < best) { best = d; nearest_ = i; }
   }
@@ -94,6 +102,23 @@ const char* RppController::trackSegments(double t, const nav_costmap::Pose2D& po
   }
 }
 
+double RppController::lookahead(double v_meas) const {
+  return p_.use_velocity_scaled_lookahead_dist
+             ? std::clamp(std::fabs(v_meas) * p_.lookahead_time, p_.min_lookahead_dist, p_.max_lookahead_dist)
+             : p_.lookahead_dist;
+}
+
+// The goal checker looks at the path's end only from the last segment, and only once the robot's nearest pose is
+// within a lookahead of that end along the path: a U-turn path ends where the robot starts, after several segments or
+// after one loop. A robot within xy_goal_tolerance of the end has its nearest pose within one resample step (0.10 m)
+// of it, well inside min_lookahead_dist; no path yet: not armed.
+bool RppController::goalCheckArmed(double v_meas) const {
+  if (path_.empty() || seg_ + 1 < segs_.size()) return false;
+  double arc = 0;
+  for (size_t i = nearest_ + 1; i < path_.size(); ++i) arc += hop(i);
+  return arc <= std::max(p_.xy_goal_tolerance, lookahead(v_meas));
+}
+
 void RppController::noteCommand(double t, double v) {
   if (v != 0.0) { last_dir_ = v < 0 ? -1 : 1; zero_since_.reset(); }
   else if (!zero_since_) zero_since_ = t;
@@ -113,9 +138,7 @@ RppController::Command RppController::followSegment(double t, const nav_costmap:
   const Segment& seg = segs_[seg_];
   if (last_dir_ != 0 && seg.dir != last_dir_ && !dwelt(t)) return {0.0, 0.0, "cusp_stop", false};  // stop before turning back
   const double best = nearestOnSegment(pose);
-  const double L = p_.use_velocity_scaled_lookahead_dist
-                       ? std::clamp(std::fabs(v_meas) * p_.lookahead_time, p_.min_lookahead_dist, p_.max_lookahead_dist)
-                       : p_.lookahead_dist;
+  const double L = lookahead(v_meas);
   size_t ci = seg.end;  // the carrot stops at the cusp
   for (size_t i = nearest_; i <= seg.end; ++i)
     if (std::hypot(path_[i][0] - pose.x, path_[i][1] - pose.y) >= L) { ci = i; break; }
@@ -130,7 +153,7 @@ RppController::Command RppController::followSegment(double t, const nav_costmap:
     if (r < p_.regulated_linear_scaling_min_radius) speed = std::max(speed * r / p_.regulated_linear_scaling_min_radius, p_.regulated_linear_scaling_min_speed);
   }
   double remaining = best;  // to the end of the segment: slow into a cusp as into the goal
-  for (size_t i = nearest_ + 1; i <= seg.end; ++i) remaining += std::hypot(path_[i][0] - path_[i - 1][0], path_[i][1] - path_[i - 1][1]);
+  for (size_t i = nearest_ + 1; i <= seg.end; ++i) remaining += hop(i);
   if (remaining < p_.approach_velocity_scaling_dist)
     speed = std::min(speed, std::max(speed * remaining / p_.approach_velocity_scaling_dist, p_.min_approach_linear_velocity));
   if (p_.min_linear_vel > 0.0) speed = std::max(speed, p_.min_linear_vel);
@@ -180,8 +203,8 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
   };
   // Ackermann: the robot's place on its direction segment; at a cusp stop, dwell, then the next segment
   const char* hold = p_.allow_reversing ? trackSegments(t, pose) : nullptr;
-  // stateful goal checker (Nav2 SimpleGoalChecker); Ackermann: armed on the last segment only, once there is a path
-  const bool armed = !p_.allow_reversing || (!path_.empty() && seg_ + 1 >= segs_.size());
+  // stateful goal checker (Nav2 SimpleGoalChecker); Ackermann: armed near the end of the last segment only
+  const bool armed = !p_.allow_reversing || goalCheckArmed(v_meas);
   const double tx = path_.empty() ? gx_ : path_.back()[0], ty = path_.empty() ? gy_ : path_.back()[1];  // Nav2 end_pose_
   if (armed && !xy_latched_ && std::hypot(tx - pose.x, ty - pose.y) <= p_.xy_goal_tolerance) xy_latched_ = true;
   if (xy_latched_) {
