@@ -8,7 +8,11 @@ Everything is timed on each row's `recv`; msg.timestamp is ignored. The judged w
 after the first TRACKING row of refine_state and runs to the last record of any of the three files.
 Prints one `PASS|FAIL <name>: <value>` line per criterion, plus stream_<id> liveness lines (every stream: last row
 within 2 s of the window end, no gap > 2 s between rows in the window; also from the window start to its first row). Exit 0 all pass, 1 any FAIL, 2 missing/unreadable file.
-Malformed lines are skipped and counted (`INFO malformed_lines: N`)."""
+Malformed lines are skipped and counted (`INFO malformed_lines: N`).
+drive: `trusted` is judged over the driving part only -- from 2 s before the first in-window map_base row more than
+0.2 m from the window's first map_base pose (`INFO drive_from: +X.X s` after the window start) -- so a still part
+before the drive cannot dilute it; `moved` needs >= 2.0 m of map_base path in the window. tracking, no_jump and
+stream_* stay over the whole window, end_pose is the last map_base row. A run that never moved fails moved and trusted."""
 import argparse
 import json
 import math
@@ -20,6 +24,7 @@ STILL_MIN_WINDOW_S = 60.0
 STILL_TRUSTED, DRIVE_TRUSTED = 0.95, 0.90
 STILL_SPREAD_XY_M, STILL_SPREAD_YAW_DEG = 0.05, 1.0
 END_XY_M, END_YAW_DEG = 0.10, 3.0
+MOTION_START_M, MOTION_LEAD_S, DRIVE_MIN_PATH_M = 0.2, 2.0, 2.0
 
 
 def _num(v):
@@ -137,12 +142,24 @@ def judge(data, phase, expect, settle_s):
     else:
         bad = [v["state"] for _, v in wr if v["state"] in ("FAILED", "RELOCALIZING")]
         out.append(_fmt(not bad, "tracking", "%d of %d rows FAILED/RELOCALIZING" % (len(bad), len(wr))))
-    # trusted
+    # trusted (drive: over the driving part only)
     need = STILL_TRUSTED if phase == "still" else DRIVE_TRUSTED
+    jt = wt
+    if phase == "drive":
+        t_move = next((t for t, v in wb if math.hypot(v[0] - wb[0][1][0], v[1] - wb[0][1][1]) > MOTION_START_M), None)
+        if t_move is None:
+            jt = []
+            out.append("INFO drive_from: none")
+        else:
+            t_from = max(start, t_move - MOTION_LEAD_S)
+            jt = [(t, v) for t, v in wt if t >= t_from]
+            out.append("INFO drive_from: +%.1f s" % (t_from - start))
     if not wt:
         out.append(_fmt(False, "trusted", nodata))
+    elif not jt:
+        out.append(_fmt(False, "trusted", "no driving (map_base never moved > %g m from its first pose)" % MOTION_START_M))
     else:
-        frac = sum(1 for _, v in wt if v["status"] == 0) / len(wt)
+        frac = sum(1 for _, v in jt if v["status"] == 0) / len(jt)
         out.append(_fmt(frac >= need, "trusted", "%.1f%% (need >= %g%%)" % (100 * frac, 100 * need)))
 
     if phase == "still":
@@ -162,12 +179,15 @@ def judge(data, phase, expect, settle_s):
             out.append(_fmt(n == 0, "no_jump", "%d jump rows" % n))
         if not wb:
             out.append(_fmt(False, "end_pose", "no map_base row in window"))
+            out.append(_fmt(False, "moved", "no map_base row in window"))
         else:
             x, y, yaw = wb[-1][1]
             d = math.hypot(x - expect[0], y - expect[1])
             dy = abs(wrap_deg(yaw - expect[2]))
             out.append(_fmt(d <= END_XY_M and dy <= END_YAW_DEG, "end_pose",
                             "%.3f m, %.1f deg (need <= %g m, %g deg)" % (d, dy, END_XY_M, END_YAW_DEG)))
+        path = sum(math.hypot(b[1][0] - a[1][0], b[1][1] - a[1][1]) for a, b in zip(wb, wb[1:]))
+        out.append(_fmt(path >= DRIVE_MIN_PATH_M, "moved", "%.2f m (need >= %.1f)" % (path, DRIVE_MIN_PATH_M)))
     return out
 
 

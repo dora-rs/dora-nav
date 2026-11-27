@@ -4,13 +4,16 @@
 Ported from ~/nvme/superlio/superlio_stack/superlio_map_tools/superlio_map_tools/pcd_to_pgm.py (numpy only).
 Kept from the original: the PCD reader (ascii / binary), the height-band projection, the ray-traced free space
 (free = cells on a ray from a trajectory position to an occupied cell within --max-range, endpoint excluded; the
-rest stays unknown), the --free-bounds clip, the floor-height histogram, and the PGM / yaml layout.
-Changed: several --pcd fragments are merged; NaN / inf points are dropped; --trajectory is required for free
-cells and also takes nav_logger's lio_odom.jsonl ({"recv","msg"} rows, msg.pose.position.x/y; rows that are not
+rest stays unknown, when --trajectory is given), the --free-bounds clip, the floor-height histogram, and the PGM /
+yaml layout.
+Changed: several --pcd fragments are merged; NaN / inf points are dropped; --trajectory also takes nav_logger's lio_odom.jsonl ({"recv","msg"} rows, msg.pose.position.x/y; rows that are not
 odometry or malformed are skipped and counted); isolated occupied cells (no occupied 8-neighbour) are listed
 with their x,y and --drop-isolated turns them into free cells (before ray casting, so they carve no rays);
-input errors exit 2 with the reason on stderr; the unused --xy-bounds crop is gone. Without --trajectory every
-non-occupied cell is free, as in the original.
+input errors exit 2 with the reason on stderr; the unused --xy-bounds crop is gone. Added: a 0.02 m floor
+histogram and one `floor estimate:` line (and a WARNING when --z-min is within 0.05 m of it); with --trajectory a
+summary line (poses, first / last, end-to-origin distance, largest step) and exit 2 on a step > 0.5 m between
+consecutive poses (a super_lio restart or a jump). Without --trajectory every non-occupied cell is free, as in the
+original (a WARNING says so: unknown-is-lethal protection is lost).
 
 Output: occupied 0, free 254, unknown 205; yaml mode trinary, negate 0, occupied_thresh 0.65, free_thresh 0.196,
 origin = lower-left corner of the grid (nav_costmap::loadMapYaml reads PGM row r as grid row h-1-r).
@@ -131,6 +134,24 @@ def read_trajectory(path):
     return np.array(rows, float), skipped
 
 
+MAX_STEP_M = 0.5          # largest believable distance between consecutive odometry poses
+FLOOR_BINS = np.linspace(-0.3, 0.3, 31)   # 0.02 m
+FLOOR_WARN_M = 0.05
+
+
+def trajectory_summary(traj, skipped, path):
+    """One summary line; InputError on a step > MAX_STEP_M between consecutive poses (a restart or a jump)."""
+    steps = np.hypot(*np.diff(traj, axis=0).T) if len(traj) > 1 else np.zeros(0)
+    if len(steps) and steps.max() > MAX_STEP_M:
+        i = int(steps.argmax())
+        raise InputError(f"trajectory {path}: step {i} (pose {i} -> {i + 1}) is {steps[i]:.2f} m, more than "
+                         f"{MAX_STEP_M} m between consecutive poses: super_lio restarted or the odometry jumped; "
+                         f"the map and the trajectory are not one frame, redo the mapping run")
+    return (f"trajectory: {len(traj)} poses, first ({traj[0][0]:.2f}, {traj[0][1]:.2f}), "
+            f"last ({traj[-1][0]:.2f}, {traj[-1][1]:.2f}), end-to-origin {float(np.hypot(*traj[-1])):.2f} m, "
+            f"largest step {float(steps.max()) if len(steps) else 0.0:.2f} m, {skipped} skipped")
+
+
 def free_from_rays(occ, origin_xy, res, sensor_xy, max_range=8.0):
     """free = cells a ray from some sensor position to an occupied cell within max_range passes through, endpoints
     excluded. Everything else stays unknown, so a planner with unknown_is_lethal cannot route into unseen space."""
@@ -202,6 +223,21 @@ def _run(a):
     for c, e in zip(hist, edges):
         if c:
             print(f"  {e:6.2f} {c}")
+    hist2, edges2 = np.histogram(pts[:, 2], bins=FLOOR_BINS)
+    print("fine z histogram (0.02 m bins, -0.30 .. 0.30):")
+    for c, e in zip(hist2, edges2):
+        if c:
+            print(f"  {e:6.2f} {c}")
+    floor_z = None
+    if hist2.max() > 0:
+        k = int(hist2.argmax())
+        floor_z = float((edges2[k] + edges2[k + 1]) / 2)
+        print(f"floor estimate: z = {floor_z:.2f} m (densest 0.02 m bin below 0.3 m, {int(hist2[k])} points)")
+        if abs(a.z_min - floor_z) <= FLOOR_WARN_M:
+            print(f"WARNING: --z-min {a.z_min} is within {FLOOR_WARN_M} m of the floor estimate {floor_z:.2f} m: "
+                  "floor points may enter the band and show up as speckle obstacles")
+    else:
+        print("floor estimate: none (no points with -0.3 <= z <= 0.3)")
     occ, origin = project(pts, a.z_min, a.z_max, a.res, a.pad)
     iso = isolated_cells(occ)
     rr, cc = np.nonzero(iso)
@@ -213,13 +249,16 @@ def _run(a):
     free = None
     if a.trajectory:
         traj, skipped = read_trajectory(a.trajectory)
-        print(f"trajectory: {len(traj)} poses, {skipped} skipped")
+        print(trajectory_summary(traj, skipped, a.trajectory))
         free = free_from_rays(occ, origin, a.res, traj, a.max_range)
         if a.free_bounds:
             free = clip_free(free, origin, a.res, a.free_bounds)
         if a.drop_isolated:
-            free |= iso
+            free |= iso & (clip_free(iso, origin, a.res, a.free_bounds) if a.free_bounds else True)
         print(f"ray-traced free cells: {free.sum()} (unknown: {occ.size - free.sum() - occ.sum()})")
+    if free is None:
+        print("WARNING: without --trajectory every non-occupied cell becomes free (also the pad outside the walls): "
+              "the unknown-space protection is lost; pass the mapping run's lio_odom.jsonl")
     pgm, yml = write_map(a.out, occ, origin, a.res, free=free)
     n_free = int(free.sum()) if free is not None else int(occ.size - occ.sum())
     print(f"{len(pts)} points; band [{a.z_min}, {a.z_max}] -> {occ.sum()} occupied, {n_free} free, "

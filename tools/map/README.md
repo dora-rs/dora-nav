@@ -14,13 +14,13 @@ python3 tools/map/pcd_to_grid.py --pcd <map.pcd> [<更多 .pcd> ...] --out <目�
 
 - `--pcd`：一个或多个点云（ascii 或 binary 的 `.pcd`），合并后用。没有 `map.pcd`（建图没有正常停）时，传建图期间留下的分段文件 `<地图目录>/PCD/scans_*.pcd`，见 `docs/ROBOT_PROFILE.md`。
 - `--z-min` / `--z-max`：高度带，**地图坐标系**里的高度（米）。地图原点是建图起点，高度相对建图起点的地面，不是相对雷达。只有高度在带内的点算障碍。
-- `--trajectory`：建图期间传感器的位置。给了，只有从轨迹到障碍物的射线扫过的格子是空闲，其余是未知；不给，所有非障碍格都是空闲。认两种文件：`x,y` 的 csv，或 nav_logger 记的 `lio_odom.jsonl`（每行 `{"recv", "msg"}`，位置取 `msg.pose.position.x/y`；不是里程计的行、坏行跳过并计数，打印出来）。
+- `--trajectory`：建图期间传感器的位置。给了，只有从轨迹到障碍物的射线扫过的格子是空闲，其余是未知；不给，所有非障碍格都是空闲（会打印 `WARNING`：未知空间的保护没了，别这么用）。认两种文件：`x,y` 的 csv，或 nav_logger 记的 `lio_odom.jsonl`（每行 `{"recv", "msg"}`，位置取 `msg.pose.position.x/y`；不是里程计的行、坏行跳过并计数，打印出来）。会打印一行 `trajectory: N poses, first (x, y), last (x, y), end-to-origin D m, largest step S m, K skipped`：建图要回到起点标记，`end-to-origin` 应该很小；相邻两个位姿相距超过 0.5 m 就是 `super_lio` 重启过或里程计跳了（新的坐标系，点云和轨迹不在一个系里），工具报出是第几步、退出码 2，这次建图要重做。
 - `--max-range`：射线的最远距离（米，默认 8.0）。
 - `--free-bounds`：只在这个范围（地图坐标系，米）内算空闲，要有 `--trajectory`。
-- `--drop-isolated`：把孤立的障碍格（8 邻域里没有别的障碍格）改成空闲。不加只列出它们的坐标。
+- `--drop-isolated`：把孤立的障碍格（8 邻域里没有别的障碍格）改成空闲（在 `--free-bounds` 之外的不改，仍是未知）。不加只列出它们的坐标。
 - `--pad`：栅格在点云范围外多留的边（米，默认 1.0）。
 
-输出里先打印地面高度直方图（0.1 m 一档，最密的低档就是地面）、孤立障碍格的坐标，再打印格子数。**直方图是用来核对高度带的**：地面应该在 z ≈ 0 附近；偏得多，说明传感器档案里的安装量不对，先改档案、重新建图，不要靠把高度带挪开去凑。
+输出里先打印地面高度直方图（0.1 m 一档），再打印细直方图（0.02 m 一档，−0.3 到 0.3 m）和一行 `floor estimate: z = Z m (densest 0.02 m bin below 0.3 m, N points)`、孤立障碍格的坐标，再打印格子数。**核对高度带读 `floor estimate:` 那一行**（0.1 m 的直方图只能看大概）：地面应该在 z ≈ 0（±0.05 m）；偏得多，说明传感器档案里的安装量不对，先改档案、重新建图，不要靠把高度带挪开去凑。`--z-min` 离估计值不到 0.05 m 时会打印 `WARNING`：地面的点可能进了高度带，变成一片散点障碍。
 
 退出码：0 成功；2 输入有问题（文件打不开、不是 `.pcd`、没有点），原因写在 stderr。
 
@@ -32,7 +32,7 @@ python3 tools/map/loc_check.py <运行目录> --phase still|drive [--expect X Y 
 
 `<运行目录>` 是定位数据流的 nav_logger 写的 `<log-dir>/<YYYYmmdd_HHMMSS>/`，里面要有 `trust.jsonl`、`refine_state.jsonl`、`map_base.jsonl`（每行 `{"recv": 主机时间, "msg": ...}`）。所有时间都用 `recv`，不用消息里的时间戳。判定窗口从 `refine_state` 第一次出现 `TRACKING` 之后 `--settle-s` 秒开始，到三个文件里最后一条记录为止。
 
-每个判据打印一行 `PASS|FAIL <名字>: <值>`，最后一行 `INFO malformed_lines: N`（坏行跳过并计数）。
+每个判据打印一行 `PASS|FAIL <名字>: <值>`，另有 `INFO` 行（`drive_from`、最后一行 `malformed_lines: N`，坏行跳过并计数）。
 
 | 判据 | 阶段 | 通过条件 |
 |---|---|---|
@@ -41,11 +41,12 @@ python3 tools/map/loc_check.py <运行目录> --phase still|drive [--expect X Y 
 | `tracking` | still | 窗口内 `refine_state` 全是 `TRACKING` |
 | | drive | 窗口内没有 `FAILED` 或 `RELOCALIZING` |
 | `trusted` | still | `trust` 里 `status == 0` 的比例 ≥ 95% |
-| | drive | ≥ 90% |
+| | drive | 只看**开车的那一段**，≥ 90%：从窗口里第一条离窗口第一个 `map_base` 位姿超过 0.2 m 的 `map_base` 行往前 2 s 起算（打印 `INFO drive_from: +X.X s`，是窗口开始之后的秒数），前面静止的部分不算，不会把它稀释掉。没找到开车 → `FAIL`（`no driving`） |
 | `spread_xy`、`spread_yaw` | still | 窗口内 `map_base` 位姿离平均位姿的最大偏差：位置 < 0.05 m，偏航 < 1° |
 | `no_jump` | drive | 窗口内 `trust` 里没有 `reason == "jump"`，也没有 `lio.reason == "jump"` |
+| `moved` | drive | 窗口内 `map_base` 走过的路程 ≥ 2.0 m。没动的运行过不了 |
 | `end_pose` | drive | 窗口内最后一条 `map_base` 离 `--expect X Y YAW_DEG`（地图坐标系，默认 `0 0 0`）≤ 0.10 m、≤ 3° |
 
-`still`：车静止停着，看定位稳不稳。`drive`：遥控开一圈，**回到建图起点的标记上停住**，再看终点对不对；地图原点就是建图起点，所以默认 `--expect 0 0 0`。
+`still`：车静止停着，看定位稳不稳；窗口要 ≥ 60 s，窗口从 `TRACKING` 之后 5 s 才开始，所以定位数据流要在 `TRACKING` 之后**再跑 ≥ 70 s**（留余量）。`still` 在定位数据流**还在跑、车还没开**的时候判。`drive`：然后遥控开一圈，**回到建图起点的标记上停住**，`dora stop`，对**同一个运行目录**判，看开车那一段和终点对不对；地图原点就是建图起点，所以默认 `--expect 0 0 0`。`tracking`、`no_jump`、`stream_*` 看整个窗口（含静止的那段），`trusted` 只看开车的那一段。
 
 退出码：0 全部通过；1 有 FAIL；2 文件缺失或读不了（打印 `ERROR cannot read <路径>`）。

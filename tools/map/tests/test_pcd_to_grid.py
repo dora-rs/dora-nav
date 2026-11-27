@@ -195,3 +195,70 @@ def test_free_bounds_clip(box):
                 "--free-bounds", "0", "0", "2", "3.2"]) == 0
     assert _cell(tmp / "full", 3.5, 1.6) == 254 and _cell(tmp / "clip", 3.5, 1.6) == 205
     assert _cell(tmp / "clip", 1.0, 1.6) == 254
+
+
+def _jsonl(path, xy):
+    path.write_text("".join(json.dumps(_odom_row(x, y, float(i))) + "\n" for i, (x, y) in enumerate(xy)))
+    return path
+
+
+def test_trajectory_summary_line(box, capsys):
+    pcd, tmp = box
+    xy = [(0.1 * i, 0.0) for i in range(11)]
+    assert run(["--pcd", pcd, "--out", tmp / "o", *BAND, "--trajectory", _jsonl(tmp / "t.jsonl", xy)]) == 0
+    out = capsys.readouterr().out
+    assert ("trajectory: 11 poses, first (0.00, 0.00), last (1.00, 0.00), end-to-origin 1.00 m, "
+            "largest step 0.10 m") in out
+
+
+def test_trajectory_jump_is_exit_2(box, capsys):
+    pcd, tmp = box
+    xy = [(0.1 * i, 0.0) for i in range(6)] + [(0.5 + 1.2 + 0.1 * i, 0.0) for i in range(5)]   # step 5 -> 6 is 1.2 m
+    t = _jsonl(tmp / "t.jsonl", xy)
+    assert run(["--pcd", pcd, "--out", tmp / "o", *BAND, "--trajectory", t]) == 2
+    err = capsys.readouterr().err
+    assert "1.20 m" in err and "step 5" in err and "restart" in err
+    assert not (tmp / "o" / "map.pgm").exists()
+
+
+def _floor_pcd(tmp, pcd, z):
+    gx, gy = np.meshgrid(np.arange(0.1, 4.6, 0.1), np.arange(0.1, 3.2, 0.1))
+    floor = np.stack([gx.ravel(), gy.ravel(), np.full(gx.size, z), np.ones(gx.size)], axis=1)
+    out = tmp / "floor.pcd"
+    _write_pcd(out, np.vstack([_read_box_pcd(pcd), floor]))
+    return out
+
+
+def test_floor_estimate_line(box, capsys):
+    pcd, tmp = box
+    f = _floor_pcd(tmp, pcd, 0.03)
+    assert run(["--pcd", f, "--out", tmp / "o", *BAND, "--trajectory", _traj_csv(tmp / "t.csv")]) == 0
+    out = capsys.readouterr().out
+    m = re.search(r"^floor estimate: z = (-?[\d.]+) m \(densest 0\.02 m bin below 0\.3 m, (\d+) points\)$", out, re.M)
+    assert m and abs(float(m.group(1)) - 0.03) <= 0.01 and int(m.group(2)) >= 40 * 30
+    assert "WARNING" not in out.replace("WARNING: without --trajectory", "")
+
+
+def test_floor_close_to_z_min_warns(box, capsys):
+    pcd, tmp = box
+    f = _floor_pcd(tmp, pcd, 0.03)
+    assert run(["--pcd", f, "--out", tmp / "o", "--z-min", "0.06", "--z-max", "0.60",
+                "--trajectory", _traj_csv(tmp / "t.csv")]) == 0
+    out = capsys.readouterr().out
+    assert re.search(r"^WARNING: --z-min 0\.06 is within 0\.05 m of the floor estimate", out, re.M)
+
+
+def test_no_trajectory_warns_that_unknown_is_lost(box, capsys):
+    pcd, tmp = box
+    assert run(["--pcd", pcd, "--out", tmp / "o", *BAND]) == 0
+    assert re.search(r"^WARNING: .*every non-occupied cell becomes free", capsys.readouterr().out, re.M)
+
+
+def test_drop_isolated_does_not_free_cells_outside_free_bounds(box):
+    pcd, tmp = box
+    pts = np.vstack([_read_box_pcd(pcd), [[2.0, 1.0, 0.3, 1.0]]])
+    _write_pcd(tmp / "iso.pcd", pts)
+    args = ["--pcd", tmp / "iso.pcd", *BAND, "--trajectory", _traj_csv(tmp / "traj.csv"),
+            "--free-bounds", "0", "0", "1.5", "3.2", "--drop-isolated"]
+    assert run([*args, "--out", tmp / "o"]) == 0
+    assert _cell(tmp / "o", 2.0, 1.0) == 205          # outside the bounds: stays unknown

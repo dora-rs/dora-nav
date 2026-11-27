@@ -43,6 +43,11 @@ def make_run(tmp_path, dur=90.0, track_at=3.0, hz=1.0, states=None, status=None,
     return str(tmp_path)
 
 
+def lap(end=(0.0, 0.0, 0.0), until=60):
+    """A drive that moves 0.1 m/s toward `end` for `until` s (6 m of path), then rests there."""
+    return lambda t: (end[0] + 0.1 * max(0.0, until - t), end[1], end[2])
+
+
 def run(tmp_path, capsys, phase, extra=(), **kw):
     d = make_run(tmp_path, **kw)
     code = main([d, "--phase", phase, *extra])
@@ -130,34 +135,34 @@ def test_drive_pass(tmp_path, capsys):
 
 
 def test_drive_jump_fails(tmp_path, capsys):
-    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (0.0, 0.0, 0.0),
+    code, out = run(tmp_path, capsys, "drive", pose=lap(),
                     status=lambda t: 1 if t == 30 else 0, reason=lambda t: "jump" if t == 30 else None)
     assert code == 1
     assert "FAIL no_jump" in out
 
 
 def test_drive_failed_state_fails(tmp_path, capsys):
-    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (0.0, 0.0, 0.0),
+    code, out = run(tmp_path, capsys, "drive", pose=lap(),
                     states=lambda t: "FAILED" if t == 40 else ("TRACKING" if t >= 3 else "WAIT_DATA"))
     assert code == 1
     assert "FAIL tracking" in out
 
 
 def test_drive_end_pose_fails_and_expect(tmp_path, capsys):
-    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (2.0, 1.0, 90.0))
+    code, out = run(tmp_path, capsys, "drive", pose=lap((2.0, 1.0, 90.0)))
     assert code == 1 and "FAIL end_pose" in out
-    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (2.0, 1.0, 90.0), extra=["--expect", "2.05", "1", "89"])
+    code, out = run(tmp_path, capsys, "drive", pose=lap((2.0, 1.0, 90.0)), extra=["--expect", "2.05", "1", "89"])
     assert code == 0, out
 
 
 def test_drive_end_pose_yaw_wraps(tmp_path, capsys):
-    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (0.0, 0.0, -179.0),
+    code, out = run(tmp_path, capsys, "drive", pose=lap((0.0, 0.0, -179.0)),
                     extra=["--expect", "0", "0", "180"])
     assert code == 0, out
 
 
 def test_drive_low_trust_fails(tmp_path, capsys):
-    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (0.0, 0.0, 0.0),
+    code, out = run(tmp_path, capsys, "drive", pose=lap(),
                     status=lambda t: 1 if int(t) % 5 == 0 else 0)   # ~80 % trusted
     assert code == 1 and "FAIL trusted" in out
 
@@ -220,9 +225,40 @@ def test_drive_end_pose_must_be_in_window(tmp_path, capsys):
 
 
 def test_drive_lio_jump_fails(tmp_path, capsys):
-    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (0.0, 0.0, 0.0),
+    code, out = run(tmp_path, capsys, "drive", pose=lap(),
                     status=lambda t: 1 if t == 30 else 0,
                     reason=lambda t: "lio:2" if t == 30 else None,
                     lio_reason=lambda t: "jump" if t == 30 else None)
     assert code == 1
     assert "FAIL no_jump" in out
+
+
+def test_drive_judges_trusted_over_the_driving_part_only(tmp_path, capsys):
+    # 100 s still (all trusted) then 60 s driving at 75 % trusted: the whole window would read ~91 %
+    still_then_drive = lambda t: (0.0, 0.0, 0.0) if t < 100 else (0.1 * min(t - 100, 160 - t), 0.0, 0.0)
+    code, out = run(tmp_path, capsys, "drive", dur=160.0, pose=still_then_drive,
+                    status=lambda t: 1 if t >= 100 and int(t) % 4 == 0 else 0)
+    assert code == 1, out
+    assert "FAIL trusted: 7" in out                       # ~75 %, not ~91 %
+    assert "INFO drive_from: +93.0 s" in out              # first row > 0.2 m from the start is t=103; minus 2 s; window starts at t=8
+    assert "PASS moved: 6.00 m (need >= 2.0)" in out
+    assert "PASS tracking" in out and "PASS no_jump" in out and "PASS end_pose" in out
+
+
+def test_drive_that_never_moved_fails_moved_and_trusted(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (0.0, 0.0, 0.0))
+    assert code == 1
+    assert "FAIL moved: 0.00 m (need >= 2.0)" in out
+    assert "FAIL trusted: no driving" in out
+    assert "INFO drive_from: none" in out
+
+
+def test_drive_moved_needs_two_metres(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "drive", pose=lap(until=23))    # 1.5 m of path inside the window (it starts at t=8)
+    assert code == 1 and "FAIL moved: 1.50 m (need >= 2.0)" in out
+
+
+def test_still_has_no_moved_or_drive_from(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still")
+    assert code == 0, out
+    assert "moved" not in out and "drive_from" not in out
