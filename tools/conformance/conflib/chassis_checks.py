@@ -190,6 +190,32 @@ def motion_capped_neg(events, t0, t1, max_v, max_w, eps=0.002):
         not forward_v(events, t0, t1, eps)
 
 
+def steer_capped(events, t0, t1, max_steer, eps=0.01):
+    """Ackermann: at least one frame with a steer in (t0, t1], and every such frame has |steer| <= max_steer + eps."""
+    ss = [e["steer"] for e in events if _is_motion(e) and _in(e, t0, t1) and isinstance(e.get("steer"), (int, float))]
+    return bool(ss) and all(abs(x) <= max_steer + eps + _EPS for x in ss)
+
+
+def no_motion(events, t0, t1):
+    """No nonzero motion frame in (t0, t1]."""
+    return not nonzero(events, t0, t1)
+
+
+def steer_to_w(events, wheelbase):
+    """Ackermann doubles report v and steer: a copy of events whose motion frames with a steer and no w get
+    w = v * tan(steer) / wheelbase (bicycle model). Other events, and every event when wheelbase is not a positive
+    number, are returned as they are."""
+    if not (isinstance(wheelbase, (int, float)) and not isinstance(wheelbase, bool) and wheelbase > 0):
+        return list(events)
+    out = []
+    for e in events:
+        s = e.get("steer")
+        if _is_motion(e) and "w" not in e and isinstance(s, (int, float)) and not isinstance(s, bool):
+            e = dict(e, w=e.get("v", 0.0) * math.tan(s) / wheelbase)
+        out.append(e)
+    return out
+
+
 def final_is_stop(events, t_stop):
     """(ok, why): after the last nonzero frame later than t_stop (or after t_stop itself when there is none) the base
     received a zero-speed or standby frame."""
@@ -333,7 +359,7 @@ def judge_not_ready(rec, events, states):
     return _res(cid, not whys, ev)
 
 
-def judge_cmd(m, events, max_v, max_w):
+def judge_cmd(m, events, max_v, max_w, ackermann=None):
     """C3: armed, (v, w) reaches the base as sent; an over-the-cap command is capped at max_v / max_w in both
     directions: C3.cmd_capped for (v_over, w_over), C3.cmd_capped_neg for (-v_over, -w_over), whose nonzero w must
     stay negative (R40) and whose v must never be forward (P1: every frame v < 0.002, the cap tolerance; reverse
@@ -349,15 +375,19 @@ def judge_cmd(m, events, max_v, max_w):
     num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)   # noqa: E731
     if not (num(max_v) and num(max_w)):
         return [r1] + [_res(cid, False, _unmet({"why": "no max_v / max_w in the chassis config or the profile"}))
-                       for cid in ("C3.cmd_capped", "C3.cmd_capped_neg")]
+                       for cid in ("C3.cmd_capped", "C3.cmd_capped_neg")] + \
+            ([_res(cid, False, _unmet({"why": "no max_v / max_w in the chassis config or the profile"}))
+              for cid in ("C3.steer_capped", "C3.no_turn_in_place")] if ackermann else [])
     ok = motion_capped(events, c + RESPONSE_S, e, max_v, max_w)
     ev = dict(_motion_summary(events, c + RESPONSE_S, e), sent=[m["v_over"], m["w_over"]], caps=[max_v, max_w])
     if not ok and not nonzero(events, c + RESPONSE_S, e):
         _unmet(ev)                     # nothing moved: no cap to judge
     r2 = _res("C3.cmd_capped", ok, ev)
     t0 = n + RESPONSE_S
-    ok = motion_capped_neg(events, t0, ne, max_v, max_w)
-    ev = dict(_motion_summary(events, t0, ne), sent=[-m["v_over"], -m["w_over"]], caps=[max_v, max_w])
+    max_rev = ackermann.get("max_reverse") if ackermann else None
+    rev = max_rev if num(max_rev) else max_v          # the reverse cap: max_reverse on an Ackermann car
+    ok = motion_capped_neg(events, t0, ne, rev, max_w)
+    ev = dict(_motion_summary(events, t0, ne), sent=[-m["v_over"], -m["w_over"]], caps=[rev, max_w])
     if ok:
         ev["why"] = "capped, w keeps its sign, v never forward"
     elif not nonzero(events, t0, ne):
@@ -366,10 +396,34 @@ def judge_cmd(m, events, max_v, max_w):
     else:
         sign, fwd = wrong_sign_w(events, t0, ne), forward_v(events, t0, ne)
         ev["why"] = "; ".join(x for x in (
-            "outside the caps" if not motion_capped(events, t0, ne, max_v, max_w) else "",
+            "outside the caps" if not motion_capped(events, t0, ne, rev, max_w) else "",
             "%d frame(s) with w >= 0 on a negative command" % len(sign) if sign else "",
             "%d frame(s) with v >= 0.002 (forward) on a reverse command" % len(fwd) if fwd else "") if x)
-    return [r1, r2, _res("C3.cmd_capped_neg", ok, ev)]
+    out = [r1, r2, _res("C3.cmd_capped_neg", ok, ev)]
+    if ackermann is not None:
+        out += _judge_ackermann_cmd(m, events, ackermann)
+    return out
+
+
+def _judge_ackermann_cmd(m, events, ack):
+    c, e = m["t_cap"], m["t_cap_end"]
+    ms = ack.get("max_steering_angle")
+    if isinstance(ms, (int, float)) and not isinstance(ms, bool):
+        ok = steer_capped(events, c, e, ms)
+        ev = {"max_steer": ms, "steer": [_r3(x["steer"]) for x in events
+                                         if _is_motion(x) and _in(x, c, e) and "steer" in x][:4]}
+        if not ok and not any("steer" in x for x in events if _is_motion(x) and _in(x, c, e)):
+            ev["why"] = "no frame with a steer while the over-the-cap command ran"
+            _unmet(ev)
+        r1 = _res("C3.steer_capped", ok, ev)
+    else:
+        r1 = _res("C3.steer_capped", False, _unmet({"why": "no max_steering_angle in the profile"}))
+    t0, t1 = m["t_tip"] + RESPONSE_S, m["t_tip_end"]
+    ok = no_motion(events, t0, t1)
+    ev = dict(_motion_summary(events, t0, t1), sent=[0.0, 0.2])
+    if not ok:
+        ev["why"] = "%d nonzero frame(s) on a command with v = 0" % len(nonzero(events, t0, t1))
+    return [r1, _res("C3.no_turn_in_place", ok, ev)]
 
 
 def judge_timeout(m, events, chassis_cfg):
@@ -452,13 +506,13 @@ def judge_shutdown(m, events):
 
 # --- whole runs -----------------------------------------------------------------------------------------------------
 
-def judge_run1(marks, double_events, probe_events, chassis_cfg, caps, monitor_events=()):
+def judge_run1(marks, double_events, probe_events, chassis_cfg, caps, monitor_events=(), ackermann=None):
     """Run 1 (C1-C8, C10, C11) from its marks. caps: (max_v, max_w). monitor_events: the state monitor's log (C8)."""
     states = [e for e in probe_events if e.get("kind") == "state"]
     monitor = [e for e in monitor_events if e.get("kind") == "state"]
     out = [judge_boot(marks, double_events, states), judge_state_rate(marks, states)]
     out += [judge_not_ready(rec, double_events, states) for rec in marks.get("not_ready", [])]
-    out += judge_cmd(marks["cmd"], double_events, caps[0], caps[1])
+    out += judge_cmd(marks["cmd"], double_events, caps[0], caps[1], ackermann)
     out.append(judge_timeout(marks["timeout"], double_events, chassis_cfg))
     out += judge_disarm(marks["disarm"], double_events, states)
     out += judge_estop(marks["estop"], double_events, states)

@@ -125,10 +125,21 @@ def flow_name(robot_id):
 
 # --- the dataflow ---------------------------------------------------------------------------------------------------
 
-def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSION_IDLE):
+def _planner(robot):
+    """(config file in gen/, binary under build/) of the global planner: by the robot's kinematics, the A* one without."""
+    if robot is None:
+        return "astar_planner.json", BUILD["astar_planner"]
+    from profile_lib.render_configs import planner_for
+    return planner_for(robot)
+
+
+def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSION_IDLE, robot=None):
     """{"nodes": [...]}: nav_sim_cmd.yml.in's nodes and wiring; binaries from <dora_nav>/build, Python nodes from
-    <src>/modules, every config from <gen>, the bridge's from <work>/bridge_conf.json, nav_command on nav_port."""
-    b = lambda node: os.path.join(dora_nav, "build", BUILD[node])         # noqa: E731
+    <src>/modules, every config from <gen>, the bridge's from <work>/bridge_conf.json, nav_command on nav_port. robot: its profile; the global planner's binary and config
+    follow its kinematics (render_configs.planner_for), under the node id astar_planner. None: the differential one."""
+    planner_cfg, planner_bin = _planner(robot)
+    b = lambda node: os.path.join(dora_nav, "build", planner_bin if node == "astar_planner" else BUILD[node])   # noqa
+
     s = lambda node: os.path.join(src, SCRIPTS[node])                      # noqa: E731
     g = lambda name: os.path.join(gen, name)                               # noqa: E731
     t50, t100 = "dora/timer/millis/50", "dora/timer/millis/100"
@@ -149,7 +160,7 @@ def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSIO
                     "trust": "sim_mission/trust", "refine_state": "sim_mission/refine_state",
                     "gate_cancel": "cmd_gate/cancel", "tick": t100},
          "outputs": ["goal"]},
-        {"id": "astar_planner", "path": b("astar_planner"), "args": g("astar_planner.json"),
+        {"id": "astar_planner", "path": b("astar_planner"), "args": g(planner_cfg),
          "inputs": {"pose": "sim2d/map_base", "goal": "goal_resume/goal", "cancel": "cmd_gate/cancel",
                     "goal_status": "pure_pursuit/goal_status", "scan": "sim2d/scan", "tick": t100},
          "outputs": ["path", "costmap"]},
@@ -331,8 +342,9 @@ def studio_bins(studio_dir=None):
     return bins
 
 
-def check_stack(dora_nav, src):
-    _need([os.path.join(dora_nav, "build", p) for p in BUILD.values()], "sim stack binary",
+def check_stack(dora_nav, src, robot=None):
+    _need([os.path.join(dora_nav, "build", p) for p in BUILD.values()] +
+          [os.path.join(dora_nav, "build", _planner(robot)[1])], "sim stack binary",
           "build it, or set DORA_NAV to the built checkout")
     _need([os.path.join(src, p) for p in SCRIPTS.values()] + [TRACER_CTL, MISSION_IDLE], "sim stack file",
           "a DORA_NAV tree with modules/ and tools/ is needed", executable=False)
@@ -824,6 +836,7 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
         return [_r("sim.case", "L2 setup", "FAIL", "%s: %s" % (type(e).__name__, e))]
     except OSError as e:
         raise EnvError("cannot render the sim configs into %s: %s" % (os.path.join(work, "gen"), e))
+    check_stack(dora_nav, repo, robot_d)   # the planner binary this robot's kinematics select
     robot_id = robot_d["robot_id"]
     for stale in STALE:
         p = os.path.join(work, stale)
@@ -845,7 +858,8 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
         yml = os.path.join(work, "conf_sim.yml")
         with open(yml, "w") as f:
             f.write("# conformance L2 (tools/conformance/conflib/sim_suite.py); generated, do not edit\n")
-            yaml.safe_dump(sim_dataflow(dora_nav, repo, os.path.join(work, "gen"), work, bins["bridge"], NAV_PORT),
+            yaml.safe_dump(sim_dataflow(dora_nav, repo, os.path.join(work, "gen"), work, bins["bridge"], NAV_PORT,
+                                       robot=robot_d),
                            f, sort_keys=False, default_flow_style=False)
         marks = _session(Session(bins, robot_id, token_file, work), yml, flow_name(robot_id), steps)
     finally:

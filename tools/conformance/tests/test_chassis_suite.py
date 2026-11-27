@@ -1157,3 +1157,58 @@ def test_run_case_cleanup_error_still_restores_the_handlers(faked, monkeypatch, 
         cs.run_case(faked["case"], faked["work"])
     h = stop_handlers["handler"]
     assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == {s: h for s in STOP_SIGNALS}
+
+
+# --- Task 9: Ackermann probe ---------------------------------------------------------------------------------------
+
+class StreamLog:
+    """The Session interface timeline_run1 uses, recording every stream()."""
+    def __init__(self):
+        self.t, self.streams = 0.0, []
+
+    def now(self):
+        return self.t
+
+    def wait(self, s):
+        self.t += s
+
+    def _tick(self):
+        self.t += 0.001
+        return self.t
+
+    stream_off = arm = estop = event = not_ready = exit_probe = lambda self, *a: self._tick()   # noqa: E731
+
+    def stream(self, v, w):
+        self.streams.append((v, w))
+        return self._tick()
+
+
+ACK_KIN = {"type": "ackermann", "max_linear": 0.3, "max_angular": 0.5, "max_reverse": 0.2, "wheelbase": 0.6,
+           "max_steering_angle": 0.30628, "min_turning_radius": 1.9}
+
+
+def test_ackermann_probe_values():
+    case = make_case()
+    case = cs.dataclasses.replace(case, kinematics=ACK_KIN, limits={"max_v": 0.3, "max_w": 0.5})
+    case.chassis_cfg.update(max_v=0.3, max_w=0.5)
+    s = StreamLog()
+    m = cs.timeline_run1(s, case, [], 0.0, 0.0)
+    assert s.streams[0] == pytest.approx((0.1, 0.1 / 3.8))
+    assert s.streams[1] == pytest.approx((1.0, 2 / 1.9)) and s.streams[2] == pytest.approx((-1.0, -2 / 1.9))
+    assert s.streams[3] == (0.0, 0.2)
+    assert m["cmd"]["t_cap_end"] <= m["cmd"]["t_neg"] and m["cmd"]["t_tip_end"] - m["cmd"]["t_tip"] == pytest.approx(1.0, abs=0.01)
+
+
+def test_tracer_probe_values_unchanged():
+    s = StreamLog()
+    m = cs.timeline_run1(s, make_case(), [], 0.0, 0.0)
+    assert s.streams[:3] == [(0.1, 0.2), (1.0, 2.0), (-1.0, -2.0)]
+    assert s.streams[3] == (cs.MOVE_V, cs.MOVE_W)                  # no tip stream: C4's stream follows C3
+    assert "t_tip" not in m["cmd"]
+
+
+def test_case_from_profile_carries_kinematics(tmp_path, monkeypatch):
+    monkeypatch.setenv("DORA_NAV", str(tmp_path / "dn"))
+    case = cs.case_from_profile(REPO, "tracer_mini", "garage_20261121", str(tmp_path / "w"))
+    assert case.kinematics["type"] == "differential" and case.kinematics["wheelbase"] is None
+    assert case.kinematics["max_reverse"] == 0.0

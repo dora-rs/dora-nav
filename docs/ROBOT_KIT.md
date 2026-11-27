@@ -167,7 +167,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
   - `{"cmd":"quit"}`。
 - **stdout**，每行一条 JSON，都带 `"t": time.monotonic()`：
   - `{"kind":"ready"}`：启动好以后发一次（5 s 内，否则 L1 退出码 2）；
-  - `{"kind":"motion","v":…,"w":…}`：驱动发给"硬件"的每一条运动指令。可选字段：`y`（横向速度，硬件收到了就写；`y ≠ 0` 也算运动，停车检查不会把它当零速）、`api`（硬件指令编号，比如 Go2 的 1008 Move、1003 StopMove；工具不读，只为在日志里分出停止指令和零速运动）；
+  - `{"kind":"motion","v":…,"w":…}`：驱动发给"硬件"的每一条运动指令。可选字段：`steer`（rad，前轮转角；阿克曼车的替身报 `v` 和 `steer`，不报 `w`，工具按 `w = v·tan(steer)/轴距` 自己换算，只对 `kinematics.type: ackermann` 的车做）、`y`（横向速度，硬件收到了就写；`y ≠ 0` 也算运动，停车检查不会把它当零速）、`api`（硬件指令编号，比如 Go2 的 1008 Move、1003 StopMove；工具不读，只为在日志里分出停止指令和零速运动）；
   - `{"kind":"mode","mode":"command"|"standby"}`：驱动切换硬件模式（没有这个概念的硬件，只发 `motion`）。
 
 **替身最低要模拟的事件：**

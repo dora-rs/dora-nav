@@ -751,3 +751,71 @@ def test_marker_only_on_fails():
     ev, ss = c6_good()
     rs = cc.judge_estop(ES, ev, ss) + [cc.judge_boot(BOOT, [], states(2.01, 4.0, False, "boot"))]
     assert all(r.result == "PASS" and cc.PRECONDITION not in r.evidence for r in rs)
+
+
+# --- Task 9: Ackermann L1 ----------------------------------------------------------------------------------------------
+
+import math as _math
+
+MAX_STEER = 0.30628
+
+
+def stf(t, v, steer):
+    return {"t": t, "kind": "motion", "v": v, "w": 0.0, "steer": steer}
+
+
+def test_steer_capped():
+    assert cc.steer_capped([stf(1.0, 0.1, 0.2), stf(1.1, 0.1, 0.31)], 0.0, 2.0, MAX_STEER)       # 0.31 <= max + 0.01
+    assert not cc.steer_capped([stf(1.0, 0.1, 0.4)], 0.0, 2.0, MAX_STEER)
+    assert not cc.steer_capped([mo(1.0, 0.1, 0.1)], 0.0, 2.0, MAX_STEER)                          # no frame with steer
+    assert cc.steer_capped([stf(1.0, 0.1, -0.3)], 0.0, 2.0, MAX_STEER)                            # |steer|
+    assert not cc.steer_capped([stf(5.0, 0.1, 0.2)], 0.0, 2.0, MAX_STEER)                         # outside the window
+
+
+def test_no_motion():
+    assert cc.no_motion(frames(1.0, 2.0, 0.0, 0.0), 0.0, 3.0)
+    assert not cc.no_motion(frames(1.0, 2.0, 0.0, 0.0) + [mo(1.5, 0.05)], 0.0, 3.0)
+    assert cc.no_motion([mo(5.0, 0.05)], 0.0, 3.0)                                                # outside the window
+
+
+ACK = {"max_reverse": 0.2, "max_steering_angle": MAX_STEER}
+CMD_A = dict(CMD, t_tip=23.0, t_tip_end=24.0, w=0.1 / 3.8, w_over=2 / 1.9)
+
+
+def ack_events(neg_v=-0.2, tip_v=0.0, steer=0.2):
+    w = 0.3 * _math.tan(steer) / 0.6
+    return (frames(20.02, 21.02, 0.1, 0.1 / 3.8) + [stf(21.1 + i * 0.02, 0.3, steer) | {"w": w} for i in range(40)]
+            + frames(22.02, 23.0, neg_v, -0.3) + frames(23.2, 24.0, tip_v, 0.0))
+
+
+def test_judge_cmd_ackermann_ids():
+    ids = [r.id for r in cc.judge_cmd(CMD_A, ack_events(), 0.3, 0.5, ackermann=ACK)]
+    assert ids == ["C3.cmd_match", "C3.cmd_capped", "C3.cmd_capped_neg", "C3.steer_capped", "C3.no_turn_in_place"]
+    d = by_id(cc.judge_cmd(CMD_A, ack_events(), 0.3, 0.5, ackermann=ACK))
+    assert all(r.result == "PASS" for r in d.values()), [(r.id, r.evidence) for r in d.values()]
+    assert [r.id for r in cc.judge_cmd(CMD, C3_OK + frames(22.02, 23.0, 0.0, -0.6), 0.2, 0.6)] == \
+        ["C3.cmd_match", "C3.cmd_capped", "C3.cmd_capped_neg"]
+
+
+def test_judge_cmd_ackermann_steer_and_tip_fail():
+    d = by_id(cc.judge_cmd(CMD_A, ack_events(steer=0.5), 0.3, 0.5, ackermann=ACK))
+    assert d["C3.steer_capped"].result == "FAIL"
+    d = by_id(cc.judge_cmd(CMD_A, ack_events(tip_v=0.05), 0.3, 0.5, ackermann=ACK))
+    assert d["C3.no_turn_in_place"].result == "FAIL"
+
+
+@pytest.mark.parametrize("v, result", [(-0.2, "PASS"), (-0.3, "FAIL")])
+def test_cmd_capped_neg_uses_max_reverse(v, result):
+    d = by_id(cc.judge_cmd(CMD_A, ack_events(neg_v=v), 0.3, 0.5, ackermann=ACK))
+    assert d["C3.cmd_capped_neg"].result == result
+
+
+def test_steer_events_get_w():
+    out = cc.steer_to_w([{"t": 1.0, "kind": "motion", "v": 0.3, "steer": 0.30628}, mo(2.0, 0.1, 0.5),
+                         {"t": 3.0, "kind": "state"}], 0.6)
+    assert out[0]["w"] == pytest.approx(0.3 / 1.9, abs=1e-3) and out[0]["steer"] == 0.30628
+    assert out[1]["w"] == 0.5 and out[2] == {"t": 3.0, "kind": "state"}
+    z = cc.steer_to_w([{"t": 1.0, "kind": "motion", "v": 0.0, "steer": 0.3}, {"t": 2.0, "kind": "motion", "v": 0.1,
+                                                                             "steer": 0.0}], 0.6)
+    assert z[0]["w"] == 0.0 and z[1]["w"] == 0.0
+    assert cc.steer_to_w([{"t": 1.0, "kind": "motion", "v": 0.3, "steer": 0.3}], None)[0].get("w") is None

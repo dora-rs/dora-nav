@@ -938,3 +938,14 @@ def test_run_sim_missing_site_map_is_env_error_before_start(faked, monkeypatch, 
     msg = str(e.value)
     assert missing in msg and "garage_20261121" in msg and "--site" in msg
     assert faked.started is None and faked.stops == []
+
+
+def test_sim_dataflow_planner_by_kinematics():
+    ack = ss.sim_dataflow("/dn", "/src", "/w/gen", "/w", "/studio/dorobot-nav-bridge", 19997, robot={"kinematics": {"type": "ackermann"}})
+    n = {x["id"]: x for x in ack["nodes"]}["astar_planner"]
+    assert n["path"].endswith("hybrid_astar_dora_node") and n["args"] == "/w/gen/hybrid_astar.json"
+    assert {x["id"] for x in ack["nodes"]} == NODES
+    diff = ss.sim_dataflow("/dn", "/src", "/w/gen", "/w", "/studio/dorobot-nav-bridge", 19997, robot={"kinematics": {"type": "differential"}})
+    assert diff == flow(19997) == ss.sim_dataflow("/dn", "/src", "/w/gen", "/w", "/studio/dorobot-nav-bridge", 19997)
+    n = {x["id"]: x for x in diff["nodes"]}["astar_planner"]
+    assert n["path"].endswith("astar_planner_dora_node") and n["args"] == "/w/gen/astar_planner.json"

@@ -33,7 +33,7 @@ import yaml
 
 from conflib import dora_util, stop_signals
 from conflib.chassis_checks import (EVENT_DEADLINE, REARM_WITHIN_S, REFUSE_WITHIN_S, UPSTREAM_DEADLINE_S,
-                                    judge_run1, judge_run2, timeout_deadline)
+                                    judge_run1, judge_run2, steer_to_w, timeout_deadline)
 from conflib.kit import EVENTS, KitError, load_double
 from conflib.report import CheckResult, EnvError
 
@@ -87,6 +87,8 @@ class ChassisCase:
     double: dict                   # load_double() with an absolute program
     real_link: dict                # the profile's chassis.params: values the test config must never carry
     limits: dict = field(default_factory=dict)   # max_v / max_w from the profile's kinematics (C3 fallback)
+    kinematics: dict = field(default_factory=dict)   # the profile's kinematics: type, wheelbase, max_steering_angle,
+    #                                              max_reverse, min_turning_radius (Ackermann probe and judging)
 
 
 def flow_name(case):
@@ -271,7 +273,9 @@ def case_from_profile(repo, robot, site, work):
     double["program"] = os.path.join(repo, double["program"])
     kin = robot_d["kinematics"]
     return ChassisCase(robot, node, cfg, double, dict(robot_d["chassis"]["params"]),
-                       {"max_v": kin["max_linear"], "max_w": kin["max_angular"]})
+                       {"max_v": kin["max_linear"], "max_w": kin["max_angular"]},
+                       {k: kin.get(k) for k in ("type", "wheelbase", "max_steering_angle", "max_reverse",
+                                                "min_turning_radius")})
 
 
 def chassis_dataflow(case, probe_path, probe_log, probe_port, monitor_path=MONITOR_PATH, monitor_log=None):
@@ -296,6 +300,15 @@ def chassis_dataflow(case, probe_path, probe_log, probe_port, monitor_path=MONIT
     monitor = {"id": "monitor", "path": monitor_path, "inputs": {"state": "%s/state" % cid},
                "env": {"MONITOR_LOG": monitor_log}}
     return {"nodes": [probe, monitor, node]}
+
+
+def _ackermann(case):
+    """The Ackermann parameters of a case ({max_reverse, max_steering_angle, wheelbase, min_turning_radius}), or None
+    for any other kinematics (the differential probe and checks are untouched)."""
+    k = case.kinematics or {}
+    if k.get("type") != "ackermann":
+        return None
+    return {x: k.get(x) for x in ("max_reverse", "max_steering_angle", "wheelbase", "min_turning_radius")}
 
 
 def _caps(case):
@@ -529,7 +542,13 @@ def timeline_run1(s, case, events, t_double_ready, t_ready):
     """Run 1 (about 36 s on the Tracer). Returns the marks chassis_checks.judge_run1 reads. The command stream runs
     from the start to the probe's exit, so a driver that moves when it must not has something to move with."""
     m = {"double_ready": t_double_ready, "ready": t_ready}
-    s.stream(CMD_V, CMD_W)
+    ack = _ackermann(case)
+    r_min = ack["min_turning_radius"] if ack else None
+    if ack and not (isinstance(r_min, (int, float)) and r_min > 0):
+        raise KitError("%s: an Ackermann profile needs a positive min_turning_radius" % case.name)
+    cmd_v = CMD_V
+    cmd_w = CMD_V / (2 * r_min) if ack else CMD_W      # an Ackermann car turns on a circle: half the minimum curvature
+    s.stream(cmd_v, cmd_w)
     s.wait(BOOT_WAIT_S)
     m["boot_end"] = s.now()
 
@@ -555,6 +574,8 @@ def timeline_run1(s, case, events, t_double_ready, t_ready):
     num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)   # noqa: E731
     v_over = max(1.0, 2 * max_v) if num(max_v) else 1.0
     w_over = max(2.0, 2 * max_w) if num(max_w) else 2.0
+    if ack:
+        w_over = 2 * v_over / r_min
     t_arm = s.arm(True)
     m.setdefault("first_arm", t_arm)
     s.wait(CMD_WINDOW_S)
@@ -564,7 +585,11 @@ def timeline_run1(s, case, events, t_double_ready, t_ready):
     t_neg = s.stream(-v_over, -w_over)
     s.wait(CMD_WINDOW_S)
     m["cmd"] = {"t_arm": t_arm, "t_cap": t_cap, "t_cap_end": t_cap_end, "t_neg": t_neg, "t_neg_end": s.now(),
-                "v": CMD_V, "w": CMD_W, "v_over": v_over, "w_over": w_over}
+                "v": cmd_v, "w": cmd_w, "v_over": v_over, "w_over": w_over}
+    if ack:                            # v = 0, w != 0: an Ackermann car cannot turn in place (judged from t_tip)
+        m["cmd"]["t_tip"] = s.stream(0.0, 0.2)
+        s.wait(CMD_WINDOW_S)
+        m["cmd"]["t_tip_end"] = s.now()
 
     # C4: the command stream stops; then commands again (arm again in case the driver disarms on a timeout)
     t_last = s.stream_off()
@@ -781,7 +806,11 @@ def run_case(case, work, events=None):
     m1, d1, p1, mon1, logs1 = _run(case, run_dir, 1, lambda s, td, tr, stop: timeline_run1(s, case, names, td, tr))
     _check_monitor(p1, mon1, m1["upstream"]["t_exit"], run_dir, logs1, case.node_block["id"])
     m2, d2, _, _, _ = _run(case, run_dir, 2, lambda s, td, tr, stop: timeline_run2(s, tr, stop))
-    results = judge_run1(m1, d1, p1, case.chassis_cfg, _caps(case), monitor_events=mon1) + judge_run2(m2, d2)
+    ack = _ackermann(case)
+    if ack:                            # the double reports v and steer: w for the judgement (differential: as it is)
+        d1, d2 = steer_to_w(d1, ack["wheelbase"]), steer_to_w(d2, ack["wheelbase"])
+    results = judge_run1(m1, d1, p1, case.chassis_cfg, _caps(case), monitor_events=mon1, ackermann=ack) + \
+        judge_run2(m2, d2)
     clause = "contract rule 3: chassis-side events"
     for ev in list(EVENTS) + [e for e in declared if e not in EVENTS]:
         if ev not in declared:
