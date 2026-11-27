@@ -31,12 +31,16 @@ struct SimConfig {
   std::vector<std::array<double, 2>> footprint;
   std::array<double, 2> sensor_xy = {0.03, 0.0};
   nav_costmap::ScanParams scan;
+  // "differential" (default: unicycle) or "ackermann" (bicycle model: steering angle from (v, w), clamped, no turn in place)
+  struct Kinematics { std::string type = "differential"; double wheelbase = 0, max_steering_angle = 0; } kinematics;
 };
 
 // JSON: {"map_yaml", "start":[x,y,yaw_deg], "footprint":[[x,y]..], "sensor_xy":[x,y], "cmd_timeout_s", "dt",
 //        "clear_polygons":[{"pose":[x,y,yaw_deg],"polygon":[[x,y]..]}] (polygon in that pose's frame),
 //        "clear_discs":[{"x","y","r"}],
-//        "boxes":[{"x","y","w","h","yaw_deg","t_on","t_off","trigger_dist"}], "scan":{ScanParams keys}}
+//        "boxes":[{"x","y","w","h","yaw_deg","t_on","t_off","trigger_dist"}], "scan":{ScanParams keys},
+//        "kinematics":{"type":"differential"|"ackermann", "wheelbase":L, "max_steering_angle":rad} (absent = differential;
+//        ackermann needs wheelbase > 0 and 0 < max_steering_angle < pi/2, else a load error naming the field)}
 bool loadSimConfig(const std::string& path, SimConfig& out, std::string& err);
 
 class Sim2D {

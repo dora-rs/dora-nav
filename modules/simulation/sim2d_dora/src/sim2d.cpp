@@ -54,6 +54,20 @@ bool loadSimConfig(const std::string& path, SimConfig& c, std::string& err) {
       c.scan.angle_min = s.value("angle_min", c.scan.angle_min); c.scan.angle_max = s.value("angle_max", c.scan.angle_max);
       c.scan.increment = s.value("increment", c.scan.increment);
     }
+    if (j.contains("kinematics")) {
+      const auto& k = j["kinematics"];
+      c.kinematics.type = k.value("type", std::string("differential"));
+      if (c.kinematics.type == "ackermann") {
+        c.kinematics.wheelbase = k.value("wheelbase", 0.0);
+        c.kinematics.max_steering_angle = k.value("max_steering_angle", 0.0);
+        if (!(c.kinematics.wheelbase > 0)) { err = path + ": kinematics.wheelbase must be > 0"; return false; }
+        if (!(c.kinematics.max_steering_angle > 0 && c.kinematics.max_steering_angle < M_PI / 2)) {
+          err = path + ": kinematics.max_steering_angle must be in (0, pi/2)"; return false;
+        }
+      } else if (c.kinematics.type != "differential") {
+        err = path + ": kinematics.type must be \"differential\" or \"ackermann\", got \"" + c.kinematics.type + "\""; return false;
+      }
+    }
   } catch (const std::exception& e) { err = path + ": " + e.what(); return false; }
   if (c.footprint.size() < 3) { err = path + ": footprint needs >= 3 vertices"; return false; }
   return true;
@@ -141,6 +155,14 @@ void Sim2D::step(double t) {
   last_t_ = t;
   const bool fresh = t - cmd_t_ <= cfg_.cmd_timeout_s + 1e-9;
   v_ = fresh ? cmd_v_ : 0.0; w_ = fresh ? cmd_w_ : 0.0;
+  if (cfg_.kinematics.type == "ackermann") {  // bicycle: steering angle from (v, w), clamped; no turn in place
+    if (std::fabs(v_) < 1e-6) { w_ = 0.0; }
+    else {
+      const double L = cfg_.kinematics.wheelbase, dmax = cfg_.kinematics.max_steering_angle;
+      const double delta = std::clamp(std::atan(L * w_ / v_), -dmax, dmax);
+      w_ = v_ * std::tan(delta) / L;
+    }
+  }
   if (std::fabs(w_) < 1e-9) {
     pose_.x += v_ * dt * std::cos(pose_.yaw); pose_.y += v_ * dt * std::sin(pose_.yaw);
   } else {  // exact arc

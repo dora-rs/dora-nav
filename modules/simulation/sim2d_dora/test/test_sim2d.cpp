@@ -159,3 +159,68 @@ TEST(SimGarage, InspectionPointsAreCollisionFree) {
     EXPECT_LE(most, 3) << p.name;  // Nav2 collision_monitor stops above max_points 3
   }
 }
+
+// Task 7: bicycle model for kinematics ackermann.
+namespace {
+SimConfig ackCfg() {
+  SimConfig c = cfg();
+  c.kinematics.type = "ackermann"; c.kinematics.wheelbase = 0.6; c.kinematics.max_steering_angle = std::atan(0.6 / 1.9);
+  return c;
+}
+}  // namespace
+
+TEST(Sim2D, AckermannSteerClamped) {  // w = 1.0 asks for more than the steering allows: w = v*tan(dmax)/L = 0.3/1.9
+  Sim2D s(ackCfg(), freeMap());
+  drive(s, 0.0, 1.0, 0.3, 1.0);
+  EXPECT_NEAR(s.w(), 0.3 / 1.9, 1e-9);
+  EXPECT_NEAR(s.pose().yaw, 0.3 / 1.9, 1e-6);
+}
+
+TEST(Sim2D, AckermannNoTurnInPlace) {  // Review Focus 5
+  Sim2D s(ackCfg(), freeMap());
+  drive(s, 0.0, 1.0, 0.0, 0.6);
+  EXPECT_EQ(s.w(), 0.0); EXPECT_EQ(s.v(), 0.0);
+  EXPECT_EQ(s.pose().x, 0.0); EXPECT_EQ(s.pose().y, 0.0); EXPECT_EQ(s.pose().yaw, 0.0);
+  EXPECT_FALSE(std::isnan(s.pose().x) || std::isnan(s.pose().y) || std::isnan(s.pose().yaw) || std::isnan(s.w()));
+}
+
+TEST(Sim2D, AckermannReverseArc) {  // v<0, w<0: steering angle positive (w/v > 0), w_ = v*tan(d)/L keeps the sign of w
+  Sim2D s(ackCfg(), freeMap());
+  drive(s, 0.0, 1.0, -0.2, -0.05);
+  EXPECT_LT(s.pose().x, -0.1);
+  EXPECT_LT(s.pose().yaw, 0.0);
+  EXPECT_NEAR(s.w(), -0.05, 1e-9);
+}
+
+TEST(SimConfig, LoadsKinematics) {
+  const char* t = std::getenv("TMPDIR");
+  const std::string path = std::string(t ? t : "/tmp") + "/sim2d_kin_test.json";
+  FILE* f = std::fopen(path.c_str(), "w");
+  std::fputs(R"({"map_yaml":"/x/map.yaml","footprint":[[0.1,0.1],[0.1,-0.1],[-0.1,-0.1],[-0.1,0.1]],
+    "kinematics":{"type":"ackermann","wheelbase":0.6,"max_steering_angle":0.3}})", f);
+  std::fclose(f);
+  SimConfig c; std::string err;
+  ASSERT_TRUE(loadSimConfig(path, c, err)) << err;
+  EXPECT_EQ(c.kinematics.type, "ackermann");
+  EXPECT_DOUBLE_EQ(c.kinematics.wheelbase, 0.6); EXPECT_DOUBLE_EQ(c.kinematics.max_steering_angle, 0.3);
+}
+
+TEST(SimConfig, BadKinematicsIsAnError) {
+  const char* t = std::getenv("TMPDIR");
+  const std::string path = std::string(t ? t : "/tmp") + "/sim2d_badkin_test.json";
+  auto load = [&](const char* kin, std::string& err) {
+    FILE* f = std::fopen(path.c_str(), "w");
+    std::fputs((std::string(R"({"map_yaml":"/x/map.yaml","footprint":[[0.1,0.1],[0.1,-0.1],[-0.1,-0.1],[-0.1,0.1]],"kinematics":)") + kin + "}").c_str(), f);
+    std::fclose(f);
+    SimConfig c; return loadSimConfig(path, c, err);
+  };
+  std::string err;
+  EXPECT_FALSE(load(R"({"type":"ackermann","wheelbase":0,"max_steering_angle":0.3})", err));
+  EXPECT_NE(err.find("wheelbase"), std::string::npos) << err;
+  EXPECT_FALSE(load(R"({"type":"ackermann","wheelbase":0.6,"max_steering_angle":1.6})", err));
+  EXPECT_NE(err.find("max_steering_angle"), std::string::npos) << err;
+  EXPECT_FALSE(load(R"({"type":"ackermann","wheelbase":0.6,"max_steering_angle":0})", err));
+  EXPECT_NE(err.find("max_steering_angle"), std::string::npos) << err;
+  EXPECT_FALSE(load(R"({"type":"tricycle"})", err));
+  EXPECT_NE(err.find("type"), std::string::npos) << err;
+}
