@@ -164,11 +164,11 @@ HybridResult run(const HybridConfig& cfg, const nav_costmap::Costmap2D& cm, cons
     r.poses = {{goal.x, goal.y, wrapPi(goal.yaw), 1}};
     return r;
   }
-  // The search ends at the goal's node: its cell and heading bin (+1e-6: a goal on a cell or bin edge stays in its own
-  // cell and bin despite rounding). Any pose of that node is within one cell and one bin of the goal.
-  const unsigned int gx = static_cast<unsigned int>(std::min(cm.width() - 1, static_cast<int>(std::floor(gcx + 1e-6))));
-  const unsigned int gy = static_cast<unsigned int>(std::min(cm.height() - 1, static_cast<int>(std::floor(gcy + 1e-6))));
-  const unsigned int gb = static_cast<unsigned int>(std::floor(wrap2Pi(goal.yaw) / bin + 1e-6)) % bins;
+  // The search ends at the goal's node: the lattice point (cell corner, heading bin) nearest the goal, clamped to the
+  // map and the bin range. The end of the path is within half a cell diagonal and half a bin of the goal.
+  const unsigned int gx = static_cast<unsigned int>(std::max(0, std::min(cm.width() - 1, static_cast<int>(std::lround(gcx)))));
+  const unsigned int gy = static_cast<unsigned int>(std::max(0, std::min(cm.height() - 1, static_cast<int>(std::lround(gcy)))));
+  const unsigned int gb = static_cast<unsigned int>(std::lround(wrap2Pi(goal.yaw) / bin)) % bins;
   if (collides(gx, gy, gb * bin)) return fail("goal_blocked");  // the pose the path ends at
 
   const ReedsShepp rs(effectiveTurningRadius(cfg));

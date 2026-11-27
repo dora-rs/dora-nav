@@ -293,8 +293,9 @@ typename AStarAlgorithm<CostmapT, CollisionCheckerT>::NodePtr AStarAlgorithm<Cos
 {
   const NodeSE2::Coordinates & node_coords = node->pose;
   const SE2 from{node_coords.x, node_coords.y, node_coords.theta * node->motion_table.bin_size};
-  const SE2 to{_goal_coordinates.x, _goal_coordinates.y,
-    _goal_coordinates.theta * node->motion_table.bin_size};
+  // DORA_NAV: the pose of the goal node, which is where the path ends (as navigation2 Humble)
+  const NodeSE2::Coordinates & goal_coords = _goal->pose;
+  const SE2 to{goal_coords.x, goal_coords.y, goal_coords.theta * node->motion_table.bin_size};
   SE2 s;
 
   float d = node->motion_table.state_space->distance(from, to);

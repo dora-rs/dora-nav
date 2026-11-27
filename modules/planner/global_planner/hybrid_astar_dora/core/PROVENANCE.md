@@ -58,6 +58,11 @@
       the poses are restored in reverse order (so a node sampled twice ends with its original pose), and visited
       nodes are still skipped (upstream bmegli), not replaced by detached copies: the path then has a gap there,
       which the adapter follows on the Reeds-Shepp curve (src/hybrid_planner.cpp `insertCusps`).
+    - analytic tail to the goal node's pose (plan 3, Task 1), as navigation2 Humble (`nav2_smac_planner` 1.1.20,
+      `src/analytic_expansion.cpp` lines 130-132): `getAnalyticPath` targets `_goal->pose`, not `_goal_coordinates`.
+      The path ends at the goal node's pose, which `getNeighbors` can overwrite, so the tail could aim at a point the
+      path does not end at. The two have never differed in a probe (0/144), so no test fails without this change; the
+      existing search tests (`HybridCore.*`, `HybridPlanner.*`) cover that it still ends at the goal.
   - `node_se2.hpp`: `#include <ompl/base/StateSpace.h>` (upstream line 25) -> `"reeds_shepp.h"`;
     `MotionTable::state_space` (upstream line 127) is `std::shared_ptr<ReedsShepp>`; `initDubin` removed.
     `computeWavefrontHeuristic`: the neighbour offsets (`neighborhood`) are a plain local, not `static const`

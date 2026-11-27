@@ -20,6 +20,11 @@
 
 namespace hybrid_astar {
 
+// One log line (without the "[hybrid_astar] " prefix) for a plan's path JSON: "plan for <goal_id>: ok, <N> poses,
+// <C> cusps, <T> ms, <I> iterations", or "plan for <goal_id>: <reason>, <T> ms, <I> iterations" for an error path.
+// A cusp is a change of `dir` between two consecutive poses.
+std::string describePlan(const nlohmann::json& path_msg, double plan_ms, int iterations);
+
 class HybridCore {
  public:
   HybridCore(HybridPlanner& planner, double replan_period_s, double resend_period_s = 0);
@@ -28,6 +33,11 @@ class HybridCore {
   void onGoalEnded(double t, const std::string& id);
   void onPose(double t, const nav_costmap::Pose2D& pose);
   std::optional<std::string> tick(double t);
+  // The last tick that planned (not a re-send): its time around planner.plan() (steady_clock, both attempts of a
+  // recovery) and the iterations of the plan sent. lastTickPlanned() is false when the last tick did not plan.
+  bool lastTickPlanned() const { return planned_now_; }
+  double lastPlanMs() const { return plan_ms_; }
+  int lastIterations() const { return iterations_; }
 
  private:
   HybridPlanner& planner_;
@@ -41,6 +51,9 @@ class HybridCore {
   bool last_ok_ = false;
   nlohmann::json last_poses_;  // the last plan's poses, re-sent as they are
   unsigned long seq_ = 0;
+  bool planned_now_ = false;
+  double plan_ms_ = 0;
+  int iterations_ = 0;
 };
 
 }  // namespace hybrid_astar

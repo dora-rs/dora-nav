@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
       if (auto path = core.tick(t)) {
         if (dora_send_output(ctx, "path", 4, path->data(), path->size()) != 0) std::cerr << "[hybrid_astar] send failed\n";
         const auto pj = json::parse(*path);
-        if (pj["error"].get<bool>()) std::cout << "[hybrid_astar] no plan for " << pj["goal_id"] << ": " << pj["reason"] << std::endl;
+        if (core.lastTickPlanned()) std::cout << "[hybrid_astar] " << hybrid_astar::describePlan(pj, core.lastPlanMs(), core.lastIterations()) << std::endl;
       }
     } catch (const std::exception& e) {
       if (bad++ % 100 == 0) std::cerr << "[hybrid_astar] bad '" << id << "' message: " << e.what() << "\n";

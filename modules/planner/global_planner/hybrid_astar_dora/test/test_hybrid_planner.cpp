@@ -268,14 +268,13 @@ TEST(HybridPlanner, GoalOneStepAwayIsReedsShepp) {  // 0.12 m ahead: beyond the 
   EXPECT_EQ(r.iterations, 0);
 }
 
-// The one-step path near a wall (review of Task 3): the node of this goal is 0.05 m ahead, but the goal itself is
-// 0.048 m to the side, a 0.77 m manoeuvre whose footprint hits the top wall. The path goes to the node and every pose
-// of it is checked.
+// The one-step path near a wall (review of Task 3): the path goes to the goal's node (the nearest lattice point, here
+// 0.10 m ahead on the start's row), not to the goal 0.024 m to the side of it, and every pose of it is checked.
 TEST(HybridPlanner, ShortPathNearWallIsCollisionFree) {
   auto cfg = testCar();
   cfg.turning_radius_margin = 0;  // the one-step curve's length is that of R 1.9 (a larger R makes it longer)
   HybridPlanner p(cfg, box());
-  const Pose2D start{1.000, 2.798, 0.0}, goal{1.090, 2.846, 0.0};
+  const Pose2D start{1.000, 2.798, 0.0}, goal{1.080, 2.822, 0.0};
   const auto r = p.plan(start, goal);
   ASSERT_TRUE(r.ok) << r.reason;
   double len = 0;
@@ -417,6 +416,36 @@ TEST(HybridPlanner, ObstacleInsideFootprintAtStartOrGoal) {
   HybridPlanner p(testCar(), boxWithCell(32, 39, 100));
   EXPECT_EQ(p.plan(kStart, kStraight).reason, "start_in_lethal");
   EXPECT_EQ(p.plan({2.5, 1.6, 0.0}, {1.0, 1.6, 0.0}).reason, "goal_blocked");
+}
+
+// The search ends at the lattice point nearest the goal (cell corner, heading bin), not at the floor of its cell / bin.
+TEST(HybridPlanner, GoalNodeIsNearestLatticePoint) {
+  HybridPlanner p(testCar(), box());
+  const double res = 0.05, bin = 2 * kPi / testCar().angle_bins;
+  const Pose2D g{2.0 + 0.8 * res, 1.6 + 0.8 * res, 0.8 * bin};
+  const auto r = p.plan(kStart, g);
+  ASSERT_TRUE(r.ok) << r.reason;
+  EXPECT_LE(std::hypot(r.poses.back().x - g.x, r.poses.back().y - g.y), 0.5 * res * std::sqrt(2.0) + 1e-6);
+  EXPECT_LE(std::fabs(angDiff(r.poses.back().yaw, g.yaw)), kPi / testCar().angle_bins + 1e-6);
+}
+
+TEST(HybridPlanner, GoalInLastCellRoundsOnMap) {  // rounding up would leave the map: the node is clamped to the last cell
+  HybridPlanner p(testCar(), box());
+  const OccupancyGrid m = box();
+  const Pose2D g{m.origin_x + (m.width - 0.1) * m.resolution, m.origin_y + (m.height - 0.1) * m.resolution, 0.0};
+  const auto r = p.plan(kStart, g);
+  EXPECT_NE(r.reason, "goal_off_map");
+}
+
+TEST(HybridCore, DescribePlanCountsCusps) {
+  nlohmann::json j = {{"goal_id", "g1"}, {"error", false}, {"poses", nlohmann::json::array()}};
+  for (int d : {1, 1, -1, -1, 1}) j["poses"].push_back({{"x", 0.0}, {"y", 0.0}, {"yaw", 0.0}, {"dir", d}});
+  EXPECT_EQ(describePlan(j, 12.5, 340), "plan for g1: ok, 5 poses, 2 cusps, 12.5 ms, 340 iterations");
+}
+
+TEST(HybridCore, DescribePlanError) {
+  const nlohmann::json j = {{"goal_id", "g1"}, {"error", true}, {"reason", "no_path"}, {"poses", nlohmann::json::array()}};
+  EXPECT_EQ(describePlan(j, 3.0, 10), "plan for g1: no_path, 3.0 ms, 10 iterations");
 }
 
 // --- HybridCore ---
