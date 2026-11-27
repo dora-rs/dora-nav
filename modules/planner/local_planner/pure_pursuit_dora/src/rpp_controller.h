@@ -15,19 +15,20 @@
 //  - a path for a goal id not seen yet is kept and adopted when that goal arrives (dora does not order the two)
 //  - ABORTED: an error path for the current goal (planner's reason), no progress (< progress radius in the allowance)
 //  - CANCELED: cancel(), or a new goal while one is active ("preempted")
-// Ackermann mode (allow_reversing; tools/profile renders it for kinematics.type ackermann together with max_reverse_vel,
-// max_curvature = 1 / R_min, use_rotate_to_heading false, final_heading_in_place false). Without it all of the above
-// is unchanged.
+// Ackermann mode (allow_reversing; tools/profile renders it for kinematics.type ackermann together with
+// max_reverse_vel, max_curvature = 1 / R_min, use_rotate_to_heading false, final_heading_in_place false). Without it
+// all of the above is unchanged.
 //  - the path is cut into direction segments where its dir changes (a pose's dir is the direction driven to reach it,
 //    so a cusp is the last pose of one segment and the first of the next; no dir = forward). Nearest point, carrot and
 //    the approach slowdown use the current segment only: the carrot never crosses a cusp, the robot slows into it
 //  - v = dir * speed in [-max_reverse_vel, desired_linear_vel] (min_linear_vel floors |v|); w = v * kappa with
 //    |kappa| <= max_curvature; |w| over max_angular_vel scales v and w together (same curvature). use_rotate_to_heading
 //    is not used (as in Nav2, reversing excludes it): a following command with v == 0 has w == 0
-//  - at the end of a segment that is not the last (within cusp_tolerance, or past it: nearest pose = the end and the
-//    robot beyond the end's normal, where driving on only takes it further away) output (0, 0); after cusp_dwell_s at
-//    zero go on to the next segment, passing over those whose end the robot already is within cusp_tolerance of (the
-//    last one is left to the goal checker). Past the end of the last segment: hold (0, 0) ("overshot")
+//  - at the end of a segment that is not the last (within cusp_tolerance, default 0.03 m, or past it: nearest pose =
+//    the end and the robot beyond the end's normal, where driving on only takes it further away) output (0, 0); after
+//    cusp_dwell_s at zero go on to the next segment, passing over those whose end the robot already is within
+//    cusp_tolerance of (the last one is left to the goal checker). Past the end of the last segment: hold (0, 0)
+//    ("overshot")
 //  - the direction of travel never changes before cusp_dwell_s at zero, also when a replanned path starts the other way
 //  - the goal checker arms on the last segment only (a U-turn path ends where the robot starts; a multi-point turn can
 //    pass its end point) and not before a path arrives; the same path sent again keeps the place along it
@@ -95,7 +96,8 @@ class RppController {
   double anchor_t_ = 0;
   std::vector<GoalEvent> events_;
   struct PendingPath {
-    std::string id; std::vector<std::array<double, 2>> poses; bool error; std::string reason; double t; std::vector<int> dirs;
+    std::string id; std::vector<std::array<double, 2>> poses; bool error; std::string reason; double t;
+    std::vector<int> dirs;
   };
   std::optional<PendingPath> pending_path_;
   std::vector<int> dirs_;

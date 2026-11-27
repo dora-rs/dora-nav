@@ -33,11 +33,13 @@ struct ControllerParams {
   // max_reverse_vel (m/s): reverse speed cap, v >= -max_reverse_vel
   // max_curvature (1/m, 0 = off): |w / v| cap, 1 / minimum turning radius
   // cusp_dwell_s, cusp_tolerance (m): at zero speed this long within this distance of a cusp before driving the next
-  //   segment
-  // final_heading_in_place false: no turn in place at the goal; out of yaw_goal_tolerance there -> ABORTED "final_heading"
+  //   segment (0.03: a wider tolerance stops short of every cusp and starts the next segment off the path; passing a
+  //   cusp is caught by the overshoot check)
+  // final_heading_in_place false: no turn in place at the goal; out of yaw_goal_tolerance there -> ABORTED
+  //   "final_heading"
   bool allow_reversing = false;
   double max_reverse_vel = 0.0, max_curvature = 0.0;
-  double cusp_dwell_s = 0.5, cusp_tolerance = 0.10;
+  double cusp_dwell_s = 0.5, cusp_tolerance = 0.03;
   bool final_heading_in_place = true;
   bool use_collision_detection = true;
   double max_allowed_time_to_collision = 1.0;
