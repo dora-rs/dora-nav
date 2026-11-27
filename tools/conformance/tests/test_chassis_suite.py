@@ -1164,7 +1164,7 @@ def test_run_case_cleanup_error_still_restores_the_handlers(faked, monkeypatch, 
 class StreamLog:
     """The Session interface timeline_run1 uses, recording every stream()."""
     def __init__(self):
-        self.t, self.streams = 0.0, []
+        self.t, self.streams, self.timed = 0.0, [], []
 
     def now(self):
         return self.t
@@ -1176,10 +1176,15 @@ class StreamLog:
         self.t += 0.001
         return self.t
 
-    stream_off = arm = estop = event = not_ready = exit_probe = lambda self, *a: self._tick()   # noqa: E731
+    arm = estop = event = not_ready = exit_probe = lambda self, *a: self._tick()   # noqa: E731
 
     def stream(self, v, w):
         self.streams.append((v, w))
+        self.timed.append((self.t, v, w))
+        return self._tick()
+
+    def stream_off(self):
+        self.timed.append((self.t, None, None))
         return self._tick()
 
 
@@ -1196,6 +1201,11 @@ def test_ackermann_probe_values():
     assert s.streams[0] == pytest.approx((0.1, 0.1 / 3.8))
     assert s.streams[1] == pytest.approx((1.0, 2 / 1.9)) and s.streams[2] == pytest.approx((-1.0, -2 / 1.9))
     assert s.streams[3] == (0.0, 0.2)
+    assert s.streams[4] == pytest.approx((0.1, 0.1 / 3.8)) and s.streams[5] == (cs.MOVE_V, cs.MOVE_W)
+    assert [x[1] for x in s.timed if x[1] is None] == [None]
+    i = [x[1] for x in s.timed].index(None)
+    assert s.timed[i - 1][1:] == pytest.approx((0.1, 0.1 / 3.8))           # moving right before stream_off
+    assert s.timed[i][0] - s.timed[i - 1][0] == pytest.approx(cs.CMD_WINDOW_S, abs=0.01)
     assert m["cmd"]["t_cap_end"] <= m["cmd"]["t_neg"] and m["cmd"]["t_tip_end"] - m["cmd"]["t_tip"] == pytest.approx(1.0, abs=0.01)
 
 
@@ -1212,3 +1222,22 @@ def test_case_from_profile_carries_kinematics(tmp_path, monkeypatch):
     case = cs.case_from_profile(REPO, "tracer_mini", "garage_20261121", str(tmp_path / "w"))
     assert case.kinematics["type"] == "differential" and case.kinematics["wheelbase"] is None
     assert case.kinematics["max_reverse"] == 0.0
+
+
+def test_ackermann_c4_passes_for_a_correct_driver():
+    """A driver that follows the stream (v = 0 stops it) and stops within the timeout after stream_off: C4 PASS."""
+    from conflib import chassis_checks as cc
+    case = cs.dataclasses.replace(make_case(), kinematics=ACK_KIN, limits={"max_v": 0.3, "max_w": 0.5})
+    case.chassis_cfg.update(max_v=0.3, max_w=0.5)
+    s = StreamLog()
+    m = cs.timeline_run1(s, case, [], 0.0, 0.0)
+    t_off = next(t for t, v, _ in s.timed if v is None)
+    ev = []
+    for i in range(int(t_off / 0.02) + 30):
+        t = i * 0.02
+        cur = [x for x in s.timed if x[0] <= t][-1]
+        v = 0.0 if cur[1] is None or cur[1] == 0.0 or t > t_off + 0.2 else min(cur[1], 0.3)
+        ev.append({"t": t, "kind": "motion", "v": v, "w": 0.0})
+    m["timeout"] = {"t_last": t_off, "t_end": t_off + 0.5 + 0.04 + 0.1 + 1.0}
+    r = cc.judge_timeout(m["timeout"], ev, case.chassis_cfg)
+    assert r.result == "PASS", r.evidence

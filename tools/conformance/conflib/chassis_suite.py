@@ -590,6 +590,8 @@ def timeline_run1(s, case, events, t_double_ready, t_ready):
         m["cmd"]["t_tip"] = s.stream(0.0, 0.2)
         s.wait(CMD_WINDOW_S)
         m["cmd"]["t_tip_end"] = s.now()
+        s.stream(cmd_v, cmd_w)         # moving again: C4's trigger (stream_off) must come from a moving base
+        s.wait(CMD_WINDOW_S)
 
     # C4: the command stream stops; then commands again (arm again in case the driver disarms on a timeout)
     t_last = s.stream_off()
