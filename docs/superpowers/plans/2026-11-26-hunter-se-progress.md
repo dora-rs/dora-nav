@@ -141,6 +141,17 @@ L2 的四个目标（一个接一个，从上一个目标的终点出发；限�
 - `run.py selftest`：21/21 PASS，14 分 44 秒。
 - 文档里的命令都跑过（用 `sensor_rig_helios_wit` 的建图 / 定位生成、合成盒子点云加合成 `lio_odom.jsonl` 走 `pcd_to_grid.py`、合成记录走 `loc_check.py`）；`dora start` / `dora stop` 只写没跑（不碰硬件）。
 
+### 计划 3 阶段 A 的最终评审和修复（2026-11-27）
+
+- 最终评审（opus，`27e5dbe..3792428`）：修完再进阶段 B。0 个严重、3 个重要、7 个小问题；四个工具在阶段 B 的每个交接处（文件名、格式、坐标系）都对得上，Tracer 的 nav 生成不变，裁定都判为合理。
+- 一次修完（`d6714de` 建图数据流、`d7bd4c7` `tools/map`、`f6ec43f` 文档和计划）：
+  - I1：建图数据流原来会在 super_lio 崩溃或 IMU 时钟回跳后自动重启它，重启会删掉分段点云、换一个原点，停下时存出的 `map.pcd` 只有重启后那段而且不报错。现在不重启；`pcd_to_grid` 打印轨迹摘要（首尾位姿、终点离原点、最大一步），相邻两点跳 > 0.5 m 就退出码 2。
+  - I2：`loc_check --phase drive` 原来把前面静止那段也算进"可信"（开车时 75% 可信也能判过，车没动也全过）。现在"可信"从车开始动算起（打印 `INFO drive_from`），并新增 `moved`：窗口内路程 ≥ 2.0 m。
+  - I3：地面高度直方图原来每格 0.1 m，判不了 ±0.05 m。加了 0.02 m 一格的细直方图和一行 `floor estimate:`；`--z-min` 离它不到 0.05 m 时打 `WARNING`。计划 Task 8 的地面关口读这一行。
+  - 小问题：Hybrid-A* README 写明最坏的终点误差（约 1.5 格、1.5 个角度格）；`if_filter` 建的是降采样后的扫描；没给 `--trajectory` 时打警告；每次建图用新的 `--map-dir`；只剩分段时缺最后一段；计划 Task 8 写明规划日志在 `<work>/out/<uuid>/log_astar_planner.jsonl`；`--drop-isolated` 不再把 `--free-bounds` 外的格变空闲。
+- 验证：pytest（`tools/map`、`tools/profile`、`tools/conformance`）1173 过，含 golden；没有 C++ 改动。复审（sonnet）：全部修好，没有新的严重或重要问题。
+- 留下的：定位生成会改写 `apps/<apps_dir>/gen/` 里 nav 共用的配置（计划 3 只用台架档案，碰不到；以后给流单独的配置目录）；`pcd_to_grid` 的 csv nan/inf、`--res` 检查留给计划 4；`drive_from` 在第一条 `map_base` 就是离群点时会退回窗口开头、静止很久时抖动的路程也可能凑到 2 m（车没动仍会因"可信：没开车"判 FAIL）、离起点 0.5 m 内的重启查不出——等阶段 B 的真实运行看是否要紧。
+
 ## 用户的决定
 
 - 2026-11-26：设计批准（`49e1f05`）；路线图和计划 1 批准，由主控在会话里执行（`acea55b`）。
