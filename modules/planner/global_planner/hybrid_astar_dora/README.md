@@ -48,11 +48,13 @@
 | `map_yaml` | — | 地图（必填） |
 | `footprint` | — | 车体外廓 `[[x,y],...]`，至少 3 个点，后轴中心为原点 |
 | `minimum_turning_radius` | — | 最小转弯半径（m，> 0） |
+| `turning_radius_margin` | 0.2 | 规划用 `minimum_turning_radius` + 这个余量（m，≥ 0）：规划半径正好等于最小半径时控制器的曲率限幅没有余量，漂移纠不回来。不从档案推导，可经 `modules.hybrid_astar` 调 |
 | `allow_reverse` | true | 假：要倒车的路径算 `no_path` |
 | `inflation_radius` / `cost_scaling` | 0.35 / 3.0 | 膨胀 |
 | `unknown_is_lethal` | true | 未知格算障碍 |
 | `obstacle` | 3.5 / 4.0 | 障碍层的 `obstacle_max_range` / `raytrace_max_range`（m） |
 | `replan_period_s` | 0 | 0 = 每个目标只规划一次 |
+| `resend_period_s` | 1.0 | `replan_period_s` 为 0 时，目标有效且上次规划成功，每隔这么久把同一条路径（同 `goal_id`、同位姿、新时间戳、下一个 `seq`）再发一次，让控制器的 `path_timeout_s` 检查通过；错误路径、取消、目标结束后不再发；0 = 不重发 |
 | `goal_tolerance_xy` / `goal_tolerance_yaw` | 0.10 / 0.10 | 起点已在这个范围内就不搜索 |
 | `reverse_penalty`、`change_penalty`、`non_straight_penalty`、`cost_penalty` | 2.0、1.0、1.2、2.0 | 搜索代价（含义同 Nav2 Smac） |
 | `analytic_expansion_ratio` | 3.5 | 离目标越近越常试 Reeds-Shepp 收尾 |

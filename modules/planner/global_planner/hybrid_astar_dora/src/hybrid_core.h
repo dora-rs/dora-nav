@@ -4,6 +4,9 @@
 // goal_blocked, start_in_lethal) clears the scan obstacle layer and tries once more (Nav2's "clear the global
 // costmap, replan" recovery) before an error path is sent. A goal without a yaw faces from the pose of its first plan
 // to the goal; replans keep that heading.
+// With replan_period_s 0 and resend_period_s > 0, the last successful plan of an active goal is re-sent every
+// resend_period_s (same goal_id and poses, fresh timestamp, next seq): the controller treats an old path as a dead
+// planner. An error path, a cancelled or ended goal is never re-sent.
 //   path JSON: {"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y","yaw","dir"}..],"error":bool,
 //               "reason"?}
 #pragma once
@@ -11,13 +14,15 @@
 #include <optional>
 #include <string>
 
+#include <nlohmann/json.hpp>
+
 #include "hybrid_planner.h"
 
 namespace hybrid_astar {
 
 class HybridCore {
  public:
-  HybridCore(HybridPlanner& planner, double replan_period_s);
+  HybridCore(HybridPlanner& planner, double replan_period_s, double resend_period_s = 0);
   void onGoal(double t, const std::string& id, double x, double y, std::optional<double> yaw);
   void onCancel(double t);
   void onGoalEnded(double t, const std::string& id);
@@ -26,13 +31,15 @@ class HybridCore {
 
  private:
   HybridPlanner& planner_;
-  double period_;
+  double period_, resend_;
   std::optional<nav_costmap::Pose2D> pose_;
   std::string goal_id_;
   double gx_ = 0, gy_ = 0;
   std::optional<double> gyaw_;
   bool active_ = false, planned_ = false;
-  double last_plan_t_ = 0;
+  double last_plan_t_ = 0, last_send_t_ = 0;
+  bool last_ok_ = false;
+  nlohmann::json last_poses_;  // the last plan's poses, re-sent as they are
   unsigned long seq_ = 0;
 };
 

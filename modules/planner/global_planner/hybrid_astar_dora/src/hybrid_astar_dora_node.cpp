@@ -39,13 +39,14 @@ int main(int argc, char** argv) {
   nav_costmap::OccupancyGrid map;
   if (!nav_costmap::loadMapYaml(cfg.map_yaml, map, err)) { std::cerr << "[hybrid_astar] " << err << "\n"; return 2; }
   std::cout << "[hybrid_astar] " << cfg_path << ": map " << cfg.map_yaml << " (" << map.width << "x" << map.height
-            << "), turning radius " << cfg.minimum_turning_radius << " m, reverse "
+            << "), turning radius " << cfg.minimum_turning_radius << " m (planning with "
+            << effectiveTurningRadius(cfg) << " m: margin " << cfg.turning_radius_margin << "), reverse "
             << (cfg.allow_reverse ? "allowed" : "not allowed") << ", inflation " << cfg.inflation_radius
             << " m, unknown " << (cfg.unknown_is_lethal ? "blocked" : "free") << ", " << cfg.angle_bins
             << " heading bins, limit " << cfg.max_iterations << " expansions / " << cfg.max_planning_time_s
-            << " s, replan " << cfg.replan_period_s << " s" << std::endl;
+            << " s, replan " << cfg.replan_period_s << " s, re-send " << cfg.resend_period_s << " s" << std::endl;
   HybridPlanner planner(cfg, map);
-  HybridCore core(planner, cfg.replan_period_s);
+  HybridCore core(planner, cfg.replan_period_s, cfg.resend_period_s);
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[hybrid_astar] no dora context\n"; return 1; }
   const auto t0 = std::chrono::steady_clock::now();

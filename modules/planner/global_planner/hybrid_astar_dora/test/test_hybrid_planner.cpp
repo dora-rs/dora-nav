@@ -122,7 +122,9 @@ TEST(HybridPlanner, UTurnInBox) {  // Review Focus 2: same place, facing back ->
 }
 
 TEST(HybridPlanner, CurvatureBounded) {  // consecutive poses of one direction turn no tighter than R (+ 0.05 1/m)
-  HybridPlanner p(hunter(), box());
+  auto cfg = hunter();
+  cfg.turning_radius_margin = 0;  // this test states the brief's R 1.9 itself
+  HybridPlanner p(cfg, box());
   for (const Pose2D& g : {kStraight, kLateral, kTurn90, kUTurn}) {
     const auto r = p.plan(kStart, g);
     ASSERT_TRUE(r.ok) << r.reason;
@@ -134,6 +136,21 @@ TEST(HybridPlanner, CurvatureBounded) {  // consecutive poses of one direction t
       EXPECT_LE(std::fabs(angDiff(b.yaw, a.yaw)) / ds, 1 / kR + 0.05)
           << "pose " << i << " for goal (" << g.x << ", " << g.y << ", " << g.yaw << ")";
     }
+  }
+}
+
+TEST(HybridPlanner, PlansWithMarginRadius) {  // R 1.9 + margin 0.2: no same-direction pair turns tighter than 1/2.1
+  auto cfg = hunter();
+  cfg.turning_radius_margin = 0.2;
+  HybridPlanner p(cfg, box());
+  const auto r = p.plan(kStart, kTurn90);
+  ASSERT_TRUE(r.ok) << r.reason;
+  for (size_t i = 1; i < r.poses.size(); ++i) {
+    const auto &a = r.poses[i - 1], &b = r.poses[i];
+    if (a.dir != b.dir) continue;
+    const double ds = std::hypot(b.x - a.x, b.y - a.y);
+    ASSERT_GT(ds, 1e-9) << "duplicate pose " << i;
+    EXPECT_LE(std::fabs(angDiff(b.yaw, a.yaw)) / ds, 1 / 2.1 + 0.05) << "pose " << i;
   }
 }
 
@@ -237,7 +254,9 @@ TEST(HybridPlanner, GoalOneStepAwayIsReedsShepp) {  // 0.12 m ahead: beyond the 
 // 0.048 m to the side, a 0.77 m manoeuvre whose footprint hits the top wall. The path goes to the node and every pose
 // of it is checked.
 TEST(HybridPlanner, ShortPathNearWallIsCollisionFree) {
-  HybridPlanner p(hunter(), box());
+  auto cfg = hunter();
+  cfg.turning_radius_margin = 0;  // the one-step curve's length is that of R 1.9 (a larger R makes it longer)
+  HybridPlanner p(cfg, box());
   const Pose2D start{1.000, 2.798, 0.0}, goal{1.090, 2.846, 0.0};
   const auto r = p.plan(start, goal);
   ASSERT_TRUE(r.ok) << r.reason;
@@ -348,6 +367,72 @@ TEST(HybridCore, GoalWithoutYawFacesAway) {
   EXPECT_NEAR(angDiff(j["poses"].back()["yaw"].get<double>(), std::atan2(2.2 - 1.6, 2.6 - 1.0)), 0.0, 0.1);
 }
 
+TEST(HybridCore, ResendsSamePathWhenNotReplanning) {
+  HybridPlanner p(hunter(), box());
+  HybridCore c(p, 0.0, 1.0);
+  c.onPose(0.0, kStart);
+  c.onGoal(10.0, "g1", kTurn90.x, kTurn90.y, kTurn90.yaw);
+  const auto first = c.tick(10.0);
+  ASSERT_TRUE(first);
+  EXPECT_FALSE(c.tick(10.5));
+  const auto again = c.tick(11.0);
+  ASSERT_TRUE(again);
+  const auto a = nlohmann::json::parse(*first), b = nlohmann::json::parse(*again);
+  EXPECT_EQ(b["goal_id"], "g1");
+  EXPECT_FALSE(b["error"].get<bool>());
+  EXPECT_EQ(a["poses"], b["poses"]);
+  EXPECT_GT(b["header"]["timestamp"].get<double>(), a["header"]["timestamp"].get<double>());
+  EXPECT_EQ(b["header"]["seq"].get<int>(), a["header"]["seq"].get<int>() + 1);
+  EXPECT_FALSE(c.tick(11.5));
+  EXPECT_TRUE(c.tick(12.0));
+}
+
+TEST(HybridCore, NoResendAfterErrorOrCancel) {
+  {  // goal in the wall: an error path, never re-sent
+    HybridPlanner p(hunter(), box());
+    HybridCore c(p, 0.0, 1.0);
+    c.onPose(0.0, kStart);
+    c.onGoal(0.0, "bad", 4.65, 1.6, 0.0);
+    const auto out = c.tick(0.0);
+    ASSERT_TRUE(out);
+    EXPECT_TRUE(nlohmann::json::parse(*out)["error"].get<bool>());
+    EXPECT_FALSE(c.tick(1.0));
+    EXPECT_FALSE(c.tick(5.0));
+  }
+  {  // cancel
+    HybridPlanner p(hunter(), box());
+    HybridCore c(p, 0.0, 1.0);
+    c.onPose(0.0, kStart);
+    c.onGoal(0.0, "g", kTurn90.x, kTurn90.y, kTurn90.yaw);
+    ASSERT_TRUE(c.tick(0.0));
+    c.onCancel(0.5);
+    EXPECT_FALSE(c.tick(1.0));
+    EXPECT_FALSE(c.tick(3.0));
+  }
+  {  // goal ended (another id's end does not stop it)
+    HybridPlanner p(hunter(), box());
+    HybridCore c(p, 0.0, 1.0);
+    c.onPose(0.0, kStart);
+    c.onGoal(0.0, "g", kTurn90.x, kTurn90.y, kTurn90.yaw);
+    ASSERT_TRUE(c.tick(0.0));
+    c.onGoalEnded(0.5, "other");
+    EXPECT_TRUE(c.tick(1.0));
+    c.onGoalEnded(1.5, "g");
+    EXPECT_FALSE(c.tick(2.0));
+    EXPECT_FALSE(c.tick(4.0));
+  }
+  {  // replanning: the replan_period_s path is unchanged (a fresh plan each period), resend_period_s is not extra
+    HybridPlanner p(hunter(), box());
+    HybridCore c(p, 3.0, 1.0);
+    c.onPose(0.0, kStart);
+    c.onGoal(0.0, "g", kTurn90.x, kTurn90.y, kTurn90.yaw);
+    ASSERT_TRUE(c.tick(0.0));
+    EXPECT_FALSE(c.tick(1.0));
+    EXPECT_FALSE(c.tick(2.0));
+    EXPECT_TRUE(c.tick(3.0));
+  }
+}
+
 // --- HybridConfig ---
 
 namespace {
@@ -387,4 +472,21 @@ TEST(HybridConfig, NeedsFootprint) {
   HybridConfig c; std::string err;
   EXPECT_FALSE(loadHybridConfig(writeConfig("hybrid_two_vertices.json", j), c, err));
   EXPECT_NE(err.find("footprint"), std::string::npos) << err;
+}
+
+TEST(HybridConfig, TurningRadiusMarginDefaultsAndRejectsNegative) {
+  nlohmann::json j = {{"map_yaml", "m.yaml"}, {"footprint", {{0.5, 0.3}, {0.5, -0.3}, {-0.2, 0.0}}},
+                      {"minimum_turning_radius", 1.9}};
+  HybridConfig c; std::string err;
+  ASSERT_TRUE(loadHybridConfig(writeConfig("hybrid_margin_default.json", j), c, err)) << err;
+  EXPECT_DOUBLE_EQ(c.turning_radius_margin, 0.2);
+  EXPECT_DOUBLE_EQ(c.resend_period_s, 1.0);
+  j["turning_radius_margin"] = -0.1;
+  HybridConfig d;
+  EXPECT_FALSE(loadHybridConfig(writeConfig("hybrid_margin_neg.json", j), d, err));
+  EXPECT_NE(err.find("turning_radius_margin"), std::string::npos) << err;
+  j["turning_radius_margin"] = 0.0; j["resend_period_s"] = -1.0;
+  HybridConfig e;
+  EXPECT_FALSE(loadHybridConfig(writeConfig("hybrid_resend_neg.json", j), e, err));
+  EXPECT_NE(err.find("resend_period_s"), std::string::npos) << err;
 }

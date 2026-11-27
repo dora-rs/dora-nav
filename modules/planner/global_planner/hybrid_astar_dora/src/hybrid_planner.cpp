@@ -171,7 +171,7 @@ HybridResult run(const HybridConfig& cfg, const nav_costmap::Costmap2D& cm, cons
   const unsigned int gb = static_cast<unsigned int>(std::floor(wrap2Pi(goal.yaw) / bin + 1e-6)) % bins;
   if (collides(gx, gy, gb * bin)) return fail("goal_blocked");  // the pose the path ends at
 
-  const ReedsShepp rs(cfg.minimum_turning_radius);
+  const ReedsShepp rs(effectiveTurningRadius(cfg));
   const SE2 s{start.x, start.y, start.yaw};
   const SE2 goal_node{ox + gx * res, oy + gy * res, gb * bin};
   std::vector<SE2> way;
@@ -184,7 +184,7 @@ HybridResult run(const HybridConfig& cfg, const nav_costmap::Costmap2D& cm, cons
       if (collides((q.x - ox) / res, (q.y - oy) / res, q.yaw)) return fail("no_path");
   } else {
     SearchInfo info;
-    info.minimum_turning_radius = static_cast<float>(cfg.minimum_turning_radius / res);  // in cells
+    info.minimum_turning_radius = static_cast<float>(effectiveTurningRadius(cfg) / res);  // in cells
     info.non_straight_penalty = static_cast<float>(cfg.non_straight_penalty);
     info.change_penalty = static_cast<float>(cfg.change_penalty);
     info.reverse_penalty = static_cast<float>(cfg.reverse_penalty);

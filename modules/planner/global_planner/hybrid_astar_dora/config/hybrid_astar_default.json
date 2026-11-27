@@ -1,8 +1,9 @@
 {
-  "_comment": "Module default, robot-neutral: map_yaml, footprint (around the rear axle centre), minimum_turning_radius and allow_reverse come from the robot profile (tools/profile derives them; the radius is wheelbase / tan(max_steering_angle), computed once when the profile loads), so this file alone does not load (minimum_turning_radius 0). Search: penalties and analytic_expansion_ratio (meaning as in Nav2 Smac Hybrid-A*), 72 heading bins, at most 200000 expansions or 2 s; path resampled every 0.10 m with every cusp kept; one plan per goal; unknown cells blocked; obstacle layer ranges (3.5 / 4.0 m) as the astar planner's.",
+  "_comment": "Module default, robot-neutral: map_yaml, footprint (around the rear axle centre), minimum_turning_radius and allow_reverse come from the robot profile (tools/profile derives them; the radius is wheelbase / tan(max_steering_angle), computed once when the profile loads), so this file alone does not load (minimum_turning_radius 0). Search: penalties and analytic_expansion_ratio (meaning as in Nav2 Smac Hybrid-A*), 72 heading bins, at most 200000 expansions or 2 s; path resampled every 0.10 m with every cusp kept; one plan per goal, re-sent every resend_period_s (1 s; 0 = never) so the controller's path_timeout_s liveness check holds; the search plans with minimum_turning_radius + turning_radius_margin (0.2 m: headroom for the controller's curvature clamp, tunable via modules.hybrid_astar); unknown cells blocked; obstacle layer ranges (3.5 / 4.0 m) as the astar planner's.",
   "map_yaml": "../maps/pgm/map.yaml",
   "footprint": [],
   "minimum_turning_radius": 0.0,
+  "turning_radius_margin": 0.2,
   "allow_reverse": true,
   "inflation_radius": 0.35,
   "cost_scaling": 3.0,
@@ -12,6 +13,7 @@
     "raytrace_max_range": 4.0
   },
   "replan_period_s": 0.0,
+  "resend_period_s": 1.0,
   "goal_tolerance_xy": 0.10,
   "goal_tolerance_yaw": 0.10,
   "reverse_penalty": 2.0,

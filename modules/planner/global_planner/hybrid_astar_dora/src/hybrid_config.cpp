@@ -17,6 +17,7 @@ bool loadHybridConfig(const std::string& path, HybridConfig& c, std::string& err
       for (const auto& v : j["footprint"]) c.footprint.push_back({v.at(0).get<double>(), v.at(1).get<double>()});
     }
     c.minimum_turning_radius = j.value("minimum_turning_radius", c.minimum_turning_radius);
+    c.turning_radius_margin = j.value("turning_radius_margin", c.turning_radius_margin);
     c.allow_reverse = j.value("allow_reverse", c.allow_reverse);
     c.inflation_radius = j.value("inflation_radius", c.inflation_radius);
     c.cost_scaling = j.value("cost_scaling", c.cost_scaling);
@@ -26,6 +27,7 @@ bool loadHybridConfig(const std::string& path, HybridConfig& c, std::string& err
       c.obstacle.raytrace_max_range = j["obstacle"].value("raytrace_max_range", c.obstacle.raytrace_max_range);
     }
     c.replan_period_s = j.value("replan_period_s", c.replan_period_s);
+    c.resend_period_s = j.value("resend_period_s", c.resend_period_s);
     c.goal_tolerance_xy = j.value("goal_tolerance_xy", c.goal_tolerance_xy);
     c.goal_tolerance_yaw = j.value("goal_tolerance_yaw", c.goal_tolerance_yaw);
     c.reverse_penalty = j.value("reverse_penalty", c.reverse_penalty);
@@ -41,6 +43,14 @@ bool loadHybridConfig(const std::string& path, HybridConfig& c, std::string& err
   } catch (const std::exception& e) { err = path + ": " + e.what(); return false; }
   if (!(c.minimum_turning_radius > 0)) {
     err = path + ": minimum_turning_radius must be > 0 (m; the robot profile derives it)";
+    return false;
+  }
+  if (!(c.turning_radius_margin >= 0)) {
+    err = path + ": turning_radius_margin must be >= 0 (m)";
+    return false;
+  }
+  if (!(c.resend_period_s >= 0)) {
+    err = path + ": resend_period_s must be >= 0 (s; 0 = never re-send)";
     return false;
   }
   if (c.footprint.size() < 3) { err = path + ": needs a footprint (>= 3 vertices)"; return false; }
