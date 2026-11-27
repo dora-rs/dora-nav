@@ -15,7 +15,8 @@ argv[1]  JSON config (the L1 chassis_test.json: ref_ackermann_default.json <- ch
          cmd_timeout_s (0.5), stop_hold_s (0.5), base_silent_s (1.0), min_battery_v (22.0), link_fresh_s (0.15)
 env      BAD     unset or empty: the reference driver; B13..B15: one violation (BADS)
 inputs   cmd_vel {"linear":{"x"},"angular":{"z"}} (missing fields 0; a value that is not a finite number: the message
-         is ignored), arm {"arm":bool}, estop {"estop":bool} (a malformed estop message is an e-stop: contract),
+         is ignored), arm {"arm":bool}, estop {"estop":bool} (a malformed estop message is an e-stop: contract; so
+         is a value that cannot be read as a uint8 JSON array, value_json),
          tick (dora/timer/millis/20): the CAN socket is read (0x6B1, 0x6B2, non-blocking), 0x6A1 sent, state published
 outputs  state   {"mode","armed","estop","reason","control_mode","error_code","battery_v","timestamp"} on every change
                  and otherwise every 0.2 s; error_code is the base's fault byte (0 = no fault)
@@ -380,6 +381,29 @@ class _Log:
         self.f.close()
 
 
+def value_json(value):
+    """JSON from a Dora input value (an Arrow uint8 array); None when it cannot be read as one (empty, null-typed,
+    another type, with nulls: any conversion error) or is not JSON. The conversion is inside the try, so a malformed
+    estop still reaches on_estop (as None: an e-stop) instead of raising out of the event loop."""
+    try:
+        arr = value.to_numpy(zero_copy_only=False)
+        return decode_json(arr) if str(arr.dtype) == "uint8" else None
+    except Exception:
+        return None
+
+
+def on_input(core, iid, value, t):
+    """The frames for one Dora input: estop (a malformed estop message is an e-stop (contract): never dropped),
+    cmd_vel, arm (a message that is not a JSON object is ignored)."""
+    if iid == "estop":
+        return core.on_estop(t, value_json(value))
+    if iid in ("cmd_vel", "arm"):
+        msg = value_json(value)
+        if isinstance(msg, dict):
+            return getattr(core, "on_" + iid)(t, msg)
+    return []
+
+
 def main(argv=None):
     argv = sys.argv if argv is None else argv
     if len(argv) < 2:
@@ -439,12 +463,8 @@ def main(argv=None):
                 if state is not None:
                     state["timestamp"] = time.time()
                     node.send_output("state", pa.array(np.frombuffer(json.dumps(state).encode(), np.uint8)))
-            elif iid == "estop":                   # a malformed estop message is an e-stop (contract): never dropped
-                send(core.on_estop(t, decode_json(ev["value"].to_numpy())))
-            elif iid in ("cmd_vel", "arm"):
-                msg = decode_json(ev["value"].to_numpy())
-                if isinstance(msg, dict):
-                    send(getattr(core, "on_" + iid)(t, msg))
+            elif iid in ("estop", "cmd_vel", "arm"):
+                send(on_input(core, iid, ev["value"], t))
         if flag["signal"]:
             why = "signal"
         sent = run_stop_sequence(core, time.monotonic, time.sleep, lambda: drain(sock), send)

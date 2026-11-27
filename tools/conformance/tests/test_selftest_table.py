@@ -202,6 +202,17 @@ def test_good_ackermann_is_judged_as_good():
     assert st.selftest_verdict("good_ackermann", ack_all_pass(), driver_problem="x").result == "FAIL"
 
 
+@pytest.mark.parametrize("cid", ["C3.steer_capped", "C3.no_turn_in_place"])
+def test_good_ackermann_needs_the_ackermann_checks(cid):
+    """good_ackermann is judged with C3.steer_capped and C3.no_turn_in_place (module docstring): if the Ackermann
+    judging stopped (no such result), every other check passing is not enough."""
+    v = st.selftest_verdict("good_ackermann", [x for x in ack_all_pass() if x.id != cid])
+    assert v.result == "FAIL" and v.evidence["missing_checks"] == [cid]
+    assert st.selftest_verdict("good_ackermann", all_pass()).evidence["missing_checks"] == [
+        "C3.steer_capped", "C3.no_turn_in_place"]
+    assert "missing_checks" not in st.selftest_verdict("good", all_pass()).evidence    # the Tracer's case as before
+
+
 # --- the driver's own log -------------------------------------------------------------------------------------------
 
 def write_log(path, recs):
@@ -347,7 +358,7 @@ def fake_runs(monkeypatch, tmp_path):
         name = case.name[len("selftest-"):]
         if name != "tracer_timeout_5s":
             write_log(os.path.join(work, st.DRIVER_LOG), runs(bad_of(case.name)))
-        rs = all_pass()
+        rs = ack_all_pass() if name in st.ACK_CASES else all_pass()      # an Ackermann L1 has two more C3 checks
         for g in st.SELFTEST[name]:
             cid = next(x.id for x in rs if x.id.startswith(g + "."))
             rs = with_result(rs, cid, "FAIL")

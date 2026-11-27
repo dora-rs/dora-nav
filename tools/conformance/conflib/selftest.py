@@ -65,6 +65,7 @@ SELFTEST = {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"
             "tracer_timeout_5s": {"C4"},
             "good_ackermann": set(), "B13": {"C3"}, "B14": {"C3"}, "B15": {"C3"}}
 GOODS = ("good", "good_ackermann")           # judged as good: every C check PASS, every group present
+GOOD_NEEDS = {"good_ackermann": ("C3.steer_capped", "C3.no_turn_in_place")}  # and these checks among them
 ACK_CASES = ("good_ackermann", "B13", "B14", "B15")      # ACK_ROBOT with ACK_DRIVER_PATH (case_kit)
 L1_CASES = ("good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12",
             "tracer_timeout_5s") + ACK_CASES
@@ -120,7 +121,8 @@ def _unmet(r):
 
 def selftest_verdict(case_name, results, driver_problem=None):
     """selftest.<case_name> from that case's L1 results (R28). good, good_ackermann (GOODS): every result PASS and every
-    group C1-C11 present; Bn / tracer_timeout_5s: every SELFTEST group has a FAIL among the results whose id starts
+    group C1-C11 present, good_ackermann also C3.steer_capped and C3.no_turn_in_place (GOOD_NEEDS); Bn /
+    tracer_timeout_5s: every SELFTEST group has a FAIL among the results whose id starts
     with "<group>." that is not absence-only (PRECONDITION marker), and every LIVENESS witness of the case PASSes.
     driver_problem (driver_problem()): the minimal driver did not run as intended -> FAIL whatever the results."""
     if case_name not in SELFTEST:
@@ -130,6 +132,9 @@ def selftest_verdict(case_name, results, driver_problem=None):
         missing = [g for g in C_GROUPS if not any(_group(r.id) == g for r in results)]
         ev = {"non_pass": non_pass, "missing_groups": missing, "n_checks": len(results)}
         ok = not non_pass and not missing
+        if case_name in GOOD_NEEDS:
+            ev["missing_checks"] = [c for c in GOOD_NEEDS[case_name] if not any(r.id == c for r in results)]
+            ok = ok and not ev["missing_checks"]
     else:
         targets = sorted(SELFTEST[case_name])
         hits = [r for r in results if r.result == "FAIL" and any(r.id.startswith(g + ".") for g in targets)]

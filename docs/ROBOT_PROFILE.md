@@ -15,7 +15,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `tools/profile/templates/` | 数据流模板 `dataflow_common.yml`（雷达和底盘以外的全部节点）、桥配置模板 `bridge.json` |
 | `tests/golden/tracer_mini/` | 档案化以前 Tracer 手写的配置和数据流（06fac01 的原样拷贝）和车上装的桥配置。只给一致性测试用 |
 
-现有档案：`robots/tracer_mini`（AgileX Tracer Mini + Mid-360，车上在用）、`robots/go2_mid360`（Unitree Go2 + Mid-360，第二期做成的套件：替身和仿真上过了 L0–L2，L4 还没做，开机脚本还不支持）、`robots/ref_ackermann`（一致性工具的阿克曼**参考车**：车和它的底盘协议都是自编的，不对应任何真实硬件，所有数都是测试值，只用来跑阿克曼的检查，不是真车的模板）。现有场地：`sites/garage_20261121`（Orin 上的路径）、`sites/garage_20261121_opt5`（同一张地图，opt5 上的路径）、`sites/sim_box_3p2x4p6`（自编的 3.2 × 4.6 m 方盒子房间，只在仿真里用，`ref_ackermann` 的 L2 用它；生成器 `tools/profile/make_box_site.py`）。
+现有档案：`robots/tracer_mini`（AgileX Tracer Mini + Mid-360，车上在用）、`robots/go2_mid360`（Unitree Go2 + Mid-360，第二期做成的套件：替身和仿真上过了 L0–L2，L4 还没做，开机脚本还不支持）、`robots/ref_ackermann`（一致性工具的阿克曼**参考车**：车和它的底盘协议都是自编的，不对应任何真实硬件，所有数都是测试值，只用来跑阿克曼的检查，不是真车的模板）。现有场地：`sites/garage_20261121`（Orin 上的路径）、`sites/garage_20261121_opt5`（同一张地图，opt5 上的路径）、`sites/sim_box_3p2x4p6`（自编的 3.2 × 4.6 m 方盒子房间，只在仿真里用，`ref_ackermann` 的 L2 用它；地图是生成的，不在仓库里：`python3 tools/profile/make_box_site.py <目录>` 重新生成，`<目录>` 是它 `site.yaml` 里 `map` 指的目录，那个文件开头写了完整的命令；别的机器上把地图生成到任意目录，再复制一份这个场地、换个名字，把 `map` 指过去）。
 
 ## 约定（不进档案）
 

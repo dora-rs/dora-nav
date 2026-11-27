@@ -51,6 +51,8 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
   python3 tools/conformance/run.py check --robot ref_ackermann --site sim_box_3p2x4p6 --level 2   # 仿真；场地是自编的 3.2 x 4.6 m 方盒子（`sim_box_3p2x4p6`），它的 test_goals 有直行、横移、转 90 度、掉头
   ```
 
+  方盒子的地图是生成的，不在仓库里：`python3 tools/profile/make_box_site.py <目录>`（在仓库根目录跑；唯一的参数是输出目录，写出 `map.pgm`、`map.yaml`、`map.pcd`，每次逐字节相同）。`<目录>` 就是 `sites/sim_box_3p2x4p6/site.yaml` 里 `map` 指的目录，那个文件开头写了完整的命令。别的机器上把地图生成到任意目录，再复制一份这个场地（换个场地名，像 `garage_20261121_opt5` 之于 `garage_20261121`），把 `map` 指到那个目录。
+
 ## 退出码
 
 | 命令 | 0 | 1 | 2 |

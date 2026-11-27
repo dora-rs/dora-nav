@@ -314,6 +314,35 @@ def test_estop_stops_and_a_malformed_estop_is_an_estop(msg):
     assert k.arm() == [] and k.d.reason == "arm_refused:estop"
 
 
+def _arrow(kind):
+    pa = pytest.importorskip("pyarrow")
+    np = pytest.importorskip("numpy")
+    return {"empty": lambda: pa.array([]),                     # a null-typed array
+            "string": lambda: pa.array(["x"]),
+            "u8 with a null": lambda: pa.array([123, None], type=pa.uint8()),
+            "not json": lambda: pa.array(np.frombuffer(b"{estop", np.uint8)),
+            "estop true": lambda: pa.array(np.frombuffer(b'{"estop": true}', np.uint8))}[kind]()
+
+
+@pytest.mark.parametrize("kind", ["empty", "string", "u8 with a null", "not json", "estop true"])
+def test_malformed_estop_value_from_dora_is_an_estop(kind):
+    """The estop input as main() gets it from Dora (an Arrow array): a value that cannot be read as a uint8 JSON
+    message is an e-stop too, so the stop sequence runs (it must not raise out of the event loop)."""
+    k = armed()
+    k.frames += [(k.t, f) for f in md.on_input(k.d, "estop", _arrow(kind), k.t)]
+    assert k.d.mode == "stopping" and k.d.reason == "estop" and k.d.estop is True
+    fr = k.run(1.0)
+    assert fr[-1][1] == STANDBY and all(f == ZERO for _, f in fr[:-1])
+
+
+@pytest.mark.parametrize("kind", ["empty", "string", "u8 with a null", "not json"])
+def test_malformed_cmd_vel_or_arm_value_from_dora_is_ignored(kind):
+    k = armed()
+    for iid in ("cmd_vel", "arm"):
+        assert md.on_input(k.d, iid, _arrow(kind), k.t) == []
+    assert k.d.mode == "armed" and sent(k) == {(0.1, 0.0)}
+
+
 def test_estop_release_needs_an_explicit_rearm():
     k = armed()
     k.estop({"estop": True})

@@ -16,7 +16,8 @@ base:
 kinematics:
   type: ackermann
   wheelbase: 0.6                  # m
-  max_steering_angle: 0.30628     # rad: minimum turning radius wheelbase / tan(max_steering_angle) = 1.9 m (derived)
+  max_steering_angle: 0.30628     # rad: minimum turning radius wheelbase / tan(max_steering_angle) ≈ 1.9 m (1.897,
+                                  # derived)
   max_linear: 0.3                 # m/s forward: RPP desired speed, cmd_gate and chassis caps
   max_reverse: 0.2                # m/s backwards
   # max_angular left out: derived max_linear / min_turning_radius
@@ -47,9 +48,9 @@ modules:                          # tuning over each module's default file (modu
     regulated_linear_scaling_min_speed: 0.1
     min_approach_linear_velocity: 0.1
     use_collision_detection: true # collision_monitor PolygonStop (stop zone = footprint + 0.10 m, derived)
-    # Hybrid-A* paths end on a turning-radius manoeuvre: tracer_mini's 0.05 m / 0.1396 rad were too tight in the
-    # closed-loop probe of Hunter SE plan 2 Task 5 (a U-turn ABORTED final_heading at 0.178 rad); with these, all four
-    # box manoeuvres (straight, lateral, 90 deg, U-turn) succeeded
+    # Hybrid-A* paths end on a turning-radius manoeuvre: tracer_mini's 0.05 m / 0.1396 rad were too tight in
+    # closed-loop tests of the box manoeuvres (a U-turn ABORTED final_heading at 0.178 rad); with these, all four
+    # (straight, lateral, 90 deg, U-turn) succeeded
     xy_goal_tolerance: 0.10
     yaw_goal_tolerance: 0.20
     path_timeout_s: 2.5           # the planner re-sends its path every 1 s (hybrid_astar resend_period_s)
