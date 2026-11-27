@@ -6,7 +6,8 @@
 Reads RUN_DIR/trust.jsonl, refine_state.jsonl and map_base.jsonl (one {"recv": host s, "msg": ...} per line).
 Everything is timed on each row's `recv`; msg.timestamp is ignored. The judged window starts --settle-s seconds
 after the first TRACKING row of refine_state and runs to the last record of any of the three files.
-Prints one `PASS|FAIL <name>: <value>` line per criterion. Exit 0 all pass, 1 any FAIL, 2 missing/unreadable file.
+Prints one `PASS|FAIL <name>: <value>` line per criterion, plus stream_<id> liveness lines (every stream: last row
+within 2 s of the window end, no gap > 2 s between rows in the window; also from the window start to its first row). Exit 0 all pass, 1 any FAIL, 2 missing/unreadable file.
 Malformed lines are skipped and counted (`INFO malformed_lines: N`)."""
 import argparse
 import json
@@ -37,7 +38,9 @@ def _yaw_deg(q):
 def _parse_trust(msg):
     if not _num(msg.get("status")):
         return None
-    return {"status": msg["status"], "reason": msg.get("reason")}
+    lio = msg.get("lio")
+    return {"status": msg["status"], "reason": msg.get("reason"),
+            "lio_reason": lio.get("reason") if isinstance(lio, dict) else None}
 
 
 def _parse_refine(msg):
@@ -94,6 +97,21 @@ def _spread(poses):
             max(abs(wrap_deg(p[2] - myaw)) for p in poses))
 
 
+STREAM_MAX_GAP_S = 2.0   # every stream: no gap between rows in the window, and alive up to the window end
+
+
+def _stream(name, rows, start, t_end):
+    """Liveness of one stream inside the window: rows already restricted to the window."""
+    if not rows:
+        return _fmt(False, "stream_" + name, "no rows in window")
+    ts = [t for t, _ in rows]
+    gap = max((b - a for a, b in zip(ts, ts[1:])), default=0.0)
+    gap = max(gap, ts[0] - start)
+    tail = t_end - ts[-1]
+    return _fmt(gap <= STREAM_MAX_GAP_S and tail <= STREAM_MAX_GAP_S, "stream_" + name,
+                "max gap %.2f s, last %.2f s before end (need <= %g s)" % (gap, tail, STREAM_MAX_GAP_S))
+
+
 def judge(data, phase, expect, settle_s):
     trust, refine, base = data["trust"], data["refine_state"], data["map_base"]
     out = []
@@ -108,6 +126,8 @@ def judge(data, phase, expect, settle_s):
     if phase == "still":
         out.append(_fmt(length is not None and length >= STILL_MIN_WINDOW_S, "window_long",
                         ("%.1f s" % length) if length is not None else nodata))
+    for name, rows in (("trust", wt), ("refine_state", wr), ("map_base", wb)):
+        out.append(_stream(name, rows, start, t_end))
     # tracking
     if not wr:
         out.append(_fmt(False, "tracking", nodata))
@@ -138,12 +158,12 @@ def judge(data, phase, expect, settle_s):
         if not wt:
             out.append(_fmt(False, "no_jump", nodata))
         else:
-            n = sum(1 for _, v in wt if v["reason"] == "jump")
+            n = sum(1 for _, v in wt if "jump" in (v["reason"], v["lio_reason"]))
             out.append(_fmt(n == 0, "no_jump", "%d jump rows" % n))
-        if not base:
-            out.append(_fmt(False, "end_pose", "no map_base data"))
+        if not wb:
+            out.append(_fmt(False, "end_pose", "no map_base row in window"))
         else:
-            x, y, yaw = base[-1][1]
+            x, y, yaw = wb[-1][1]
             d = math.hypot(x - expect[0], y - expect[1])
             dy = abs(wrap_deg(yaw - expect[2]))
             out.append(_fmt(d <= END_XY_M and dy <= END_YAW_DEG, "end_pose",

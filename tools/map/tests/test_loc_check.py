@@ -19,19 +19,23 @@ def _odom(x, y, yaw_deg):
 
 
 def make_run(tmp_path, dur=90.0, track_at=3.0, hz=1.0, states=None, status=None, reason=None,
-             pose=None, drop=("trust", "refine_state", "map_base"), extra_lines=()):
+             pose=None, cut=None, hole=None, lio_reason=None, drop=("trust", "refine_state", "map_base"), extra_lines=()):
     """dur seconds of 1/hz rows. states(t)->state, status(t)->int, reason(t)->str|None, pose(t)->(x,y,yaw)."""
     states = states or (lambda t: "TRACKING" if t >= track_at else "RELOCALIZING")
     status = status or (lambda t: 0)
     reason = reason or (lambda t: None)
     pose = pose or (lambda t: (1.0, 2.0, 30.0))
+    cut = cut or {}                       # stream id -> last t that stream still publishes
+    lio_reason = lio_reason or (lambda t: None)
     ts = [i / hz for i in range(int(dur * hz) + 1)]
     t0 = 1000.0
+    t_hole = hole or (0, 0)               # trust rows with t in [a, b) are missing
     rows = {
         "trust": [{"recv": t0 + t, "msg": {"timestamp": t0 + t, "status": status(t), "reason": reason(t),
-                                           "lio": {"status": 0, "reason": None}}} for t in ts],
-        "refine_state": [{"recv": t0 + t, "msg": {"timestamp": 0, "state": states(t), "reason": ""}} for t in ts],
-        "map_base": [{"recv": t0 + t, "msg": _odom(*pose(t))} for t in ts],
+                                           "lio": {"status": 0, "reason": lio_reason(t)}}} for t in ts
+                  if t <= cut.get("trust", 1e9) and not (t_hole[0] <= t < t_hole[1])],
+        "refine_state": [{"recv": t0 + t, "msg": {"timestamp": 0, "state": states(t), "reason": ""}} for t in ts if t <= cut.get("refine_state", 1e9)],
+        "map_base": [{"recv": t0 + t, "msg": _odom(*pose(t))} for t in ts if t <= cut.get("map_base", 1e9)],
     }
     for k, v in rows.items():
         if k in drop:
@@ -50,7 +54,8 @@ def test_still_pass(tmp_path, capsys):
     code, out = run(tmp_path, capsys, "still", pose=jit)
     assert code == 0, out
     lines = [l for l in out.splitlines() if l.startswith(("PASS", "FAIL"))]
-    assert [l.split(":")[0] for l in lines] == ["PASS window_long", "PASS tracking", "PASS trusted",
+    assert [l.split(":")[0] for l in lines] == ["PASS window_long", "PASS stream_trust", "PASS stream_refine_state",
+                                                "PASS stream_map_base", "PASS tracking", "PASS trusted",
                                                 "PASS spread_xy", "PASS spread_yaw"]
 
 
@@ -178,3 +183,46 @@ def test_malformed_lines_skipped_and_counted(tmp_path, capsys):
     code, out = run(tmp_path, capsys, "still", extra_lines=["{not json", '{"recv": 1, "msg": 5}', ""])
     assert code == 0, out
     assert "malformed_lines: 6" in out   # 2 per file x 3 (blank lines ignored)
+
+
+def test_still_map_base_dies_early(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", cut={"map_base": 10})   # 2 s into the window
+    assert code == 1
+    assert "FAIL stream_map_base" in out
+
+
+def test_stream_with_no_rows_in_window(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", cut={"map_base": 5})
+    assert code == 1 and "FAIL stream_map_base: no rows in window" in out
+
+
+def test_refine_state_stops_while_tracking(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", cut={"refine_state": 30})
+    assert code == 1
+    assert "FAIL stream_refine_state" in out
+
+
+def test_trust_gap_fails_in_both_phases(tmp_path, capsys):
+    for ph in ("still", "drive"):
+        code, out = run(tmp_path, capsys, ph, hole=(40, 43), pose=lambda t: (0.0, 0.0, 0.0))   # 4 s between rows
+        assert code == 1 and "FAIL stream_trust: max gap 4.00 s" in out, out
+
+
+def test_trust_short_gap_ok(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "still", hole=(40, 41))   # 2 s between rows is allowed
+    assert code == 0, out
+    assert "PASS stream_trust: max gap 2.00 s" in out
+
+
+def test_drive_end_pose_must_be_in_window(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "drive", cut={"map_base": 5}, pose=lambda t: (0.0, 0.0, 0.0))
+    assert code == 1 and "FAIL end_pose: no map_base row in window" in out
+
+
+def test_drive_lio_jump_fails(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, "drive", pose=lambda t: (0.0, 0.0, 0.0),
+                    status=lambda t: 1 if t == 30 else 0,
+                    reason=lambda t: "lio:2" if t == 30 else None,
+                    lio_reason=lambda t: "jump" if t == 30 else None)
+    assert code == 1
+    assert "FAIL no_jump" in out
