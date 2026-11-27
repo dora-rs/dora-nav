@@ -2,7 +2,8 @@
 // the goal lifecycle (goal_status) like Nav2's controller_server.
 //   argv[1]: JSON parameters (default <module>/config/pure_pursuit_default.json, the original node's numbers; a
 //            robot's file is rendered over it by tools/profile, apps/<robot>/gen/pure_pursuit.json)
-//   inputs : goal {"id"?,"x","y","yaw"?}, path (astar_planner), pose (pose_fuser map_base / hdl pose JSON; twist.linear.x
+//   inputs : goal {"id"?,"x","y","yaw"?}, path (astar_planner / hybrid_astar: poses {"x","y","dir"?}, dir -1 = reverse,
+//            used with allow_reversing), pose (pose_fuser map_base / hdl pose JSON; twist.linear.x
 //            when present is the measured speed), cancel {"reason"?} (cmd_gate), scan (LaserScan binary, base frame),
 //            tick (timer, 50 ms); legacy: timer (= tick), Odometry (twist.linear.x)
 //   outputs: cmd_vel {"linear":{"x"},"angular":{"z"}} every tick (zeros when idle / stopped),
@@ -36,7 +37,10 @@ int main(int argc, char** argv) {
   ControllerParams p; std::string err;
   if (!loadControllerParams(cfg, p, err)) { std::cerr << "[pure_pursuit] " << err << "\n"; return 2; }
   std::cout << "[pure_pursuit] " << cfg << ": " << p.desired_linear_vel << " m/s, goal " << p.xy_goal_tolerance << " m / "
-            << p.yaw_goal_tolerance << " rad, collision checks " << (p.use_collision_detection ? "on" : "off") << std::endl;
+            << p.yaw_goal_tolerance << " rad, collision checks " << (p.use_collision_detection ? "on" : "off")
+            << (p.allow_reversing ? ", reversing <= " + std::to_string(p.max_reverse_vel) + " m/s, curvature <= " +
+                                        std::to_string(p.max_curvature) + " 1/m"
+                                  : std::string()) << std::endl;
   RppController ctl(p);
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[pure_pursuit] no dora context\n"; return 1; }
@@ -88,9 +92,13 @@ int main(int argc, char** argv) {
           ctl.setGoal(t, gid, j.at("x").get<double>(), j.at("y").get<double>(), yaw);
         } else if (id == "path") {
           std::vector<std::array<double, 2>> poses;
-          for (const auto& q : j.value("poses", json::array())) poses.push_back({q.at("x").get<double>(), q.at("y").get<double>()});
+          std::vector<int> dirs;  // optional per pose (hybrid_astar: -1 reverse); none = forward (astar_planner)
+          for (const auto& q : j.value("poses", json::array())) {
+            poses.push_back({q.at("x").get<double>(), q.at("y").get<double>()});
+            dirs.push_back(q.contains("dir") && q["dir"].is_number() && q["dir"].get<double>() < 0 ? -1 : 1);
+          }
           const std::string gid = j.contains("goal_id") ? j["goal_id"].get<std::string>() : ctl.goalId();
-          ctl.setPath(t, gid, poses, j.value("error", false), j.value("reason", std::string()));
+          ctl.setPath(t, gid, poses, j.value("error", false), j.value("reason", std::string()), dirs);
         } else if (id == "cancel") {
           ctl.cancel(t, j.value("reason", std::string("cancel")));
         }

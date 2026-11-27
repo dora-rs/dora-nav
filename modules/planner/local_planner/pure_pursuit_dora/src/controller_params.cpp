@@ -19,6 +19,8 @@ bool loadControllerParams(const std::string& path, ControllerParams& p, std::str
     GET(max_angular_vel); GET(min_linear_vel); GET(final_heading_min_angular_vel); GET(final_heading_gain); GET(use_collision_detection); GET(max_allowed_time_to_collision); GET(xy_goal_tolerance);
     GET(yaw_goal_tolerance); GET(progress_required_movement_radius); GET(progress_movement_time_allowance);
     GET(stop_zone_max_points); GET(path_timeout_s); GET(scan_timeout_s); GET(pose_timeout_s);
+    GET(allow_reversing); GET(max_reverse_vel); GET(max_curvature); GET(cusp_dwell_s); GET(cusp_tolerance);
+    GET(final_heading_in_place);
 #undef GET
     for (const char* k : {"footprint", "stop_zone"}) {
       auto& dst = std::string(k) == "footprint" ? p.footprint : p.stop_zone;

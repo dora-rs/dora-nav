@@ -27,6 +27,18 @@ struct ControllerParams {
   //   the goal commands min(rotate_to_heading_angular_vel, max(final_heading_min_angular_vel, final_heading_gain * |yaw error|)).
   double min_linear_vel = 0.0;
   double final_heading_min_angular_vel = 0.15, final_heading_gain = 1.5;
+  // Ackermann keys (rendered by tools/profile for kinematics.type ackermann only, never in the module default; the
+  // defaults are the previous behaviour, rpp_controller.h):
+  // allow_reversing: follow the path's direction segments (dir -1 = reverse), stop and dwell at each cusp
+  // max_reverse_vel (m/s): reverse speed cap, v >= -max_reverse_vel
+  // max_curvature (1/m, 0 = off): |w / v| cap, 1 / minimum turning radius
+  // cusp_dwell_s, cusp_tolerance (m): at zero speed this long within this distance of a cusp before driving the next
+  //   segment
+  // final_heading_in_place false: no turn in place at the goal; out of yaw_goal_tolerance there -> ABORTED "final_heading"
+  bool allow_reversing = false;
+  double max_reverse_vel = 0.0, max_curvature = 0.0;
+  double cusp_dwell_s = 0.5, cusp_tolerance = 0.10;
+  bool final_heading_in_place = true;
   bool use_collision_detection = true;
   double max_allowed_time_to_collision = 1.0;
   double xy_goal_tolerance = 0.05, yaw_goal_tolerance = 0.1396;

@@ -15,6 +15,25 @@
 //  - a path for a goal id not seen yet is kept and adopted when that goal arrives (dora does not order the two)
 //  - ABORTED: an error path for the current goal (planner's reason), no progress (< progress radius in the allowance)
 //  - CANCELED: cancel(), or a new goal while one is active ("preempted")
+// Ackermann mode (allow_reversing; tools/profile renders it for kinematics.type ackermann together with max_reverse_vel,
+// max_curvature = 1 / R_min, use_rotate_to_heading false, final_heading_in_place false). Without it all of the above
+// is unchanged.
+//  - the path is cut into direction segments where its dir changes (a pose's dir is the direction driven to reach it,
+//    so a cusp is the last pose of one segment and the first of the next; no dir = forward). Nearest point, carrot and
+//    the approach slowdown use the current segment only: the carrot never crosses a cusp, the robot slows into it
+//  - v = dir * speed in [-max_reverse_vel, desired_linear_vel] (min_linear_vel floors |v|); w = v * kappa with
+//    |kappa| <= max_curvature; |w| over max_angular_vel scales v and w together (same curvature). use_rotate_to_heading
+//    is not used (as in Nav2, reversing excludes it): a following command with v == 0 has w == 0
+//  - at the end of a segment that is not the last (within cusp_tolerance, or past it: nearest pose = the end and the
+//    robot beyond the end's normal, where driving on only takes it further away) output (0, 0); after cusp_dwell_s at
+//    zero go on to the next segment, passing over those whose end the robot already is within cusp_tolerance of (the
+//    last one is left to the goal checker). Past the end of the last segment: hold (0, 0) ("overshot")
+//  - the direction of travel never changes before cusp_dwell_s at zero, also when a replanned path starts the other way
+//  - the goal checker arms on the last segment only (a U-turn path ends where the robot starts; a multi-point turn can
+//    pass its end point) and not before a path arrives; the same path sent again keeps the place along it
+//  - collisionAhead follows the sign of v (reversing sweeps backwards); the stop zone all round is unchanged
+// final_heading_in_place false: with the position latched, SUCCEEDED within yaw_goal_tolerance, else ABORTED
+// "final_heading" (no turn in place). max_curvature > 0 clamps kappa in either mode (default 0 = off).
 #pragma once
 
 #include <array>
@@ -35,8 +54,9 @@ class RppController {
  public:
   explicit RppController(ControllerParams p);
   void setGoal(double t, const std::string& id, double x, double y, std::optional<double> yaw);
+  // dirs: per pose +1 forward / -1 reverse (the direction driven to reach it); empty = all forward
   void setPath(double t, const std::string& goal_id, const std::vector<std::array<double, 2>>& poses, bool error,
-               const std::string& reason);
+               const std::string& reason, const std::vector<int>& dirs = {});
   void cancel(double t, const std::string& reason);
   void onScan(double t, const nav_costmap::LaserScan& scan);
   struct Output { double v = 0, w = 0; std::vector<GoalEvent> events; std::string why; };
@@ -49,6 +69,16 @@ class RppController {
  private:
   void end(const std::string& state, const std::string& reason);
   bool collisionAhead(double v, double w) const;
+  // Ackermann mode
+  struct Segment { size_t begin, end; int dir; };  // path_[begin..end] driven in dir; begin = the previous one's cusp
+  struct Command { double v = 0, w = 0; const char* why = ""; bool drive = false; };  // drive false: stop for `why`
+  void buildSegments(const std::vector<int>& dirs);
+  double nearestOnSegment(const nav_costmap::Pose2D& pose);  // moves nearest_ along segs_[seg_]; returns its distance
+  bool pastSegmentEnd(const nav_costmap::Pose2D& pose) const;
+  const char* trackSegments(double t, const nav_costmap::Pose2D& pose);  // cusp stop / next segment; a hold reason
+  Command followSegment(double t, const nav_costmap::Pose2D& pose, double v_meas);
+  bool dwelt(double t) const { return zero_since_ && t - *zero_since_ >= p_.cusp_dwell_s; }
+  void noteCommand(double t, double v);
   ControllerParams p_;
   std::optional<nav_costmap::Footprint> footprint_, stop_zone_;
   std::string id_, state_ = "IDLE";
@@ -64,8 +94,15 @@ class RppController {
   std::optional<nav_costmap::Pose2D> anchor_;
   double anchor_t_ = 0;
   std::vector<GoalEvent> events_;
-  struct PendingPath { std::string id; std::vector<std::array<double, 2>> poses; bool error; std::string reason; double t; };
+  struct PendingPath {
+    std::string id; std::vector<std::array<double, 2>> poses; bool error; std::string reason; double t; std::vector<int> dirs;
+  };
   std::optional<PendingPath> pending_path_;
+  std::vector<int> dirs_;
+  std::vector<Segment> segs_;
+  size_t seg_ = 0;
+  int last_dir_ = 0;                  // sign of the last non-zero v commanded (kept across paths and goals)
+  std::optional<double> zero_since_;  // (0, 0) commanded since then
 };
 
 }  // namespace pure_pursuit

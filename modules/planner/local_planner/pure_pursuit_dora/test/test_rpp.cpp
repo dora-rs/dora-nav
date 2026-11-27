@@ -1,10 +1,15 @@
 // RppController: Nav2 Regulated Pure Pursuit behaviour with the Tracer parameters, a stateful goal checker, the
 // collision stop zone / collision-ahead check on the scan, and the goal lifecycle (goal_status events).
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <fstream>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include "controller_params.h"
 #include "rpp_controller.h"
@@ -371,4 +376,319 @@ TEST(RppProfile, DefaultsUnchanged) {
   const auto ra = loop(a, {0, 0, 0}, line(0, 0, 1.5, 0.5), "g1", 40);
   const auto rb = loop(b, {0, 0, 0}, line(0, 0, 1.5, 0.5), "g1", 40);
   EXPECT_EQ(ra.pose.x, rb.pose.x); EXPECT_EQ(ra.pose.y, rb.pose.y); EXPECT_EQ(ra.pose.yaw, rb.pose.yaw); EXPECT_EQ(ra.t, rb.t);
+}
+
+// --- Ackermann mode (allow_reversing): direction segments, cusp stops, curvature limit, no turn in place ---
+namespace {
+// the golden Tracer parameters with the keys tools/profile renders for an Ackermann robot (R_min 1.9 m, reverse 0.2 m/s)
+ControllerParams ackermann() {
+  auto p = tracer();
+  p.allow_reversing = true; p.max_reverse_vel = 0.2; p.max_curvature = 1.0 / 1.9;
+  p.use_rotate_to_heading = false; p.final_heading_in_place = false; p.desired_linear_vel = 0.3;
+  return p;
+}
+struct DirPath { Path poses; std::vector<int> dirs; };
+// straight legs {x, y, dir} from (x0, y0) with 0.1 m poses; as in the Hybrid-A* planner's paths a pose's dir is the
+// direction driven to reach it (a cusp is the last pose of its leg) and the first pose carries the first leg's dir
+DirPath legs(double x0, double y0, const std::vector<std::array<double, 3>>& to) {
+  DirPath p{{{x0, y0}}, {to.empty() ? 1 : static_cast<int>(to[0][2])}};
+  for (const auto& l : to) {
+    const Path seg = line(p.poses.back()[0], p.poses.back()[1], l[0], l[1]);
+    for (size_t i = 1; i < seg.size(); ++i) { p.poses.push_back(seg[i]); p.dirs.push_back(static_cast<int>(l[2])); }
+  }
+  return p;
+}
+struct Step { double t, v, w; std::string why; };
+struct AckRun { Pose2D pose; std::vector<GoalEvent> events; std::vector<Step> steps; };
+// Closed loop at 20 Hz with a bicycle model: the command's w / v is clamped to 1 / 1.9 m first (no turn at v = 0), then
+// x' = v cos(yaw), y' = v sin(yaw), yaw' = v * kappa (rear axle). The path is re-sent every second like the planner; a
+// scan every 0.1 s with `obstacles` (base frame).
+AckRun loopAck(RppController& c, Pose2D pose, const DirPath& path, const std::string& id, double seconds,
+               const std::vector<std::array<double, 2>>& obstacles = {}) {
+  AckRun r; double v = 0; const double kmax = 1.0 / 1.9, dt = 0.05;
+  for (int k = 0; k * dt <= seconds + 1e-9; ++k) {
+    const double t = k * dt;
+    if (k % 20 == 0) c.setPath(t, id, path.poses, false, "", path.dirs);
+    if (k % 2 == 0) c.onScan(t, scanOf(obstacles));
+    const auto o = c.update(t, pose, v);
+    r.steps.push_back({t, o.v, o.w, o.why});
+    for (const auto& e : o.events) r.events.push_back(e);
+    v = o.v;
+    const double kappa = std::fabs(o.v) > 1e-12 ? std::clamp(o.w / o.v, -kmax, kmax) : 0.0;
+    pose.x += o.v * dt * std::cos(pose.yaw); pose.y += o.v * dt * std::sin(pose.yaw);
+    pose.yaw = wrap(pose.yaw + o.v * kappa * dt);
+    if (!r.events.empty() && r.events.back().state != "ACTIVE") break;
+  }
+  r.pose = pose;
+  return r;
+}
+bool hasEvent(const AckRun& r, const std::string& state) {
+  for (const auto& e : r.events) if (e.state == state) return true;
+  return false;
+}
+void expectNoTurnInPlace(const AckRun& r) {
+  for (const auto& s : r.steps) EXPECT_FALSE(s.v == 0.0 && s.w != 0.0) << "t " << s.t << " w " << s.w << " " << s.why;
+}
+}  // namespace
+
+TEST(Ackermann, FollowsReverseSegment) {  // path (0,0)->(-1,0) all reverse, robot at the origin facing +x
+  RppController c(ackermann());
+  c.setGoal(0.0, "g1", -1.0, 0.0, 0.0);
+  const auto r = loopAck(c, {0, 0, 0}, legs(0, 0, {{-1, 0, -1}}), "g1", 30);
+  ASSERT_TRUE(hasEvent(r, "SUCCEEDED"));
+  ASSERT_GE(r.steps.size(), 2u);
+  for (size_t i = 0; i + 1 < r.steps.size(); ++i) EXPECT_LT(r.steps[i].v, 0.0) << "t " << r.steps[i].t;  // all the way
+  EXPECT_LE(std::hypot(r.pose.x + 1.0, r.pose.y), 0.1);
+}
+
+TEST(Ackermann, StopsAtCuspThenReverses) {  // forward to (1,0), then back to (0.5,0)
+  RppController c(ackermann());
+  c.setGoal(0.0, "g1", 0.5, 0.0, 0.0);
+  const auto r = loopAck(c, {0, 0, 0}, legs(0, 0, {{1, 0, 1}, {0.5, 0, -1}}), "g1", 40);
+  size_t rev = 0;
+  while (rev < r.steps.size() && r.steps[rev].v >= 0.0) ++rev;
+  ASSERT_LT(rev, r.steps.size()) << "never reversed";
+  size_t stop = rev;
+  while (stop > 0 && r.steps[stop - 1].v == 0.0) --stop;
+  ASSERT_GT(stop, 0u);
+  EXPECT_GT(r.steps[stop - 1].v, 0.0);                    // it was driving forward, then v reached 0 ...
+  for (size_t i = stop; i < rev; ++i) EXPECT_EQ(r.steps[i].w, 0.0);
+  EXPECT_GE(r.steps[rev].t - r.steps[stop].t, 0.5);       // ... and stayed 0 for cusp_dwell_s before the first v < 0
+  EXPECT_TRUE(hasEvent(r, "SUCCEEDED"));
+  EXPECT_LE(std::hypot(r.pose.x - 0.5, r.pose.y), 0.05);
+}
+
+TEST(Ackermann, OvershotCuspDoesNotDriveOn) {  // Review Focus 3: 0.2 m past the forward segment's end, the cusp behind
+  RppController c(ackermann());
+  c.setGoal(0.0, "g1", 0.5, 0.0, 0.0);
+  const auto r = loopAck(c, {1.2, 0, 0}, legs(0, 0, {{1, 0, 1}, {0.5, 0, -1}}), "g1", 40);
+  ASSERT_FALSE(r.steps.empty());
+  for (const auto& s : r.steps) EXPECT_LE(s.v, 0.0) << "t " << s.t << " " << s.why;
+  EXPECT_TRUE(hasEvent(r, "SUCCEEDED"));                  // it reverses to the goal instead
+}
+
+TEST(Ackermann, CurvatureClamped) {  // a radius 0.8 m arc is tighter than R_min 1.9 m: |w| <= |v| / 1.9 on every output
+  RppController c(ackermann());
+  Path arc;
+  for (int i = 0; i <= 60; ++i) { const double a = i * deg(3); arc.push_back({0.8 * std::sin(a), 0.8 - 0.8 * std::cos(a)}); }
+  c.setGoal(0.0, "g1", arc.back()[0], arc.back()[1], std::nullopt);
+  const auto r = loopAck(c, {0, 0, 0}, {arc, {}}, "g1", 20);
+  bool at_limit = false;
+  for (const auto& s : r.steps) {
+    EXPECT_LE(std::fabs(s.w), std::fabs(s.v) / 1.9 + 1e-6) << "t " << s.t;
+    at_limit |= s.v > 0.0 && std::fabs(s.w) >= s.v / 1.9 - 1e-9;
+  }
+  EXPECT_TRUE(at_limit);                                  // the limit was reached, not just never approached
+}
+
+TEST(Ackermann, NeverTurnsInPlace) {  // goal 90 deg off the heading: no output with v == 0 and w != 0
+  {  // the path leaves 90 deg to the left (the differential mode rotates to it in place)
+    RppController c(ackermann());
+    c.setGoal(0.0, "g1", 0.0, 2.0, deg(90));
+    const auto r = loopAck(c, {0, 0, 0}, {line(0, 0, 0, 2), {}}, "g1", 30);
+    ASSERT_FALSE(r.steps.empty());
+    EXPECT_GT(r.steps[0].v, 0.0);                         // drives an arc instead
+    expectNoTurnInPlace(r);
+  }
+  {  // the goal heading is 90 deg off the arrival heading (the differential mode turns in place at the goal)
+    RppController c(ackermann());
+    c.setGoal(0.0, "g1", 1.5, 0.0, deg(90));
+    const auto r = loopAck(c, {0, 0, 0}, {line(0, 0, 1.5, 0), {}}, "g1", 30);
+    EXPECT_TRUE(hasEvent(r, "ABORTED"));
+    expectNoTurnInPlace(r);
+  }
+}
+
+TEST(Ackermann, ReverseObstacleBehindStops) {  // Review Focus 4: reversing, a scan point 0.3 m behind base_footprint
+  // (measured like "0.25 m ahead" in Rpp.CollisionAheadStops; 1 cm inside the outline's rear edge at -0.31), and one
+  // 0.15 m behind the outline (outside the stop zone, inside the 1.0 s sweep at 0.2 m/s): collision_ahead when
+  // reversing; the same point does not stop forward driving (the sweep follows the sign of v)
+  for (const double x : {-0.3, -0.46}) {
+    for (const int dir : {-1, 1}) {
+      RppController c(ackermann());
+      c.setGoal(0.0, "g1", 2.0 * dir, 0.0, 0.0);
+      const auto p = legs(0, 0, {{2.0 * dir, 0, static_cast<double>(dir)}});
+      c.setPath(0.0, "g1", p.poses, false, "", p.dirs); c.onScan(0.0, scanOf({}));
+      ASSERT_GT(c.update(0.0, {0, 0, 0}, 0.0).v * dir, 0.0);  // driving in dir
+      c.onScan(0.05, scanOf({{x, 0.01}}));
+      const auto o = c.update(0.05, {0.01 * dir, 0, 0}, 0.2 * dir);
+      if (dir < 0) { EXPECT_EQ(o.v, 0.0) << "x " << x; EXPECT_EQ(o.w, 0.0); EXPECT_EQ(o.why, "collision_ahead"); }
+      else { EXPECT_GT(o.v, 0.0) << "x " << x; EXPECT_EQ(o.why, "follow"); }
+    }
+  }
+}
+
+TEST(Ackermann, ObstacleAheadWhileReversing) {  // Review Focus 4: a point 0.5 m ahead, outside the stop zone: keeps v < 0
+  RppController c(ackermann());
+  c.setGoal(0.0, "g1", -2.0, 0.0, 0.0);
+  const auto r = loopAck(c, {0, 0, 0}, legs(0, 0, {{-2, 0, -1}}), "g1", 3, {{0.5, 0.01}});
+  ASSERT_FALSE(r.steps.empty());
+  for (const auto& s : r.steps) EXPECT_LT(s.v, 0.0) << "t " << s.t << " " << s.why;
+}
+
+TEST(Ackermann, FinalHeadingNotRotated) {  // xy reached with a yaw error of 0.3 > 0.1396: ABORTED, no turn in place
+  RppController c(ackermann());
+  c.setGoal(0.0, "g1", 1.0, 0.0, 0.3);
+  const auto r = loopAck(c, {0, 0, 0}, {line(0, 0, 1, 0), {}}, "g1", 30);
+  ASSERT_FALSE(r.events.empty());
+  EXPECT_EQ(r.events.back().state, "ABORTED"); EXPECT_EQ(r.events.back().reason, "final_heading");
+  EXPECT_TRUE(c.xyReached());
+  EXPECT_LE(std::hypot(r.pose.x - 1.0, r.pose.y), 0.05);
+  expectNoTurnInPlace(r);
+}
+
+TEST(Ackermann, ErrorPathAborts) {  // Review Focus 1: the planner's error path (search limit) ends the goal
+  RppController c(ackermann());
+  c.setGoal(0.0, "g1", 2.0, 0.0, 0.0);
+  c.setPath(0.1, "g1", {}, true, "search_limit"); c.onScan(0.1, scanOf({}));
+  const auto o = c.update(0.1, {0, 0, 0}, 0.0);
+  EXPECT_EQ(o.v, 0.0); EXPECT_EQ(o.w, 0.0);
+  ASSERT_FALSE(o.events.empty());
+  EXPECT_EQ(o.events.back().state, "ABORTED"); EXPECT_EQ(o.events.back().reason, "search_limit");
+  EXPECT_EQ(o.events.back().id, "g1");
+}
+
+TEST(Ackermann, ReverseCappedAtMaxReverse) {  // a reverse segment with desired_linear_vel 0.3: every v >= -0.2
+  RppController c(ackermann());
+  c.setGoal(0.0, "g1", -2.0, 0.0, 0.0);
+  const auto r = loopAck(c, {0, 0, 0}, legs(0, 0, {{-2, 0, -1}}), "g1", 30);
+  double min_v = 0;
+  for (const auto& s : r.steps) { EXPECT_GE(s.v, -0.2) << "t " << s.t; min_v = std::min(min_v, s.v); }
+  EXPECT_DOUBLE_EQ(min_v, -0.2);                          // the cap is what limits it
+  EXPECT_TRUE(hasEvent(r, "SUCCEEDED"));
+}
+
+// controller rulings (Task 5)
+TEST(Ackermann, GoalCheckArmsOnLastSegmentOnly) {  // ruling 1: a U-turn path ends where the robot starts
+  const auto path = legs(0, 0, {{1.0, 0, 1}, {-0.5, 0, -1}, {0.0, 0, 1}});  // forward, back past the start, forward to it
+  {  // same place, opposite heading: no end at t = 0 (latched xy with a yaw error of pi would abort "final_heading")
+    RppController c(ackermann());
+    c.setGoal(0.0, "g1", 0.0, 0.0, M_PI);
+    c.setPath(0.0, "g1", path.poses, false, "", path.dirs); c.onScan(0.0, scanOf({}));
+    const auto o = c.update(0.0, {0, 0, 0}, 0.0);
+    for (const auto& e : o.events) EXPECT_EQ(e.state, "ACTIVE");
+    EXPECT_FALSE(c.xyReached());
+    EXPECT_GT(o.v, 0.0); EXPECT_EQ(o.why, "follow");      // drives the first (forward) segment
+  }
+  {  // the reverse leg passes the end point mid-path: the goal ends only after the last segment is driven
+    RppController c(ackermann());
+    c.setGoal(0.0, "g1", 0.0, 0.0, 0.0);
+    const auto r = loopAck(c, {0, 0, 0}, path, "g1", 60);
+    ASSERT_TRUE(hasEvent(r, "SUCCEEDED"));
+    size_t last_rev = 0;
+    for (size_t i = 0; i < r.steps.size(); ++i) if (r.steps[i].v < 0.0) last_rev = i;
+    ASSERT_GT(last_rev, 0u);
+    EXPECT_LT(r.steps[last_rev].t + 0.5, r.steps.back().t);   // dwell, then forward to the end
+    EXPECT_LE(std::hypot(r.pose.x, r.pose.y), 0.05);
+  }
+}
+
+TEST(Ackermann, ShortSegmentAfterCuspIsSkipped) {  // ruling 2: a 0.07 m leg (< cusp_tolerance 0.10) between two forward
+  // legs; after the dwell at the first cusp the robot already is within cusp_tolerance of that leg's end
+  RppController c(ackermann());
+  c.setGoal(0.0, "g1", 1.8, 0.0, 0.0);
+  const auto r = loopAck(c, {0, 0, 0}, legs(0, 0, {{1.0, 0, 1}, {0.93, 0, -1}, {1.8, 0, 1}}), "g1", 40);
+  ASSERT_TRUE(hasEvent(r, "SUCCEEDED"));                  // no stall
+  int stops = 0;
+  for (size_t i = 0; i < r.steps.size(); ++i) {
+    EXPECT_GE(r.steps[i].v, 0.0) << "t " << r.steps[i].t;  // the short reverse leg is not driven: no back and forth
+    if (i > 0 && r.steps[i - 1].v > 0.0 && r.steps[i].v == 0.0) ++stops;
+  }
+  EXPECT_EQ(stops, 2);                                    // the dwell at the cusp and the stop at the goal
+  EXPECT_LE(std::hypot(r.pose.x - 1.8, r.pose.y), 0.05);
+}
+
+TEST(Ackermann, ShortLastSegmentLeftToGoalChecker) {  // ruling 2: the path ends with a +0.077 m leg (like Turn90)
+  RppController c(ackermann());
+  c.setGoal(0.0, "g1", 0.377, 0.0, 0.0);
+  const auto r = loopAck(c, {0, 0, 0}, legs(0, 0, {{1.0, 0, 1}, {0.3, 0, -1}, {0.377, 0, 1}}), "g1", 40);
+  ASSERT_TRUE(hasEvent(r, "SUCCEEDED"));
+  double min_v = 0;
+  for (const auto& s : r.steps) min_v = std::min(min_v, s.v);
+  EXPECT_LT(min_v, 0.0);                                  // it drove the reverse leg (passing the end point on the way)
+  EXPECT_LE(std::hypot(r.pose.x - 0.377, r.pose.y), 0.05);
+}
+
+TEST(Ackermann, SlowsIntoCusp) {  // ruling 3: the approach slowdown counts the distance to the cusp, not to the path end
+  auto step = [](const DirPath& p) {
+    RppController c(ackermann());
+    c.setGoal(0.0, "g1", p.poses.back()[0], p.poses.back()[1], std::nullopt);
+    c.setPath(0.0, "g1", p.poses, false, "", p.dirs); c.onScan(0.0, scanOf({}));
+    return c.update(0.0, {1.6, 0, 0}, 0.3);
+  };
+  EXPECT_NEAR(step(legs(0, 0, {{3.0, 0, 1}})).v, 0.3, 1e-9);                  // 1.4 m to go: full speed
+  EXPECT_NEAR(step(legs(0, 0, {{2.0, 0, 1}, {1.0, 0, -1}})).v, 0.2, 1e-9);   // 0.4 m to the cusp: 0.3 * 0.4 / 0.6
+  RppController c(ackermann());                            // closed loop: arrives at the cusp slowly
+  c.setGoal(0.0, "g1", 1.0, 0.0, 0.0);
+  const auto r = loopAck(c, {0, 0, 0}, legs(0, 0, {{2.0, 0, 1}, {1.0, 0, -1}}), "g1", 40);
+  size_t i = 0;
+  while (i + 1 < r.steps.size() && !(r.steps[i].v > 0.0 && r.steps[i + 1].v == 0.0)) ++i;
+  ASSERT_LT(i + 1, r.steps.size());
+  EXPECT_LE(r.steps[i].v, 0.1 + 1e-9);                    // the last forward command: min_approach_linear_velocity
+  EXPECT_TRUE(hasEvent(r, "SUCCEEDED"));
+}
+
+TEST(Ackermann, PathWithoutDirIsForward) {  // ruling 4: a path without dir (the grid A* planner's) is driven forward
+  RppController c(ackermann());
+  c.setGoal(0.0, "g1", 2.0, 0.0, 0.0);
+  const auto r = loopAck(c, {0, 0, 0}, {line(0, 0, 2, 0), {}}, "g1", 30);
+  ASSERT_TRUE(hasEvent(r, "SUCCEEDED"));
+  for (const auto& s : r.steps) EXPECT_GE(s.v, 0.0);
+  EXPECT_LE(std::hypot(r.pose.x - 2.0, r.pose.y), 0.05);
+}
+
+TEST(Ackermann, StopZoneStopsBothWays) {  // design 3: the ring round the body stops forward and reverse driving alike
+  for (const int dir : {1, -1}) {
+    RppController c(ackermann());
+    c.setGoal(0.0, "g1", 2.0 * dir, 0.0, 0.0);
+    const auto p = legs(0, 0, {{2.0 * dir, 0, static_cast<double>(dir)}});
+    c.setPath(0.0, "g1", p.poses, false, "", p.dirs); c.onScan(0.0, scanOf({}));
+    EXPECT_GT(c.update(0.0, {0, 0, 0}, 0.0).v * dir, 0.0) << "dir " << dir;
+    c.onScan(0.05, scanOf({{-0.35, 0.25}, {-0.35, -0.25}, {0.15, 0.25}, {0.15, -0.25}}));  // 4 > max_points 3
+    const auto o = c.update(0.05, {0, 0, 0}, 0.0);
+    EXPECT_EQ(o.v, 0.0); EXPECT_EQ(o.w, 0.0); EXPECT_EQ(o.why, "collision_stop") << "dir " << dir;
+  }
+}
+
+TEST(Ackermann, NewPathNeverFlipsDirectionWithoutDwell) {  // the planner replans from the moving robot: a new path that
+  // starts in the other direction is a cusp at the robot -- (0, 0) for cusp_dwell_s first
+  RppController c(ackermann());
+  c.setGoal(0.0, "g1", -1.0, 0.0, 0.0);
+  const auto fwd = legs(0, 0, {{2, 0, 1}});
+  c.setPath(0.0, "g1", fwd.poses, false, "", fwd.dirs); c.onScan(0.0, scanOf({}));
+  ASSERT_GT(c.update(0.0, {0, 0, 0}, 0.0).v, 0.0);
+  const auto back = legs(0.05, 0, {{-1, 0, -1}});
+  c.setPath(0.05, "g1", back.poses, false, "", back.dirs);
+  double first_rev = -1;
+  for (int k = 1; k <= 30 && first_rev < 0; ++k) {
+    const double t = k * 0.05;
+    if (k % 2 == 0) c.onScan(t, scanOf({}));
+    const auto o = c.update(t, {0.05, 0, 0}, 0.0);
+    if (o.v < 0.0) first_rev = t;
+    else { EXPECT_EQ(o.v, 0.0) << "t " << t; EXPECT_EQ(o.w, 0.0); }
+  }
+  ASSERT_GT(first_rev, 0.0);
+  EXPECT_GE(first_rev - 0.05, 0.5);
+}
+
+TEST(ControllerParams, AckermannKeysDefaultOffAndLoad) {
+  const auto t = tracer();  // the Tracer's file has none of them: the previous behaviour
+  EXPECT_FALSE(t.allow_reversing); EXPECT_DOUBLE_EQ(t.max_reverse_vel, 0.0); EXPECT_DOUBLE_EQ(t.max_curvature, 0.0);
+  EXPECT_DOUBLE_EQ(t.cusp_dwell_s, 0.5); EXPECT_DOUBLE_EQ(t.cusp_tolerance, 0.10); EXPECT_TRUE(t.final_heading_in_place);
+  nlohmann::json j;  // an Ackermann robot's rendered file: the golden plus the derived keys
+  {
+    std::ifstream f(std::string(PURE_PURSUIT_DIR) + "/../../../../tests/golden/tracer_mini/pure_pursuit_tracer.json");
+    f >> j;
+  }
+  j["allow_reversing"] = true; j["max_reverse_vel"] = 0.2; j["max_curvature"] = 1.0 / 1.9;
+  j["use_rotate_to_heading"] = false; j["final_heading_in_place"] = false; j["cusp_dwell_s"] = 0.8; j["cusp_tolerance"] = 0.05;
+  const std::string path = ::testing::TempDir() + "pure_pursuit_ackermann_test.json";
+  { std::ofstream f(path); f << j.dump(); }
+  ControllerParams p; std::string err;
+  const bool ok = loadControllerParams(path, p, err);
+  std::remove(path.c_str());
+  ASSERT_TRUE(ok) << err;
+  EXPECT_TRUE(p.allow_reversing); EXPECT_DOUBLE_EQ(p.max_reverse_vel, 0.2); EXPECT_DOUBLE_EQ(p.max_curvature, 1.0 / 1.9);
+  EXPECT_FALSE(p.use_rotate_to_heading); EXPECT_FALSE(p.final_heading_in_place);
+  EXPECT_DOUBLE_EQ(p.cusp_dwell_s, 0.8); EXPECT_DOUBLE_EQ(p.cusp_tolerance, 0.05);
 }

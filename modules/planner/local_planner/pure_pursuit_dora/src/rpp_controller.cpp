@@ -27,22 +27,76 @@ void RppController::setGoal(double, const std::string& id, double x, double y, s
   state_ = "ACTIVE";
   events_.push_back({id_, "ACTIVE", ""});
   path_.clear(); nearest_ = 0; xy_latched_ = false; anchor_.reset();
+  dirs_.clear(); segs_.clear(); seg_ = 0;
   if (pending_path_ && pending_path_->id == id) {  // its path came first
     const PendingPath p = *pending_path_;
     pending_path_.reset();
-    setPath(p.t, p.id, p.poses, p.error, p.reason);
+    setPath(p.t, p.id, p.poses, p.error, p.reason, p.dirs);
   }
 }
 
 void RppController::setPath(double t, const std::string& goal_id, const std::vector<std::array<double, 2>>& poses,
-                            bool error, const std::string& reason) {
+                            bool error, const std::string& reason, const std::vector<int>& dirs) {
   if (goal_id != id_) {  // not the current goal: keep it in case its goal is still on the way
-    pending_path_ = PendingPath{goal_id, poses, error, reason, t};
+    pending_path_ = PendingPath{goal_id, poses, error, reason, t, dirs};
     return;
   }
   if (state_ != "ACTIVE") return;
   if (error) { end("ABORTED", reason.empty() ? "no_path" : reason); return; }
+  if (p_.allow_reversing && poses == path_ && dirs == dirs_) { path_t_ = t; return; }  // sent again: keep the place on it
   path_ = poses; path_t_ = t; nearest_ = 0;
+  if (p_.allow_reversing) buildSegments(dirs);
+}
+
+void RppController::buildSegments(const std::vector<int>& dirs) {
+  dirs_ = dirs; segs_.clear(); seg_ = 0;
+  if (path_.empty()) return;
+  auto dir = [&](size_t i) { return i < dirs.size() && dirs[i] < 0 ? -1 : 1; };
+  size_t begin = 0;  // pose 0 only starts the path (its dir is the first segment's)
+  for (size_t i = 2; i < path_.size(); ++i)
+    if (dir(i) != dir(i - 1)) { segs_.push_back({begin, i - 1, dir(i - 1)}); begin = i - 1; }
+  segs_.push_back({begin, path_.size() - 1, dir(path_.size() > 1 ? path_.size() - 1 : 0)});
+}
+
+double RppController::nearestOnSegment(const nav_costmap::Pose2D& pose) {  // monotonic along the segment
+  const Segment& s = segs_[seg_];
+  nearest_ = std::clamp(nearest_, s.begin, s.end);
+  double best = 1e18;
+  for (size_t i = nearest_; i <= s.end; ++i) {
+    const double d = std::hypot(path_[i][0] - pose.x, path_[i][1] - pose.y);
+    if (d < best) { best = d; nearest_ = i; }
+  }
+  return best;
+}
+
+bool RppController::pastSegmentEnd(const nav_costmap::Pose2D& pose) const {
+  const Segment& s = segs_[seg_];
+  if (nearest_ != s.end) return false;
+  const auto& e = path_[s.end];
+  for (size_t j = s.end; j-- > s.begin;) {  // the path's direction into the end (repeated poses skipped)
+    const double tx = e[0] - path_[j][0], ty = e[1] - path_[j][1];
+    if (std::hypot(tx, ty) > 1e-6) return (pose.x - e[0]) * tx + (pose.y - e[1]) * ty > 0.0;
+  }
+  return false;
+}
+
+const char* RppController::trackSegments(double t, const nav_costmap::Pose2D& pose) {
+  if (path_.size() < 2 || segs_.empty()) return nullptr;
+  for (;;) {
+    nearestOnSegment(pose);
+    const Segment& s = segs_[seg_];
+    const bool past = pastSegmentEnd(pose);
+    if (seg_ + 1 == segs_.size()) return past ? "overshot" : nullptr;  // the goal checker ends the last segment
+    if (!past && std::hypot(path_[s.end][0] - pose.x, path_[s.end][1] - pose.y) > p_.cusp_tolerance) return nullptr;
+    if (!dwelt(t)) return "cusp_stop";
+    // stopped long enough at the cusp: the next segment, or past it at once if the robot already is at its end
+    ++seg_; nearest_ = segs_[seg_].begin;
+  }
+}
+
+void RppController::noteCommand(double t, double v) {
+  if (v != 0.0) { last_dir_ = v < 0 ? -1 : 1; zero_since_.reset(); }
+  else if (!zero_since_) zero_since_ = t;
 }
 
 void RppController::cancel(double, const std::string& reason) {
@@ -53,6 +107,41 @@ void RppController::onScan(double t, const nav_costmap::LaserScan& scan) {
   scan_t_ = t;
   scan_pts_ = nav_costmap::scanToPoints(scan);
   in_zone_ = stop_zone_ ? nav_costmap::countInPolygon(scan, *stop_zone_) : 0;
+}
+
+RppController::Command RppController::followSegment(double t, const nav_costmap::Pose2D& pose, double v_meas) {
+  const Segment& seg = segs_[seg_];
+  if (last_dir_ != 0 && seg.dir != last_dir_ && !dwelt(t)) return {0.0, 0.0, "cusp_stop", false};  // stop before turning back
+  const double best = nearestOnSegment(pose);
+  const double L = p_.use_velocity_scaled_lookahead_dist
+                       ? std::clamp(std::fabs(v_meas) * p_.lookahead_time, p_.min_lookahead_dist, p_.max_lookahead_dist)
+                       : p_.lookahead_dist;
+  size_t ci = seg.end;  // the carrot stops at the cusp
+  for (size_t i = nearest_; i <= seg.end; ++i)
+    if (std::hypot(path_[i][0] - pose.x, path_[i][1] - pose.y) >= L) { ci = i; break; }
+  const double c = std::cos(pose.yaw), s = std::sin(pose.yaw);
+  const double dx = path_[ci][0] - pose.x, dy = path_[ci][1] - pose.y;
+  const double cx = c * dx + s * dy, cy = -s * dx + c * dy;
+  const double d2 = cx * cx + cy * cy;
+  const double kappa = d2 > 1e-12 ? 2.0 * cy / d2 : 0.0;  // the same arc for either direction
+  double speed = p_.desired_linear_vel;
+  if (p_.use_regulated_linear_velocity_scaling && std::fabs(kappa) > 1e-9) {
+    const double r = 1.0 / std::fabs(kappa);
+    if (r < p_.regulated_linear_scaling_min_radius) speed = std::max(speed * r / p_.regulated_linear_scaling_min_radius, p_.regulated_linear_scaling_min_speed);
+  }
+  double remaining = best;  // to the end of the segment: slow into a cusp as into the goal
+  for (size_t i = nearest_ + 1; i <= seg.end; ++i) remaining += std::hypot(path_[i][0] - path_[i - 1][0], path_[i][1] - path_[i - 1][1]);
+  if (remaining < p_.approach_velocity_scaling_dist)
+    speed = std::min(speed, std::max(speed * remaining / p_.approach_velocity_scaling_dist, p_.min_approach_linear_velocity));
+  if (p_.min_linear_vel > 0.0) speed = std::max(speed, p_.min_linear_vel);
+  speed = std::min(speed, seg.dir > 0 ? p_.desired_linear_vel : p_.max_reverse_vel);
+  double v = seg.dir * std::max(speed, 0.0);
+  double w = v * (p_.max_curvature > 0.0 ? std::clamp(kappa, -p_.max_curvature, p_.max_curvature) : kappa);
+  if (p_.max_angular_vel > 0.0 && std::fabs(w) > p_.max_angular_vel) {  // slower on the same arc (steering angle)
+    const double f = p_.max_angular_vel / std::fabs(w);
+    v *= f; w *= f;
+  }
+  return {v, w, "follow", true};
 }
 
 bool RppController::collisionAhead(double v, double w) const {
@@ -70,7 +159,7 @@ bool RppController::collisionAhead(double v, double w) const {
 
 RppController::Output RppController::update(double t, const nav_costmap::Pose2D& pose, double v_meas, std::optional<double> pose_t) {
   Output o;
-  auto finish = [&](const char* why) { o.v = 0; o.w = 0; o.why = why; o.events.insert(o.events.end(), events_.begin(), events_.end()); events_.clear(); return o; };
+  auto finish = [&](const char* why) { o.v = 0; o.w = 0; o.why = why; o.events.insert(o.events.end(), events_.begin(), events_.end()); events_.clear(); noteCommand(t, 0.0); return o; };
   if (state_ != "ACTIVE") return finish(state_ == "IDLE" ? "idle" : "done");
   if (p_.pose_timeout_s > 0 && pose_t && t - *pose_t > p_.pose_timeout_s) return finish("stale_pose");
   // progress checker (Nav2 SimpleProgressChecker)
@@ -84,21 +173,31 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
   auto guarded = [&](double v, double w, const char* why) {
     if (stop_zone_ && in_zone_ > p_.stop_zone_max_points) return finish("collision_stop");  // Nav2: > max_points
     if (collisionAhead(v, w)) return finish("collision_ahead");
-    o.v = std::max(0.0, v); o.w = std::clamp(w, -p_.max_angular_vel, p_.max_angular_vel); o.why = why;
+    o.v = p_.allow_reversing ? v : std::max(0.0, v); o.w = std::clamp(w, -p_.max_angular_vel, p_.max_angular_vel); o.why = why;
     o.events.insert(o.events.end(), events_.begin(), events_.end()); events_.clear();
+    noteCommand(t, o.v);
     return o;
   };
-  // stateful goal checker (Nav2 SimpleGoalChecker)
+  // Ackermann: the robot's place on its direction segment; at a cusp stop, dwell, then the next segment
+  const char* hold = p_.allow_reversing ? trackSegments(t, pose) : nullptr;
+  // stateful goal checker (Nav2 SimpleGoalChecker); Ackermann: armed on the last segment only, once there is a path
+  const bool armed = !p_.allow_reversing || (!path_.empty() && seg_ + 1 >= segs_.size());
   const double tx = path_.empty() ? gx_ : path_.back()[0], ty = path_.empty() ? gy_ : path_.back()[1];  // Nav2 end_pose_
-  if (!xy_latched_ && std::hypot(tx - pose.x, ty - pose.y) <= p_.xy_goal_tolerance) xy_latched_ = true;
+  if (armed && !xy_latched_ && std::hypot(tx - pose.x, ty - pose.y) <= p_.xy_goal_tolerance) xy_latched_ = true;
   if (xy_latched_) {
     if (!gyaw_) { end("SUCCEEDED", ""); return finish("succeeded"); }
     const double e = wrap(*gyaw_ - pose.yaw);
     if (std::fabs(e) <= p_.yaw_goal_tolerance) { end("SUCCEEDED", ""); return finish("succeeded"); }
+    if (!p_.final_heading_in_place) { end("ABORTED", "final_heading"); return finish("final_heading"); }
     return guarded(0.0, sgn(e) * std::min(p_.rotate_to_heading_angular_vel, std::max(p_.final_heading_min_angular_vel, p_.final_heading_gain * std::fabs(e))), "final_heading");
   }
   if (path_.size() < 2) return finish("no_path");
   if (p_.path_timeout_s > 0 && t - path_t_ > p_.path_timeout_s) return finish("stale_path");
+  if (p_.allow_reversing) {
+    if (hold) return finish(hold);
+    const Command cmd = followSegment(t, pose, v_meas);
+    return cmd.drive ? guarded(cmd.v, cmd.w, cmd.why) : finish(cmd.why);
+  }
   // nearest path point (monotonic along the path)
   double best = 1e18;
   for (size_t i = nearest_; i < path_.size(); ++i) {
