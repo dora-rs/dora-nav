@@ -1,5 +1,7 @@
 #include "gate_node_core.h"
 
+#include <sstream>
+
 namespace cmd_gate_dora {
 
 GateNodeCore::GateNodeCore(GateParams p, double chassis_arm_grace_s) : logic_(p), chassis_arm_grace_s_(chassis_arm_grace_s) {}
@@ -49,6 +51,16 @@ GateNodeCore::Tick GateNodeCore::tick(double t) {
   if (!armed_) { k.reason = "disarmed"; return k; }
   k.cmd = out.first; k.reason = out.second;
   return k;
+}
+
+std::string startupLine(const std::string& cfg, const GateParams& p) {
+  std::ostringstream o;
+  o << "[cmd_gate_dora] " << cfg << ": stale_cmd " << p.stale_cmd_s << " s, stale_status "
+    << p.stale_status_s << " s, cancel_after " << p.cancel_after_s << " s, max_vx "
+    << (p.max_vx ? std::to_string(*p.max_vx) : "off");
+  if (p.min_vx) o << ", min_vx " << std::to_string(*p.min_vx);  // only when set: a robot without it logs as before
+  o << ", max_wz " << (p.max_wz ? std::to_string(*p.max_wz) : "off") << "; starts DISARMED";
+  return o.str();
 }
 
 }  // namespace cmd_gate_dora

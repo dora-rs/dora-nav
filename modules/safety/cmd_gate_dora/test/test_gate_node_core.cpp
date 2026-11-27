@@ -198,3 +198,15 @@ TEST(GateNodeCore, NoRepeatAfterRearm) {
   c.on_arm(1.1, true);                             // re-armed before the repeat is due
   EXPECT_TRUE(cancels(c, 1.1, 3.0).empty());
 }
+
+// The start-up line of a robot without min_vx (the Tracer: max_vx 0.2, max_wz 0.6) is exactly the line before the
+// Ackermann reverse floor existed (991be80); min_vx appears only when it is set.
+TEST(GateNodeCore, StartupLineShowsMinVxOnlyWhenSet) {
+  EXPECT_EQ(startupLine("gen/cmd_gate.json", tracer()),
+            "[cmd_gate_dora] gen/cmd_gate.json: stale_cmd 0.5 s, stale_status 0.5 s, cancel_after 2 s, max_vx "
+            "0.200000, max_wz 0.600000; starts DISARMED");
+  GateParams ack; ack.max_vx = 0.3; ack.min_vx = -0.2; ack.max_wz = 0.158;
+  EXPECT_EQ(startupLine("gen/cmd_gate.json", ack),
+            "[cmd_gate_dora] gen/cmd_gate.json: stale_cmd 0.5 s, stale_status 0.5 s, cancel_after 2 s, max_vx "
+            "0.300000, min_vx -0.200000, max_wz 0.158000; starts DISARMED");
+}

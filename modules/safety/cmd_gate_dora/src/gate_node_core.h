@@ -37,4 +37,7 @@ class GateNodeCore {
   static constexpr double cancel_repeat_s = 0.2;
 };
 
+// The node's start-up line (stdout): the config file and the parameters in force (min_vx only when set).
+std::string startupLine(const std::string& cfg, const GateParams& p);
+
 }  // namespace cmd_gate_dora

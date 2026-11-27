@@ -66,11 +66,7 @@ int main(int argc, char** argv) {
     std::cerr << "[cmd_gate_dora] cannot read parameters " << cfg << "\n";
     return 2;
   }
-  std::cout << "[cmd_gate_dora] " << cfg << ": stale_cmd " << params.stale_cmd_s << " s, stale_status "
-            << params.stale_status_s << " s, cancel_after " << params.cancel_after_s << " s, max_vx "
-            << (params.max_vx ? std::to_string(*params.max_vx) : "off") << ", min_vx "
-            << (params.min_vx ? std::to_string(*params.min_vx) : "off") << ", max_wz "
-            << (params.max_wz ? std::to_string(*params.max_wz) : "off") << "; starts DISARMED" << std::endl;
+  std::cout << startupLine(cfg, params) << std::endl;
   GateNodeCore core(params, chassis_arm_grace_s);
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[cmd_gate_dora] no dora context\n"; return 1; }
