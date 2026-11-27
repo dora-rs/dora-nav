@@ -15,10 +15,10 @@
 - **每次规划新建一个搜索**：核心的运动表是静态的（整个进程共用），这样不同配置的规划器在一个进程里互不干扰。
 - **起点、终点检查**（按这个顺序）：`start_off_map`、`start_in_lethal`（起点外廓碰撞）、`goal_off_map`、`goal_blocked`（目标处外廓碰撞）；起点离目标已在 `goal_tolerance_xy` / `goal_tolerance_yaw` 以内时，直接给只有一个点（目标）的路径，`dir` +1；否则路径终点（目标节点）处外廓碰撞也是 `goal_blocked`。
 - **目标就在一步之内**（到目标节点的 Reeds-Shepp 长度 < 2√2 格，核心会把它报成“没找到”）：直接用到目标节点的 Reeds-Shepp 曲线，每隔一格查一次外廓，碰撞就是 `no_path`。（到精确目标的曲线可能是一段长得多的掉头动作，所以不走它。）
-- **搜索**：从精确的起点搜到目标所在的格和朝向分箱，目标节点取离目标最近的格点（格角）和朝向分箱（四舍五入，钳在地图和分箱范围内），所以路径终点离目标不超过半个格对角线、半个分箱（0.05 m 格、72 个分箱时 ≤ 0.035 m、≤ 0.044 rad）。
+- **搜索**：从精确的起点搜到目标所在的格和朝向分箱，目标节点取离目标最近的格点（格角）和朝向分箱（四舍五入，钳在地图和分箱范围内），所以一般情况下（解析尾巴落在格点上）路径终点离目标不超过半个格对角线、半个分箱（0.05 m 格、72 个分箱时 ≤ 0.035 m、≤ 0.044 rad）。**最坏情况**：运动基元落在目标节点的格里时，核心会把节点的位姿改成落点位姿（`getNeighbors`），路径就终止在那个落点，离目标可达约 1.5 格、1.5 个分箱（≈ 0.106 m、≈ 7.5°）；参考档案的 xy 容差是 0.10 m，调容差时要算上这个。
 - **失败**：发 `error: true` 和理由，不抛异常。搜到 `max_iterations` 或 `max_planning_time_s` 还没找到是 `search_limit`，搜完了没有路是 `no_path`；核心抛出的异常也当 `no_path`。`allow_reverse` 为假时，要倒车的路径也是 `no_path`（核心总是前进、倒车一起搜）。
 - **失败恢复**（同 astar）：`no_path`、`goal_blocked`、`start_in_lethal` 时先清掉扫描障碍，再试一次，还不行才发错误路径。
-- **每次规划一行日志**：节点每规划一次（重发不算）打一行，计时是 `steady_clock` 包住 `plan()`（含失败恢复的第二次）：`[hybrid_astar] plan for <goal_id>: ok, <N> poses, <C> cusps, <T> ms, <I> iterations`；出错是 `[hybrid_astar] plan for <goal_id>: <reason>, <T> ms, <I> iterations`。换向次数 C 是相邻两点 `dir` 不同的次数。
+- **每次规划一行日志**：节点每规划一次（重发不算）打一行，计时是 `steady_clock` 包住 `plan()`（含失败恢复的第二次）：`[hybrid_astar] plan for <goal_id>: ok, <N> poses, <C> cusps, <T> ms, <I> iterations`；出错是 `[hybrid_astar] plan for <goal_id>: <reason>, <T> ms, <I> iterations`。换向次数 C 是相邻两点 `dir` 不同的次数。迭代数 I 只算最后送出的那次搜索（失败恢复的第二次尝试，如果有；第一次的不算）。
 - **目标朝向**：`goal` 带 `yaw` 就用它；不带时取第一次规划时从车到目标的方向（车离目标已在 `goal_tolerance_xy` 以内时取车的朝向：几厘米的方向是噪声），之后重规划不变。
 
 ## 路径

@@ -315,7 +315,7 @@ python3 tools/map/pcd_to_grid.py --pcd <raw>/map.pcd --out <场地目录> --z-mi
   --trajectory <raw>/log/<时间>/lio_odom.jsonl --free-bounds -1.0 -1.6 3.6 1.6
 ```
 
-  - 直方图里地面的峰要在 [−0.05, 0.05] 里，否则停下：安装高度写错了。
+  - 读输出里 `floor estimate: z = … m` 那一行（0.02 m 一档）：它要在 [−0.05, 0.05] 里，否则停下：安装高度写错了。`--z-min` 离它不到 0.05 m 时工具会打印 `WARNING`，也要处理（把 `--z-min` 抬高）。
   - 孤立占用格要给用户看，问要不要 `--drop-isolated`。
   - 把 `map.pcd` 拷到 `<场地目录>/map.pcd`。
 - [ ] **Step 2：** 写 `sites/area_3p2x4p6_<YYYYMMDD>/site.yaml`：
@@ -325,7 +325,7 @@ python3 tools/map/pcd_to_grid.py --pcd <raw>/map.pcd --out <场地目录> --z-mi
   - 注释写怎么重新生成（Task 7、8 的命令）。
 - [ ] **Step 3：仿真检查**
   - `run.py check --robot ref_ackermann --site area_3p2x4p6_<YYYYMMDD> --level 2 --work ~/nvme/dora-lab/tmp/conformance/p3_area_l2`：退出码 0，A–D PASS；
-  - 规划器日志里每次规划的用时 < 1.0 s（`max_planning_time_s` 的一半）；
+  - 规划器日志里每次规划的用时 < 1.0 s（`max_planning_time_s` 的一半）；日志在 `<work>/out/<uuid>/log_astar_planner.jsonl`（节点 id 是 `astar_planner`，每行一个 JSON，文字在 `msg` 里），用 `grep -h '"plan for' <work>/out/*/log_astar_planner.jsonl` 取；
   - 报告每个目标的用时和换向次数。
   
   某个目标在真地图上到不了，就停下，把地图和规划器的理由给用户看，由用户定目标。不悄悄改目标。

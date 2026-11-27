@@ -122,6 +122,8 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
    ```
    写 `apps/<apps_dir>/<dataflow_name>-mapping.gen.yml` 和 `apps/<apps_dir>/gen/` 里建图要的配置（雷达、IMU、`super_lio_mapping.yaml`）；没有 `bringup.env`。不要带 `--site`（建图时还没有场地）和 `--configs-only`（只给 `nav` 流用），带了退出码 2。
    - **`lio.map.*` 五个键由生成器强制：** `save_map: true`、`save_map_dir: <地图目录>`、`map_name: map.pcd`、`if_filter: true`、`ds_size: 0.05`。`robot.yaml` 里 `modules.super_lio` 对这五个键写的任何值，建图流里都**不起作用**（不报错也不提示）；别的 `super_lio` 参数照常生效。
+   - **`if_filter: true` 存的是 LIO 降采样后的扫描**（体素 `lio.sensor.voxel_fliter_size`），所以地图的点密度跟着这个体素走，不是雷达的原始密度。做完栅格要看 `map.pgm` 里的墙连不连续。
+   - **一次建图一个 `--map-dir`**：每次重试换一个新的地图目录，这样失败的重试不会留下上一次的 `map.pcd`（要复用同一个目录，就对一下 `map.pcd` 的修改时间是不是在这次运行的时间之后）。
    - 里程计轨迹由 `nav_logger`（`apps/tracer/nav_logger.py`，数据流里写成 `../tracer/nav_logger.py`）写到 `<地图目录>/log/<YYYYmmdd_HHMMSS>/lio_odom.jsonl`。
 2. **车停在起点标记上，启动。** 在 `apps/<apps_dir>/` 里：
    ```bash
@@ -133,23 +135,24 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
    ```bash
    dora stop --name <dataflow_name>-mapping
    ```
-   `super_lio` 只在收到正常的停止时才合并并写 `<地图目录>/map.pcd`；`dora kill`、进程崩溃、断电都不会存。别给 `dora stop` 加很短的 `--grace-duration`：超时会强杀，也存不下来。停完先看 `ls -l <地图目录>/map.pcd`。
-   - **没有 `map.pcd` 时：** 建图期间 `super_lio` 把分段点云写在 `<地图目录>/PCD/scans_<N>.pcd`。第 5 步的 `--pcd` 可以一次给好几个，合并着用：`--pcd <地图目录>/PCD/scans_*.pcd`。轨迹还在 `log/` 里，所以栅格照样能做。
+   `super_lio` 只在收到正常的停止时才合并并写 `<地图目录>/map.pcd`；`dora kill`、进程崩溃、断电都不会存。别给 `dora stop` 加很短的 `--grace-duration`：超时会强杀，也存不下来。停完先看 `ls -l <地图目录>/map.pcd`，并看它的修改时间是这次的。
+   - **建图流里的 `super_lio` 不会被自动重启。** 重启会删掉 `<地图目录>/PCD/`、在车当时的位置开一个新的里程计坐标系，最后只存重启之后那一段的 `map.pcd`，而且不报错。所以建图中 `super_lio` 退出了（比如 IMU 时钟往回跳，退出码 3），这次建图作废：重做，或者只用它退出前留下的分段文件。第 5 步 `pcd_to_grid` 打印的轨迹汇总里相邻位姿相距超过 0.5 m 就是这种情况（退出码 2）。
+   - **没有 `map.pcd` 时：** 建图期间 `super_lio` 把分段点云写在 `<地图目录>/PCD/scans_<N>.pcd`。第 5 步的 `--pcd` 可以一次给好几个，合并着用：`--pcd <地图目录>/PCD/scans_*.pcd`。轨迹还在 `log/` 里，所以栅格照样能做。**只有分段文件的地图缺最后一段**（最后不到 `save_interval` 帧，也就是开车的末尾，回到标记那一段）：看一看那一段的墙是不是在地图里。
 5. **点云地图 → 栅格地图。**
    ```bash
    python3 tools/map/pcd_to_grid.py --pcd <地图目录>/map.pcd --out <地图目录> --z-min <m> --z-max <m> \
        --trajectory <地图目录>/log/<YYYYmmdd_HHMMSS>/lio_odom.jsonl
    ```
-   写 `<地图目录>/map.pgm` 和 `map.yaml`。**高度带 `--z-min` / `--z-max` 是地图坐标系的高度，相对地面**（地图原点在建图起点的地面上，不是在雷达上）。先随便给个高度带跑一遍，看打印的地面高度直方图：地面（最密的低档）应在 z ≈ 0；差得多说明传感器档案里的安装量不对，要先改档案再重新建图。然后 `--z-min` 取地面以上、高过地面起伏和噪声的一点，`--z-max` 取略高于车体的高度，再跑一遍。打印的孤立障碍格要看一眼：是噪点就加 `--drop-isolated`。把栅格打开看（`map.pgm` 是普通的 PGM 图），不对就调高度带。
+   写 `<地图目录>/map.pgm` 和 `map.yaml`。**高度带 `--z-min` / `--z-max` 是地图坐标系的高度，相对地面**（地图原点在建图起点的地面上，不是在雷达上）。先随便给个高度带跑一遍，读打印的 `floor estimate: z = … m` 那一行：地面应在 z ≈ 0（±0.05 m）；差得多说明传感器档案里的安装量不对，要先改档案再重新建图。然后 `--z-min` 取地面以上、高过地面起伏和噪声的一点，`--z-max` 取略高于车体的高度，再跑一遍。打印的孤立障碍格要看一眼：是噪点就加 `--drop-isolated`。把栅格打开看（`map.pgm` 是普通的 PGM 图），不对就调高度带。
 6. **写 `sites/<场地>/site.yaml`。** 字段见上面"场地档案"。`map.pcd` 和 `map.grid_yaml` 写第 4、5 步的绝对路径；`start_pose: {x: 0.0, y: 0.0, yaw_deg: 0.0}`（原点就是建图起点）。注释里写怎么重新生成这张地图（第 1–5 步的命令）。地图不进仓库。
 7. **生成定位数据流，跑，检查。**
    ```bash
    python3 tools/profile/render.py --robot <档案> --flow localization --site <场地> [--log-dir <运行记录目录>]
    ```
-   写 `apps/<apps_dir>/<dataflow_name>-localization.gen.yml` 和它要的 `gen/` 配置。数据流里有定位（`hdl`、`loc_refine`、`loc_trust`）、位姿融合和 `nav_logger`，没有底盘、规划器、控制器。`--log-dir` 是 `nav_logger` 的记录目录（绝对路径），不写就用 `nav_logger` 自己的默认目录。在 `apps/<apps_dir>/` 里 `dora start <dataflow_name>-localization.gen.yml --name <dataflow_name>-localization`，车停在建图起点标记上，跑够后 `dora stop --name <dataflow_name>-localization`，对记录目录下最新的 `<YYYYmmdd_HHMMSS>/` 判定：
+   写 `apps/<apps_dir>/<dataflow_name>-localization.gen.yml` 和它要的 `gen/` 配置。数据流里有定位（`hdl`、`loc_refine`、`loc_trust`）、位姿融合和 `nav_logger`，没有底盘、规划器、控制器。`--log-dir` 是 `nav_logger` 的记录目录（绝对路径），不写就用 `nav_logger` 自己的默认目录。在 `apps/<apps_dir>/` 里 `dora start <dataflow_name>-localization.gen.yml --name <dataflow_name>-localization`，车停在建图起点标记上，先**不开车**，让数据流一直跑；`still` 在它还在跑、车还没开的时候判（要等到 `TRACKING` 之后 ≥ 70 s：窗口 ≥ 60 s，再加 5 s 的稳定时间，留点余量）。然后遥控开一圈回到标记，`dora stop --name <dataflow_name>-localization`，对记录目录下最新的 `<YYYYmmdd_HHMMSS>/`（还是同一个运行目录）判定：
    ```bash
-   python3 tools/map/loc_check.py <运行记录目录>/<YYYYmmdd_HHMMSS> --phase still                  # 车不动，至少 60 s
-   python3 tools/map/loc_check.py <运行记录目录>/<YYYYmmdd_HHMMSS> --phase drive --expect 0 0 0   # 遥控开一圈，回到标记
+   python3 tools/map/loc_check.py <运行记录目录>/<YYYYmmdd_HHMMSS> --phase still                  # 车不动，TRACKING 之后 ≥ 70 s，数据流还在跑的时候
+   python3 tools/map/loc_check.py <运行记录目录>/<YYYYmmdd_HHMMSS> --phase drive --expect 0 0 0   # 开完一圈、dora stop 之后；只看开车那一段，路程 ≥ 2 m
    ```
    全部 PASS（退出码 0）才算这个场地能用。判据见 `tools/map/README.md`。
 
