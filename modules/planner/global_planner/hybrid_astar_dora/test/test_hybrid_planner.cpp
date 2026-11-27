@@ -429,12 +429,23 @@ TEST(HybridPlanner, GoalNodeIsNearestLatticePoint) {
   EXPECT_LE(std::fabs(angDiff(r.poses.back().yaw, g.yaw)), kPi / testCar().angle_bins + 1e-6);
 }
 
-TEST(HybridPlanner, GoalInLastCellRoundsOnMap) {  // rounding up would leave the map: the node is clamped to the last cell
-  HybridPlanner p(testCar(), box());
-  const OccupancyGrid m = box();
-  const Pose2D g{m.origin_x + (m.width - 0.1) * m.resolution, m.origin_y + (m.height - 0.1) * m.resolution, 0.0};
-  const auto r = p.plan(kStart, g);
-  EXPECT_NE(r.reason, "goal_off_map");
+// The goal in the last column and row, past the half cell (rounding up would leave the map), at a heading that rounds
+// up to bin 0 from the last bin: the node is clamped to the last cell and the path ends on the map. An all-free map
+// and a 2 cm square outline, so that the cell is free and the outline fits in it (the box() map has no free cell there).
+TEST(HybridPlanner, GoalInLastCellRoundsOnMap) {
+  OccupancyGrid g;
+  g.resolution = 0.05; g.origin_x = 0; g.origin_y = 0; g.width = 60; g.height = 50;
+  g.data.assign(static_cast<size_t>(g.width) * g.height, 0);
+  auto cfg = testCar();
+  cfg.footprint = {{0.01, 0.01}, {0.01, -0.01}, {-0.01, -0.01}, {-0.01, 0.01}};
+  HybridPlanner p(cfg, g);
+  const double bin = 2 * kPi / cfg.angle_bins;
+  const Pose2D start{1.0, 1.0, 0.0}, goal{(g.width - 0.45) * g.resolution, (g.height - 0.45) * g.resolution, 2 * kPi - 0.2 * bin};
+  const auto r = p.plan(start, goal);
+  ASSERT_TRUE(r.ok) << r.reason;
+  EXPECT_NEAR(r.poses.back().x, (g.width - 1) * g.resolution, 1e-6);
+  EXPECT_NEAR(r.poses.back().y, (g.height - 1) * g.resolution, 1e-6);
+  EXPECT_NEAR(angDiff(r.poses.back().yaw, 0.0), 0.0, 1e-6);
 }
 
 TEST(HybridCore, DescribePlanCountsCusps) {
