@@ -54,6 +54,16 @@ def test_mapping_flow_rig():
     assert n["nav_logger"]["inputs"] == {"lio_odom": "super_lio/odom"}
 
 
+def test_mapping_super_lio_is_never_restarted():
+    # a restart wipes PCD/ and starts a new frame: a mapping run that loses super_lio must be redone, not resumed
+    for robot in (RIG, TRACER):
+        assert "restart_policy" not in nodes(mapping(robot))["super_lio"]
+    # the localization flow keeps its restart policies (super_lio there is the odometry source, and restarts are handled)
+    loc = nodes(localization(RIG))
+    assert loc["super_lio"]["restart_policy"] == "on-failure"
+    assert loc["navcmd"]["restart_policy"] == "on-failure"
+
+
 def test_mapping_super_lio_config_is_navs_with_the_map_keys():
     mapped = render_mapping_configs(RIG, REPO, MAP_DIR)
     nav = render_configs(RIG, SITE, {}, REPO)["super_lio.yaml"]

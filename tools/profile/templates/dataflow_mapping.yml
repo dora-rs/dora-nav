@@ -5,7 +5,10 @@
 ##   @LOG_DIR@      <--map-dir>/log, where nav_logger writes its run directory
 ## No chassis, no planner, no controller: the car is only driven by the user's RC remote. The map is saved by
 ## super_lio (gen/super_lio_mapping.yaml: lio.map.save_map) only when dora stops the dataflow gracefully
-## (dora stop), so stop it that way. Keep "nodes:" the last top-level key.
+## (dora stop), so stop it that way.
+## super_lio has NO restart_policy here on purpose: a restarted super_lio deletes <map-dir>/PCD, starts a new odom frame
+## wherever the car is and would save a map.pcd of the remainder only. A mapping run that loses super_lio (it exits 3
+## on an IMU clock step back) is redone, or recovered from the PCD/ fragments of the failed run. Keep "nodes:" the last top-level key.
 # Mapping: the lidar (and the separate IMU) feed super_lio, which saves the point-cloud map on a graceful stop;
 # nav_logger records super_lio's odometry. Nothing here can move the car.
 nodes:
@@ -13,7 +16,6 @@ nodes:
 @IMU_NODE@
   - id: super_lio
     path: ../../build/modules/odometry/super_lio_dora/super_lio_dora_node
-    restart_policy: on-failure   # exits 3 on an IMU loop-back; dora restarts it
     args: @GEN@/super_lio_mapping.yaml
     env:
       CLOUD_BODY: "1"
