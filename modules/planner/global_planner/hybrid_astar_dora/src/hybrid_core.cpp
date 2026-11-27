@@ -27,7 +27,11 @@ std::optional<std::string> HybridCore::tick(double t) {
     return j.dump();
   }
   if (planned_ && (period_ <= 0 || t - last_plan_t_ < period_ - 1e-9)) return std::nullopt;
-  if (!gyaw_) gyaw_ = std::atan2(gy_ - pose_->y, gx_ - pose_->x);  // no yaw: face away from where the robot is
+  if (!gyaw_) {  // no yaw: face away from where the robot is; within goal_tolerance_xy keep its heading (the
+                // direction of a few centimetres is noise)
+    const double dx = gx_ - pose_->x, dy = gy_ - pose_->y;
+    gyaw_ = std::hypot(dx, dy) <= planner_.config().goal_tolerance_xy ? pose_->yaw : std::atan2(dy, dx);
+  }
   const nav_costmap::Pose2D goal{gx_, gy_, *gyaw_};
   HybridResult r = planner_.plan(*pose_, goal);
   if (!r.ok && (r.reason == "no_path" || r.reason == "goal_blocked" || r.reason == "start_in_lethal")) {

@@ -64,6 +64,18 @@
     (upstream line 497 of the vendored file). Upstream computes them once from the first map's width, so a later map
     of another width in the same process got a wrong wavefront heuristic; they are now rebuilt from each map's width.
     Covered by `HybridCore.WavefrontFollowsMapWidth`.
+    Bug fix (final review C1), `computeWavefrontHeuristic`'s loop: `while (!q.empty())` instead of
+    `while (!q.empty() || idx == start_index)` (`start_index` removed; `start_x`, `start_y` stay in the signature,
+    unused). The wavefront starts at the goal's cell and expands only from cells below INSCRIBED; with the goal in
+    the start's cell and that cell INSCRIBED or above (an unknown cell under the rear axle, a lethal cell within the
+    inscribed radius), the extra clause kept the loop going after its only cell was popped, and `front()` / `pop()`
+    ran on the empty queue (undefined behaviour: a segfault in `plan()`, which no `catch` can stop). Reached by a
+    goal in the robot's own cell facing another way (a turn on the spot). Since the interior footprint check
+    (collision_checker.hpp below) such a start is mostly `start_in_lethal` first, but not with `unknown_is_lethal`
+    false (an unknown cell is no collision then). The clause only ever matters in that case, so every other
+    wavefront is unchanged; Humble replaced the function altogether (obstacle heuristic). Tests
+    `HybridCore.WavefrontGoalInNonExpandingStartCell`, `HybridPlanner.UTurnOnUnknownStartCellReturns`,
+    `.UTurnNearLethalCellBehindStartReturns`, `.UTurnOnUnknownStartCellTraversingUnknownReturns`.
   - `node_se2.cpp`:
     - the OMPL includes (upstream lines 23-25) are replaced by `<limits>`, `<stdexcept>`;
     - `initDubin` removed; its comments explaining the primitive angle and deflections moved into `initReedsShepp`,
@@ -80,6 +92,30 @@
     `toString` / `fromString` branches removed (only Reeds-Shepp is implemented for `NodeSE2`).
   - `collision_checker.hpp`: the base class is `FootprintCollisionChecker` from this namespace (was `fcc::`), included
     from this directory (was `footprint-collision-checker/footprint_collision_checker.hpp`).
+    Behaviour change (final review I1), `GridCollisionChecker::inCollision` with a polygon footprint: a pose collides
+    when any cell under the polygon is a collision cell (lethal; unknown too unless `traverse_unknown`) -- a cell of
+    its outline, as upstream, or a cell whose centre lies inside the polygon (even-odd rule). Upstream tested the
+    outline cells only (Nav2 Humble also rasterises only the edges, after a look at the centre cell's cost, which
+    catches an obstacle within the inscribed radius but not the rest of the interior); a motion primitive is
+    ~0.18 m (R 2.1 m, 0.05 m cells), so an obstacle thinner than that (a post, a chair leg, one scan point) could lie
+    inside the footprint at every pose of a path (final review probe A: a 1-cell, a 0.05 x 0.30 m and a 0.10 x
+    0.30 m obstacle on a straight route, each inside the robot outline at 8 or more poses; now each path goes round
+    it). Near a wall a cell can have its centre inside the polygon while the rasterised edge (between the cells of
+    the vertices) passes the next cell: such a pose is now a collision too (an 8 m route on a 20 x 12 m map round an
+    8 m wall met one, at the wall's end, in 169k expansions: 169,401 instead of 169,312). This one function serves
+    every pose check: search primitives, analytic expansion samples, and the adapter's start, goal and one-step
+    checks. Also with `traverse_unknown` an unknown outline cell no longer hides a lethal one (upstream returned
+    "free" whenever the outline's maximum cost was UNKNOWN). Unchanged: `getCost()` is the outline's cost (the
+    search's cell cost), the radius footprint branch, inflation. How: the vertices are oriented once (the same
+    expressions as `footprintCostAtPose`) and passed to `footprintCost`; then the interior is checked against a
+    summed-area table of the collision cells, built once per checker (shared by its copies, as the core passes the
+    checker by value) for each `traverse_unknown` setting: if the polygon's bounding box holds no collision cell the
+    pose is free, else each row's spans inside the polygon are counted (O(1) a row). `setCostmap` drops the tables.
+    Planning time: unchanged within +-2 % (box goals 1-4 ms, 8 m routes 0.8 and 1.8 s, 44k and 91k expansions);
+    paths are bit-identical where nothing lies inside the footprint (the box goals, the sim_box goals A-D with the
+    rendered footprint, two 8 m routes). Tests `HybridCore.FootprintCollidesWithObstacleInside`,
+    `.FootprintUnknownInsideAndHiddenLethal`, `HybridPlanner.SmallObstacleIsNeverInsideTheFootprint`,
+    `.ObstacleInsideFootprintAtStartOrGoal`.
   - `node_basic.hpp`, `types.hpp`, `options.hpp`: namespace and include guard only. Nothing in the core includes
     `options.hpp` (it holds the smoother's and Ceres' parameter structs); it is here because the plan lists it.
 - The core's `throw std::runtime_error(...)`s are kept (no costmap, no start/goal, goal or start in collision, a

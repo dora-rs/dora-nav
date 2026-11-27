@@ -4,20 +4,21 @@
 
 ## 代码从哪来
 
-- `core/`：搜索核心拷自 [bmegli/hybrid-a-star](https://github.com/bmegli/hybrid-a-star)（Apache-2.0，2020 年 Nav2 Smac 的无 ROS 版本），Reeds-Shepp 拷自 OMPL 1.7.0（BSD）。逐文件的来源、提交、许可证和改动见 `core/PROVENANCE.md`；对照 Nav2 Humble 的改动有：规划时间上限、analytic expansion 不再改动已访问节点的位姿。
+- `core/`：搜索核心拷自 [bmegli/hybrid-a-star](https://github.com/bmegli/hybrid-a-star)（Apache-2.0，2020 年 Nav2 Smac 的无 ROS 版本），Reeds-Shepp 拷自 OMPL 1.7.0（BSD）。逐文件的来源、提交、许可证和改动见 `core/PROVENANCE.md`；对照 Nav2 Humble 的改动有：规划时间上限、analytic expansion 不再改动已访问节点的位姿、倒车惩罚算在倒车的那一步上。
 - `src/`：适配层（本仓库写的）。
 
 ## 行为
 
 - **代价地图**和 astar 一样（`nav_costmap::Costmap2D`：静态图 + `scan` 障碍层 + 膨胀，内切半径取车体外廓的）。
-- **碰撞**：按车体外廓（多边形，原点是后轴中心）在代价地图上查，外廓压到障碍格（或 `unknown_is_lethal` 时的未知格）就算碰撞。膨胀只影响代价（离障碍越近越贵），不挡路；和墙要留多少余量，由档案推导时把外廓放大来定。
+- **碰撞**：按车体外廓（多边形，原点是后轴中心）在代价地图上查，外廓下面有一格是障碍格（或 `unknown_is_lethal` 时的未知格）就算碰撞：外廓的边压到的格，和格心落在多边形里面的格。膨胀只影响代价（离障碍越近越贵；代价只看边压到的格），不挡路；和墙要留多少余量，由档案推导时把外廓放大来定。
+  - 和上游（bmegli、2020 年 Nav2 Smac）以及 Nav2 都不同：它们只查多边形的边（Nav2 Humble 另外看一眼中心格的代价，只能发现内切圆里的障碍），运动基元一步约 0.18 m（R 2.1 m、0.05 m 格时），比这还细的障碍（柱子、椅子腿、扫描层里的一个点）会整个落在外廓里面而查不出来。这里每次规划先把碰撞格做成累加表（地图大小，O(格数)；适配层和核心的检查器各一张），多边形的外接框里没有碰撞格就不再细查，否则逐行数格心在多边形里的那一段，每行 O(1)。规划用时和只查边时一样（`core/PROVENANCE.md`）。
 - **每次规划新建一个搜索**：核心的运动表是静态的（整个进程共用），这样不同配置的规划器在一个进程里互不干扰。
 - **起点、终点检查**（按这个顺序）：`start_off_map`、`start_in_lethal`（起点外廓碰撞）、`goal_off_map`、`goal_blocked`（目标处外廓碰撞）；起点离目标已在 `goal_tolerance_xy` / `goal_tolerance_yaw` 以内时，直接给只有一个点（目标）的路径，`dir` +1；否则路径终点（目标所在格和朝向分箱）处外廓碰撞也是 `goal_blocked`。
 - **目标就在一步之内**（到目标所在格和朝向分箱的 Reeds-Shepp 长度 < 2√2 格，核心会把它报成“没找到”）：直接用到那个格和分箱的 Reeds-Shepp 曲线，每隔一格查一次外廓，碰撞就是 `no_path`。（到精确目标的曲线可能是一段长得多的掉头动作，所以不走它。）
 - **搜索**：从精确的起点搜到目标所在的格和朝向分箱，所以路径终点离目标不超过一格、一个分箱（0.05 m 格、72 个分箱时 ≤ 0.071 m、≤ 0.087 rad）。
 - **失败**：发 `error: true` 和理由，不抛异常。搜到 `max_iterations` 或 `max_planning_time_s` 还没找到是 `search_limit`，搜完了没有路是 `no_path`；核心抛出的异常也当 `no_path`。`allow_reverse` 为假时，要倒车的路径也是 `no_path`（核心总是前进、倒车一起搜）。
 - **失败恢复**（同 astar）：`no_path`、`goal_blocked`、`start_in_lethal` 时先清掉扫描障碍，再试一次，还不行才发错误路径。
-- **目标朝向**：`goal` 带 `yaw` 就用它；不带时取第一次规划时从车到目标的方向，之后重规划不变。
+- **目标朝向**：`goal` 带 `yaw` 就用它；不带时取第一次规划时从车到目标的方向（车离目标已在 `goal_tolerance_xy` 以内时取车的朝向：几厘米的方向是噪声），之后重规划不变。
 
 ## 路径
 
@@ -65,4 +66,4 @@
 
 ## 测试
 
-`ctest --test-dir build -R "HybridPlanner|HybridCore|HybridConfig|ReedsShepp|no_ros_in_hybrid"`。`HybridPlanner.*` 用内存里的 3.2 × 4.6 m 盒子（四周 0.10 m 墙，外面 0.25 m 未知，0.05 m 格）、Hunter SE 的外廓和 R = 1.9 m，打印每条路径的点数、换向次数、搜索次数和用时。
+`ctest --test-dir build -R "HybridPlanner|HybridCore|HybridConfig|ReedsShepp|no_ros_in_hybrid"`。`HybridPlanner.*` 用内存里的 3.2 × 4.6 m 盒子（四周 0.10 m 墙，外面 0.25 m 未知，0.05 m 格）、一个 0.82 × 0.64 m 的测试外廓（原点在后轴中心）和 R = 1.9 m，打印每条路径的点数、换向次数、搜索次数和用时。

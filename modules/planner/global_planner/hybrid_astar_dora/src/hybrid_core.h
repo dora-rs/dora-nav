@@ -3,7 +3,7 @@
 // (0 = once per goal) until the goal is cancelled or ends (goal_status of that id). A failed plan (no_path,
 // goal_blocked, start_in_lethal) clears the scan obstacle layer and tries once more (Nav2's "clear the global
 // costmap, replan" recovery) before an error path is sent. A goal without a yaw faces from the pose of its first plan
-// to the goal; replans keep that heading.
+// to the goal (within the planner's goal_tolerance_xy of that pose: the pose's heading); replans keep that heading.
 // With replan_period_s 0 and resend_period_s > 0, the last successful plan of an active goal is re-sent every
 // resend_period_s (same goal_id and poses, fresh timestamp, next seq): the controller treats an old path as a dead
 // planner. An error path, a cancelled or ended goal is never re-sent.

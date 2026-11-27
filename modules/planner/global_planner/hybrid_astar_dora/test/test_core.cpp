@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <unordered_map>
+#include <utility>
 
 using namespace hybrid_astar;
 
@@ -117,7 +119,7 @@ struct Search
     {
         int max_iterations = 10000;
         a_star.initialize(false, max_iterations, 1000, 5.0);
-        // Hunter SE outline (m) around the rear axle: the polygon (not radius) collision check
+        // a 0.82 x 0.64 m test outline (m) around the rear axle: the polygon (not radius) collision check
         a_star.setFootprint({{0.67, 0.32}, {0.67, -0.32}, {-0.15, -0.32}, {-0.15, 0.32}}, false);
         EmptyMap* m = &map;
         a_star.createGraph(map.getSizeInCellsX(), map.getSizeInCellsY(), kBins, m);
@@ -221,6 +223,23 @@ TEST(HybridCore, WavefrontFollowsMapWidth)
     EXPECT_NEAR(h_second, h_first, 1e-3 * h_first);
 }
 
+// The wavefront starts at the goal's cell and expands only from cells below INSCRIBED. With the goal in the start's
+// own cell and that cell not expanding (here a wall cell), upstream's `while (!q.empty() || idx == start_index)` kept
+// looping after the only cell was popped and popped the empty queue (undefined behaviour, a segfault).
+TEST(HybridCore, WavefrontGoalInNonExpandingStartCell)
+{
+    SearchInfo info = searchInfo();
+    unsigned int width = 100, height = 100, bins = kBins;
+    WallMap map(width, height, 30, 55);  // (30, 10) is a wall cell
+    NodeSE2::initMotionModel(MotionModel::REEDS_SHEPP, width, height, bins, info);
+    WallMap* m = &map;
+    NodeSE2::computeWavefrontHeuristic(m, 30, 10, 30, 10);
+    // nothing expanded from the goal's cell: its neighbour has no wavefront value, so its heuristic is the
+    // Reeds-Shepp distance (1 cell, in reverse)
+    const float h = NodeSE2::getHeuristicCost(NodeSE2::Coordinates(31, 10, 0), NodeSE2::Coordinates(30, 10, 0));
+    EXPECT_NEAR(h, NodeSE2::neutral_cost * 1.0, 1e-4);
+}
+
 namespace
 {
 // The analytic expansion from a visited origin node at (50, 50, bin 0) towards (gx, gy, gt), on a graph of its own
@@ -311,4 +330,78 @@ TEST(HybridCore, ReversePenaltyOnTheReversingStep)
     EXPECT_FLOAT_EQ(reverse.getTraversalCost(&forward), straight);         // reversing, then a forward step
     EXPECT_FLOAT_EQ(reverse.getTraversalCost(&reverse), 2.0f * straight);
     EXPECT_FLOAT_EQ(forward.getTraversalCost(&forward), straight);
+}
+
+namespace
+{
+// EmptyMap's frame (100 x 100 cells of 0.05 m, origin (0, 0); mapToWorld gives the cell centre) with chosen cells
+// set to a cost.
+class CellMap : public EmptyMap
+{
+public:
+    std::map<std::pair<unsigned int, unsigned int>, double> cells;
+    double getCost(unsigned int mx, unsigned int my) const
+    {
+        const auto it = cells.find({mx, my});
+        return it != cells.end() ? it->second : EmptyMap::getCost(mx, my);
+    }
+    double getCost(unsigned int idx) const { return getCost(idx % kCells, idx / kCells); }
+};
+
+// The test outline at cell (50, 50), heading 0: x in [2.375, 3.195], y in [2.205, 2.845] (m). Its outline cells are
+// columns 47 and 63, rows 44 and 56.
+bool collides(CellMap& map, bool traverse_unknown, float* cost = nullptr)
+{
+    GridCollisionChecker<CellMap, Point> checker(&map);
+    checker.setFootprint({{0.67, 0.32}, {0.67, -0.32}, {-0.15, -0.32}, {-0.15, 0.32}}, false);
+    const bool hit = checker.inCollision(50.0f, 50.0f, 0.0f, traverse_unknown);
+    if (cost)
+        *cost = checker.getCost();
+    return hit;
+}
+}  // namespace
+
+// A pose collides when a lethal cell is under the footprint: on its outline (upstream) or inside it, touching no
+// edge. Upstream checked the outline only, so a small obstacle inside the polygon was not a collision.
+TEST(HybridCore, FootprintCollidesWithObstacleInside)
+{
+    CellMap map;
+    float cost = -1;
+    EXPECT_FALSE(collides(map, false, &cost));
+    EXPECT_FLOAT_EQ(cost, 0.0f);
+
+    map.cells = {{{55, 50}, EmptyMap::OCCUPIED}};  // 0.25 m ahead of the rear axle, 6 cells from every edge
+    EXPECT_TRUE(collides(map, false));
+    EXPECT_TRUE(collides(map, true));
+
+    map.cells = {{{62, 55}, EmptyMap::OCCUPIED}};  // inside, next to the front-left corner's outline cells
+    EXPECT_TRUE(collides(map, false));
+
+    map.cells = {{{63, 50}, EmptyMap::OCCUPIED}};  // on the outline (the front edge)
+    EXPECT_TRUE(collides(map, false));
+
+    map.cells = {{{64, 50}, EmptyMap::OCCUPIED}};  // just outside the front edge: free, and the outline's cost
+    EXPECT_FALSE(collides(map, false, &cost));
+    EXPECT_FLOAT_EQ(cost, 0.0f);
+
+    map.cells = {{{55, 50}, EmptyMap::INSCRIBED}};  // a high cost inside is no collision; the cost stays the outline's
+    EXPECT_FALSE(collides(map, false, &cost));
+    EXPECT_FLOAT_EQ(cost, 0.0f);
+}
+
+// Unknown cells count wherever they count on the outline: inside the polygon too unless unknown is traversed. With
+// traverse_unknown an unknown outline cell does not hide a lethal one (upstream: max cost UNKNOWN -> free).
+TEST(HybridCore, FootprintUnknownInsideAndHiddenLethal)
+{
+    CellMap map;
+    map.cells = {{{55, 50}, EmptyMap::UNKNOWN}};
+    EXPECT_TRUE(collides(map, false));
+    EXPECT_FALSE(collides(map, true));
+
+    map.cells = {{{63, 50}, EmptyMap::UNKNOWN}, {{63, 52}, EmptyMap::OCCUPIED}};  // both on the front edge
+    EXPECT_TRUE(collides(map, true));
+    EXPECT_TRUE(collides(map, false));
+
+    map.cells = {{{63, 50}, EmptyMap::UNKNOWN}};  // only unknown on the outline: free when traversed
+    EXPECT_FALSE(collides(map, true));
 }

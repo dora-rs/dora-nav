@@ -1,11 +1,14 @@
 // HybridPlanner (Hybrid-A* on a nav_costmap::Costmap2D), HybridCore (when to plan, path JSON) and HybridConfig, on an
 // in-memory box: inner free area x in [0, 4.6], y in [0, 3.2] (the frame of the synthetic site sim_box_3p2x4p6),
-// walls 0.10 m thick, 0.25 m of unknown outside them, 0.05 m cells. Hunter SE outline around the rear axle, R 1.9 m.
+// walls 0.10 m thick, 0.25 m of unknown outside them, 0.05 m cells. A 0.82 x 0.64 m test outline around the rear
+// axle, R 1.9 m.
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -40,12 +43,27 @@ OccupancyGrid box(double extra_wall_x = -1) {
   return g;
 }
 
-HybridConfig hunter() {
+HybridConfig testCar() {
   HybridConfig c;
   c.footprint = {{0.67, 0.32}, {0.67, -0.32}, {-0.15, -0.32}, {-0.15, 0.32}};
   c.minimum_turning_radius = kR;
   c.inflation_radius = 0.35;
   return c;
+}
+
+// The test outline grown by 0.15 m, as tools/profile renders the planning footprint (stop zone 0.10 + 0.05):
+// inscribed radius 0.30 m (the rear edge), circumscribed 0.945 m.
+HybridConfig grownCar() {
+  HybridConfig c = testCar();
+  c.footprint = {{0.82, 0.47}, {0.82, -0.47}, {-0.30, -0.47}, {-0.30, 0.47}};
+  return c;
+}
+
+// box() with cell (i, j) set to v (0 free, 100 occupied, -1 unknown). kStart (1.0, 1.6) is in cell (27, 39).
+OccupancyGrid boxWithCell(int i, int j, int8_t v) {
+  OccupancyGrid g = box();
+  g.at(i, j) = v;
+  return g;
 }
 
 double angDiff(double a, double b) { return std::remainder(a - b, 2 * kPi); }
@@ -82,7 +100,7 @@ const Pose2D kStraight{2.0, 1.6, 0.0}, kLateral{2.5, 2.1, 0.0}, kTurn90{2.3, 1.6
 // The footprint at q lies in the box's free area. The footprint is convex and the area an axis-aligned rectangle of
 // free cells, so its vertices decide.
 bool footprintInBox(const PathPose& q) {
-  for (const auto& v : hunter().footprint) {
+  for (const auto& v : testCar().footprint) {
     const double x = q.x + v[0] * std::cos(q.yaw) - v[1] * std::sin(q.yaw);
     const double y = q.y + v[0] * std::sin(q.yaw) + v[1] * std::cos(q.yaw);
     if (!(x > 0 && x < 4.6 && y > 0 && y < 3.2)) return false;
@@ -92,7 +110,7 @@ bool footprintInBox(const PathPose& q) {
 }  // namespace
 
 TEST(HybridPlanner, StraightInBox) {
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   const auto r = p.plan(kStart, kStraight);
   ASSERT_NO_FATAL_FAILURE(checkPath("straight", r, kStart, kStraight));
   EXPECT_EQ(dirChanges(r), 0);
@@ -100,12 +118,12 @@ TEST(HybridPlanner, StraightInBox) {
 }
 
 TEST(HybridPlanner, LateralInBox) {
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   ASSERT_NO_FATAL_FAILURE(checkPath("lateral", p.plan(kStart, kLateral), kStart, kLateral));
 }
 
 TEST(HybridPlanner, Turn90InBox) {
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   const auto r = p.plan(kStart, kTurn90);
   ASSERT_NO_FATAL_FAILURE(checkPath("turn90", r, kStart, kTurn90));
   int reverse = 0;
@@ -114,7 +132,7 @@ TEST(HybridPlanner, Turn90InBox) {
 }
 
 TEST(HybridPlanner, UTurnInBox) {  // Review Focus 2: same place, facing back -> a multi-point turn, not a degenerate path
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   const auto r = p.plan(kStart, kUTurn);
   ASSERT_NO_FATAL_FAILURE(checkPath("uturn", r, kStart, kUTurn));
   EXPECT_GE(dirChanges(r), 2);
@@ -122,7 +140,7 @@ TEST(HybridPlanner, UTurnInBox) {  // Review Focus 2: same place, facing back ->
 }
 
 TEST(HybridPlanner, CurvatureBounded) {  // consecutive poses of one direction turn no tighter than R (+ 0.05 1/m)
-  auto cfg = hunter();
+  auto cfg = testCar();
   cfg.turning_radius_margin = 0;  // this test states the brief's R 1.9 itself
   HybridPlanner p(cfg, box());
   for (const Pose2D& g : {kStraight, kLateral, kTurn90, kUTurn}) {
@@ -140,7 +158,7 @@ TEST(HybridPlanner, CurvatureBounded) {  // consecutive poses of one direction t
 }
 
 TEST(HybridPlanner, PlansWithMarginRadius) {  // R 1.9 + margin 0.2: no same-direction pair turns tighter than 1/2.1
-  auto cfg = hunter();
+  auto cfg = testCar();
   cfg.turning_radius_margin = 0.2;
   HybridPlanner p(cfg, box());
   const auto r = p.plan(kStart, kTurn90);
@@ -155,10 +173,10 @@ TEST(HybridPlanner, PlansWithMarginRadius) {  // R 1.9 + margin 0.2: no same-dir
 }
 
 TEST(HybridPlanner, CuspPosesKept) {  // every cusp of the search's path (resample_m 0) is a pose of the resampled path
-  auto raw_cfg = hunter();
+  auto raw_cfg = testCar();
   raw_cfg.resample_m = 0;
   const auto raw = HybridPlanner(raw_cfg, box()).plan(kStart, kTurn90);
-  const auto out = HybridPlanner(hunter(), box()).plan(kStart, kTurn90);
+  const auto out = HybridPlanner(testCar(), box()).plan(kStart, kTurn90);
   ASSERT_TRUE(raw.ok) << raw.reason;
   ASSERT_TRUE(out.ok) << out.reason;
   int cusps = 0;
@@ -176,21 +194,21 @@ TEST(HybridPlanner, CuspPosesKept) {  // every cusp of the search's path (resamp
 }
 
 TEST(HybridPlanner, GoalInWallIsBlocked) {
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   const auto r = p.plan(kStart, {0.0, 1.6, 0.0});
   EXPECT_FALSE(r.ok);
   EXPECT_TRUE(r.reason == "goal_blocked" || r.reason == "goal_off_map") << r.reason;
 }
 
 TEST(HybridPlanner, StartInLethal) {  // the rear of the footprint is in the wall
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   const auto r = p.plan({0.02, 1.6, 0.0}, kStraight);
   EXPECT_FALSE(r.ok);
   EXPECT_EQ(r.reason, "start_in_lethal");
 }
 
 TEST(HybridPlanner, SearchLimitIsAnError) {  // Review Focus 1
-  auto c = hunter();
+  auto c = testCar();
   c.max_iterations = 10;
   HybridPlanner p(c, box());
   HybridResult r;
@@ -203,7 +221,7 @@ TEST(HybridPlanner, SearchLimitIsAnError) {  // Review Focus 1
 // --- beyond the plan's list: the other failure reasons and the planner's own short paths ---
 
 TEST(HybridPlanner, SearchTimeLimitIsAnError) {  // the deadline is checked before the first expansion
-  auto c = hunter();
+  auto c = testCar();
   c.max_planning_time_s = 1e-9;
   HybridPlanner p(c, box());
   HybridResult r;
@@ -213,7 +231,7 @@ TEST(HybridPlanner, SearchTimeLimitIsAnError) {  // the deadline is checked befo
 }
 
 TEST(HybridPlanner, NoPathIsAnError) {  // a wall across the box between start and goal: the search runs out of nodes
-  auto c = hunter();
+  auto c = testCar();
   c.max_planning_time_s = 30;  // ~1 s here (about 56k expansions): a busy machine must not make it a search_limit
   HybridPlanner p(c, box(1.8));
   const auto r = p.plan(kStart, {3.0, 1.6, 0.0});
@@ -223,13 +241,13 @@ TEST(HybridPlanner, NoPathIsAnError) {  // a wall across the box between start a
 }
 
 TEST(HybridPlanner, OffMapIsAnError) {
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   EXPECT_EQ(p.plan({-1.0, 1.6, 0.0}, kStraight).reason, "start_off_map");
   EXPECT_EQ(p.plan(kStart, {10.0, 1.6, 0.0}).reason, "goal_off_map");
 }
 
 TEST(HybridPlanner, GoalWithinToleranceIsOnePose) {
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   const Pose2D g{1.05, 1.62, 0.05};
   const auto r = p.plan(kStart, g);
   ASSERT_TRUE(r.ok) << r.reason;
@@ -239,7 +257,7 @@ TEST(HybridPlanner, GoalWithinToleranceIsOnePose) {
 }
 
 TEST(HybridPlanner, GoalOneStepAwayIsReedsShepp) {  // 0.12 m ahead: beyond the tolerance; its node is 0.10 m ahead
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   const Pose2D g{1.12, 1.6, 0.0};
   const auto r = p.plan(kStart, g);
   ASSERT_TRUE(r.ok) << r.reason;
@@ -254,7 +272,7 @@ TEST(HybridPlanner, GoalOneStepAwayIsReedsShepp) {  // 0.12 m ahead: beyond the 
 // 0.048 m to the side, a 0.77 m manoeuvre whose footprint hits the top wall. The path goes to the node and every pose
 // of it is checked.
 TEST(HybridPlanner, ShortPathNearWallIsCollisionFree) {
-  auto cfg = hunter();
+  auto cfg = testCar();
   cfg.turning_radius_margin = 0;  // the one-step curve's length is that of R 1.9 (a larger R makes it longer)
   HybridPlanner p(cfg, box());
   const Pose2D start{1.000, 2.798, 0.0}, goal{1.090, 2.846, 0.0};
@@ -273,7 +291,7 @@ TEST(HybridPlanner, ShortPathNearWallIsCollisionFree) {
 // goal is), goals across the goal node's cell. Every pose of a one-step path (to the node) or a one-pose path (start
 // within tolerance) is collision-free. max_iterations 1 keeps the sweep fast; the core's paths are not checked here.
 TEST(HybridPlanner, ShortPathsNearWallAreCollisionFree) {
-  auto c = hunter();
+  auto c = testCar();
   c.max_iterations = 1;
   HybridPlanner p(c, box());
   int one_step = 0, one_pose = 0;
@@ -296,7 +314,7 @@ TEST(HybridPlanner, ShortPathsNearWallAreCollisionFree) {
 }
 
 TEST(HybridPlanner, GoalWithinToleranceInWallIsBlocked) {  // the robot is near its goal, but the goal is in the wall
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   const Pose2D start{1.0, 2.86, 0.0}, goal{1.0, 2.90, 0.0};  // footprint top edge 3.18 / 3.22; the wall is at 3.2
   ASSERT_TRUE(footprintInBox({start.x, start.y, start.yaw, 1}));
   const auto r = p.plan(start, goal);
@@ -305,7 +323,7 @@ TEST(HybridPlanner, GoalWithinToleranceInWallIsBlocked) {  // the robot is near 
 }
 
 TEST(HybridPlanner, StartOffTheLatticeIsFollowedExactly) {  // the search starts at the pose, not at its cell / bin
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   const Pose2D start{1.03, 1.62, 0.02};
   const auto r = p.plan(start, kStraight);
   ASSERT_NO_FATAL_FAILURE(checkPath("offgrid", r, start, kStraight));
@@ -317,7 +335,7 @@ TEST(HybridPlanner, StartOffTheLatticeIsFollowedExactly) {  // the search starts
 }
 
 TEST(HybridPlanner, NoReverseWhenNotAllowed) {
-  auto c = hunter();
+  auto c = testCar();
   c.allow_reverse = false;
   HybridPlanner p(c, box());
   const auto straight = p.plan(kStart, kStraight);
@@ -328,10 +346,83 @@ TEST(HybridPlanner, NoReverseWhenNotAllowed) {
   EXPECT_EQ(turn.reason, "no_path");
 }
 
+// Review Focus 1 and 2: a goal in the start's own cell, turned by pi, when that cell does not expand in the core's
+// wavefront (cost >= INSCRIBED). The upstream wavefront loop then popped an empty queue (a segfault in plan()).
+// plan() returns normally: a path or an error reason.
+TEST(HybridPlanner, UTurnOnUnknownStartCellReturns) {  // one unknown cell under the rear axle
+  HybridPlanner p(grownCar(), boxWithCell(27, 39, -1));
+  const auto r = p.plan(kStart, kUTurn);
+  EXPECT_TRUE(r.ok || !r.reason.empty());
+}
+
+TEST(HybridPlanner, UTurnNearLethalCellBehindStartReturns) {  // one lethal cell 0.25 m behind the rear axle
+  HybridPlanner p(grownCar(), boxWithCell(22, 39, 100));      // within the inscribed radius 0.30 m: start cell 253
+  const auto r = p.plan(kStart, kUTurn);
+  EXPECT_TRUE(r.ok || !r.reason.empty());
+}
+
+TEST(HybridPlanner, UTurnOnUnknownStartCellTraversingUnknownReturns) {  // unknown_is_lethal false: the start is valid
+  auto c = grownCar();
+  c.unknown_is_lethal = false;
+  HybridPlanner p(c, boxWithCell(27, 39, -1));
+  const auto r = p.plan(kStart, kUTurn);
+  EXPECT_TRUE(r.ok) << r.reason;
+}
+
+namespace {
+// (px, py) inside the footprint fp at pose q (even-odd rule)
+bool insideFootprint(const std::vector<std::array<double, 2>>& fp, const PathPose& q, double px, double py) {
+  const double c = std::cos(q.yaw), s = std::sin(q.yaw);
+  const double lx = (px - q.x) * c + (py - q.y) * s, ly = -(px - q.x) * s + (py - q.y) * c;
+  bool in = false;
+  for (size_t i = 0, j = fp.size() - 1; i < fp.size(); j = i++)
+    if ((fp[i][1] > ly) != (fp[j][1] > ly) &&
+        lx < fp[j][0] + (ly - fp[j][1]) * (fp[i][0] - fp[j][0]) / (fp[i][1] - fp[j][1]))
+      in = !in;
+  return in;
+}
+}  // namespace
+
+// Obstacles thinner than a motion primitive on the straight line from the start to (3.6, 1.6, 0), with the planning
+// footprint as rendered (grown): no pose of the path has an obstacle cell inside the footprint, or the plan is an
+// error. The collision check used to cover the outline only, so the path went straight through each of them.
+TEST(HybridPlanner, SmallObstacleIsNeverInsideTheFootprint) {
+  struct Obstacle { const char* name; int i0, i1, j0, j1; };  // cells, inclusive; x 2.30 m is column 53, y 1.6 row 39
+  const HybridConfig cfg = grownCar();
+  const Pose2D goal{3.6, 1.6, 0.0};
+  for (const Obstacle& o : {Obstacle{"1 cell", 53, 53, 39, 39}, Obstacle{"0.05 x 0.30 m", 53, 53, 36, 41},
+                            Obstacle{"0.10 x 0.30 m", 53, 54, 36, 41}}) {
+    OccupancyGrid g = box();
+    for (int i = o.i0; i <= o.i1; ++i)
+      for (int j = o.j0; j <= o.j1; ++j) g.at(i, j) = 100;
+    HybridPlanner p(cfg, g);
+    const auto r = p.plan(kStart, goal);
+    std::printf("  %-14s ok=%d %s, %zu poses, %d dir changes, %d iterations, %.1f ms\n", o.name, r.ok,
+                r.reason.c_str(), r.poses.size(), dirChanges(r), r.iterations, r.time_s * 1e3);
+    if (!r.ok) continue;
+    for (size_t k = 0; k < r.poses.size(); ++k)
+      for (int i = o.i0; i <= o.i1; ++i)
+        for (int j = o.j0; j <= o.j1; ++j) {
+          const double cx = g.origin_x + (i + 0.5) * g.resolution, cy = g.origin_y + (j + 0.5) * g.resolution;
+          EXPECT_FALSE(insideFootprint(cfg.footprint, r.poses[k], cx, cy))
+              << o.name << ": cell (" << i << ", " << j << ") inside the footprint at pose " << k << " ("
+              << r.poses[k].x << ", " << r.poses[k].y << ", " << r.poses[k].yaw << ")";
+        }
+  }
+}
+
+// The adapter's own checks see an obstacle inside the footprint as well: at the start, at the goal.
+TEST(HybridPlanner, ObstacleInsideFootprintAtStartOrGoal) {
+  // cell (32, 39): 0.25 m ahead of kStart's rear axle, inside the test outline and touching none of its edges
+  HybridPlanner p(testCar(), boxWithCell(32, 39, 100));
+  EXPECT_EQ(p.plan(kStart, kStraight).reason, "start_in_lethal");
+  EXPECT_EQ(p.plan({2.5, 1.6, 0.0}, {1.0, 1.6, 0.0}).reason, "goal_blocked");
+}
+
 // --- HybridCore ---
 
 TEST(HybridCore, PathJsonHasYawAndDir) {
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   HybridCore c(p, 0.0);
   c.onPose(0.0, kStart);
   c.onGoal(0.0, "g1", kTurn90.x, kTurn90.y, kTurn90.yaw);
@@ -356,7 +447,7 @@ TEST(HybridCore, PathJsonHasYawAndDir) {
 }
 
 TEST(HybridCore, GoalWithoutYawFacesAway) {
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   HybridCore c(p, 0.0);
   c.onPose(0.0, kStart);
   c.onGoal(0.0, "g2", 2.6, 2.2, std::nullopt);
@@ -367,8 +458,24 @@ TEST(HybridCore, GoalWithoutYawFacesAway) {
   EXPECT_NEAR(angDiff(j["poses"].back()["yaw"].get<double>(), std::atan2(2.2 - 1.6, 2.6 - 1.0)), 0.0, 0.1);
 }
 
+// A goal without a yaw within goal_tolerance_xy of the robot keeps the robot's heading: the direction of a few
+// centimetres (here atan2(0.01, 0.03) = 0.32 rad) is noise, and outside goal_tolerance_yaw it would ask for a turn.
+TEST(HybridCore, GoalWithoutYawAtTheRobotKeepsItsHeading) {
+  HybridPlanner p(testCar(), box());
+  HybridCore c(p, 0.0);
+  const Pose2D robot{1.0, 1.6, 0.05};
+  c.onPose(0.0, robot);
+  c.onGoal(0.0, "g3", 1.03, 1.61, std::nullopt);
+  const auto out = c.tick(0.0);
+  ASSERT_TRUE(out);
+  const auto j = nlohmann::json::parse(*out);
+  ASSERT_FALSE(j["error"].get<bool>()) << j.value("reason", "");
+  ASSERT_EQ(j["poses"].size(), 1u);  // already there: the one-pose path
+  EXPECT_NEAR(j["poses"].back()["yaw"].get<double>(), robot.yaw, 1e-12);
+}
+
 TEST(HybridCore, ResendsSamePathWhenNotReplanning) {
-  HybridPlanner p(hunter(), box());
+  HybridPlanner p(testCar(), box());
   HybridCore c(p, 0.0, 1.0);
   c.onPose(0.0, kStart);
   c.onGoal(10.0, "g1", kTurn90.x, kTurn90.y, kTurn90.yaw);
@@ -389,7 +496,7 @@ TEST(HybridCore, ResendsSamePathWhenNotReplanning) {
 
 TEST(HybridCore, NoResendAfterErrorOrCancel) {
   {  // goal in the wall: an error path, never re-sent
-    HybridPlanner p(hunter(), box());
+    HybridPlanner p(testCar(), box());
     HybridCore c(p, 0.0, 1.0);
     c.onPose(0.0, kStart);
     c.onGoal(0.0, "bad", 4.65, 1.6, 0.0);
@@ -400,7 +507,7 @@ TEST(HybridCore, NoResendAfterErrorOrCancel) {
     EXPECT_FALSE(c.tick(5.0));
   }
   {  // cancel
-    HybridPlanner p(hunter(), box());
+    HybridPlanner p(testCar(), box());
     HybridCore c(p, 0.0, 1.0);
     c.onPose(0.0, kStart);
     c.onGoal(0.0, "g", kTurn90.x, kTurn90.y, kTurn90.yaw);
@@ -410,7 +517,7 @@ TEST(HybridCore, NoResendAfterErrorOrCancel) {
     EXPECT_FALSE(c.tick(3.0));
   }
   {  // goal ended (another id's end does not stop it)
-    HybridPlanner p(hunter(), box());
+    HybridPlanner p(testCar(), box());
     HybridCore c(p, 0.0, 1.0);
     c.onPose(0.0, kStart);
     c.onGoal(0.0, "g", kTurn90.x, kTurn90.y, kTurn90.yaw);
@@ -422,7 +529,7 @@ TEST(HybridCore, NoResendAfterErrorOrCancel) {
     EXPECT_FALSE(c.tick(4.0));
   }
   {  // replanning: the replan_period_s path is unchanged (a fresh plan each period), resend_period_s is not extra
-    HybridPlanner p(hunter(), box());
+    HybridPlanner p(testCar(), box());
     HybridCore c(p, 3.0, 1.0);
     c.onPose(0.0, kStart);
     c.onGoal(0.0, "g", kTurn90.x, kTurn90.y, kTurn90.yaw);

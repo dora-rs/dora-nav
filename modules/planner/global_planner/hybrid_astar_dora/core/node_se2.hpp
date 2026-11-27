@@ -485,7 +485,8 @@ void NodeSE2::computeWavefrontHeuristic(
   const int size_x_int = static_cast<int>(size_x);
   const unsigned int size_y = costmap->getSizeInCellsY();
   const unsigned int goal_index = goal_y * size_x + goal_x;
-  const unsigned int start_index = start_y * size_x + start_x;
+  (void)start_x;  // DORA_NAV: unused since the loop fix below (the signature stays upstream's)
+  (void)start_y;
   unsigned int mx, my, mx_idx, my_idx;
 
   std::queue<unsigned int> q;
@@ -499,7 +500,9 @@ void NodeSE2::computeWavefrontHeuristic(
     size_x_int + 1, size_x_int - 1,  // upper diagonals
     -size_x_int + 1, -size_x_int - 1};  // lower diagonals
 
-  while (!q.empty() || idx == start_index) {
+  // DORA_NAV: was `while (!q.empty() || idx == start_index)`, which popped the empty queue (undefined behaviour, a
+  // segfault) when the goal is in the start's cell and that cell does not expand (cost >= INSCRIBED)
+  while (!q.empty()) {
     // get next one
     idx = q.front();
     q.pop();

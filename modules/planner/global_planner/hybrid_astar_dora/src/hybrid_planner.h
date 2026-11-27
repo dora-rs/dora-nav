@@ -1,8 +1,8 @@
 // HybridPlanner -- Hybrid-A* (core/: bmegli's search from Nav2 Smac, Reeds-Shepp primitives and analytic expansion,
 // polygon footprint check) on a nav_costmap::Costmap2D (static map + scan obstacle layer + inflation, as the astar
-// planner's). A footprint pose collides when its outline touches a lethal cell, or an unknown one with
-// unknown_is_lethal. Each plan() builds a fresh search (the core's motion table is static, shared by every planner
-// in the process).
+// planner's). A footprint pose collides when a cell under it is lethal, or unknown with unknown_is_lethal: a cell of
+// its outline or a cell whose centre lies inside the polygon (core/collision_checker.hpp). Each plan() builds a fresh
+// search (the core's motion table is static, shared by every planner in the process).
 //   plan: start_off_map / start_in_lethal (footprint at the start collides) / goal_off_map / goal_blocked (footprint
 //   at the goal collides); a start within goal_tolerance_xy / _yaw of the goal is a one-pose path (the goal);
 //   goal_blocked (footprint at the goal's node collides). The path ends at the goal's node: its cell and heading bin
