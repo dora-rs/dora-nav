@@ -161,7 +161,7 @@ def _check_golden(repo, robot):
 def run_static(repo, robot, site, work):
     """L0 results (all level 0). Never raises on a broken profile: static.profile FAILs with the error and the
     checks that need a loaded profile are left out."""
-    from profile_lib.render_dataflow import check_names, load_drivers
+    from profile_lib.render_dataflow import chassis_contract_version, check_names, load_drivers
     from profile_lib.schema import ProfileError
     from render import declared_env, load_profiles, render_outputs, write_outputs
 
@@ -206,6 +206,19 @@ def run_static(repo, robot, site, work):
         return _r("static.drivers_implemented", "FAIL", "not implemented: " + ", ".join(todo)) if todo else \
             _r("static.drivers_implemented", "PASS", ", ".join(d["name"] for d, _ in drivers.values()))
     results.append(_guard("static.drivers_implemented", impl))
+
+    def contract():
+        d, dfile = drivers["chassis"]
+        version, declared = chassis_contract_version(d, dfile)   # an unknown version already failed static.profile
+        outputs = list((d.get("node") or {}).get("outputs") or [])
+        how = "declared" if declared else "not declared, read as %d: add chassis_contract_version: %d" % (version,
+                                                                                                        version)
+        if "state" not in outputs:
+            return _r("static.chassis_contract", "FAIL", "%s: node.outputs %s has no state (docs/CHASSIS_CONTRACT.md "
+                      "v%d: state is required, odom optional)" % (dfile, outputs, version))
+        return _r("static.chassis_contract", "PASS", "%s v%d (%s); outputs state%s" % (
+            d["name"], version, how, ", odom" if "odom" in outputs else " (no odom: optional)"))
+    results.append(_guard("static.chassis_contract", contract))
 
     kit = None
 

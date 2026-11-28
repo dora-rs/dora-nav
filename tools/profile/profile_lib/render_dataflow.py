@@ -53,7 +53,9 @@ PLACEHOLDER_RE = re.compile(r"@[A-Z_]+@")
 
 DRIVER_KEYS = ("name", "kind", "implemented", "config", "node", "bringup_link_param",
                "double",   # double: conformance kit only (tools/conformance/conflib/kit.py), ignored here
-               "point_format")   # lidar drivers: their pointcloud wire format (render_configs: hdl input_format)
+               "point_format",   # lidar drivers: their pointcloud wire format (render_configs: hdl input_format)
+               "chassis_contract_version")   # chassis drivers: the docs/CHASSIS_CONTRACT.md version they keep
+CHASSIS_CONTRACT_VERSIONS = (1,)   # known versions; a chassis driver that does not declare one is read as 1
 NODE_KEYS = ("id", "path", "restart_policy", "restart_delay", "max_restart_delay", "args", "env", "inputs", "outputs")
 RESTART_POLICIES = ("never", "on-failure", "always")
 WAIT_KINDS = ("ping", "link_up")
@@ -108,7 +110,23 @@ def _driver(kind, robot, repo):
     if d["kind"] != kind:
         raise ProfileError("%s: %s: driver %s is a %s driver, not %s"
                            % (_robot_file(robot), field, name, d["kind"], kind))
+    chassis_contract_version(d, dfile)
     return d, dfile
+
+
+def chassis_contract_version(d, dfile):
+    """(version, declared) of a driver description: chassis drivers only; not declared = 1 (the contract before the
+    field existed); an unknown version, or the field on another kind of driver, is a ProfileError."""
+    if "chassis_contract_version" not in d:
+        return (1, False) if d.get("kind") == "chassis" else (None, False)
+    v = d["chassis_contract_version"]
+    if d.get("kind") != "chassis":
+        raise ProfileError("%s: chassis_contract_version: only chassis drivers have one (this is a %s driver)"
+                           % (dfile, d.get("kind")))
+    if isinstance(v, bool) or v not in CHASSIS_CONTRACT_VERSIONS:
+        raise ProfileError("%s: chassis_contract_version: %r is not a known version of docs/CHASSIS_CONTRACT.md "
+                           "(known: %s)" % (dfile, v, ", ".join(map(str, CHASSIS_CONTRACT_VERSIONS))))
+    return v, True
 
 
 def load_drivers(robot, repo, chassis=True):

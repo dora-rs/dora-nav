@@ -155,7 +155,7 @@ L1 对阿克曼车（`kinematics.type: ackermann`）的探针指令按档案的�
 
 ### 3b 驱动描述
 
-补全 `robots/_drivers/<驱动>.yaml`：填 `node.path`，加 `config:`（`default`、`required_params`、`from_profile`：至少 `max_v: kinematics.max_linear`、`max_w: kinematics.max_angular`；阿克曼车改成 `max_v`、`max_reverse: kinematics.max_reverse`、`wheelbase: kinematics.wheelbase`、`max_steering_angle: kinematics.max_steering_angle`，范例 `robots/_drivers/ref_ackermann.yaml`），链路是一个网口或 CAN 口、并且是 `chassis.params` 的一个键时加 `bringup_link_param`（开机脚本等这个口 UP；DDS 这类链路参数是 domain 和配置文件的，不加），然后改成 `implemented: true`。字段见 `ROBOT_PROFILE.md` "驱动描述"，范例 `robots/_drivers/tracer_agilex.yaml`。
+补全 `robots/_drivers/<驱动>.yaml`：填 `node.path`，加 `config:`（`default`、`required_params`、`from_profile`：至少 `max_v: kinematics.max_linear`、`max_w: kinematics.max_angular`；阿克曼车改成 `max_v`、`max_reverse: kinematics.max_reverse`、`wheelbase: kinematics.wheelbase`、`max_steering_angle: kinematics.max_steering_angle`，范例 `robots/_drivers/ref_ackermann.yaml`），链路是一个网口或 CAN 口、并且是 `chassis.params` 的一个键时加 `bringup_link_param`（开机脚本等这个口 UP；DDS 这类链路参数是 domain 和配置文件的，不加），保留 `chassis_contract_version: 1`（脚手架已写；逐条对照 `docs/CHASSIS_CONTRACT.md` 末尾的"对照表"），然后改成 `implemented: true`。字段见 `ROBOT_PROFILE.md` "驱动描述"，范例 `robots/_drivers/tracer_agilex.yaml`。
 
 **硬件链路必须是 `config.required_params` 的键，并由 `double.bind.params` 绑到替身。** 链路指驱动连硬件用的一切参数：CAN 口、串口、网卡、IP 和端口、DDS 的 domain 和配置文件。Tracer 的做法是 `required_params: [port]`、档案里 `chassis.params: {port: can_usb}`、`double.bind.params: {port: vcan0}`。
 

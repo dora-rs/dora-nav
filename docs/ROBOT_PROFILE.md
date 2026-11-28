@@ -168,6 +168,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `implemented` | `false` 时生成数据流会拒绝（"driver X is not implemented"），`--configs-only` 照常 |
 | `node` | 数据流里的节点块：`id`（雷达和 IMU 写；底盘的 id 是档案的 `chassis.node_id`；雷达、IMU、底盘的 id 互不相同）、`path`、`restart_policy`、`restart_delay`、`max_restart_delay`、`args`、`env`、`inputs`、`outputs`。占位符：`@GEN@`（`gen`）、`@LIDAR@`、`@CHASSIS@`（两个节点的 id）、`@IMU@`（IMU 节点的 id：有 `sensors.imu` 时是它，没有时是雷达的 id，因为 IMU 就是雷达的 `imu` 输出）。未知字段报错 |
 | `config` | 节点配置怎么生成：`default`（默认配置，相对仓库）、`from_profile`（`配置里的路径: 档案字段`，列表元素写 `[0]` 或 `[*]`）、`required_params`（底盘：`chassis.params` 必须有的键；IMU：`sensors.imu.params` 必须有的键）。没写 `config` 的驱动不生成配置文件；已实现的驱动必须有 |
+| `chassis_contract_version` | 只有底盘驱动写：它守的 `docs/CHASSIS_CONTRACT.md` 版本，现在只有 `1`。没写按 1 读（L0 `static.chassis_contract` 提示补上），写了别的值档案加载报错 |
 | `bringup_link_param` | 底盘：`chassis.params` 里哪个参数是开机要等 UP 的网口（Tracer：`port`） |
 | `double` | 底盘：一致性测试（`tools/conformance`）用的硬件替身。`program`（相对仓库）、`args`、`bind.params`（测试时覆盖 `chassis.params` 的每个键，不许等于真实值）、`requires`（现在只认 `vcan0`）、`events`（`{事件: 驱动对它报的 reason}`，reason 互不相同）、`not_ready`（至少 `no_feedback`）。只是测试用，不进生成结果。详见 `docs/ROBOT_KIT.md` 的 3b |
 

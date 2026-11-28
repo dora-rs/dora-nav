@@ -8,6 +8,10 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 
 现有的实现：`tracer_agilex`（`modules/chassis/tracer_dora_node`，AgileX Tracer / Tracer Mini，走 CAN），已经符合本约定。`go2_twist`（`modules/chassis/go2_twist_dora`，Unitree Go2，走 DDS）在替身和仿真上符合本约定（L0–L2 已通过），实车（L4）还没验证。`hunter_v2`（`modules/chassis/hunter_dora`，AgileX Hunter SE，阿克曼，走 CAN）在替身和仿真上 L0–L2 通过，实车 2026-11-28 跑到了 A′、B、C，遥控模式下拒绝武装、行驶中遥控接管也测过（L4 报告还没收齐）。阿克曼车见下面"阿克曼"一节；该节的参考实现 `ref_ackermann`（`tools/conformance/selftest/minimal_ackermann_driver.py`）用自编的测试协议，不对应任何真实硬件，只用来测一致性检查。
 
+## 版本
+
+本文是约定的 **v1**。底盘驱动在驱动描述里声明它守的版本：`chassis_contract_version: 1`（`robots/_drivers/<驱动>.yaml`，只有底盘驱动有这个字段）。没写的按 v1 读（这个字段出现以前写的驱动描述），L0 的 `static.chassis_contract` 会提示补上；写了不认识的版本，档案加载就报错（L0 `static.profile` FAIL）。运动学和限值仍然只来自机器人档案（`kinematics`），里程计能力看驱动描述的 `node.outputs` 有没有 `odom`。约定改到不兼容时才升版本，生成器和一致性工具同时认新版本。
+
 ## 输入
 
 | 输入 | 来源（生成的数据流） | 内容 |
@@ -63,3 +67,32 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 - 底盘节点的配置文件由驱动描述的 `config:` 生成：先取驱动的默认配置，再并入档案的 `chassis.params`，最后写入派生值（比如 Tracer 的 `max_v` / `max_w` 取自 `kinematics.max_linear` / `max_angular`；阿克曼车的驱动描述还派生 `max_reverse`、`wheelbase`、`max_steering_angle`，参考实现 `robots/_drivers/ref_ackermann.yaml`）。
 - 底盘要等一条链路起来才能用时（Tracer 的 CAN 口），驱动描述写 `bringup_link_param: <参数名>`，开机脚本就会等 `chassis.params.<参数名>` 这条链路 UP。
 - 驱动描述写 `implemented: false` 时，生成器拒绝生成数据流（"not implemented"），但 `--configs-only` 照样生成其他节点的配置。
+
+## 对照表（v1，给驱动作者逐条核对）
+
+"来源"是驱动拿这个值的地方；"检查"是一致性工具里对应的检查编号（L0 静态、L1 用替身、L4 实车，`tools/conformance/README.md`）。"—"表示现在没有自动检查，靠审查和 L4。
+
+| # | 项 | 要求 | 单位 / 时限 | 来源 | 检查 |
+|---|---|---|---|---|---|
+| 1 | 契约版本 | 驱动描述 `chassis_contract_version: 1` | — | 驱动描述 | L0 `static.chassis_contract`（没写：PASS 并提示；未知：`static.profile` FAIL） |
+| 2 | 节点块 | `node.inputs` 有 `cmd_vel`、`arm`、`estop`、`tick`（`dora/timer/millis/20`），`node.outputs` 有 `state`，`odom` 可选 | — | 驱动描述 `node:` | L0 `static.render`（数据流连线）、`static.chassis_contract`（`state`） |
+| 3 | 实现状态 | `implemented: true` 才能生成完整数据流 | — | 驱动描述 | L0 `static.drivers_implemented` |
+| 4 | 配置 | `gen/chassis.json` = 驱动默认 ← `chassis.params` ← `from_profile` 派生值；`required_params` 必须由档案给 | — | 驱动描述 `config:`、档案 | L0 `static.configs` |
+| 5 | `cmd_vel` 照发 | 武装、命令新鲜时把 (v, w) 发给硬件 | m/s、rad/s，机体系；一条新命令 2 个 tick + 0.1 s 内到硬件 | `cmd_gate/cmd_vel` | L1 `C3.cmd_match` |
+| 6 | 限速 | v ∈ [−`max_reverse`（不倒车为 0）, `max_v`]，\|w\| ≤ `max_w`；后退指令绝不向前开；负 w 不被镜像 | m/s、rad/s | 档案 `kinematics` → 驱动配置 | L1 `C3.cmd_capped`、`C3.cmd_capped_neg` |
+| 7 | 阿克曼换算 | δ = atan(L·w / v)，\|δ\| ≤ `max_steering_angle`（中心角）；\|v\| ≈ 0 时不动；硬件量（内轮角等）由驱动换算 | rad | 档案 `kinematics.wheelbase`、`max_steering_angle` | L1 `C3.steer_capped`、`C3.no_turn_in_place` |
+| 8 | 启动撤防 | 启动后只听，直到显式 `arm` | — | — | L1 `C1.boot_disarmed`；崩溃重启后撤防：—（L1 去掉了重启策略，见"必须做到"第 1 条） |
+| 9 | `state` | 变化时立即发，平时 ≤ 0.2 s 一次；每条都有布尔 `armed` 和非空 `reason`；带 `error_code` 时 0 = 无故障 | ≤ 0.3 s 间隔（含调度余量） | — | L1 `C2.state_rate`；`error_code`：L4 `preflight` |
+| 10 | 武装前检查 | 底盘没准备好（无反馈、低电量、故障、遥控、急停）时拒绝，`reason` 报 `arm_refused:<原因>` | 0.5 s 内报出 | 底盘反馈 | L1 `C10.not_ready`（替身的 `not_ready` 列表） |
+| 11 | 命令超时 | 武装中最新 `cmd_vel` 超过 `cmd_timeout_s`（≤ 0.5 s）就每个 tick 发零速 | 按 min(`cmd_timeout_s`, 0.5) + 2 tick + 0.1 s 判 | 驱动配置 `cmd_timeout_s` | L1 `C4.timeout_zero` |
+| 12 | 撤防停车 | `arm:false` 后停住，之后不动、`armed:false` | 2 tick + 0.1 s | `navcmd/arm` | L1 `C5.disarm_stop`、`C11.after_disarm` |
+| 13 | 急停 | `estop:true` 停住并撤防；急停中拒绝武装；松开后要显式 `arm` 才动，`arm` 后 0.3 s 内能动 | 2 tick + 0.1 s | `navcmd/estop` | L1 `C6.estop_stop`、`C6.estop_blocks_arm`、`C11.after_estop`、`C6.rearm` |
+| 14 | 坏的急停消息 | 空、不是 JSON、没有 `estop` 键、不是布尔：按 `true` | — | — | —（参考驱动和 Hunter 驱动有单元测试；L1 没有专门的检查） |
+| 15 | 底盘侧事件 | 失联、遥控接管、底盘故障：自己撤防，`reason` 写替身声明的理由 | 1.0 s 内发现 + 2 tick + 0.1 s | 底盘反馈 | L1 `C7.base_silent`、`C7.rc_override`、`C7.base_fault`、`C11.after_<事件>`（替身的 `events`） |
+| 16 | 上游没了 | `cmd_vel`/`arm`/`estop` 的来源退出：按撤防停车，`state` 报 `armed:false` | 1.0 s（含 Dora 送达 InputClosed）+ 2 tick + 0.1 s | Dora InputClosed / NodeFailed | L1 `C8.upstream_lost` |
+| 17 | 退出前停车 | Stop、SIGTERM、SIGINT：先按撤防停车再退出，硬件最后收到零速或待机 | — | Dora Stop / 信号 | L1 `C9.stop_zero` |
+| 18 | 链路补发 | 链路断了又接回、积压的帧一起补发时，硬件最后收到零速 | 例：反馈超过 `link_fresh_s` 就发零速 | 底盘反馈 | —（审查；L4） |
+| 19 | `odom`（可选） | JSON 里程计；坐标系名不和 Super-LIO 的 `odom` → `base_footprint` 重名 | m、四元数 | — | —（现在的数据流不读它） |
+| 20 | 替身 | 独立进程，stdin/stdout JSON 行；阿克曼报 `steer`（中心角）；至少模拟 `base_silent`，`rc_override`、`base_fault` 除非 `kit.yaml` 有批准的例外 | `ready` 5 s 内 | 驱动描述 `double:` | L0 `static.double`；L1 全部 |
+| 21 | 实车 | 只读预检、武装、短距离目标、撤防、急停 | 用户逐步 go | 档案 `kit.yaml` `live` | L4 `run.py live` |
+

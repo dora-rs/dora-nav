@@ -114,6 +114,7 @@ DRIVER_YAML = """\
 # modules/chassis/{name}_dora/, then fill every placeholder value, add config: and set implemented: true.
 name: {name}
 kind: chassis
+chassis_contract_version: 1       # docs/CHASSIS_CONTRACT.md version this driver keeps (L0 static.chassis_contract)
 implemented: false
 # config:                         # required once implemented: true (gen/chassis.json = default <- chassis.params <- from_profile)
 #   default: modules/chassis/{name}_dora/config/{name}_default.json    # must hold cmd_timeout_s (<= 0.5), max_v, max_w

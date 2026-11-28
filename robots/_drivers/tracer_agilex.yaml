@@ -2,6 +2,7 @@
 # Interface as docs/CHASSIS_CONTRACT.md: cmd_vel / arm / estop / tick in, odom / state out.
 name: tracer_agilex
 kind: chassis
+chassis_contract_version: 1       # docs/CHASSIS_CONTRACT.md version this driver keeps (L0 static.chassis_contract)
 implemented: true
 config:                           # gen/chassis.json = default <- robot chassis.params <- from_profile
   default: modules/chassis/tracer_dora_node/config/tracer_agilex_default.json

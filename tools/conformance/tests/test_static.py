@@ -34,7 +34,8 @@ def test_tracer_all_pass(tmp_path):
     assert all(r.level == 0 for r in rs)
     assert all(r.result == "PASS" for r in rs), [(r.id, r.evidence) for r in rs if r.result != "PASS"]
     for k in ("static.profile", "static.render", "static.configs", "static.drivers_implemented", "static.kit",
-              "static.double", "static.model", "static.rpp_safety", "static.bridge_identity", "static.golden"):
+              "static.double", "static.model", "static.rpp_safety", "static.bridge_identity", "static.golden",
+              "static.chassis_contract"):
         assert k in d
 
 
@@ -264,3 +265,46 @@ def test_check_golden_runs_the_robots_own_tests(monkeypatch):
     n = len(calls)
     r = sc._check_golden(REPO, "twin_mini")
     assert r.result == "FAIL" and "no golden test is registered for twin_mini" in r.evidence and len(calls) == n
+
+
+def test_chassis_contract_declared_v1(tmp_path):
+    rs = by_id(run_static(REPO, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    r = rs["static.chassis_contract"]
+    assert r.result == "PASS" and "tracer_agilex v1 (declared)" in r.evidence and "odom" in r.evidence
+
+
+def test_chassis_contract_not_declared_passes_as_v1(tmp_path):
+    repo = make_repo(tmp_path)
+    p = os.path.join(repo, "robots", "_drivers", "tracer_agilex.yaml")
+    d = yaml.safe_load(open(p))
+    del d["chassis_contract_version"]
+    yaml.safe_dump(d, open(p, "w"))
+    r = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))["static.chassis_contract"]
+    assert r.result == "PASS" and "not declared, read as 1" in r.evidence
+
+
+def test_chassis_contract_unknown_version_fails_l0(tmp_path):
+    repo = make_repo(tmp_path)
+    p = os.path.join(repo, "robots", "_drivers", "tracer_agilex.yaml")
+    d = yaml.safe_load(open(p))
+    d["chassis_contract_version"] = 2
+    yaml.safe_dump(d, open(p, "w"))
+    rs = run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w"))
+    assert [(r.id, r.result) for r in rs] == [("static.profile", "FAIL")]
+    assert "chassis_contract_version: 2 is not a known version" in rs[0].evidence
+
+
+def test_chassis_contract_without_state_fails(tmp_path):
+    repo = make_repo(tmp_path)
+    p = os.path.join(repo, "robots", "_drivers", "tracer_agilex.yaml")
+    d = yaml.safe_load(open(p))
+    d["node"]["outputs"] = ["odom"]
+    yaml.safe_dump(d, open(p, "w"))
+    rs = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert rs["static.chassis_contract"].result == "FAIL" and "has no state" in rs["static.chassis_contract"].evidence
+    assert rs["static.render"].result == "FAIL"
+
+
+def test_hunter_chassis_contract_no_odom(tmp_path):
+    r = by_id(run_static(REPO, "hunter_se", "area_3p2x4p6_20261127", str(tmp_path / "w")))["static.chassis_contract"]
+    assert r.result == "PASS" and "hunter_v2 v1 (declared); outputs state (no odom: optional)" in r.evidence

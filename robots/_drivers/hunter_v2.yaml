@@ -4,6 +4,7 @@
 # INNER front wheel angle and reports remote control as control_mode 2: see modules/chassis/hunter_dora/README.md.
 name: hunter_v2
 kind: chassis
+chassis_contract_version: 1       # docs/CHASSIS_CONTRACT.md version this driver keeps (L0 static.chassis_contract)
 implemented: true
 config:
   default: modules/chassis/hunter_dora/config/hunter_v2_default.json
