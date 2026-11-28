@@ -33,3 +33,11 @@ sensors:
     mount: {xyz: [0.51, 0.0, 0.41], rpy: [0, 0, 0]}       # measured on the Hunter to the module centre (user, 2026-11-27): level, x forward
     accel_unit: g
     params: {port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0, baud: 230400, slave_id: 80}   # sensor as shipped (user 2026-11-27: keep 230400)
+
+modules:                          # tuning over each module's default file (modules/.../config/*_default.*)
+  hdl:
+    ukf:
+      measurement_noise:
+        # Default 0.5 trusts the IMU prediction over NDT: standing on the marker hdl took ~60 s to creep 0.13 m to its
+        # fix (spread 0.079 m). IMU off fixed that but the yaw jittered 1.2-1.4 deg (plan 3 Task 9, 2026-11-28).
+        position: 0.05

@@ -262,3 +262,14 @@ def test_still_has_no_moved_or_drive_from(tmp_path, capsys):
     code, out = run(tmp_path, capsys, "still")
     assert code == 0, out
     assert "moved" not in out and "drive_from" not in out
+
+
+def test_still_yaw_threshold_is_1p5_deg(tmp_path, capsys):
+    # user 2026-11-28: the Hunter's 16-beam NDT jitters ~1.3 deg in a 3 x 5 m room; 2.6 deg apart -> 1.3 from the mean
+    code, out = run(tmp_path, capsys, "still", dur=89.0, pose=lambda t: (1.0, 2.0, 30.0 + (2.6 if int(t) % 2 else 0.0)))
+    assert code == 0, out
+    assert "PASS spread_yaw: 1.30 deg (need < 1.5)" in out
+    (tmp_path / "b").mkdir()
+    code, out = run(tmp_path / "b", capsys, "still", dur=89.0,
+                    pose=lambda t: (1.0, 2.0, 30.0 + (3.2 if int(t) % 2 else 0.0)))
+    assert code == 1 and "FAIL spread_yaw: 1.60 deg (need < 1.5)" in out
