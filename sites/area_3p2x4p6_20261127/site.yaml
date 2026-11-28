@@ -15,10 +15,14 @@ site: area_3p2x4p6_20261127
 map:
   pcd: /home/demo/dora_nav_x/maps/area_3p2x4p6_20261127/site/map.pcd        # hdl, loc_refine (MAP_PCD), Studio
   grid_yaml: /home/demo/dora_nav_x/maps/area_3p2x4p6_20261127/site/map.yaml # planner, Studio
-start_pose: {x: 0.0, y: 0.0, yaw_deg: 0.0}
-# Conformance sim goals (map frame): A straight, B lateral shift 0.5 m, C 90 deg turn, D U-turn (plan 3 decision 3; D moved 0.4 m in)
+# The map origin is where the car stood when mapping started, ~0.22 m off the marker. Localizing with the car aligned
+# on the marker gave (-0.086, 0.208, 2.87 deg) (2026-11-28; an unaligned stop gave (-0.07, 0.20)): that is the marker
+# in map coordinates. start_pose and the goals are the marker-frame goals A (1, 0, 0), B (2.5, 0.5, 0), C (1.3, 0, 90),
+# D (0.4, 0, 180) transformed by it (user, 2026-11-28; D 0.4 m in because (0, 0, 180) is blocked by the near wall).
+start_pose: {x: -0.09, y: 0.21, yaw_deg: 2.9}
+# Conformance sim goals (map frame): A straight, B lateral shift 0.5 m, C 90 deg turn, D U-turn (plan 3 decision 3)
 test_goals:
-  - {id: A, x: 1.0, y: 0.0, yaw_deg: 0.0}
-  - {id: B, x: 2.5, y: 0.5, yaw_deg: 0.0}
-  - {id: C, x: 1.3, y: 0.0, yaw_deg: 90.0}
-  - {id: D, x: 0.4, y: 0.0, yaw_deg: 180.0}   # user 2026-11-27: (0, 0) is goal_blocked, the near wall is 0.75-0.85 m behind
+  - {id: A, x: 0.91, y: 0.26, yaw_deg: 2.9}
+  - {id: B, x: 2.39, y: 0.83, yaw_deg: 2.9}
+  - {id: C, x: 1.21, y: 0.27, yaw_deg: 92.9}
+  - {id: D, x: 0.31, y: 0.23, yaw_deg: -177.1}
