@@ -1,0 +1,32 @@
+# Chassis driver: AgileX Hunter SE over CAN (SocketCAN), AgileX protocol V2: 0x111 motion / 0x421 control mode out,
+# 0x211 system / 0x221 motion state in. modules/chassis/hunter_dora (Python, the dora venv). Interface as
+# docs/CHASSIS_CONTRACT.md (Ackermann section): cmd_vel / arm / estop / tick in, state out. The base steers by the
+# INNER front wheel angle and reports remote control as control_mode 2: see modules/chassis/hunter_dora/README.md.
+name: hunter_v2
+kind: chassis
+implemented: true
+config:
+  default: modules/chassis/hunter_dora/config/hunter_v2_default.json
+  required_params: [port]
+  from_profile:
+    max_v: kinematics.max_linear
+    max_reverse: kinematics.max_reverse
+    wheelbase: kinematics.wheelbase
+    max_steering_angle: kinematics.max_steering_angle
+bringup_link_param: port          # chassis.params.port is a network link: autostart waits until it is UP
+node:
+  path: ../../modules/chassis/hunter_dora/src/hunter_driver.py
+  args: "@GEN@/chassis.json"
+  inputs:
+    cmd_vel: cmd_gate/cmd_vel
+    arm: navcmd/arm
+    estop: navcmd/estop
+    tick: dora/timer/millis/20
+  outputs: [state]                # no odom (optional in the contract)
+double:
+  program: modules/chassis/hunter_dora/double/fake_hunter_base.py   # relative to the repo
+  args: [--iface, vcan0]
+  bind: {params: {port: vcan0}}
+  requires: [vcan0]
+  events: {base_silent: base_silent, rc_override: rc_override, base_fault: base_fault}
+  not_ready: [no_feedback, low_battery]

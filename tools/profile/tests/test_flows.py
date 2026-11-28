@@ -180,3 +180,14 @@ def test_cli_flow_arguments(repo):  # noqa: F811
     assert gen == (set(render_configs(RIG, SITE, {}, str(repo))) | {"bridge.json", "super_lio_mapping.yaml"})
     n = nodes((app / "rig-nav-localization.gen.yml").read_text())
     assert n["nav_logger"]["env"] == {"NAV_LOG_DIR": LOG_DIR}
+
+
+def test_nav_logger_path_follows_apps_dir():
+    # nav_logger.py lives in apps/tracer/ and nodes run in apps/<apps_dir>/: the nav flow of any other apps_dir must
+    # reach it through ../tracer/ (the bare name only resolved for the Tracer; found running the Hunter on 2026-11-28)
+    hunter = load_robot(os.path.join(REPO, "robots", "hunter_se", "robot.yaml"))
+    for robot, want in ((TRACER, "nav_logger.py"), (RIG, "../tracer/nav_logger.py"),
+                        (hunter, "../tracer/nav_logger.py")):
+        path = nodes(render_dataflow(robot, SITE, REPO))["nav_logger"]["path"]
+        assert path == want
+        assert os.path.isfile(os.path.normpath(os.path.join(REPO, "apps", robot["apps_dir"], path)))

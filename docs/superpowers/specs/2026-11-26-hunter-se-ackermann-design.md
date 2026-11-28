@@ -1,5 +1,7 @@
 # Hunter SE + Helios-16P + HWT9073：dora_nav 支持阿克曼底盘 设计
 
+> **2026-11-28 改向（用户）：** 下文"代理生成套件"（计划 4 的严格规则、代理拿不到 Hunter 的东西、标准答案保密）取消。Hunter 驱动 `hunter_v2` 和档案 `robots/hunter_se` 正式进仓库；计划 4 改成整理接入指南。见路线图和进度文档。
+
 日期：2026-11-26。仓库：DORA_NAV，分支 `feature/hunter-se`（从 `feature/go2-kit` 的 `831fe26` 开），worktree `~/nvme/dora-lab/tmp/DORA_NAV-hunter`。只在本地，不推送。
 
 ## 用户决定

@@ -14,6 +14,7 @@
 ##                                  compatibility (the inputs and outputs are the same for both planners)
 ##   @GEN@                          the directory of the generated node configs, relative to the dataflow: gen
 ##   @MAP_PCD@                      the site's map.pcd (absolute)
+##   @NAV_LOGGER@                   nav_logger.py as seen from apps/<apps_dir>/ (it lives in apps/tracer/)
 ## Node paths are relative to apps/<apps_dir>/ (Dora runs every node there). Keep "nodes:" the last top-level key:
 ## apps/tracer/viz_overlay.py appends the viz bridge node to it.
 # Plan 7 M5: the whole Dora navigation stack (lidar odometry, map localization, A* planning, Regulated Pure Pursuit,
@@ -130,7 +131,7 @@ nodes:
     outputs: [cmd_vel, state, cancel]
 @CHASSIS_NODE@
   - id: nav_logger
-    path: nav_logger.py
+    path: @NAV_LOGGER@
     inputs:
       refine_state: loc_refine/state
       refine_initialpose: loc_refine/initialpose

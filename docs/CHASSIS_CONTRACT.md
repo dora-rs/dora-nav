@@ -6,7 +6,7 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 - 节点块（可执行文件、输入、输出、重启策略）写在驱动描述 `robots/_drivers/<驱动>.yaml` 的 `node:` 里，见 `docs/ROBOT_PROFILE.md`。
 - 生成器检查数据流：别的节点要用的 `<底盘节点>/state` 必须是底盘节点的输出，否则报错，指明驱动描述文件。
 
-现有的实现：`tracer_agilex`（`modules/chassis/tracer_dora_node`，AgileX Tracer / Tracer Mini，走 CAN），已经符合本约定。`go2_twist`（`modules/chassis/go2_twist_dora`，Unitree Go2，走 DDS）在替身和仿真上符合本约定（L0–L2 已通过），实车（L4）还没验证。阿克曼车见下面"阿克曼"一节；该节的参考实现 `ref_ackermann`（`tools/conformance/selftest/minimal_ackermann_driver.py`）用自编的测试协议，不对应任何真实硬件，只用来测一致性检查。
+现有的实现：`tracer_agilex`（`modules/chassis/tracer_dora_node`，AgileX Tracer / Tracer Mini，走 CAN），已经符合本约定。`go2_twist`（`modules/chassis/go2_twist_dora`，Unitree Go2，走 DDS）在替身和仿真上符合本约定（L0–L2 已通过），实车（L4）还没验证。`hunter_v2`（`modules/chassis/hunter_dora`，AgileX Hunter SE，阿克曼，走 CAN）在替身和仿真上 L0–L2 通过，实车 2026-11-28 跑到了 A′、B、C，遥控模式下拒绝武装、行驶中遥控接管也测过（L4 报告还没收齐）。阿克曼车见下面"阿克曼"一节；该节的参考实现 `ref_ackermann`（`tools/conformance/selftest/minimal_ackermann_driver.py`）用自编的测试协议，不对应任何真实硬件，只用来测一致性检查。
 
 ## 输入
 

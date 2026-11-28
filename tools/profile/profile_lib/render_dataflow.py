@@ -29,9 +29,13 @@ BRIDGE_TEMPLATE = TEMPLATES + "/bridge.json"
 FLOWS = ("nav", "mapping", "localization")      # nav: the navigation dataflow; the others never move the car
 FLOW_TEMPLATES = {"nav": DATAFLOW_TEMPLATE, "mapping": TEMPLATES + "/dataflow_mapping.yml",
                   "localization": TEMPLATES + "/dataflow_localization.yml"}
-NAV_LOGGER_PATH = "../tracer/nav_logger.py"   # the new flows' @NAV_LOGGER@: nav_logger.py lives in apps/tracer/, and
-                                              # nodes run in apps/<apps_dir>/ (the nav template's bare name only works
-                                              # for apps_dir tracer)
+NAV_LOGGER_PATH = "../tracer/nav_logger.py"   # @NAV_LOGGER@: nav_logger.py lives in apps/tracer/, and nodes run in
+                                              # apps/<apps_dir>/; the nav flow of apps_dir tracer keeps the bare name
+
+
+def nav_logger_path(robot):
+    """@NAV_LOGGER@ for a robot: nav_logger.py relative to apps/<apps_dir>/."""
+    return "nav_logger.py" if robot["apps_dir"] == "tracer" else NAV_LOGGER_PATH
 GEN_DIR = "gen"                       # node configs, next to the dataflow: apps/<apps_dir>/gen/
 DATAFLOW_SUFFIX = ".gen.yml"
 DECLARED_ENV = ("NAV_VIZ_CMD_GOAL_ENABLED",)   # the only variables a render reads (NAV_VIZ_BRIDGE_CONFIG: autostart.sh)
@@ -364,13 +368,14 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
         blocks["@CHASSIS_NODE@"] = _emit_node(_node_block("chassis", drivers["chassis"][0], drivers["chassis"][1],
                                                           chassis_id, subst))
     inline = dict(subst)
+    # nav: the bare name for apps_dir tracer (its golden file), ../tracer/ otherwise; mapping / localization always
+    # ../tracer/ (as they were written)
+    inline["@NAV_LOGGER@"] = nav_logger_path(robot) if nav else NAV_LOGGER_PATH
     if flow == "mapping":
-        inline["@NAV_LOGGER@"] = NAV_LOGGER_PATH
         inline["@LOG_DIR@"] = _scalar(os.path.join(map_dir, "log"))
     else:
         inline["@MAP_PCD@"] = _scalar(pcd)
     if flow == "localization":
-        inline["@NAV_LOGGER@"] = NAV_LOGGER_PATH
         blocks["@NAV_LOGGER_ENV@"] = "    env:\n      NAV_LOG_DIR: %s" % _scalar(log_dir) if log_dir else ""
 
     template = FLOW_TEMPLATES[flow]

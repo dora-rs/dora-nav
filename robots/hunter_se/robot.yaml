@@ -1,0 +1,57 @@
+# AgileX Hunter SE (Ackermann) + RS-Helios-16P + WitMotion HWT9073-485, computer: AGX Xavier (in the dnx container).
+# Body-fixed values in base_footprint = the rear axle centre on the ground. Measured / given by the user (2026-11-27/28;
+# facts sheet on the Xavier: handoff/hunter_lab/facts/hardware_facts.md). Real-car results 2026-11-28:
+# docs/superpowers/plans/2026-11-26-hunter-se-progress.md, "实车测试".
+robot: hunter_se
+robot_id: hunter
+apps_dir: hunter
+dataflow_name: hunter-nav
+
+base:
+  footprint: [[0.67, 0.32], [0.67, -0.32], [-0.15, -0.32], [-0.15, 0.32]]   # 0.82 x 0.64 m, rear axle 0.15 m from tail
+
+kinematics:
+  type: ackermann
+  wheelbase: 0.55                 # m (user)
+  max_steering_angle: 0.2636      # rad CENTRE angle: R 2.04 m. The base steers by the INNER wheel angle; the driver
+                                  # caps that at 0.30 (full lock 0.312 = R 1.96 m, spec 1.9). Track 0.52 m (user)
+  max_linear: 0.3
+  max_reverse: 0.2
+
+chassis:
+  driver: hunter_v2
+  node_id: base
+  params: {port: can0}            # candleLight gs_usb, 500 kbit/s
+
+sensors:
+  lidar:
+    driver: rslidar_helios16p
+    mount: {xyz: [0.51, 0.0, 0.557], rpy: [0, 0, 3.141592653589793]}
+    network: {nic: eth0, host_ip: 10.0.0.100, lidar_ip: 10.0.0.200, msop_port: 6699, difop_port: 7788}
+  imu:
+    driver: wit_hwt9073
+    mount: {xyz: [0.51, 0.0, 0.41], rpy: [0, 0, 0]}
+    accel_unit: g
+    params: {port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0, baud: 230400, slave_id: 80}
+
+obstacles:
+  z_band: [0.10, 0.60]
+  range: [0.15, 8.0]
+
+modules:
+  pure_pursuit:                   # as ref_ackermann (closed-loop tested on the A-D box manoeuvres)
+    lookahead_dist: 0.6
+    min_lookahead_dist: 0.3
+    max_lookahead_dist: 0.9
+    regulated_linear_scaling_min_speed: 0.1
+    min_approach_linear_velocity: 0.1
+    use_collision_detection: true
+    xy_goal_tolerance: 0.10
+    yaw_goal_tolerance: 0.20
+    path_timeout_s: 2.5
+    scan_timeout_s: 1.0
+    pose_timeout_s: 0.5
+  hdl:
+    ukf:
+      measurement_noise:
+        position: 0.05            # as sensor_rig_helios_wit (plan 3 Task 9)

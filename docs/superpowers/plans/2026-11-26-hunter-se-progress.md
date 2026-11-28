@@ -2,7 +2,7 @@
 
 设计：`docs/superpowers/specs/2026-11-26-hunter-se-ackermann-design.md`（`49e1f05`）。路线图：`2026-11-26-hunter-se-roadmap.md`。
 
-分支 `feature/hunter-se`，worktree `~/nvme/dora-lab/tmp/DORA_NAV-hunter`，只在本地。仓库外的实验目录是 `~/nvme/dora-lab/hunter/`；标准答案（`answer_key/`）的内容不写进这里。
+分支 `feature/hunter-se`，worktree `~/nvme/dora-lab/tmp/DORA_NAV-hunter`，只在本地。仓库外的实验目录是 `~/nvme/dora-lab/hunter/`。（2026-11-28 起不再有"标准答案"保密：计划 4 改向，见"用户的决定"。）
 
 ## 计划 1：准备和传感器（`2026-11-26-hunter-se-p1-prep-sensors.md`）
 
@@ -167,10 +167,34 @@ L2 的四个目标（一个接一个，从上一个目标的终点出发；限�
 - 阶段 B 整体审查（2026-11-28，独立审查子代理，范围 `a6122b6..HEAD`）：没有 Critical / Important；9 条 Minor 全部处理（`loc_check` 的朝向门槛从全局常量改为 `--still-yaw-deg`，默认 1.0 保持 Tracer 的判据不变；`pcd_to_grid` 共线地面报错、清除框为空时警告、帮助文字、补两个测试；场地文件开头的注释；rslidar 注释）。回归：ctest 463/463，pytest 1184 过 + 1 个偶发（`test_double_client_early_exit`，满负载下替身 10 s 没就绪，单跑通过，没改过 conformance），Tracer L2 43 PASS，selftest 21/21。
 - 路上的其他发现：rslidar 停止时崩溃（已修，`63a03f1`）；雷达一度只发 DIFOP 不发 MSOP（重新上电后恢复）；雷达重启期间 eth0 掉线，NetworkManager 撤掉 10.0.0.100，rslidar 绑定失败（启动前要确认 eth0 有地址）；loc_refine 有一次全局重定位 150 s 才成功（其余几秒内）；IMU 静止时输出保持不变（板载欧拉角不可信，我们不用）。
 
+## 实车测试（Xavier，2026-11-28；用户要求在计划 4 之前先上实车）
+
+驱动 `hunter_v2`（`modules/chassis/hunter_dora`，Python；照 `minimal_ackermann_driver.py` 和 Tracer 驱动写），档案 `robots/hunter_se`，场地 `area_3p2x4p6_20261127`。每一步都有用户的 go。
+
+- 离地台架（`modules/chassis/hunter_dora/tools/hunter_bench.py`，车架空、遥控器在手）：0x421#01 后 20 ms 内 control_mode 1；前进 0.05 → 反馈 +0.049，倒车 −0.046；左 / 右 0.15 rad → ±0.149，0.35–0.45 s 到位；零速后 0.25–0.4 s 停；命令停发 0.5 s 后驱动发零、再 ~0.3 s 轮停；撤防后回待机。转向正值向左（打满时报 +0.312，前轮偏左，用户确认）。0.05 m/s 时后轮电机时转时停（反馈 10–100 mm/s 跳），均值对。
+- 一致性（vcan0 替身 + 仿真，真地图）：L0–L2 全过（L2，46 PASS，A–D 都到）。
+- 离地全栈（雷达、IMU、定位、Hybrid-A*、RPP、安全门、驱动）：车架高 12 cm 后全局重定位 240 s 都失败，手给初始位姿后跟踪正常；车右侧离障碍 0.11 m 时 `start_in_lethal`（正确），挪开 37 cm 后 15 s 内 v 0.30、转向命令正常，`no_progress` 后撤防。
+- 落地（每次 preflight → arm → goal → disarm；起点先核对定位在标记上）：
+  | 目标 | 结果 |
+  |---|---|
+  | A′（标记前 0.9 m；A 离车 1.02 m 超过当时 1.0 m 的上限） | SUCCEEDED，4.8 s，差 9.4 cm、4.8° |
+  | C（转 90°），转向按中心角发 | ABORTED `final_heading`，49.6 s，差 11 cm、13.5° |
+  | C，改按内侧轮角发 | SUCCEEDED，38.2 s，差 8.9 cm、4.3°，换向 6 次 |
+  | B（侧移，2.56 m） | SUCCEEDED，11.0 s，差 7.0 cm、4.7° |
+  | D（掉头，0.4 m 前、180°） | 两次都没完成：60 s 超时停在 −99°；时限临时放到 120 s，99 s 时 `final_heading` 停在 −127°。每次换向只多转 5–10°，29% 的时间命令为零 |
+- 遥控：遥控器在遥控模式时 arm 被拒（`arm_refused:rc_mode`）；行驶中接管 → 同一个 20 ms 周期内撤防（`rc_override`），车走了约 0.17 m。
+- 测出的硬件事实（写进驱动 README 和事实表）：
+  1. 0x111 / 0x221 的转向角是**内侧前轮**的角度：内侧 0.282 rad 时实测 R ≈ 2.17 m（16 段平均曲率 0.46；按中心角算该是 1.9 m），= 0.55 / tan(0.282) + 0.52 / 2；打满 0.312 → 1.96 m，对上 1.9 m 的规格。驱动把中心角换成内侧角，上限 0.30；档案的中心角上限 0.2636（R 2.04 m）。
+  2. 遥控接管时 control_mode 是 **2**（ugv_sdk 的 3 不出现）；驱动把 2 和 3 都当遥控。
+  3. 前轮轮距 0.52 m（用户量）。
+- 核心里发现并修的解耦问题：nav 数据流的 `nav_logger` 路径写死成 `nav_logger.py`，只有 `apps_dir: tracer` 能找到；现在按 `apps_dir` 生成（Tracer 的生成结果不变，golden 不变）。
+- 已知问题（留给计划 5）：D 在这块场地做不到（转弯半径 2.04 m、0.1 m/s 起步慢、终点修朝向时停顿和换向多；方向：揉库时提高最低速度、查停顿、让规划器规划完整的掉头）；到位误差 7–9 cm，贴着 0.10 m 的容差；架车 / 放车会让 super_lio 跑飞（`lio:2`），要重启数据流；车架高后全局重定位失败，要手给初始位姿。
+
 ## 用户的决定
 
 - 2026-11-26：设计批准（`49e1f05`）；路线图和计划 1 批准，由主控在会话里执行（`acea55b`）。
 - 2026-11-27：测试目标：L2 的 `test_goals` 用 A 直走、B 侧移、C 转 90°、D 掉头四种；L4 先做 A–C，D 放最后、可选。
+- 2026-11-28（Xavier 会话）：先上实车再做计划 4；live 的 `max_goal_dist_m` 放到 2.6 m（场地的 B、C）。**计划 4 改向（选项 A）**：用两台车做的是"硬件解耦"——dora_nav 和 Studio 像 Nav2 一样给不同的车用；不再让代理不看答案自己写 Hunter 套件，也不再保密"标准答案"。Hunter 驱动和档案正式进仓库（和 `tracer_agilex` 平级），计划 4 改成用 Tracer 和 Hunter 两个真实例子整理接入指南。
 - 2026-11-28（Xavier 会话）：静止朝向门槛 1.5°；标记位姿按定位实测写进场地；慢开中的一次 5 s 定位丢失作为已知问题接受。
 - 2026-11-27（Xavier 会话）：Hunter 用 AGX Xavier（容器 `dora-nav-dev:22.04`），不用 Orin。IMU 不改设置，保持出厂的 230400，写进档案。ref_ackermann 保持轴距 0.6（不改成 Hunter 的 0.55）。同意 eth0 改为 10.0.0.100/24（雷达 10.0.0.200 的网段，去掉 eth0 的网关和 DNS），同意台架实跑。车在地上。
 - 2026-11-27：硬件先不接，Orin 留在 Tracer 上。顺序：先写并做计划 2（阿克曼框架，只用仿真和 vcan0）；传感器台架在桌上搭，Orin 不动；Hunter 的 CAN 和 Orin 换车等到计划 3（建图）。
@@ -188,4 +212,4 @@ L2 的四个目标（一个接一个，从上一个目标的终点出发；限�
 
 ## 待确认的项（已回答的）
 
-（只写"已回答、记入 answer_key"，不写内容。）
+（2026-11-28 以前只写"已回答、记入 answer_key"。之后实测的答案直接写在"实车测试"一节和 `modules/chassis/hunter_dora/README.md`。）
