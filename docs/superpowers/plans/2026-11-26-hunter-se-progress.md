@@ -118,7 +118,8 @@ L2 的四个目标（一个接一个，从上一个目标的终点出发；限�
 | 3 `tools/map/pcd_to_grid.py` | 完成 | `3c139ab`；`tools/map/tests` 9 过；garage 对照：占用 5022 / 空闲 12963 / 未知 20911（共 38896 格），原点 (-3.95, -6.25)，`map.pgm` 和 `map.yaml` 与 ROS 做的原件逐字节相同 |
 | 4 `tools/map/loc_check.py` | 完成 | `e7d854c`，修复 `9de9e4c`（每个流的存活判据、`end_pose` 取窗口内、LIO 的 `jump` 也算）；`tools/map/tests` 28 → 35 过（红 7） |
 | 5 文档和回归 | 完成（阶段 A 到此结束） | 本提交（回归数字见下）；`tools/map/README.md`、`docs/ROBOT_PROFILE.md` 的"做一个新场地（不用 ROS）" |
-| 6–9 硬件：台架装 Hunter、建图、栅格、定位检查 | 等硬件（计划 1 的硬件步骤先做完），每步要 go | |
+| 6 准备 | 完成（2026-11-27，Xavier） | 安装位置 `cb7999c`、`c1bfc08`（Helios yaw π）；标记上静止 120 s：IMU 199.9 Hz、点云 10.00 Hz、odom 散布 0.012 m / 0.33°。Orin 停 `dora-nav` 不适用（用 Xavier） |
+| 7–9 建图、栅格、定位检查 | 进行中：Task 7 第 1 步（生成建图数据流）完成，第 2 步等 go | |
 
 ### 计划 3 执行中的裁定（详见执行账本）
 
