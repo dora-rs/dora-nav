@@ -11,7 +11,7 @@
 | 0.1 实验目录和厂家资料 | 进行中 | `~/nvme/dora-lab/hunter/` 建好；`agx_sdk` 克隆（`0170c3b`，2020-12）；它的 `HUNTER_UserManual_v1.2.6_S.pdf` 是初代 Hunter 的，不是 SE。缺三份手册（已向用户要） |
 | 0.2 可行性试验 | 完成（2026-11-27 用户定了目标） | A 直走、B 侧移 0.5 m、C 转 90°、D 掉头在 3.2 × 4.6 m（四周有墙、外扩 0.15 m）里都有解；R = 1.9 m 时 C 换向 4 次，D 换向 4–6 次、8–10 m。`spike/REPORT.md` |
 | 0.3 接线 | 等用户 |  |
-| 0.4 CAN 只听 | 等用户 go |  |
+| 0.4 CAN 只听 | 完成（2026-11-27，Xavier `can0`，用户 go） | 协议是 AgileX **V2**（0x211/0x221/0x251–253/0x311 50 Hz，0x261–263 10 Hz，0x361/362 2 Hz），以仓库的 `ugv_sdk`（`HunterBaseV2`）为准，agx_sdk 的 V1 不适用。listen-only 下没人回 ACK，Hunter 无限重发 0x251，所以用正常模式只收（TX 0）。当时 0x211：急停、待机、27.5 V、无故障 |
 | 0.5 Tracer 自启（条件） | 等用户 |  |
 | 1.1 rslidar 配置路径 | 完成 | `ec6706b`；GTest 4 + `no_ros_rslidar_sdk` |
 | 1.2 独立 IMU、`point_format`、`@IMU@` | 完成 | `633606e`；pytest 9 个新用例；golden 不变 |
