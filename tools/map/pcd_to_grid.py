@@ -20,7 +20,7 @@ Output: occupied 0, free 254, unknown 205; yaml mode trinary, negate 0, occupied
 origin = lower-left corner of the grid (nav_costmap::loadMapYaml reads PGM row r as grid row h-1-r).
 Usage: python3 tools/map/pcd_to_grid.py --pcd F [F ...] --out DIR --z-min Z --z-max Z [--res 0.05]
        [--trajectory T] [--max-range 8.0] [--free-bounds XMIN YMIN XMAX YMAX] [--drop-isolated]
-       [--floor-plane XMIN YMIN XMAX YMAX]
+       [--floor-plane XMIN YMIN XMAX YMAX] [--clear-box XMIN YMIN XMAX YMAX ...]
 Exit codes: 0 ok, 2 input error."""
 import argparse
 import json
@@ -281,6 +281,12 @@ def _run(a):
         print(f"  ({origin[0] + (c + 0.5) * a.res:.2f}, {origin[1] + (r + 0.5) * a.res:.2f})")
     if a.drop_isolated:
         occ = occ & ~iso
+    cleared = np.zeros_like(occ)
+    for b in a.clear_box or []:
+        m = clip_free(occ, origin, a.res, b)            # occupied cells inside the box
+        print(f"clear box [{b[0]:g}, {b[1]:g}, {b[2]:g}, {b[3]:g}]: {int(m.sum())} occupied cells -> free")
+        cleared |= m
+    occ = occ & ~cleared
     free = None
     if a.trajectory:
         traj, skipped = read_trajectory(a.trajectory)
@@ -290,6 +296,7 @@ def _run(a):
             free = clip_free(free, origin, a.res, a.free_bounds)
         if a.drop_isolated:
             free |= iso & (clip_free(iso, origin, a.res, a.free_bounds) if a.free_bounds else True)
+        free |= clip_free(cleared, origin, a.res, a.free_bounds) if a.free_bounds else cleared
         print(f"ray-traced free cells: {free.sum()} (unknown: {occ.size - free.sum() - occ.sum()})")
     if free is None:
         print("WARNING: without --trajectory every non-occupied cell becomes free (also the pad outside the walls): "
@@ -318,6 +325,10 @@ def main(argv=None):
     ap.add_argument("--floor-plane", type=float, nargs=4, default=None, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
                     help="fit the floor plane inside these map-frame bounds and take every z (the band, the "
                          "histograms) as height above it -- for a sloped floor")
+    ap.add_argument("--clear-box", type=float, nargs=4, action="append", default=None,
+                    metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
+                    help="repeatable: occupied cells inside become free (a person recorded in the map); like "
+                         "--drop-isolated, before ray casting and only inside --free-bounds")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:

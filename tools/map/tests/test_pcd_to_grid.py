@@ -305,3 +305,38 @@ def test_floor_plane_without_floor_points_is_an_error(box, capsys):
     pcd, tmp = box
     assert run(["--pcd", pcd, "--out", tmp / "o", *BAND, "--floor-plane", "10", "10", "11", "11"]) == 2
     assert "floor plane" in capsys.readouterr().err
+
+
+def _with_blob(tmp, pcd, cx, cy, half=0.1):
+    """A 0.2 m blob 0.1-0.6 m high (a person standing in the map) added to the box room."""
+    gx, gy, gz = np.meshgrid(np.arange(cx - half, cx + half, 0.02), np.arange(cy - half, cy + half, 0.02),
+                             np.arange(0.15, 0.6, 0.05))
+    blob = np.stack([gx.ravel(), gy.ravel(), gz.ravel(), np.ones(gx.size)], axis=1)
+    out = tmp / "blob.pcd"
+    _write_pcd(out, np.vstack([_read_box_pcd(pcd), blob]))
+    return out
+
+
+def test_clear_box_frees_occupied_cells_inside_only(box, capsys):
+    pcd, tmp = box
+    f = _with_blob(tmp, pcd, 2.3, 1.0)
+    traj = _traj_csv(tmp / "t.csv")
+    assert run(["--pcd", f, "--out", tmp / "a", *BAND, "--trajectory", traj]) == 0
+    assert _cell(tmp / "a", 2.3, 1.0) == 0                      # the blob is an obstacle
+    out = tmp / "b"
+    assert run(["--pcd", f, "--out", out, *BAND, "--trajectory", traj,
+                "--clear-box", "2.1", "0.8", "2.5", "1.2", "--clear-box", "-0.2", "1.5", "0.1", "1.7"]) == 0
+    text = capsys.readouterr().out
+    assert re.search(r"^clear box \[2\.1, 0\.8, 2\.5, 1\.2\]: (\d+) occupied cells -> free$", text, re.M)
+    assert re.search(r"^clear box \[-0\.2, 1\.5, 0\.1, 1\.7\]: [1-9]\d* occupied cells -> free$", text, re.M)
+    assert _cell(out, 2.3, 1.0) == 254                          # cleared
+    assert _cell(out, 0.0, 1.6) == 254                          # the wall inside the second box is cleared too
+    assert _cell(out, 0.0, 1.0) == 0                            # the wall outside the boxes stays
+
+
+def test_clear_box_outside_free_bounds_becomes_unknown(box):
+    pcd, tmp = box
+    out = tmp / "o"
+    assert run(["--pcd", pcd, "--out", out, *BAND, "--trajectory", _traj_csv(tmp / "t.csv"),
+                "--free-bounds", "0.5", "0.5", "4.0", "2.7", "--clear-box", "-0.2", "1.5", "0.1", "1.7"]) == 0
+    assert _cell(out, 0.0, 1.6) == 205
