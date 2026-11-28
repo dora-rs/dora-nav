@@ -3,7 +3,8 @@
 ## every other line is copied. Placeholders as in dataflow_common.yml (the nodes below are copies of its nodes of the
 ## same id; keep them equal), and:
 ##   @NAV_LOGGER@        nav_logger.py as seen from apps/<apps_dir>/ (it lives in apps/common/)
-##   @NAV_LOGGER_ENV@    (alone on a line) env: NAV_LOG_DIR: <--log-dir>; the line is dropped without --log-dir
+##   @NAV_LOGGER_ENV@    (alone on a line) env: NAV_LOG_DIR: <--log-dir>, else ~/nvme/<robot_id>_nav/dora_logs (as
+##                       nav); the line is dropped when that is nav_logger's own default (robot_id tracer)
 ## No chassis, no planner, no controller: the car is only driven by the user's RC remote. navcmd stays for the manual
 ## initialpose (it outputs no velocity, and nothing here reads its arm / estop / goal). Keep "nodes:" the last
 ## top-level key.

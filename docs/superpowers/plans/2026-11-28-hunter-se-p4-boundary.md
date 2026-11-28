@@ -73,6 +73,10 @@
 | B2 容器里卡在等时钟 | **已改**：`timedatectl` 答不上（没有 systemd）时只看年份（`wait_clock.sh`，有测试）。容器里没有用户级 systemd：单元换成宿主机的服务 + `docker exec`（写在文档里，Xavier 上的宿主机单元等用户 go 再装） |
 | W3 停止退回 `tracer-nav`、单元写死 | **已改**：停止先退到 `gen/bringup.env` 的 `DATAFLOW_NAME`；单元由 `install_autostart.sh <apps_dir>` 按生成结果写（描述、`NAV_APPS_DIR`、`Conflicts=`、`--enable` 检查） |
 | W4 Orin 目录布局 | **部分**：`env.sh` 路径可设（`NAV_ENV_SH`，默认不变）；`chassis_suite`、`sim_suite` 的 `~/nvme` 默认值还没改 |
+| W8 `new_kit` 只会差速加 Livox | **已改**：`--kinematics differential|ackermann` 和 `--lidar <驱动>`；阿克曼模板照 `hunter_se`（无 `astar_planner`、驱动输出 `[state]`、`from_profile` 带轴距和转角）；雷达的 `network` 字段按驱动读的生成，雷达不带 IMU 时生成 `sensors.imu`；不认识的雷达退出码 2 并列出已有的。过时注释（"唯一的类型 / 唯一的雷达"）删掉。测试：三种组合填上真车的值后 `static.profile`、`static.render`、`static.chassis_contract` 都通过 |
+| W10 CMake 手写底盘列表 | **已改**：按 `modules/chassis/*/CMakeLists.txt` 自动发现（排序），`CHASSIS_EXCLUDE` 默认排除 `dora_mickrobot`（原来就注释掉）；`ranger_dora_node` 也加了 `if(NOT TARGET ugv_sdk)`，和 Tracer 谁先谁加。重新配置后 ctest 463 全过 |
+| W2 L4 默认 Tracer | **已改**：`live` 每一步 `--robot` 必填；日志目录 = `$NAV_LOG_DIR`，没设时用这台车的 `~/nvme/<robot_id>_nav/dora_logs`。渲染器给 nav 和 localization 数据流的 `nav_logger` 写同一个目录；Tracer（`robot_id: tracer`）正好是 `nav_logger` 的原默认值，不写 `env`，golden 不变。Hunter 以后的日志在 `~/nvme/hunter_nav/dora_logs`（2026-11-28 之前的实车日志仍在 `tracer_nav` 下） |
+| B3 / W12 点云格式 | **记下，未改**：第三台车如果用已支持的雷达（`livox_mid360` = MID360，`rslidar_helios16p` = XYZITRR），驱动直接复用，不受影响；用新雷达（尤其输出 `XYZI` 的）之前必须先做 B3 |
 | 其余 | 未做 |
 
 ## 4. 建议的处理顺序

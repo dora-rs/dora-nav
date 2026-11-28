@@ -87,3 +87,12 @@ def test_odom_is_optional(tmp_path):
     edit_driver(root, "tracer_agilex", lambda d: d["node"].update(outputs=["state"]))
     site = load_site(str(root / "sites" / "garage_20261121" / "site.yaml"))
     render_dataflow(tracer(root), site, str(root))                         # no node reads <chassis>/odom
+
+
+def test_cmake_discovers_chassis_drivers():
+    """W10 (plan 4 boundary report): the top CMakeLists.txt lists no chassis driver by hand; a new C++ driver under
+    modules/chassis/<dir>/ is built without a core change."""
+    text = open(os.path.join(REPO, "CMakeLists.txt")).read()
+    assert "add_subdirectory(modules/chassis/${_dir})" in text
+    code = [ln.split("#", 1)[0] for ln in text.splitlines()]
+    assert not [ln for ln in code if "add_subdirectory(modules/chassis/" in ln and "${_dir}" not in ln]

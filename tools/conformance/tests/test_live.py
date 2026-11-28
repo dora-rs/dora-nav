@@ -178,8 +178,9 @@ def robot(tmp_path, monkeypatch):
 
 
 def L(tmp_path, *argv):
-    """run.py live <argv...> --work <tmp>/w, in process."""
-    return runmod.main(["live"] + list(argv) + ["--work", str(tmp_path / "w")])
+    """run.py live <argv...> --work <tmp>/w (and --robot tracer_mini unless given), in process."""
+    robot = [] if "--robot" in argv else ["--robot", "tracer_mini"]
+    return runmod.main(["live"] + list(argv) + robot + ["--work", str(tmp_path / "w")])
 
 
 def entries(tmp_path):
@@ -1295,3 +1296,38 @@ def test_report_meta_has_its_own_and_the_checks_provenance(tmp_path):
     meta = json.load(open(str(tmp_path / "w" / "report_l4.json")))["meta"]
     assert re.fullmatch(r"[0-9a-f]{40}", meta["provenance"]["git_head"])
     assert meta["live"]["check_provenance"] == {"git_head": "abc", "dirty": []}
+
+
+# ---------------------------------------------------------------- W2: --robot required, the log root by robot
+
+@pytest.mark.parametrize("step", ["preflight", "arm", "disarm", "estop", "release"])
+def test_robot_is_required(tmp_path, step, capsys):
+    with pytest.raises(SystemExit) as e:
+        runmod.main(["live", step, "--work", str(tmp_path / "w")])
+    assert e.value.code == 2 and "--robot" in capsys.readouterr().err
+
+
+def test_log_root_is_the_robots_own(monkeypatch):
+    """No NAV_LOG_DIR: each robot reads the directory tools/profile renders for its nav_logger (by robot_id), so an L4
+    step on the Hunter never reads the Tracer's run; NAV_LOG_DIR still wins."""
+    monkeypatch.delenv("NAV_LOG_DIR", raising=False)
+    assert live.log_root(REPO, "tracer_mini") == os.path.expanduser("~/nvme/tracer_nav/dora_logs")
+    assert live.log_root(REPO, "hunter_se") == os.path.expanduser("~/nvme/hunter_nav/dora_logs")
+    with pytest.raises(live.EnvError):
+        live.log_root(REPO, "no_such_robot")
+    monkeypatch.setenv("NAV_LOG_DIR", "/x/logs")
+    assert live.log_root(REPO, "hunter_se") == "/x/logs"
+
+
+def test_step_reads_the_robots_log_root(tmp_path, robot, monkeypatch):
+    """cmd_live points the steps at --robot's root: with NAV_LOG_DIR unset, a hunter_se preflight looks under
+    ~/nvme/hunter_nav/dora_logs (HOME moved to tmp), not the Tracer's."""
+    monkeypatch.delenv("NAV_LOG_DIR")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    os.makedirs(str(tmp_path / "home" / "nvme" / "tracer_nav" / "dora_logs" / "20990101_000000"))
+    assert L(tmp_path, "preflight", "--robot", "hunter_se") == 2      # no hunter_nav run: refused, nothing sent
+    assert robot.sent == []
+    hunter = tmp_path / "home" / "nvme" / "hunter_nav"
+    hunter.mkdir(parents=True)
+    os.symlink(str(tmp_path / "dora_logs"), str(hunter / "dora_logs"))   # the fake robot's run, under hunter_nav
+    assert L(tmp_path, "preflight", "--robot", "hunter_se") == 0

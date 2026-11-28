@@ -2,7 +2,8 @@
 
 It talks to the running navigation dataflow only through nav_command (tools/tracer_ctl.py send_command, UDP on
 127.0.0.1:--port, default 9998) and reads only the dataflow's nav_logger run (the newest directory under $NAV_LOG_DIR,
-default ~/nvme/tracer_nav/dora_logs; one <input>.jsonl per input, each line {"recv": wall time, "msg": {...}}).
+default the --robot's own ~/nvme/<robot_id>_nav/dora_logs as tools/profile renders it; one <input>.jsonl per input,
+each line {"recv": wall time, "msg": {...}}). --robot is required: no step guesses the robot.
 Freshness compares recv with time.time().
 
 Steps (results appended to <work>/live.json; exit 0 PASS, 1 FAIL, 2 refused (nothing sent), an environment problem
@@ -109,8 +110,28 @@ class _Ended:
 
 # ------------------------------------------------------------------------------------------------ the nav_logger run
 
+_ROOT = {}   # the run's log root, set by cmd_live from --robot (log_root)
+
+
+def log_root(repo, robot):
+    """$NAV_LOG_DIR, else the robot's nav_logger directory (profile_lib.render_dataflow.nav_log_dir: by robot_id)."""
+    if os.environ.get("NAV_LOG_DIR"):
+        return os.path.expanduser(os.environ["NAV_LOG_DIR"])
+    from profile_lib.render_dataflow import nav_log_dir
+    from profile_lib.schema import ProfileError, load_robot
+    try:
+        return os.path.expanduser(nav_log_dir(load_robot(os.path.join(repo, "robots", robot, "robot.yaml"))))
+    except ProfileError as e:
+        raise EnvError("--robot %s: %s" % (robot, e))
+
+
 def default_root():
-    return os.path.expanduser(os.environ.get("NAV_LOG_DIR") or "~/nvme/tracer_nav/dora_logs")
+    """$NAV_LOG_DIR, else the --robot's directory (cmd_live sets it before any step reads the log)."""
+    if os.environ.get("NAV_LOG_DIR"):
+        return os.path.expanduser(os.environ["NAV_LOG_DIR"])
+    if "root" not in _ROOT:
+        raise EnvError("no nav_logger directory: set NAV_LOG_DIR or give --robot")
+    return _ROOT["root"]
 
 
 def latest_run(root=None):
@@ -752,6 +773,8 @@ def _dispatch(a):
         raise EnvError("--port %d: not a UDP port" % a.port)
     a.work = os.path.abspath(a.work or os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance", a.robot))
     check_work_dir(a.repo, a.work)
+    if a.step != "report":             # report reads live.json only, never the log
+        _ROOT["root"] = log_root(a.repo, a.robot)
     try:
         if a.step != "disarm":         # disarm is never refused; every other step must be able to record
             try:
@@ -778,7 +801,8 @@ def add_parser(sub, repo):
                        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     steps = p.add_subparsers(dest="step", required=True, metavar="STEP")
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--robot", default="tracer_mini", help="profile robot (default: %(default)s)")
+    common.add_argument("--robot", required=True, help="profile robot (robots/<robot>/): its kit.yaml and its "
+                        "nav_logger directory")
     common.add_argument("--work", help="work directory holding live.json (default: $TMPDIR/conformance/<robot>)")
     common.add_argument("--repo", default=repo, help="repository root (default: %(default)s)")
     port = argparse.ArgumentParser(add_help=False)

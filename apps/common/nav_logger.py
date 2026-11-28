@@ -1,6 +1,7 @@
 """nav_logger -- black box for the live navigation dataflow (Plan 7 M5): every input (small JSON messages only) is appended
 as one line {"recv": wall_time, "msg": {...}} to $NAV_LOG_DIR/<start time>/<input id>.jsonl, flushed per line.
-NAV_LOG_DIR default: ~/nvme/tracer_nav/dora_logs. About 10 MB per hour of driving; delete old runs by hand."""
+NAV_LOG_DIR default: ~/nvme/tracer_nav/dora_logs; tools/profile sets NAV_LOG_DIR = ~/nvme/<robot_id>_nav/dora_logs
+for every robot whose robot_id is not tracer. About 10 MB per hour of driving; delete old runs by hand."""
 import json
 import os
 import time

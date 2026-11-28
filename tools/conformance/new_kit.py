@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""new_kit.py <robot> [--new-driver <name>] [--repo DIR]: scaffold a robot kit (docs/ROBOT_KIT.md).
+"""new_kit.py <robot> [--new-driver <name>] [--kinematics differential|ackermann] [--lidar <driver>] [--repo DIR]:
+scaffold a robot kit (docs/ROBOT_KIT.md).
 
-Writes robots/<robot>/robot.yaml (the Tracer Mini profile's structure and comments, every physical value TODO) and
+Writes robots/<robot>/robot.yaml (the structure and comments of the reference profile for the kinematics type:
+robots/tracer_mini for differential, robots/hunter_se for ackermann; every physical value TODO; the sensors part from
+the lidar driver: its network fields, and a separate sensors.imu block when it has no built-in IMU) and
 robots/<robot>/kit.yaml (claims: 0). With --new-driver <name> it also writes
   robots/_drivers/<name>.yaml                          chassis driver description, implemented: false, with a double: block
   modules/chassis/<name>_dora/README.md                what the node must do (docs/CHASSIS_CONTRACT.md)
@@ -23,14 +26,16 @@ from profile_lib.render_dataflow import ID_RE  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(HERE))
 
-ROBOT_YAML = """\
+# The robot profile is assembled from parts: the kinematics type (--kinematics) picks the base / kinematics / modules
+# parts, the lidar driver (--lidar, a robots/_drivers/<name>.yaml of kind lidar) picks the sensors part.
+ROBOT_HEAD = """\
 # {robot}: robot profile scaffolded by tools/conformance/new_kit.py (docs/ROBOT_KIT.md). Every placeholder value is
 # one you must take from the vendor's material and write HERE ONLY: tools/profile derives every node's speed caps,
 # footprint, extrinsics and network settings from this file (docs/ROBOT_PROFILE.md). `run.py check --level 0` fails
-# while a placeholder is left. Structure and comments follow robots/tracer_mini/robot.yaml, the reference.
-# Angles in radians. All body-fixed values are in base_footprint = the point on the ground that is the body reference
-# (differential robot: the turning centre; legged robot: below the body centre). Replace this sentence: say where it
-# is on this robot and how you measured it.
+# while a placeholder is left. Structure and comments follow {ref} ({kinematics}).
+# Angles in radians. All body-fixed values are in base_footprint = the point on the ground that is the body reference,
+# {origin}.
+# Replace this sentence: say where it is on this robot and how you measured it.
 robot: {robot}                    # must equal this directory's name
 robot_id: {robot}                 # Studio / Zenoh dviz/<robot_id>/..., dataflow name prefix
 # apps_dir and dataflow_name default to robot_id and <robot_id>-nav. The boot scripts are shared (apps/common/,
@@ -40,32 +45,74 @@ base:
   footprint: TODO                 # convex polygon [[x, y], ...] (>= 3 points) in base_footprint, the body outline
   base_link: TODO                 # {{xyz: [x, y, z], rpy: [0, 0, 0]}} base_link in base_footprint (or leave out)
 
+"""
+
+ORIGIN = {"differential": "for a differential robot the turning centre (legged robot: below the body centre)",
+          "ackermann": "for an Ackermann car the rear axle centre (the car turns about a point on that line)"}
+REFERENCE = {"differential": "robots/tracer_mini/robot.yaml", "ackermann": "robots/hunter_se/robot.yaml"}
+
+KINEMATICS = {"differential": """\
 kinematics:
-  type: differential              # the only type the generator accepts
+  type: differential              # differential or ackermann (new_kit.py --kinematics)
   max_linear: TODO                # m/s: the vendor's limit or the safe limit for this site (cap of controller, gate, chassis)
   max_angular: TODO               # rad/s
   min_linear: 0.0                 # walking dead band (a legged robot may need e.g. 0.2)
-  rotate_to_heading: {{min_angle: 0.785}}   # rotate in place first beyond 45 deg, at max_angular
-  final_heading: {{min_angular_vel: 0.15, gain: 1.5}}
+  rotate_to_heading: {min_angle: 0.785}   # rotate in place first beyond 45 deg, at max_angular
+  final_heading: {min_angular_vel: 0.15, gain: 1.5}
 
+""", "ackermann": """\
+kinematics:
+  type: ackermann                 # differential or ackermann (new_kit.py --kinematics); the global planner is
+                                  # Hybrid-A* (reverses; chosen by the type)
+  wheelbase: TODO                 # m, front axle to rear axle
+  max_steering_angle: TODO        # rad, the CENTRE (bicycle) angle: min turning radius = wheelbase / tan(angle). If
+                                  # the base takes another angle (e.g. the inner wheel's), the driver converts
+  max_linear: TODO                # m/s forward: the vendor's limit or the safe limit for this site
+  max_reverse: TODO               # m/s backwards (0: never reverse)
+  # max_angular left out: derived max_linear / min_turning_radius
+
+"""}
+
+CHASSIS = """\
 chassis:
   driver: {driver}                # robots/_drivers/<driver>.yaml
   node_id: {node_id}              # id of the chassis node in the dataflow
   params: TODO                    # mapping merged into the chassis node's config, e.g. {{port: can0}}; the driver lists
                                   # the keys it requires (config.required_params)
 
+"""
+
+LIDAR = """\
 sensors:
   lidar:
-    driver: livox_mid360          # the only lidar driver the kit knows
-    mount: TODO                   # {{xyz: [x, y, z], rpy: [r, p, y]}} livox_frame in base_footprint
-    imu_in_lidar: {{xyz: [0.011, 0.02329, -0.04412], rpy: [0, 0, 0]}}    # Mid-360 manual
+    driver: {lidar}{lidar_pad}# robots/_drivers/<driver>.yaml, kind lidar (new_kit.py --lidar)
+    mount: TODO                   # {{xyz: [x, y, z], rpy: [r, p, y]}} the lidar frame in base_footprint
+"""
+# the Mid-360's built-in IMU, from its manual
+LIDAR_IMU_KNOWN = {"livox_mid360": "{xyz: [0.011, 0.02329, -0.04412], rpy: [0, 0, 0]}    # Mid-360 manual"}
+LIDAR_BUILTIN_IMU = """\
+    imu_in_lidar: {imu_in_lidar}
     imu_accel_unit: g
-    network: {{nic: TODO, host_ip: TODO, lidar_ip: TODO}}    # the Mid-360's address and the host's
+"""
+LIDAR_NETWORK = """\
+    network: {{{network}}}    # the lidar's address and the host's
+"""
+SEPARATE_IMU = """\
+  imu:                            # a separate IMU: {lidar} has none built in
+    driver: TODO                  # robots/_drivers/<driver>.yaml of kind imu{imu_choices}
+    mount: TODO                   # {{xyz: [x, y, z], rpy: [r, p, y]}} the IMU frame in base_footprint
+    accel_unit: g                 # the unit of the driver's accel output
+    params: TODO                  # mapping merged into the IMU driver's config, e.g. {{port: /dev/serial/by-id/...}}
+"""
 
+OBSTACLES = """
 obstacles:                        # cloud_to_scan, in base_footprint
   z_band: TODO                    # [low, high] m: obstacle height range
   range: TODO                     # [near, far] m
 
+"""
+
+MODULES_HEAD = """\
 modules:                          # tuning over each module's default file (modules/.../config/*_default.*)
   pure_pursuit:
     # Safety items: required, do not drop. The module's neutral defaults switch collision checking and the staleness
@@ -78,10 +125,23 @@ modules:                          # tuning over each module's default file (modu
     pose_timeout_s: 0.5
     # Tuning (lookahead_dist, xy_goal_tolerance, ...): add only what differs from pure_pursuit_default.json.
     # Never write a physical value here (speed caps, footprint): it is derived from the fields above.
+"""
+MODULES = {"differential": """\
   astar_planner:
     inflation_radius: TODO        # m, from the footprint and the aisles; see robots/tracer_mini/robot.yaml
     goal_tolerance: TODO          # m
 
+""", "ackermann": """\
+    # An Ackermann car ends a path on a turning-radius manoeuvre: robots/hunter_se and robots/ref_ackermann use
+    # xy_goal_tolerance 0.10 and yaw_goal_tolerance 0.20 (tighter values failed final_heading in closed loop)
+    xy_goal_tolerance: 0.10
+    yaw_goal_tolerance: 0.20
+  # the global planner is Hybrid-A* (modules.hybrid_astar, chosen by kinematics.type): its module defaults; the
+  # footprint, turning radius and reverse come from the fields above
+
+"""}
+
+ROBOT_TAIL = """\
 bringup:                          # autostart waits for a ping of sensors.lidar.network.lidar_ip and for the chassis link
   conflicting_user_units: []      # systemd user units that must not run together with this stack
 
@@ -91,6 +151,63 @@ bringup:                          # autostart waits for a ping of sensors.lidar.
 #     color: [64, 64, 64, 255]
 #     pose: {{xyz: [0, 0, 0], rpy: [0, 0, 0]}}   # model pose in base_footprint
 """
+
+KINEMATICS_TYPES = ("differential", "ackermann")
+DEFAULT_LIDAR = "livox_mid360"
+
+
+def _drivers_of_kind(repo, kind):
+    """{name: description} for every robots/_drivers/*.yaml of `kind` (unreadable files are skipped)."""
+    import yaml
+    out = {}
+    ddir = os.path.join(repo, "robots", "_drivers")
+    for fn in sorted(os.listdir(ddir)) if os.path.isdir(ddir) else []:
+        if not fn.endswith(".yaml"):
+            continue
+        try:
+            d = yaml.safe_load(open(os.path.join(ddir, fn)))
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(d, dict) and d.get("kind") == kind and d.get("name") == fn[:-5]:
+            out[d["name"]] = d
+    return out
+
+
+def _lidar_network_keys(desc):
+    """nic, host_ip, lidar_ip (bringup pings lidar_ip) and every sensors.lidar.network.<key> the driver reads."""
+    keys = ["nic", "host_ip", "lidar_ip"]
+    for field in ((desc.get("config") or {}).get("from_profile") or {}).values():
+        if isinstance(field, str) and field.startswith("sensors.lidar.network."):
+            k = field[len("sensors.lidar.network."):]
+            if k not in keys:
+                keys.append(k)
+    return keys
+
+
+def robot_yaml(repo, robot, driver, kinematics, lidar):
+    """The scaffolded robots/<robot>/robot.yaml. EnvError for an unknown kinematics type or lidar driver."""
+    if kinematics not in KINEMATICS_TYPES:
+        raise EnvError("--kinematics %s: one of %s" % (kinematics, ", ".join(KINEMATICS_TYPES)))
+    lidars = _drivers_of_kind(repo, "lidar")
+    if lidar not in lidars:
+        raise EnvError("--lidar %s: no lidar driver robots/_drivers/%s.yaml (known: %s). A new lidar model needs its "
+                       "driver first (docs/ROBOT_KIT.md)" % (lidar, lidar, ", ".join(sorted(lidars)) or "none"))
+    desc = lidars[lidar]
+    kw = {"robot": robot, "driver": driver or "TODO", "node_id": robot, "kinematics": kinematics,
+          "ref": REFERENCE[kinematics], "origin": ORIGIN[kinematics]}
+    text = ROBOT_HEAD.format(**kw) + KINEMATICS[kinematics] + CHASSIS.format(**kw)
+    text += LIDAR.format(lidar=lidar, lidar_pad=" " * max(1, 22 - len(lidar)))
+    builtin_imu = "imu" in ((desc.get("node") or {}).get("outputs") or [])
+    if builtin_imu:
+        text += LIDAR_BUILTIN_IMU.format(imu_in_lidar=LIDAR_IMU_KNOWN.get(
+            lidar, "TODO                  # {xyz: [x, y, z], rpy: [r, p, y]} the built-in IMU in the lidar frame"))
+    text += LIDAR_NETWORK.format(network=", ".join("%s: TODO" % k for k in _lidar_network_keys(desc)))
+    if not builtin_imu:
+        imus = sorted(_drivers_of_kind(repo, "imu"))
+        text += SEPARATE_IMU.format(lidar=lidar, imu_choices=" (known: %s)" % ", ".join(imus) if imus else "")
+    text += OBSTACLES + MODULES_HEAD + MODULES[kinematics] + ROBOT_TAIL.format(**kw)
+    return text
+
 
 KIT_YAML = """\
 # Conformance kit for {robot} (tools/conformance; docs/ROBOT_KIT.md). One file per robot: what level this robot
@@ -110,19 +227,17 @@ exceptions: []                    # approved deviations: {{check: C7.rc_override
 
 DRIVER_YAML = """\
 # Chassis driver {name}, scaffolded by tools/conformance/new_kit.py (docs/ROBOT_KIT.md). NOT implemented yet.
-# The node must keep docs/CHASSIS_CONTRACT.md: cmd_vel / arm / estop / tick in, odom / state out. Implement it in
+# The node must keep docs/CHASSIS_CONTRACT.md: cmd_vel / arm / estop / tick in, state out, odom optional. Implement it in
 # modules/chassis/{name}_dora/, then fill every placeholder value, add config: and set implemented: true.
 name: {name}
 kind: chassis
 chassis_contract_version: 1       # docs/CHASSIS_CONTRACT.md version this driver keeps (L0 static.chassis_contract)
 implemented: false
 # config:                         # required once implemented: true (gen/chassis.json = default <- chassis.params <- from_profile)
-#   default: modules/chassis/{name}_dora/config/{name}_default.json    # must hold cmd_timeout_s (<= 0.5), max_v, max_w
+#   default: modules/chassis/{name}_dora/config/{name}_default.json    # must hold cmd_timeout_s (<= 0.5), {caps}
 #   required_params: []           # chassis.params keys the robot profile must give
 #   from_profile:                 # config key: profile field (that field is the only source)
-#     max_v: kinematics.max_linear
-#     max_w: kinematics.max_angular
-# bringup_link_param: port        # the chassis.params key that names a network link autostart waits UP for (if any)
+{from_profile}# bringup_link_param: port        # the chassis.params key that names a network link autostart waits UP for (if any)
 node:                             # the dataflow node block; its id is the profile's chassis.node_id
   path: TODO                      # e.g. ../../build/modules/chassis/{name}_dora/{name}_dora_node (relative to apps/<apps_dir>/)
   restart_policy: on-failure      # the node must come back disarmed (contract rule 1)
@@ -134,7 +249,7 @@ node:                             # the dataflow node block; its id is the profi
     arm: navcmd/arm
     estop: navcmd/estop
     tick: dora/timer/millis/20
-  outputs: [odom, state]
+  outputs: {outputs}{outputs_pad}# {outputs_note}
 double:                           # the conformance kit's stand-in for the hardware (tools/conformance)
   program: modules/chassis/{name}_dora/double/fake_{name}.py   # relative to the repo; protocol in the program's docstring
   args: []                        # the arguments the double needs, e.g. [--iface, vcan0] ([] when none)
@@ -164,8 +279,8 @@ against `double/fake_{name}.py`. In short:
 5. Stop before exiting on Stop, SIGTERM or SIGINT.
 6. Re-arm only on a new `arm`. Refuse `arm` when the hardware is not ready (`arm_refused:<why>` in `state`).
 7. `state` on every change and at least every 0.2 s: `{{"armed": bool, "reason": str, ...}}`.
-8. Clamp `cmd_vel` to `max_v` / `max_w` from the config. No test-only behaviour (for example a different path when
-   the link name starts with `vcan`).
+8. {clamp}
+   No test-only behaviour (for example a different path when the link name starts with `vcan`).
 
 Files to add: the node source, `config/{name}_default.json`, a CMake target if the node is C++, and a check of the
 double against the real hardware (docs/ROBOT_KIT.md, reviewer checklist). Then complete `robots/_drivers/{name}.yaml`
@@ -295,32 +410,57 @@ def _names(robot, driver):
             raise EnvError("%s name %r: only letters, digits, _ and -, not starting with a digit or -" % (what, n))
 
 
-def plan(repo, robot, driver):
+DRIVER_KIN = {
+    "differential": {
+        "from_profile": "#     max_v: kinematics.max_linear\n#     max_w: kinematics.max_angular\n",
+        "caps": "max_v, max_w",
+        "outputs": "[odom, state]",
+        "outputs_note": "odom is optional: leave it out if the base reports no wheel odometry",
+        "clamp": "Clamp `cmd_vel` to `max_v` / `max_w` from the config.",
+    },
+    "ackermann": {
+        "from_profile": ("#     max_v: kinematics.max_linear\n#     max_reverse: kinematics.max_reverse\n"
+                         "#     wheelbase: kinematics.wheelbase\n"
+                         "#     max_steering_angle: kinematics.max_steering_angle\n"),
+        "caps": "max_v, max_reverse, wheelbase, max_steering_angle",
+        "outputs": "[state]",
+        "outputs_note": "odom is optional: add it only if the base reports odometry",
+        "clamp": ("Ackermann (contract, Ackermann section): `v` capped at `max_v` forward and `max_reverse` backwards; "
+                  "steering\n   = atan(wheelbase * w / v) capped at `max_steering_angle` (C3.steer_capped); |v| ~ 0 "
+                  "-> no turning in place\n   (C3.no_turn_in_place). Convert to the angle the base takes (e.g. "
+                  "the inner wheel's) inside the driver."),
+    },
+}
+
+
+def plan(repo, robot, driver, kinematics="differential", lidar=DEFAULT_LIDAR):
     """[(path, text, executable)] for every file to write; nothing is touched."""
     _names(robot, driver)
-    kw = {"robot": robot, "driver": driver or "TODO", "node_id": robot}
-    files = [(os.path.join("robots", robot, "robot.yaml"), ROBOT_YAML.format(**kw), False),
+    files = [(os.path.join("robots", robot, "robot.yaml"), robot_yaml(repo, robot, driver, kinematics, lidar), False),
              (os.path.join("robots", robot, "kit.yaml"), KIT_YAML.format(robot=robot), False)]
     if driver:
         ev = ", ".join("%s: %s" % (e, e) for e in EVENTS)
         mod = os.path.join("modules", "chassis", driver + "_dora")
         files += [
             (os.path.join("robots", "_drivers", driver + ".yaml"),
-             DRIVER_YAML.format(name=driver, events=ev, not_ready="no_feedback"), False),
-            (os.path.join(mod, "README.md"), MODULE_README.format(name=driver), False),
+             DRIVER_YAML.format(name=driver, events=ev, not_ready="no_feedback",
+                                outputs_pad=" " * max(1, 30 - len(DRIVER_KIN[kinematics]["outputs"])),
+                                **DRIVER_KIN[kinematics]), False),
+            (os.path.join(mod, "README.md"), MODULE_README.format(name=driver, clamp=DRIVER_KIN[kinematics]["clamp"]),
+             False),
             (os.path.join(mod, "double", "fake_%s.py" % driver),
              DOUBLE_PY.format(name=driver, events_tuple=repr(tuple(EVENTS)), not_ready_tuple=repr(tuple(NOT_READY))),
              True)]
     return files
 
 
-def scaffold(repo, robot, driver=None):
+def scaffold(repo, robot, driver=None, kinematics="differential", lidar=DEFAULT_LIDAR):
     """Write the kit under repo. EnvError (writes nothing) on a bad name, a missing repo or an existing target.
     Returns the written paths relative to the repo."""
     repo = os.path.abspath(str(repo))
     if not os.path.isdir(os.path.join(repo, "robots")):
         raise EnvError("--repo %s: no robots/ directory, not a DORA_NAV tree" % repo)
-    files = plan(repo, robot, driver)
+    files = plan(repo, robot, driver, kinematics, lidar)
     targets = [os.path.join("robots", robot)]
     if driver:
         targets.append(os.path.join("modules", "chassis", driver + "_dora"))
@@ -348,10 +488,15 @@ def main(argv=None):
     ap.add_argument("robot", help="profile name = directory robots/<robot>/")
     ap.add_argument("--new-driver", metavar="NAME", help="also scaffold a chassis driver description, node "
                     "module README and hardware double")
+    ap.add_argument("--kinematics", choices=KINEMATICS_TYPES, default="differential",
+                    help="drive type: picks the kinematics, planner and driver template (default: %(default)s)")
+    ap.add_argument("--lidar", default=DEFAULT_LIDAR, metavar="DRIVER",
+                    help="lidar driver (robots/_drivers/<DRIVER>.yaml, kind lidar); one without a built-in IMU gets "
+                    "a sensors.imu block (default: %(default)s)")
     ap.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
     args = ap.parse_args(argv)
     try:
-        written = scaffold(args.repo, args.robot, args.new_driver)
+        written = scaffold(args.repo, args.robot, args.new_driver, args.kinematics, args.lidar)
     except EnvError as e:
         print("new_kit.py: %s" % e, file=sys.stderr)
         return 2

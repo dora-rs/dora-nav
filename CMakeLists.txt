@@ -57,11 +57,25 @@ if(BUILD_DRIVER)
     add_subdirectory(modules/drivers/wit_imu_dora)       # WitMotion HWT9073-485 IMU (Modbus RTU)
 endif()
 
+# Chassis drivers are found, not listed: every modules/chassis/<dir>/CMakeLists.txt is built (sorted by name), so a
+# new C++ driver needs no change here (a Python driver such as hunter_dora has no CMakeLists.txt and no build step).
+# Today: go2_twist_dora (rclcpp inside; its node is skipped without ROS), ranger_dora_node, tracer_dora_node (both
+# share ugv_sdk: whichever comes first adds it). CHASSIS_EXCLUDE names directories to leave out.
+set(CHASSIS_EXCLUDE "dora_mickrobot" CACHE STRING
+    "modules/chassis directories not to build (;-list). dora_mickrobot: needs the serial library, never built here")
 if(BUILD_CHASSIS)
-    # add_subdirectory(modules/chassis/dora_mickrobot)
-    add_subdirectory(modules/chassis/ranger_dora_node)
-    add_subdirectory(modules/chassis/tracer_dora_node)   # reuses ranger_dora_node's ugv_sdk target (adds it if absent)
-    add_subdirectory(modules/chassis/go2_twist_dora)     # Unitree Go2 (rclcpp inside; the node is skipped without ROS)
+    file(GLOB _chassis_cmake RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/modules/chassis
+         ${CMAKE_CURRENT_SOURCE_DIR}/modules/chassis/*/CMakeLists.txt)
+    list(SORT _chassis_cmake)
+    foreach(_f IN LISTS _chassis_cmake)
+        get_filename_component(_dir ${_f} DIRECTORY)
+        if(_dir IN_LIST CHASSIS_EXCLUDE)
+            message(STATUS "chassis driver ${_dir}: excluded (CHASSIS_EXCLUDE)")
+        else()
+            message(STATUS "chassis driver ${_dir}")
+            add_subdirectory(modules/chassis/${_dir})
+        endif()
+    endforeach()
 endif()
 
 if(BUILD_LOCALIZATION)

@@ -15,6 +15,8 @@
 ##   @GEN@                          the directory of the generated node configs, relative to the dataflow: gen
 ##   @MAP_PCD@                      the site's map.pcd (absolute)
 ##   @NAV_LOGGER@                   nav_logger.py as seen from apps/<apps_dir>/ (it lives in apps/common/)
+##   @NAV_LOGGER_ENV@               (alone on a line) env: NAV_LOG_DIR: ~/nvme/<robot_id>_nav/dora_logs; the line is
+##                                  dropped when that is nav_logger's own default (robot_id tracer)
 ## Node paths are relative to apps/<apps_dir>/ (Dora runs every node there). Keep "nodes:" the last top-level key:
 ## apps/common/viz_overlay.py appends the viz bridge node to it.
 # Plan 7 M5: the whole Dora navigation stack (lidar odometry, map localization, A* planning, Regulated Pure Pursuit,
@@ -132,6 +134,7 @@ nodes:
 @CHASSIS_NODE@
   - id: nav_logger
     path: @NAV_LOGGER@
+@NAV_LOGGER_ENV@
     inputs:
       refine_state: loc_refine/state
       refine_initialpose: loc_refine/initialpose

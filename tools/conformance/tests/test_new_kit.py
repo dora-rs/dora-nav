@@ -4,6 +4,7 @@ import stat
 import subprocess
 import sys
 
+import pytest
 import yaml
 
 import new_kit
@@ -187,3 +188,88 @@ def test_scaffold_with_every_field_filled_greps_clean(tmp_path):
             lines.append(code.replace("TODO", "x") + sep + comment)
         open(path, "w").write("".join(lines))
         assert "TODO" not in open(path).read(), rel
+
+
+def _fill(path, src, chassis_src=None):
+    """Replace robots/<x>/robot.yaml's placeholders with the values of the profile at `src` (comments are lost);
+    the chassis block from `chassis_src` when given."""
+    d = yaml.safe_load(open(path))
+    ref = yaml.safe_load(open(src))
+    d["base"] = ref["base"]
+    for k, v in d["kinematics"].items():
+        if v == "TODO":
+            d["kinematics"][k] = ref["kinematics"][k]
+    d["chassis"] = dict(yaml.safe_load(open(chassis_src))["chassis"] if chassis_src else ref["chassis"])
+    for k in ("lidar", "imu"):
+        if k in d["sensors"]:
+            d["sensors"][k] = ref["sensors"][k]
+    d["obstacles"] = ref["obstacles"]
+    for m, v in list(d["modules"].items()):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if x == "TODO":
+                    v[k] = ref["modules"][m][k]
+    yaml.safe_dump(d, open(path, "w"))
+
+
+def test_ackermann_helios_scaffold_shape(tmp_path):
+    """W8 (plan 4 boundary report): an Ackermann car with a lidar without a built-in IMU."""
+    repo = make_repo(tmp_path)
+    p = run_new_kit(repo, "car", "--new-driver", "car_base", "--kinematics", "ackermann", "--lidar",
+                    "rslidar_helios16p")
+    assert p.returncode == 0, p.stderr
+    robot = yaml.safe_load(open(os.path.join(repo, "robots", "car", "robot.yaml")))
+    kin = robot["kinematics"]
+    assert kin["type"] == "ackermann" and "max_angular" not in kin and "rotate_to_heading" not in kin
+    for k in ("wheelbase", "max_steering_angle", "max_linear", "max_reverse"):
+        assert kin[k] == "TODO", k
+    assert "astar_planner" not in robot["modules"]
+    assert robot["modules"]["pure_pursuit"]["yaw_goal_tolerance"] == 0.20
+    lidar = robot["sensors"]["lidar"]
+    assert lidar["driver"] == "rslidar_helios16p" and "imu_in_lidar" not in lidar
+    assert sorted(lidar["network"]) == ["difop_port", "host_ip", "lidar_ip", "msop_port", "nic"]
+    assert robot["sensors"]["imu"] == {"driver": "TODO", "mount": "TODO", "accel_unit": "g", "params": "TODO"}
+    drv_text = open(os.path.join(repo, DRIVER_FILES[0].replace("demo_base", "car_base"))).read()
+    drv = yaml.safe_load(drv_text)
+    assert drv["node"]["outputs"] == ["state"]
+    assert "#     wheelbase: kinematics.wheelbase" in drv_text and "max_w" not in drv_text
+    readme = open(os.path.join(repo, "modules", "chassis", "car_base_dora", "README.md")).read()
+    assert "C3.steer_capped" in readme and "max_reverse" in readme
+
+
+def test_default_scaffold_is_differential_livox(tmp_path):
+    repo = make_repo(tmp_path)
+    assert run_new_kit(repo, "demo", "--new-driver", "demo_base").returncode == 0
+    robot = yaml.safe_load(open(os.path.join(repo, "robots", "demo", "robot.yaml")))
+    assert robot["kinematics"]["type"] == "differential" and "imu" not in robot["sensors"]
+    assert robot["sensors"]["lidar"]["imu_in_lidar"]["xyz"] == [0.011, 0.02329, -0.04412]
+    assert yaml.safe_load(open(os.path.join(repo, DRIVER_FILES[0])))["node"]["outputs"] == ["odom", "state"]
+    text = open(os.path.join(repo, "robots", "demo", "robot.yaml")).read()
+    assert "the only" not in text   # the stale "only type / only lidar the kit knows" comments are gone
+
+
+@pytest.mark.parametrize("kin,lidar,ref", [("differential", "livox_mid360", "tracer_mini"),
+                                           ("ackermann", "rslidar_helios16p", "hunter_se"),
+                                           ("ackermann", "livox_mid360", "ref_ackermann")])
+def test_filled_scaffold_renders(tmp_path, kin, lidar, ref):
+    """Fill each template with a real profile's values: static.profile and static.render pass (the generator's
+    templates are valid profiles once the placeholders are filled, for both kinematics types)."""
+    repo = make_repo(tmp_path)
+    assert run_new_kit(repo, "car", "--kinematics", kin, "--lidar", lidar).returncode == 0
+    path = os.path.join(repo, "robots", "car", "robot.yaml")
+    _fill(path, os.path.join(REPO, "robots", ref, "robot.yaml"),   # a real chassis driver (make_repo has no selftest/)
+          os.path.join(REPO, "robots", "hunter_se", "robot.yaml") if kin == "ackermann" else None)
+    assert todo_paths(repo, "car") == []
+    rs = {r.id: r for r in run_static(repo, "car", "garage_20261121", str(tmp_path / "w"))}
+    for k in ("static.profile", "static.render", "static.chassis_contract"):
+        assert rs[k].result == "PASS", (k, rs[k].evidence)
+
+
+def test_unknown_lidar_or_kinematics_exit_2_and_write_nothing(tmp_path):
+    repo = make_repo(tmp_path)
+    p = run_new_kit(repo, "car", "--lidar", "no_such_lidar")
+    assert p.returncode == 2 and "rslidar_helios16p" in p.stderr   # names the known ones
+    p = run_new_kit(repo, "car", "--lidar", "wit_hwt9073")        # an IMU, not a lidar
+    assert p.returncode == 2
+    assert run_new_kit(repo, "car", "--kinematics", "omni").returncode == 2
+    assert not os.path.exists(os.path.join(repo, "robots", "car"))

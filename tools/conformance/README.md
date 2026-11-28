@@ -20,7 +20,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | `run.py selftest` | 21 个用例：`guard`、`guard_double_args`、`good`、`B1`–`B12`、`tracer_timeout_5s`、`good_ackermann`、`B13`–`B15`、`sim_robot_id`。证明检查抓得住 15 种坏驱动、不会误伤两个好驱动（`B13`–`B15` 和 `good_ackermann` 用阿克曼参考车 `ref_ackermann`，自编的测试协议）。约 15 分钟，报告 `<work>/selftest_report.json`。`--site` 是所有用例用的场地（阿克曼的 L1 用例也用它，L1 不在地图上开），默认 `garage_20261121`（Orin 的地图路径）；别的机器用自己的场地，比如 opt5 用 `garage_20261121_opt5` |
 | `run.py live` | L4 实车清单，一次一步，只在用户说 go 之后运行。参数见 `run.py live --help` 和 `live <步骤> --help` |
 
-`live` 的步骤：`preflight`（只读，查定位可信、重定位跟踪、底盘未武装无故障）、`arm`、`goal --x --y --yaw-deg [--id]`（一个目标，距离不超过 `kit.yaml` 的 `live.max_goal_dist_m`；被打断或目标 ABORTED / CANCELED 时先撤防）、`disarm`、`estop`（车要静止：`chassis_state` 未武装且 1 s 内收到，1 s 内 `map_base` 散布 < 5 cm、至少 2 个位姿；定位静止时也抖 2–3 cm）、`release`、`report --robot R --site S`（把 `live.json` 合进检查报告，写 `report_l4.json`）。它们默认连 UDP 9998，读 `$NAV_LOG_DIR`（默认 `~/nvme/tracer_nav/dora_logs`）里的 `nav_logger` 记录。
+`live` 的步骤：`preflight`（只读，查定位可信、重定位跟踪、底盘未武装无故障）、`arm`、`goal --x --y --yaw-deg [--id]`（一个目标，距离不超过 `kit.yaml` 的 `live.max_goal_dist_m`；被打断或目标 ABORTED / CANCELED 时先撤防）、`disarm`、`estop`（车要静止：`chassis_state` 未武装且 1 s 内收到，1 s 内 `map_base` 散布 < 5 cm、至少 2 个位姿；定位静止时也抖 2–3 cm）、`release`、`report --robot R --site S`（把 `live.json` 合进检查报告，写 `report_l4.json`）。每一步都必须给 `--robot`（不再默认 `tracer_mini`）。它们默认连 UDP 9998，读 `$NAV_LOG_DIR` 里的 `nav_logger` 记录；没设时读这台车自己的目录 `~/nvme/<robot_id>_nav/dora_logs`（和 `tools/profile` 给 `nav_logger` 渲染的一致，Tracer 仍是 `~/nvme/tracer_nav/dora_logs`）。
 
 ## 等级
 

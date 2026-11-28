@@ -281,7 +281,7 @@ def test_selftest_report_write_error_is_exit2(tmp_path, monkeypatch, capsys):
 def test_live_internal_error_is_exit2(tmp_path, monkeypatch, capsys):
     from conflib import live
     monkeypatch.setattr(live, "_dispatch", _crash(ValueError("bad row")))
-    assert runmod.main(["live", "preflight", "--work", str(tmp_path / "w")]) == 2
+    assert runmod.main(["live", "preflight", "--robot", "tracer_mini", "--work", str(tmp_path / "w")]) == 2
     assert "internal error (not a verdict): ValueError: bad row" in capsys.readouterr().err
 
 

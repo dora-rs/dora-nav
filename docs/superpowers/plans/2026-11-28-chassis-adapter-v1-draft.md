@@ -21,7 +21,7 @@
 
 - [x] 对照 `docs/CHASSIS_CONTRACT.md`、`docs/ROBOT_PROFILE.md` 和 `tools/conformance/conflib/static_checks.py`，列出输入、输出、单位、必填状态、时限、能力来源及对应检查。给驱动作者一份可逐条对照的表。（2026-11-28：`CHASSIS_CONTRACT.md` 末尾"对照表（v1）"，21 项；没有自动检查的 4 项：崩溃重启后撤防、坏的急停消息、链路补发、`odom` 格式，交给第 2 步）
 - [x] 在档案加载与 L0 中验证契约版本。覆盖旧档案兼容、显式 v1、未知版本、缺少 `state` 输出，以及带或不带可选 `odom`。确认现有 Tracer golden 结果保持一致。（2026-11-28：`chassis_contract_version`，`render_dataflow.chassis_contract_version`；L0 新检查 `static.chassis_contract`；四个底盘驱动和 `new_kit` 模板都写 1；`tools/profile/tests/test_chassis_contract.py` 13 项 + `test_static.py` 5 项）
-- [ ] 依据边界报告核查接入前置条件。W8 对应脚手架选型，W10 对应 C++ 构建接入，W2 对应 L4 的档案和日志归属。B3/W12 作为选择新雷达时的依赖，使用已支持的传感器组合时记录可复用的驱动。
+- [x] 依据边界报告核查接入前置条件。W8 对应脚手架选型，W10 对应 C++ 构建接入，W2 对应 L4 的档案和日志归属。B3/W12 作为选择新雷达时的依赖，使用已支持的传感器组合时记录可复用的驱动。（2026-11-28：W8、W10、W2 已改；B3/W12 记录在边界报告第 3 节，已支持的组合是 `livox_mid360`（MID360，自带 IMU）和 `rslidar_helios16p`（XYZITRR）+ `wit_hwt9073`）
 
 ### 2. 用现有 L1 验证可观察行为
 

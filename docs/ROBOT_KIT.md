@@ -42,6 +42,8 @@
 
 ```bash
 python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已有就不带 --new-driver
+# 阿克曼车、不带 IMU 的雷达，例如：
+python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ackermann --lidar rslidar_helios16p
 ```
 
 - 生成 `robots/<车>/robot.yaml`（所有物理量是 `TODO`）和 `robots/<车>/kit.yaml`（`claims: 0`）。
@@ -50,7 +52,10 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 - **车已经有草稿**（`robots/<车>/` 已经存在）：不用 `new_kit.py` 生成档案，直接在草稿上填。要对照模板，就生成到一个只有空 `robots/` 目录的临时目录（`mkdir -p <临时目录>/robots`，再 `new_kit.py <车> --new-driver <驱动> --repo <临时目录>`），把需要的部分合进草稿。
 - 草稿有自己的共享测试时（比如第一期的 `tools/profile/tests/test_go2_draft.py`，写死了"驱动未实现"），填完草稿它会失败。规则 7 不许你改它：停下来写进报告，由用户更新（计入人工改动）。写草稿测试的人不要写死"未实现"这类草稿状态。
 - 此时 `python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0` 必然失败：`static.profile` 的证据是 `TODO left: kinematics.max_linear, chassis.params, ...`，列出的就是你要填的字段。`robot.yaml` 的字段写原路径，`kit.yaml` 的前面有 `kit.yaml:`，驱动的前面有 `<驱动>:`。
-- 脚手架的档案是**差速模板**：`kinematics.type: differential`，`modules` 里有 `astar_planner`，雷达是 `livox_mid360` 并带 `imu_in_lidar`。做阿克曼车或换雷达，要自己改，见第 2 步。
+- 模板按两个选项生成：
+  - `--kinematics differential`（默认）：结构照 `robots/tracer_mini`，`modules` 里有 `astar_planner`，驱动输出 `[odom, state]`。
+  - `--kinematics ackermann`：结构照 `robots/hunter_se`，要填 `wheelbase`、`max_steering_angle`（中心角）、`max_reverse`，不写 `max_angular`；规划器是 Hybrid-A*，`pure_pursuit` 带上阿克曼车用过的到点容差；驱动输出 `[state]`，`from_profile` 带上轴距、转角和倒车上限。
+  - `--lidar <驱动>`（默认 `livox_mid360`）：必须是 `robots/_drivers/` 里已有的雷达驱动。`network` 的字段按驱动要读的生成（比如 Helios 要 `msop_port`、`difop_port`）。雷达自带 IMU 时生成 `imu_in_lidar`，不带时生成独立的 `sensors.imu` 块（填一个 `kind: imu` 的驱动）。新型号的雷达要先写驱动，见第 2 步。
 - 填完 YAML 里的 `TODO` 以后，再对 `double/fake_<驱动>.py` 和节点源码执行 `grep -rn TODO`：这些 `TODO` 工具扫不到，要自己清掉。
 
 ## 第 2 步：档案 `robot.yaml`
@@ -58,8 +63,8 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 字段表见 `docs/ROBOT_PROFILE.md`。你要做的：
 
 1. 填 `base.footprint`、`kinematics.max_linear` / `max_angular`、`chassis.params`、`sensors.lidar.mount` 和 `network`、`obstacles`。角度用弧度，位姿写 `{xyz: [x, y, z], rpy: [r, p, y]}`。
-   - **阿克曼车**：`kinematics.type` 改成 `ackermann`，加 `wheelbase`（m）、`max_steering_angle`（rad，**等效中心角**，范围 (0, π/2)）、`max_reverse`（m/s，0 ≤ … ≤ `max_linear`，不写 = 0 = 不倒车）；`max_angular` 可以删掉（派生为 `max_linear / min_turning_radius`），不要自己写最小转弯半径（派生值 `min_turning_radius = wheelbase / tan(max_steering_angle)`，写了报错）。`base_footprint` 取**后轴中点**在地面上的投影，`base.footprint` 的坐标都相对它（车头在 +x）。差速车写这几个字段，或阿克曼车缺任何一个必填字段，都报错。
-   - **规划器**：把 `modules.astar_planner`（脚手架里有）**换成** `modules.hybrid_astar`，或者直接删掉：阿克曼车写 `astar_planner` 报错（它的规划器是 Hybrid-A*）。`hybrid_astar` 的键见 `modules/planner/global_planner/hybrid_astar_dora/README.md`，多数车不用调，默认值就能用（`turning_radius_margin` 默认 0.2 m、`resend_period_s` 默认 1 s）。
+   - **阿克曼车**（`new_kit.py --kinematics ackermann` 生成的模板已经是这样，只填 `TODO`；从差速模板改时照这里）：`kinematics.type` 改成 `ackermann`，加 `wheelbase`（m）、`max_steering_angle`（rad，**等效中心角**，范围 (0, π/2)）、`max_reverse`（m/s，0 ≤ … ≤ `max_linear`，不写 = 0 = 不倒车）；`max_angular` 可以删掉（派生为 `max_linear / min_turning_radius`），不要自己写最小转弯半径（派生值 `min_turning_radius = wheelbase / tan(max_steering_angle)`，写了报错）。`base_footprint` 取**后轴中点**在地面上的投影，`base.footprint` 的坐标都相对它（车头在 +x）。差速车写这几个字段，或阿克曼车缺任何一个必填字段，都报错。
+   - **规划器**：把 `modules.astar_planner`（差速模板里有，阿克曼模板没有）**换成** `modules.hybrid_astar`，或者直接删掉：阿克曼车写 `astar_planner` 报错（它的规划器是 Hybrid-A*）。`hybrid_astar` 的键见 `modules/planner/global_planner/hybrid_astar_dora/README.md`，多数车不用调，默认值就能用（`turning_radius_margin` 默认 0.2 m、`resend_period_s` 默认 1 s）。
    - **目标容差**：阿克曼车的 `modules.pure_pursuit` 要放宽到 `xy_goal_tolerance: 0.10`、`yaw_goal_tolerance: 0.20`（`robots/ref_ackermann/robot.yaml` 的值，那里写了为什么），不然掉头类目标会 `ABORTED`；`path_timeout_s` 保持 2.5（规划器每 1 s 重发一次路径）。`cusp_dwell_s`、`cusp_tolerance` 用代码默认值，档案不能调。
    - **已知限制**：`max_reverse` 为 0 的阿克曼车，规划器对需要倒车才能到的目标直接报 `no_path`（没有只前进的搜索），所以 `test_goals`（第 5 步）只能选不用倒车就能到的点。
    - **独立 IMU**：雷达没有内置 IMU（雷达驱动描述的 `node.outputs` 里没有 `imu`）时，必须写 `sensors.imu: {driver, mount, accel_unit, params}`（`mount` 在 `base_footprint` 下；`params` 是 IMU 驱动要的键，如串口），并**去掉** `sensors.lidar.imu_in_lidar`（同时写两个是错误）；没写时生成报错，指出缺 `sensors.imu`。雷达到 IMU 的外参、super_lio 和 hdl 的外参都由两个 `mount` 派生，不要手写。

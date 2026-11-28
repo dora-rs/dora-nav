@@ -37,6 +37,24 @@ NAV_LOGGER_PATH = "../common/nav_logger.py"   # @NAV_LOGGER@: nav_logger.py live
 def nav_logger_path(robot):
     """@NAV_LOGGER@ for a robot: nav_logger.py relative to apps/<apps_dir>/."""
     return "nav_logger.py" if robot["apps_dir"] == "tracer" else NAV_LOGGER_PATH
+
+
+NAV_LOGGER_DEFAULT_DIR = "~/nvme/tracer_nav/dora_logs"   # apps/common/nav_logger.py's own default (no NAV_LOG_DIR)
+NAV_LOG_DIR_FMT = "~/nvme/%s_nav/dora_logs"              # each robot's own: robot_id (tracer -> the default above)
+
+
+def nav_log_dir(robot):
+    """The directory nav_logger writes the nav (and localization) runs to for this robot, "~"-relative, one per
+    robot_id so an L4 run never reads another robot's log (tools/conformance/conflib/live.py reads it the same way)."""
+    return NAV_LOG_DIR_FMT % robot["robot_id"]
+
+
+def nav_logger_env(log_dir):
+    """@NAV_LOGGER_ENV@: nav_logger's env block, or "" (line dropped) when the logger's default is that directory
+    (the Tracer's dataflow stays as its golden file)."""
+    if log_dir is None or log_dir == NAV_LOGGER_DEFAULT_DIR:
+        return ""
+    return "    env:\n      NAV_LOG_DIR: %s" % _scalar(log_dir)
 GEN_DIR = "gen"                       # node configs, next to the dataflow: apps/<apps_dir>/gen/
 DATAFLOW_SUFFIX = ".gen.yml"
 DECLARED_ENV = ("NAV_VIZ_CMD_GOAL_ENABLED",)   # the only variables a render reads (NAV_VIZ_BRIDGE_CONFIG: autostart.sh)
@@ -333,7 +351,8 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
     (<dataflow_name>-mapping.gen.yml / -localization.gen.yml): sensors, super_lio or the localization chain, and a
     nav_logger -- no chassis, no planner, no controller. mapping: site is None (none exists before a map is made),
     map_dir (absolute) is where super_lio saves map.pcd and nav_logger writes <map_dir>/log. localization: log_dir
-    (absolute, optional) is nav_logger's NAV_LOG_DIR; without it the logger keeps its own default, as in nav."""
+    (absolute, optional) is nav_logger's NAV_LOG_DIR. nav, and localization without log_dir: the robot's own
+    nav_log_dir(robot)."""
     if flow not in FLOWS:
         raise ProfileError("--flow: expected one of %s, got %r" % (", ".join(FLOWS), flow))
     nav = flow == "nav"
@@ -394,8 +413,8 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
         inline["@LOG_DIR@"] = _scalar(os.path.join(map_dir, "log"))
     else:
         inline["@MAP_PCD@"] = _scalar(pcd)
-    if flow == "localization":
-        blocks["@NAV_LOGGER_ENV@"] = "    env:\n      NAV_LOG_DIR: %s" % _scalar(log_dir) if log_dir else ""
+    if flow != "mapping":
+        blocks["@NAV_LOGGER_ENV@"] = nav_logger_env(log_dir or nav_log_dir(robot))
 
     template = FLOW_TEMPLATES[flow]
     lines = _expand(repo, template, blocks, inline)

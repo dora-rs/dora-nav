@@ -33,7 +33,7 @@
 source ~/dora-lab/env.sh
 bash apps/tracer/install_autostart.sh            # 装 systemd 用户单元（不 enable）；--enable 才开机自启
 systemctl --user start dora-nav                  # 或手动：bash apps/tracer/autostart.sh
-# 等 loc_trust 可信（日志 ~/nvme/tracer_nav/dora_logs/<时间>/trust.jsonl，status 0）
+# 等 loc_trust 可信（日志 ~/nvme/<robot_id>_nav/dora_logs/<时间>/trust.jsonl，Tracer 是 tracer_nav；status 0）
 tools/tracer_ctl.py arm                          # 武装：安全门 + 底盘（底盘先检查：无故障、非遥控模式、电池 ≥ 22 V）；打印 ok 才算送到
 tools/tracer_ctl.py goal 0 1.0 0 --id P          # 目标（地图坐标 m、朝向度）；新图点位 P5 (0,0) P (0,1) Q (1.5,1.5) R (3,0.5)
 tools/tracer_ctl.py estop / release / disarm     # 急停（也撤防，松开后要重新 arm）/ 松开 / 撤防

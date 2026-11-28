@@ -98,7 +98,9 @@ def test_localization_flow_rig():
     assert {"hdl", "loc_refine", "loc_trust", "pose_fuser", "nav_logger", "navcmd", "super_lio"} <= set(n)
     assert set(n) == {nav_lidar(nav), nav_imu(nav), "super_lio", "hdl", "pose_fuser", "loc_refine", "loc_trust",
                       "navcmd", "nav_logger"}
-    assert "env" not in n["nav_logger"]                                   # no --log-dir: the logger's own default
+    # no --log-dir: the robot's own directory, as nav (W2: by robot_id)
+    assert n["nav_logger"]["env"] == {"NAV_LOG_DIR": "~/nvme/%s_nav/dora_logs" % RIG["robot_id"]}
+    assert nodes(render_dataflow(RIG, SITE, REPO))["nav_logger"]["env"] == n["nav_logger"]["env"]
     assert set(n["nav_logger"]["inputs"]) >= {"refine_state", "refine_initialpose", "trust", "map_base", "hdl_pose",
                                               "lio_odom"}
     for name, src in n["nav_logger"]["inputs"].items():                   # the nav template's wiring, input by input
@@ -197,3 +199,15 @@ def test_nav_logger_path_follows_apps_dir():
 def test_mapping_and_localization_flows_reach_the_shared_logger():
     for text in (mapping(RIG), localization(RIG)):
         assert nodes(text)["nav_logger"]["path"] == "../common/nav_logger.py"
+
+
+def test_nav_logger_dir_by_robot_id():
+    """W2 (plan 4 boundary report): every robot's nav_logger writes to ~/nvme/<robot_id>_nav/dora_logs; for the
+    Tracer (robot_id tracer) that is the logger's own default, so its dataflow has no env (golden unchanged)."""
+    tracer = load_robot(os.path.join(REPO, "robots", "tracer_mini", "robot.yaml"))
+    hunter = load_robot(os.path.join(REPO, "robots", "hunter_se", "robot.yaml"))
+    assert "env" not in nodes(render_dataflow(tracer, load_site(os.path.join(REPO, "sites", "garage_20261121",
+                                                                            "site.yaml")), REPO))["nav_logger"]
+    hsite = load_site(os.path.join(REPO, "sites", "area_3p2x4p6_20261127", "site.yaml"))
+    assert nodes(render_dataflow(hunter, hsite, REPO))["nav_logger"]["env"] == \
+        {"NAV_LOG_DIR": "~/nvme/hunter_nav/dora_logs"}
