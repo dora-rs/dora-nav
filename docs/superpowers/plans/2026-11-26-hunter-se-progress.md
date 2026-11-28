@@ -19,7 +19,7 @@
 | 1.4 WIT 驱动 | 代码完成，第 6 步等用户 go | `3854ed5`；GTest 11（含伪终端上的超时、CRC 错、拔插）+ `no_ros_wit_imu_dora`；pytest 6 + 4 |
 | 1.5 super_lio 读 XYZITRR | 完成 | `63e62eb`；GTest 6；`super_lio_provenance` 过（核心没动） |
 | 1.6 hdl 读 XYZITRR | 完成 | `2fe957d`；GTest 3；不认识的 `input_format` 启动时报错 |
-| 1.7 传感器档案和台架 | 第 1–3 步完成，第 4–5 步等硬件和 go | `da40a17`；台架文件在 `~/nvme/dora-lab/hunter/bench/` |
+| 1.7 传感器档案和台架 | 完成（2026-11-27，在 Xavier 上） | `da40a17`；第 4–5 步：Xavier 容器里 120 s，传感器装在 Hunter 上、车在地上不动、没有底盘节点。IMU 199.5 Hz，点云 10.00 Hz，super_lio 最后 60 s 位置散布 0.010 m（600 个位姿）、偏航散布 0.21°，坏 JSON 0，节点日志里没有坏帧。档案改成 eth0 / 10.0.0.100 / 雷达 10.0.0.200 / 6699 / 7788、IMU 230400。停止时 rslidar 崩溃（`stop()` 第二次 `join` 抛 EINVAL；IMU 解析线程从不 `join`），已修 `source_driver.hpp`，复跑后数据流 Finished。台架文件在 `/home/demo/dora_nav_x/work/hunter_bench/` |
 | 1.8 回归和进度 | 完成（第 3 步由计划 2 Task 12 补上） | 完整编译 8 分 23 秒；ctest 380/380；pytest 985；viz_overlay 76；四个新的或改过的节点 `ldd` 里没有 `/opt/ros`。第 3 步（Tracer L2）：计划 2 Task 12 在 `7411c0e`（包含计划 1 的全部提交）跑过，退出码 0，`level: L2`，43 PASS |
 
 ## 计划 2：阿克曼框架（`2026-11-27-hunter-se-p2-ackermann.md`）
@@ -156,6 +156,7 @@ L2 的四个目标（一个接一个，从上一个目标的终点出发；限�
 
 - 2026-11-26：设计批准（`49e1f05`）；路线图和计划 1 批准，由主控在会话里执行（`acea55b`）。
 - 2026-11-27：测试目标：L2 的 `test_goals` 用 A 直走、B 侧移、C 转 90°、D 掉头四种；L4 先做 A–C，D 放最后、可选。
+- 2026-11-27（Xavier 会话）：Hunter 用 AGX Xavier（容器 `dora-nav-dev:22.04`），不用 Orin。IMU 不改设置，保持出厂的 230400，写进档案。ref_ackermann 保持轴距 0.6（不改成 Hunter 的 0.55）。同意 eth0 改为 10.0.0.100/24（雷达 10.0.0.200 的网段，去掉 eth0 的网关和 DNS），同意台架实跑。车在地上。
 - 2026-11-27：硬件先不接，Orin 留在 Tracer 上。顺序：先写并做计划 2（阿克曼框架，只用仿真和 vcan0）；传感器台架在桌上搭，Orin 不动；Hunter 的 CAN 和 Orin 换车等到计划 3（建图）。
 
 ## 执行中的裁定（详见执行账本）
