@@ -183,11 +183,17 @@ def test_cli_flow_arguments(repo):  # noqa: F811
 
 
 def test_nav_logger_path_follows_apps_dir():
-    # nav_logger.py lives in apps/tracer/ and nodes run in apps/<apps_dir>/: the nav flow of any other apps_dir must
-    # reach it through ../tracer/ (the bare name only resolved for the Tracer; found running the Hunter on 2026-11-28)
+    # nav_logger.py lives in apps/common/ and nodes run in apps/<apps_dir>/: the nav flow of any other apps_dir must
+    # reach it through ../common/ (the bare name only resolved for the Tracer, whose apps/tracer/nav_logger.py links
+    # to it; found running the Hunter on 2026-11-28)
     hunter = load_robot(os.path.join(REPO, "robots", "hunter_se", "robot.yaml"))
-    for robot, want in ((TRACER, "nav_logger.py"), (RIG, "../tracer/nav_logger.py"),
-                        (hunter, "../tracer/nav_logger.py")):
+    for robot, want in ((TRACER, "nav_logger.py"), (RIG, "../common/nav_logger.py"),
+                        (hunter, "../common/nav_logger.py")):
         path = nodes(render_dataflow(robot, SITE, REPO))["nav_logger"]["path"]
         assert path == want
         assert os.path.isfile(os.path.normpath(os.path.join(REPO, "apps", robot["apps_dir"], path)))
+
+
+def test_mapping_and_localization_flows_reach_the_shared_logger():
+    for text in (mapping(RIG), localization(RIG)):
+        assert nodes(text)["nav_logger"]["path"] == "../common/nav_logger.py"

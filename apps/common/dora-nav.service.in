@@ -1,0 +1,22 @@
+# Plan 7 M5 + robot profile: the Dora navigation dataflow of one robot. The base is NOT armed at boot.
+# Written by apps/common/install_autostart.sh <apps_dir> to ~/.config/systemd/user/dora-nav.service, from the app
+# directory's render (gen/bringup.env): the robot id, the app directory and the user units that use the same lidar /
+# chassis (bringup.conflicting_user_units in robots/<robot>/robot.yaml). Conflicts= makes systemd stop the other one
+# when either starts (dora-nav stops through autostop.sh: zeros + standby if armed); autostart.sh also refuses while
+# one is active. ROBOT and SITE come from ~/.config/dora-nav/env.
+[Unit]
+Description=Dora navigation dataflow (@ROBOT_ID@, unarmed at boot)
+After=default.target
+@CONFLICTS@
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/dora-nav/env
+Environment=NAV_APPS_DIR=@APPS_DIR@
+RemainAfterExit=yes
+ExecStart=@SCRIPTS@/autostart.sh
+ExecStop=@SCRIPTS@/autostop.sh
+TimeoutStartSec=900
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

@@ -33,8 +33,8 @@ ROBOT_YAML = """\
 # is on this robot and how you measured it.
 robot: {robot}                    # must equal this directory's name
 robot_id: {robot}                 # Studio / Zenoh dviz/<robot_id>/..., dataflow name prefix
-# apps_dir and dataflow_name default to robot_id and <robot_id>-nav. The boot scripts (apps/tracer/autostart.sh) serve
-# only apps_dir: tracer + dataflow_name: tracer-nav today; leave them out until that changes (docs/ROBOT_PROFILE.md).
+# apps_dir and dataflow_name default to robot_id and <robot_id>-nav. The boot scripts are shared (apps/common/,
+# NAV_APPS_DIR = apps_dir; docs/ROBOT_PROFILE.md "开机").
 
 base:
   footprint: TODO                 # convex polygon [[x, y], ...] (>= 3 points) in base_footprint, the body outline

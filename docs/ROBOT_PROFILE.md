@@ -124,7 +124,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
    - **`lio.map.*` 五个键由生成器强制：** `save_map: true`、`save_map_dir: <地图目录>`、`map_name: map.pcd`、`if_filter: true`、`ds_size: 0.05`。`robot.yaml` 里 `modules.super_lio` 对这五个键写的任何值，建图流里都**不起作用**（不报错也不提示）；别的 `super_lio` 参数照常生效。
    - **`if_filter: true` 存的是 LIO 降采样后的扫描**（体素 `lio.sensor.voxel_fliter_size`），所以地图的点密度跟着这个体素走，不是雷达的原始密度。做完栅格要看 `map.pgm` 里的墙连不连续。
    - **一次建图一个 `--map-dir`**：每次重试换一个新的地图目录，这样失败的重试不会留下上一次的 `map.pcd`（要复用同一个目录，就对一下 `map.pcd` 的修改时间是不是在这次运行的时间之后）。
-   - 里程计轨迹由 `nav_logger`（`apps/tracer/nav_logger.py`，数据流里写成 `../tracer/nav_logger.py`）写到 `<地图目录>/log/<YYYYmmdd_HHMMSS>/lio_odom.jsonl`。
+   - 里程计轨迹由 `nav_logger`（`apps/common/nav_logger.py`，数据流里写成 `../common/nav_logger.py`）写到 `<地图目录>/log/<YYYYmmdd_HHMMSS>/lio_odom.jsonl`。
 2. **车停在起点标记上，启动。** 在 `apps/<apps_dir>/` 里：
    ```bash
    dora start <dataflow_name>-mapping.gen.yml --name <dataflow_name>-mapping
@@ -203,18 +203,20 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
 
 ## 开机
 
-`apps/tracer/autostart.sh`（`dora-nav.service` 的 ExecStart）每次启动先生成，再按 `gen/bringup.env` 等待、启动。`~/.config/dora-nav/env` 里可以写 `ROBOT=` 和 `SITE=` 选档案，不写就是 `tracer_mini` 和 `garage_20261121`。
+开机脚本是所有车共用的，在 `apps/common/`：`autostart.sh`（`dora-nav.service` 的 ExecStart）每次启动先生成，再按 `gen/bringup.env` 等待、启动；`autostop.sh` 是 ExecStop。它们从环境（`~/.config/dora-nav/env`，单元的 `EnvironmentFile=`）读：
+- `ROBOT`、`SITE`：档案和场地，必须写；
+- `NAV_APPS_DIR`：档案的 `apps_dir`（`apps/` 下的目录名，或绝对路径），单元里已经写好（见下面"装单元"），手动运行时要给；
+- `NAV_ENV_SH`：`dora up` 前要 source 的环境脚本，默认 `$HOME/dora-lab/env.sh`（Orin）；Xavier 的容器里是 `/home/demo/dora_nav_x/scripts/env.sh`。
+
+`apps/tracer/autostart.sh`、`autostop.sh`、`install_autostart.sh` 是 Tracer 的薄包装：`ROBOT`、`SITE` 不写时仍是 `tracer_mini` 和 `garage_20261121`，`NAV_APPS_DIR` 是 `apps/tracer`。Orin 上已装的单元用的就是这两个路径，行为和以前一样。
 
 - **生成限时：** `render.py` 在 `timeout -k 5 60` 下运行，60 s 没结束就发 SIGTERM，再过 5 s 发 SIGKILL，按生成失败处理（原因写 `render.py timed out after 60 s`），不会卡住开机直到 systemd 的 `TimeoutStartSec`。
 - **生成失败时**用上次成功生成的结果（完整、而且是同一档案和场地的），stderr 打印 `dora-nav: profile render failed (<原因>) -- using the last good render <RENDER_ID> for <档案>/<场地> (file time <时间>, may predate NTP)`。开机时还没对时（没有 RTC 电池），文件时间可能是 1970 年那段时间写的，所以以 render id 为准。没有可用的结果就不启动，退出码 1。
-- **停止：** `autostart.sh` 在第一次 `dora start` 之前把数据流名写进 `apps/tracer/.started_name`（不进版本库）。`autostop.sh`（单元的 ExecStop）停这个名字，再 `dora destroy`。文件不在、读不了、或者内容不是一个只含字母、数字、`_`、`-`（不以 `-` 开头）的名字时，停 `tracer-nav` 并在 stderr 说明。`autostop.sh` 在 `dora destroy` 之前不会因为任何错误退出。
+- **等时钟：** 要年份 ≥ 2026 且 `timedatectl` 报 `NTPSynchronized=yes`（Orin 没有 RTC 电池，对时前是 1970 年）。`timedatectl` 答不上来时（没有 systemd，比如在容器里）只看年份，stderr 说一次。
+- **停止：** `autostart.sh` 在第一次 `dora start` 之前把数据流名写进 `<app 目录>/.started_name`（不进版本库）。`autostop.sh` 停这个名字，再 `dora destroy`。记录不在、读不了、或者不是一个只含字母、数字、`_`、`-`（不以 `-` 开头）的名字时，停 `<app 目录>/gen/bringup.env` 里的 `DATAFLOW_NAME`；那个也没有才停 `tracer-nav`，都在 stderr 说明。`autostop.sh` 在 `dora destroy` 之前不会因为任何错误退出。
+- **装单元：** `bash apps/common/install_autostart.sh <apps_dir> [--enable]`（Tracer：`bash apps/tracer/install_autostart.sh`）。要先生成过（它读 `apps/<apps_dir>/gen/bringup.env`）：单元的描述写 `robot_id`，`Environment=NAV_APPS_DIR=<apps_dir>`，`Conflicts=` 和 `--enable` 的检查来自 `bringup.conflicting_user_units`。改了这一项要重新生成，再重新装单元。要用户级 systemd；容器里没有 systemd 时，由宿主机自己的服务（比如 `docker exec`）带同样的环境运行 `autostart.sh` / `autostop.sh`。
 
-详见 `apps/tracer/README.md`。
-
-**现在的开机脚本只服务 Tracer**，档案里有三处要和脚本对上：
-- `apps_dir` 必须是 `tracer`：`autostart.sh` 只启动它所在目录 `apps/tracer/` 里的生成结果，`apps_dir` 不是 `tracer` 的档案生成后会被拒绝启动（"the profile's apps_dir must be tracer"）。`autostart.sh`、`autostop.sh`、`viz_overlay.py`、`viz_bridge.yml.in`、`nav_logger.py` 现在都在 `apps/tracer/`；第二台车要上车时再把它们挪到公共目录。
-- `dataflow_name` 保持 `tracer-nav`：`autostop.sh` 停的是记录下来的名字，但记录缺失时退回 `tracer-nav`；Studio 的回放脚本在 `tracer-nav` 运行时拒绝启动；运行手册和工具里也写的是它。
-- `bringup.conflicting_user_units`（`superlio-loc`、`tracer-loc`）只决定 `autostart.sh` 拒绝启动的条件。单元模板 `apps/tracer/dora-nav.service.in` 的 `Conflicts=` 和 `install_autostart.sh --enable` 的检查是写死的同样两个名字（systemd 不读档案）。改了这一项，要同时改这两处，再重新运行 `install_autostart.sh`。
+`apps_dir` 和 `dataflow_name` 可以按车来写（默认 `robot_id` 和 `<robot_id>-nav`）。`nav_logger.py`、`viz_overlay.py`、`viz_bridge.yml.in` 也在 `apps/common/`（`apps/tracer/nav_logger.py` 是指过去的链接，Tracer 的数据流写的是不带目录的名字）。详见 `apps/common/README.md`。
 
 ## 怎么加一台车
 
@@ -246,13 +248,13 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
    python3 tools/profile/render.py --robot <新档案名> --site <场地>                                   # 数据流（驱动都实现了才行）
    ```
    对照生成的配置看派生值（雷达外参、限速、轮廓、IP）是否合理。第二条写进 `apps/<apps_dir>/`：不要在车上正在用的检出里对 `apps_dir: tracer` 的档案这样检查（会换掉车上的生成结果，见"命令行"的"在车上手动生成"），在开发用的检出里做。
-5. **上车。** 在 `~/.config/dora-nav/env` 写 `ROBOT=<新档案名>`、`SITE=<场地>`，重启 `dora-nav`。现在只适用于 `apps_dir: tracer`、`dataflow_name: tracer-nav` 的档案（见上面"开机"）；别的车要先把开机脚本挪到公共目录。只换场地（`SITE=`）不受影响。
+5. **上车。** 生成一次，`bash apps/common/install_autostart.sh <apps_dir>`，在 `~/.config/dora-nav/env` 写 `ROBOT=<新档案名>`、`SITE=<场地>`，`systemctl --user start dora-nav`（见上面"开机"）。
 
 ## 一致性测试
 
 ```bash
 python3 -m pytest -q tools/profile/tests                    # 档案、生成器、Go2 档案、切换
-cd apps/tracer && python3 -m pytest -q test_viz_overlay.py  # 开机脚本（干跑）和可视化桥叠加
+cd apps/common && python3 -m pytest -q test_viz_overlay.py  # 开机脚本（干跑）、单元、等时钟和可视化桥叠加
 ctest --test-dir <构建目录>                                  # 节点单元测试；4 个读 tests/golden/tracer_mini/
 ```
 
@@ -263,7 +265,7 @@ ctest --test-dir <构建目录>                                  # 节点单元�
 - `test_schema.py`、`test_geometry.py`：字段校验；位姿复合、求逆和带转角的安装（Go2 的 15° 俯仰按 4×4 矩阵手算比对）。
 - `test_go2_draft.py`：Go2 档案（第一期是草稿，第二期起是 Go2 套件的档案）能通过校验，`--configs-only` 生成全部节点配置，包括 `chassis.json`（链路参数来自档案，`max_v`、`max_w` 来自 `kinematics`），斜装雷达一路带到 hdl 和 super_lio（hdl 的 `lidar_to_base_link` 俯仰是 −0.2618）；生成的 `pure_pursuit.json` 打开碰撞检查、有停车区，安全项和 Tracer 相同（`go2_draft_has_collision_stop`）。完整生成拒绝未实现的驱动由 `test_golden_dataflow.py`（`tracer_agilex`）测。
 - `test_switch.py`：以前的手写配置只在 `tests/golden/tracer_mini/`；节点不带参数时读模块的中性默认文件；gtest 读基准文件；仿真读 `apps/sim_gen/`。
-- `apps/tracer/test_viz_overlay.py`：开机脚本先生成再启动生成的数据流；生成失败或超时（`timeout -k 5 60`）时用或不用上次的结果（提示里有 render id）；名字、等待条件、要拒绝的单元都来自 `bringup.env`；`.started_name` 的记录和 `autostop.sh` 停的名字（干跑）；可视化桥叠加和各种回退。
+- `apps/common/test_viz_overlay.py`：开机脚本先生成再启动生成的数据流（经 Tracer 的包装，也直接给另一台车：`go2_mid360` 从 `apps/go2/` 启动和停止）；`NAV_APPS_DIR` 指错目录时拒绝；没有 systemd 时等时钟只看年份；单元按生成结果写；生成失败或超时（`timeout -k 5 60`）时用或不用上次的结果（提示里有 render id）；名字、等待条件、要拒绝的单元都来自 `bringup.env`；`.started_name` 的记录和 `autostop.sh` 停的名字（干跑）；可视化桥叠加和各种回退。
 - `test_golden_configs.py::test_rendered_lidar_json_has_no_comment`：生成的 `lidar.json` 没有 `_comment`。
 
 改了档案、模板或模块默认值以后，`test_golden_*` 会指出和以前 Tracer 配置的每一处差别。Tracer 的行为有意改变时，要同时改测试并写明原因。

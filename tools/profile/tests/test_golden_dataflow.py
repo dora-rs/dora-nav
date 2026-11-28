@@ -215,7 +215,7 @@ def test_dataflow_header_and_shape():
 
 
 def load_viz_overlay():
-    spec = importlib.util.spec_from_file_location("viz_overlay", os.path.join(REPO, "apps", "tracer", "viz_overlay.py"))
+    spec = importlib.util.spec_from_file_location("viz_overlay", os.path.join(REPO, "apps", "common", "viz_overlay.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -223,7 +223,7 @@ def load_viz_overlay():
 
 def test_viz_bridge_inputs_find_their_sources():
     viz = load_viz_overlay()
-    with open(os.path.join(REPO, "apps", "tracer", "viz_bridge.yml.in")) as f:
+    with open(os.path.join(REPO, "apps", "common", "viz_bridge.yml.in")) as f:
         overlay = f.read()
     # autostart.sh fills @CHASSIS@ with CHASSIS_NODE from bringup.env, which is chassis.node_id
     assert "@CHASSIS@" in overlay

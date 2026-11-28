@@ -69,7 +69,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动>     # 驱动已
 3. `modules` 的安全项**一项不能少**（模板里已有）：`use_collision_detection: true`、`stop_zone_max_points`、`max_allowed_time_to_collision`、`path_timeout_s`、`scan_timeout_s`、`pose_timeout_s`。模块的中性默认值不做碰撞检查、不查路径和激光是否过期，只给仿真用。`static.rpp_safety` 会检查。
 4. 差速车：`astar_planner` 的 `inflation_radius`、`goal_tolerance` 按车体和通道定，对照 `robots/tracer_mini/robot.yaml` 里的注释。阿克曼车：见上面的 `hybrid_astar` 和目标容差，对照 `robots/ref_ackermann/robot.yaml`。
 5. 有模型就加 `studio.model`（模板里是注释）。
-6. 不写 `apps_dir` 和 `dataflow_name`：开机脚本现在只服务 `tracer`（见 `ROBOT_PROFILE.md` "开机"）。
+6. `apps_dir` 和 `dataflow_name` 可以不写（默认 `robot_id` 和 `<robot_id>-nav`）。开机脚本是共用的（`apps/common/`，见 `ROBOT_PROFILE.md` "开机"）。
 
 **物理量只写在档案里。** 限速、轮廓、轴距、最大转向角、倒车限速、安装位姿、IP 都只有这一处；`modules.*` 里写了派生值（比如 `pure_pursuit.max_angular_vel`）生成器会报错，并告诉你该改哪个字段。别在驱动配置、节点代码或脚本里再写一份。
 

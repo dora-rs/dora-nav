@@ -1,7 +1,7 @@
 ## Template of the mapping dataflow, rendered by tools/profile/profile_lib/render_dataflow.py (flow "mapping") into
 ## apps/<apps_dir>/<dataflow_name>-mapping.gen.yml. Lines starting with "##" stay here; every other line is copied.
 ## Placeholders as in dataflow_common.yml, and:
-##   @NAV_LOGGER@   nav_logger.py as seen from apps/<apps_dir>/ (it lives in apps/tracer/)
+##   @NAV_LOGGER@   nav_logger.py as seen from apps/<apps_dir>/ (it lives in apps/common/)
 ##   @LOG_DIR@      <--map-dir>/log, where nav_logger writes its run directory
 ## No chassis, no planner, no controller: the car is only driven by the user's RC remote. The map is saved by
 ## super_lio (gen/super_lio_mapping.yaml: lio.map.save_map) only when dora stops the dataflow gracefully

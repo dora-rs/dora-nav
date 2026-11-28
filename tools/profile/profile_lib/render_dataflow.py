@@ -29,8 +29,9 @@ BRIDGE_TEMPLATE = TEMPLATES + "/bridge.json"
 FLOWS = ("nav", "mapping", "localization")      # nav: the navigation dataflow; the others never move the car
 FLOW_TEMPLATES = {"nav": DATAFLOW_TEMPLATE, "mapping": TEMPLATES + "/dataflow_mapping.yml",
                   "localization": TEMPLATES + "/dataflow_localization.yml"}
-NAV_LOGGER_PATH = "../tracer/nav_logger.py"   # @NAV_LOGGER@: nav_logger.py lives in apps/tracer/, and nodes run in
+NAV_LOGGER_PATH = "../common/nav_logger.py"   # @NAV_LOGGER@: nav_logger.py lives in apps/common/, and nodes run in
                                               # apps/<apps_dir>/; the nav flow of apps_dir tracer keeps the bare name
+                                              # (apps/tracer/nav_logger.py links to it; the Tracer's golden dataflow)
 
 
 def nav_logger_path(robot):
@@ -368,8 +369,8 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
         blocks["@CHASSIS_NODE@"] = _emit_node(_node_block("chassis", drivers["chassis"][0], drivers["chassis"][1],
                                                           chassis_id, subst))
     inline = dict(subst)
-    # nav: the bare name for apps_dir tracer (its golden file), ../tracer/ otherwise; mapping / localization always
-    # ../tracer/ (as they were written)
+    # nav: the bare name for apps_dir tracer (its golden file), ../common/ otherwise; mapping / localization always
+    # ../common/
     inline["@NAV_LOGGER@"] = nav_logger_path(robot) if nav else NAV_LOGGER_PATH
     if flow == "mapping":
         inline["@LOG_DIR@"] = _scalar(os.path.join(map_dir, "log"))

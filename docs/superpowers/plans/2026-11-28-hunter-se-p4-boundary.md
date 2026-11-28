@@ -65,7 +65,17 @@
 - **Studio**：Zenoh 主题按 `dviz/<robot_id>/…` 命名；里程计只显示速度 v，阿克曼车也能用；footprint 从生成的 `bridge.json` 来。
 - **`CHASSIS_CONTRACT.md`**：已是最新。
 
-## 3. 建议的处理顺序
+## 3. 处理进度
+
+| 项 | 状态 |
+|---|---|
+| B1 开机脚本只服务 `apps/tracer` | **已改**（2026-11-28）：`autostart.sh`、`autostop.sh`、`install_autostart.sh`、单元模板、`viz_overlay.py`、`viz_bridge.yml.in`、`nav_logger.py` 挪到 `apps/common/`；按 `ROBOT`、`SITE`、`NAV_APPS_DIR` 运行（必须给）；`apps/tracer/` 留包装（Tracer 默认值不变，Orin 上已装的单元照用），`nav_logger.py` 是链接（golden 不变）。测试：`go2_mid360` 从 `apps/go2/` 起停，`NAV_APPS_DIR` 指错时拒绝 |
+| B2 容器里卡在等时钟 | **已改**：`timedatectl` 答不上（没有 systemd）时只看年份（`wait_clock.sh`，有测试）。容器里没有用户级 systemd：单元换成宿主机的服务 + `docker exec`（写在文档里，Xavier 上的宿主机单元等用户 go 再装） |
+| W3 停止退回 `tracer-nav`、单元写死 | **已改**：停止先退到 `gen/bringup.env` 的 `DATAFLOW_NAME`；单元由 `install_autostart.sh <apps_dir>` 按生成结果写（描述、`NAV_APPS_DIR`、`Conflicts=`、`--enable` 检查） |
+| W4 Orin 目录布局 | **部分**：`env.sh` 路径可设（`NAV_ENV_SH`，默认不变）；`chassis_suite`、`sim_suite` 的 `~/nvme` 默认值还没改 |
+| 其余 | 未做 |
+
+## 4. 建议的处理顺序
 
 1. **部署解耦（B1、B2、W3、W4）**：启动、停止、单元文件和环境改成按档案生成，并且能在容器里用。做完以后 Hunter 能和 Tracer 一样开机自启（Hunter 的开机自启另外要用户 go），接入指南里也能写一条所有车都一样的路径。
 2. **点云格式（B3、W12），视场角度（B4）**：防止新雷达"能通过检查却静默失效"。

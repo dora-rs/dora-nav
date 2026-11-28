@@ -14,9 +14,9 @@
 ##                                  compatibility (the inputs and outputs are the same for both planners)
 ##   @GEN@                          the directory of the generated node configs, relative to the dataflow: gen
 ##   @MAP_PCD@                      the site's map.pcd (absolute)
-##   @NAV_LOGGER@                   nav_logger.py as seen from apps/<apps_dir>/ (it lives in apps/tracer/)
+##   @NAV_LOGGER@                   nav_logger.py as seen from apps/<apps_dir>/ (it lives in apps/common/)
 ## Node paths are relative to apps/<apps_dir>/ (Dora runs every node there). Keep "nodes:" the last top-level key:
-## apps/tracer/viz_overlay.py appends the viz bridge node to it.
+## apps/common/viz_overlay.py appends the viz bridge node to it.
 # Plan 7 M5: the whole Dora navigation stack (lidar odometry, map localization, A* planning, Regulated Pure Pursuit,
 # the safety gate and the chassis). The base is NOT armed at start: the chassis node only listens and cmd_gate outputs
 # zero until a person arms both (tools/tracer_ctl.py arm).
