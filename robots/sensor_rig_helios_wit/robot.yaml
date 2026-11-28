@@ -26,7 +26,7 @@ chassis:                          # never started (configs-only); vcan0, not a r
 sensors:
   lidar:
     driver: rslidar_helios16p
-    mount: {xyz: [0.51, 0.0, 0.64], rpy: [0, 0, 3.141592653589793]}   # measured on the Hunter to the optical centre (user, 2026-11-27; 0.60 was to the base); cable to the front, so the lidar x points to the rear (checked in a capture)
+    mount: {xyz: [0.51, 0.0, 0.557], rpy: [0, 0, 3.141592653589793]}   # z from the lidar itself: ground plane 0.557 m below its origin, two captures (user taped 0.60 / 0.64); cable to the front, so the lidar x points to the rear (checked in a capture)
     network: {nic: eth0, host_ip: 10.0.0.100, lidar_ip: 10.0.0.200, msop_port: 6699, difop_port: 7788}   # seen on the Xavier 2026-11-27
   imu:
     driver: wit_hwt9073
