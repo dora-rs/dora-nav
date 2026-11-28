@@ -2,15 +2,15 @@
 # section 9): RoboSense RS-Helios-16P + WitMotion HWT9073-485, for bringing up the sensors and for mapping. NOT a robot
 # kit (no kit.yaml): the agent that builds the Hunter kit writes robots/hunter_se itself, and this directory is removed
 # from its worktree. Rendered with --configs-only; the chassis entry only satisfies the schema and is never started.
-# Mounts are BENCH VALUES (sensors on the desk): replace them with the values measured on the Hunter (facts sheet
-# ~/nvme/dora-lab/hunter/facts/hardware_facts.md) before mapping. base_footprint = the rear axle centre on the ground.
+# Mounts were measured on the Hunter (2026-11-27, facts sheet
+# handoff/hunter_lab/facts/hardware_facts.md on the Xavier). base_footprint = the rear axle centre on the ground.
 robot: sensor_rig_helios_wit
 robot_id: rig
 apps_dir: rig
 dataflow_name: rig-nav
 
 base:
-  # Hunter SE outline 0.82 x 0.64 m, rear axle assumed 0.15 m from the rear bumper (to be measured)
+  # Hunter SE outline 0.82 x 0.64 m, rear axle 0.15 m from the rear bumper (user)
   footprint: [[0.67, 0.32], [0.67, -0.32], [-0.15, -0.32], [-0.15, 0.32]]
 
 kinematics:                       # not used by the sensors; differential only to satisfy the schema
@@ -26,10 +26,10 @@ chassis:                          # never started (configs-only); vcan0, not a r
 sensors:
   lidar:
     driver: rslidar_helios16p
-    mount: {xyz: [0.0, 0.0, 0.30], rpy: [0, 0, 0]}        # BENCH VALUE
+    mount: {xyz: [0.51, 0.0, 0.60], rpy: [0, 0, 0]}       # measured on the Hunter (user, 2026-11-27)
     network: {nic: eth0, host_ip: 10.0.0.100, lidar_ip: 10.0.0.200, msop_port: 6699, difop_port: 7788}   # seen on the Xavier 2026-11-27
   imu:
     driver: wit_hwt9073
-    mount: {xyz: [0.0, 0.0, 0.20], rpy: [0, 0, 0]}        # BENCH VALUE: axes aligned with the lidar's, x forward
+    mount: {xyz: [0.51, 0.0, 0.40], rpy: [0, 0, 0]}       # measured on the Hunter (user, 2026-11-27): level, x forward
     accel_unit: g
     params: {port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0, baud: 230400, slave_id: 80}   # sensor as shipped (user 2026-11-27: keep 230400)
