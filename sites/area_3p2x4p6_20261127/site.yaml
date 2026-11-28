@@ -1,6 +1,7 @@
 # The Hunter SE test area (3.2 x 4.6 m, marked on a floor that slopes 1-2 deg), mapped 2026-11-27 on the Hunter with
-# the Helios-16P + HWT9073 through super_lio, no ROS (plan 3, Tasks 7-8). Map origin = the start marker: the rear
-# axle centre 1.0 m from the near short wall, centred across, heading to the far short wall; so start_pose is 0.
+# the Helios-16P + HWT9073 through super_lio, no ROS (plan 3, Tasks 7-8). The start marker: the rear axle centre about
+# 1.0 m from the near short wall, centred across, heading to the far short wall. Map origin = where the car stood when
+# mapping started, which is ~0.22 m off the marker; start_pose below is the marker (see the note above it).
 # The maps live on the Xavier (not committed). Regenerate from the repository root:
 #   python3 tools/profile/render.py --robot sensor_rig_helios_wit --flow mapping --map-dir <DIR>/raw
 #   cd apps/rig && dora start rig-nav-mapping.gen.yml --name rig-mapping --detach   (RC-drive, back to the marker)

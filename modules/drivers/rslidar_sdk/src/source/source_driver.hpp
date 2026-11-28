@@ -185,7 +185,8 @@ inline void SourceDriver::stop()
   driver_ptr_->stop();
 
   to_exit_process_ = true;
-  // stop() runs twice (NodeManager::stop, then ~SourceDriver): a second join() throws std::system_error (EINVAL)
+  // stop() runs up to three times (NodeManager::stop, ~NodeManager, ~SourceDriver): joining a thread that is no
+  // longer joinable throws std::system_error (EINVAL)
   if (point_cloud_process_thread_.joinable())
   {
     point_cloud_process_thread_.join();

@@ -162,8 +162,9 @@ L2 的四个目标（一个接一个，从上一个目标的终点出发；限�
 - 地图原点是建图开始时车的位置，离标记约 0.22 m：标记在地图里是 (−0.086, 0.208, 2.87°)（两次定位相差 < 2 cm），场地的 `start_pose` 和 A–D 按它换算（用户定）。D 相对标记是 (0.4, 0, 180°)，因为 (0, 0, 180°) 车头离近墙只有 6–15 cm。
 - 仿真 L2（ref_ackermann，真地图）：L2，46 PASS；规划 A 3.7、B 4.9、C 4.5、D 5.8 ms，换向 0/2/2/7；仿真行驶 4.4/10.7/17.9/28.4 s。
 - hdl 调参（档案 `modules.hdl.ukf.measurement_noise.position: 0.05`，附证据）：默认值静止时位姿爬 0.13 m（xy 散布 0.079）；关 IMU 后 yaw 抖 1.2–1.4°；现值 xy 0.025、yaw 1.27°。
-- 静止检查（`loc_check --phase still`）：tracking 0/165 行不在 TRACKING，可信 100%，xy 0.034 m，yaw 0.85°（门槛 1.5°），全 PASS。
+- 静止检查（`loc_check --phase still --still-yaw-deg 1.5`；默认仍是 1.0°，只有 Hunter 用 1.5）：tracking 0/165 行不在 TRACKING，可信 100%，xy 0.034 m，yaw 0.85°（门槛 1.5°），全 PASS。
 - 慢开检查（`--phase drive --expect -0.086 0.208 2.87`）：stream 全 PASS，可信 97.7%，回标记 0.032 m、1.1°，移动 34.9 m；**tracking FAIL（2 行 RELOCALIZING）、no_jump FAIL（29 行）**：车在标记前 0.5 m 处 2 s 内前进 0.3 m、转 14°，hdl 比 super_lio 多算 0.13 m 横移，loc_trust 判 jump，loc_refine 判 lost，约 5 s 后自动恢复。同配置上一次开 49.7 m 没有 jump。用户 2026-11-28 定：接受，作为已知问题交给计划 4、5（可能的方向：位置测量噪声在 0.05 和 0.5 之间折中，或急打方向时限速）。
+- 阶段 B 整体审查（2026-11-28，独立审查子代理，范围 `a6122b6..HEAD`）：没有 Critical / Important；9 条 Minor 全部处理（`loc_check` 的朝向门槛从全局常量改为 `--still-yaw-deg`，默认 1.0 保持 Tracer 的判据不变；`pcd_to_grid` 共线地面报错、清除框为空时警告、帮助文字、补两个测试；场地文件开头的注释；rslidar 注释）。回归：ctest 463/463，pytest 1184 过 + 1 个偶发（`test_double_client_early_exit`，满负载下替身 10 s 没就绪，单跑通过，没改过 conformance），Tracer L2 43 PASS，selftest 21/21。
 - 路上的其他发现：rslidar 停止时崩溃（已修，`63a03f1`）；雷达一度只发 DIFOP 不发 MSOP（重新上电后恢复）；雷达重启期间 eth0 掉线，NetworkManager 撤掉 10.0.0.100，rslidar 绑定失败（启动前要确认 eth0 有地址）；loc_refine 有一次全局重定位 150 s 才成功（其余几秒内）；IMU 静止时输出保持不变（板载欧拉角不可信，我们不用）。
 
 ## 用户的决定

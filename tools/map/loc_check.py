@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """loc_check: judge one localization run from the records nav_logger writes (Hunter SE plan 3, Task 4).
 
-    loc_check.py RUN_DIR --phase still|drive [--expect X Y YAW_DEG] [--settle-s 5]
+    loc_check.py RUN_DIR --phase still|drive [--expect X Y YAW_DEG] [--settle-s 5] [--still-yaw-deg 1.0]
 
 Reads RUN_DIR/trust.jsonl, refine_state.jsonl and map_base.jsonl (one {"recv": host s, "msg": ...} per line).
 Everything is timed on each row's `recv`; msg.timestamp is ignored. The judged window starts --settle-s seconds
@@ -22,7 +22,7 @@ import sys
 FILES = ("trust", "refine_state", "map_base")
 STILL_MIN_WINDOW_S = 60.0
 STILL_TRUSTED, DRIVE_TRUSTED = 0.95, 0.90
-STILL_SPREAD_XY_M, STILL_SPREAD_YAW_DEG = 0.05, 1.5   # yaw 1.0 -> 1.5: user 2026-11-28 (Helios-16P NDT jitter ~1.3 deg)
+STILL_SPREAD_XY_M, STILL_SPREAD_YAW_DEG = 0.05, 1.0   # yaw: --still-yaw-deg (the Hunter rig uses 1.5, user 2026-11-28)
 END_XY_M, END_YAW_DEG = 0.10, 3.0
 MOTION_START_M, MOTION_LEAD_S, DRIVE_MIN_PATH_M = 0.2, 2.0, 2.0
 
@@ -117,7 +117,7 @@ def _stream(name, rows, start, t_end):
                 "max gap %.2f s, last %.2f s before end (need <= %g s)" % (gap, tail, STREAM_MAX_GAP_S))
 
 
-def judge(data, phase, expect, settle_s):
+def judge(data, phase, expect, settle_s, still_yaw_deg=STILL_SPREAD_YAW_DEG):
     trust, refine, base = data["trust"], data["refine_state"], data["map_base"]
     out = []
     t0 = next((t for t, v in refine if v["state"] == "TRACKING"), None)
@@ -169,8 +169,8 @@ def judge(data, phase, expect, settle_s):
             out.append(_fmt(False, "spread_yaw", nodata))
         else:
             out.append(_fmt(sp[0] < STILL_SPREAD_XY_M, "spread_xy", "%.3f m (need < %g)" % (sp[0], STILL_SPREAD_XY_M)))
-            out.append(_fmt(sp[1] < STILL_SPREAD_YAW_DEG, "spread_yaw",
-                            "%.2f deg (need < %g)" % (sp[1], STILL_SPREAD_YAW_DEG)))
+            out.append(_fmt(sp[1] < still_yaw_deg, "spread_yaw",
+                            "%.2f deg (need < %g)" % (sp[1], still_yaw_deg)))
     else:
         if not wt:
             out.append(_fmt(False, "no_jump", nodata))
@@ -198,6 +198,9 @@ def main(argv=None):
     ap.add_argument("--expect", nargs=3, type=float, default=[0.0, 0.0, 0.0], metavar=("X", "Y", "YAW_DEG"),
                     help="drive: where the run should end in the map frame (default 0 0 0)")
     ap.add_argument("--settle-s", type=float, default=5.0, help="seconds after the first TRACKING before judging")
+    ap.add_argument("--still-yaw-deg", type=float, default=STILL_SPREAD_YAW_DEG,
+                    help="still: yaw spread limit in deg (default %(default)s; the Hunter's 16-beam NDT jitters ~1.3 "
+                         "deg in its 3 x 5 m room, its runs pass 1.5 -- user 2026-11-28)")
     a = ap.parse_args(argv)
 
     data, bad = {}, 0
@@ -214,7 +217,7 @@ def main(argv=None):
             print("ERROR cannot read %s" % path)
             return 2
         bad += b
-    lines = judge(data, a.phase, a.expect, a.settle_s)
+    lines = judge(data, a.phase, a.expect, a.settle_s, a.still_yaw_deg)
     print("\n".join(lines))
     print("INFO malformed_lines: %d" % bad)
     return 1 if any(l.startswith("FAIL") for l in lines) else 0

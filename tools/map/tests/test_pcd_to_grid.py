@@ -340,3 +340,30 @@ def test_clear_box_outside_free_bounds_becomes_unknown(box):
     assert run(["--pcd", pcd, "--out", out, *BAND, "--trajectory", _traj_csv(tmp / "t.csv"),
                 "--free-bounds", "0.5", "0.5", "4.0", "2.7", "--clear-box", "-0.2", "1.5", "0.1", "1.7"]) == 0
     assert _cell(out, 0.0, 1.6) == 205
+
+
+def test_clear_box_frees_cells_no_ray_reaches(box):
+    # a blob outside the room's walls: no ray from the trajectory reaches it, so only the clear box can make it free
+    pcd, tmp = box
+    f = _with_blob(tmp, pcd, -0.6, 1.6)
+    out = tmp / "o"
+    assert run(["--pcd", f, "--out", out, *BAND, "--trajectory", _traj_csv(tmp / "t.csv"),
+                "--clear-box", "-0.75", "1.45", "-0.45", "1.75"]) == 0
+    assert _cell(out, -0.6, 1.6) == 254
+    assert _cell(out, -0.9, 1.6) == 205                       # beside it, still unknown
+
+
+def test_clear_box_with_nothing_inside_warns(box, capsys):
+    pcd, tmp = box
+    assert run(["--pcd", pcd, "--out", tmp / "o", *BAND, "--trajectory", _traj_csv(tmp / "t.csv"),
+                "--clear-box", "2.5", "1.0", "2.0", "1.2"]) == 0   # inverted
+    assert re.search(r"^WARNING: clear box \[2\.5, 1, 2, 1\.2\] holds no occupied cell", capsys.readouterr().out, re.M)
+
+
+def test_floor_plane_on_a_line_is_an_error(box, capsys):
+    pcd, tmp = box
+    line = np.array([[x, 1.6, 0.0, 1.0] for x in np.arange(0.5, 4.0, 0.05)])
+    f = tmp / "line.pcd"
+    _write_pcd(f, np.vstack([_read_box_pcd(pcd), line]))
+    assert run(["--pcd", f, "--out", tmp / "o", *BAND, "--floor-plane", "0.4", "1.55", "4.1", "1.65"]) == 2
+    assert "lie on a line" in capsys.readouterr().err

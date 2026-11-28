@@ -219,7 +219,8 @@ def write_map(out_dir, occ, origin_xy, res, free=None):
 def fit_floor_plane(pts, bounds, iters=4, keep_m=0.03):
     """Least-squares plane z = a x + b y + c through the floor inside bounds (XMIN YMIN XMAX YMAX): start from the
     points within 0.15 m of the densest 0.02 m z bin in [-0.3, 0.3], then refit on the points within keep_m of the
-    plane. Returns (a, b, c, n_points)."""
+    plane. The plane is applied to every point, also outside the bounds (a planar floor). Raises InputError when the
+    floor points do not span a plane (fewer than 3, or all on one line). Returns (a, b, c, n_points)."""
     x0, y0, x1, y1 = bounds
     inb = (pts[:, 0] >= x0) & (pts[:, 0] <= x1) & (pts[:, 1] >= y0) & (pts[:, 1] <= y1)
     low = inb & (np.abs(pts[:, 2]) <= 0.3)
@@ -233,7 +234,9 @@ def fit_floor_plane(pts, bounds, iters=4, keep_m=0.03):
         if m.sum() < 3:
             raise InputError(f"floor plane: too few floor points inside {bounds}")
         A = np.c_[pts[m, 0], pts[m, 1], np.ones(m.sum())]
-        coef, *_ = np.linalg.lstsq(A, pts[m, 2], rcond=None)
+        coef, _, rank, _ = np.linalg.lstsq(A, pts[m, 2], rcond=None)
+        if rank < 3:
+            raise InputError(f"floor plane: the floor points inside {bounds} lie on a line; widen the bounds")
         m = low & (np.abs(pts[:, 2] - _xy1(pts) @ coef) <= keep_m)
     return float(coef[0]), float(coef[1]), float(coef[2]), int(m.sum())
 
@@ -285,6 +288,9 @@ def _run(a):
     for b in a.clear_box or []:
         m = clip_free(occ, origin, a.res, b)            # occupied cells inside the box
         print(f"clear box [{b[0]:g}, {b[1]:g}, {b[2]:g}, {b[3]:g}]: {int(m.sum())} occupied cells -> free")
+        if not m.any():
+            print(f"WARNING: clear box [{b[0]:g}, {b[1]:g}, {b[2]:g}, {b[3]:g}] holds no occupied cell "
+                  "(outside the grid, inverted, or nothing there)")
         cleared |= m
     occ = occ & ~cleared
     free = None
@@ -311,8 +317,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--pcd", nargs="+", required=True, help="one or more .pcd fragments, merged")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--z-min", type=float, required=True, help="map-frame metres")
-    ap.add_argument("--z-max", type=float, required=True, help="map-frame metres")
+    ap.add_argument("--z-min", type=float, required=True, help="map-frame metres (height above the plane with --floor-plane)")
+    ap.add_argument("--z-max", type=float, required=True, help="map-frame metres (height above the plane with --floor-plane)")
     ap.add_argument("--res", type=float, default=0.05)
     ap.add_argument("--pad", type=float, default=1.0)
     ap.add_argument("--trajectory", default=None,
@@ -328,7 +334,7 @@ def main(argv=None):
     ap.add_argument("--clear-box", type=float, nargs=4, action="append", default=None,
                     metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
                     help="repeatable: occupied cells inside become free (a person recorded in the map); like "
-                         "--drop-isolated, before ray casting and only inside --free-bounds")
+                         "--drop-isolated, before ray casting; with --trajectory --free-bounds, only inside the bounds")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
