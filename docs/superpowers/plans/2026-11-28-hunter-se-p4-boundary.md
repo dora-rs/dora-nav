@@ -1,0 +1,77 @@
+# 计划 4 第一步：核心和车型的边界清点（2026-11-28）
+
+目标（用户 2026-11-28）：像 Nav2 一样，dora_nav 和 dorobot Studio 能给不同类型的车用。衡量标准是：**接入一台新车时，核心不改，只加这台车自己的驱动、档案和场地**，再过同一套 L0–L4 检查。
+
+范围：分支 `feature/hunter-se` 从 `831fe26`（Tracer 部署版）到 `ce6b2e3`，共 65 个提交、140 个文件、+13.7k 行。再加上一次全面检索，找核心里仍然写死某台车的地方（核心 = `robots/`、`robots/_drivers/`、`modules/chassis/`、`sites/`、`apps/<apps_dir>/` 以外的全部，以及 Studio 的 nav bridge 和 dviz）。
+
+## 1. 接入 Hunter 改了什么
+
+| 类别 | 内容 | 行数（大约） | 以后再来一台同类车还要不要改 |
+|---|---|---|---|
+| **核心：新的一类车（阿克曼）** | Hybrid-A*（`modules/planner/global_planner/hybrid_astar_dora`，含 Reeds-Shepp）；RPP 阿克曼模式；`cmd_gate` 倒车下限；sim2d 自行车模型；档案 `kinematics.type: ackermann`，按运动学选规划器；一致性检查的阿克曼部分（L1 C3.steer_capped / no_turn_in_place、参考套件 `ref_ackermann`、selftest B13–B15）；合成场地 `sim_box_3p2x4p6` | 8.5k | 不用：下一台阿克曼车只写驱动和档案 |
+| **核心：新的一类传感器配置** | 独立 IMU（`sensors.imu`、`@IMU@`）；驱动描述的 `point_format`；super_lio 和 hdl 读 `XYZITRR`；rslidar 从参数读配置路径、停止时不再崩溃 | 0.4k | 不用：下一台"机械旋转雷达 + 独立 IMU"的车只写档案 |
+| **核心：新的传感器驱动** | `wit_imu_dora`（HWT9073，Modbus）；驱动描述 `rslidar_helios16p.yaml`、`wit_hwt9073.yaml` | 1.0k | 不用：同型号传感器直接复用；新型号只加驱动，相当于 Nav2 的传感器驱动包 |
+| **核心：不用 ROS 做场地** | 建图和定位数据流；`pcd_to_grid`（含 `--floor-plane`、`--clear-box`）；`loc_check` | 2.6k | 不用：任何车都能用 |
+| **核心：解耦修复** | nav 数据流里 `nav_logger` 的路径按 `apps_dir` 生成（`ce6b2e3`） | 小 | — |
+| **车型：Hunter 自己的** | `modules/chassis/hunter_dora`（驱动、替身、测试、台架、README）；`robots/_drivers/hunter_v2.yaml`；`robots/hunter_se`；场地 `area_3p2x4p6_20261127`；档案里的 hdl 调参 | 1.2k | — |
+| 过渡用 | `robots/sensor_rig_helios_wit`：建图时的传感器档案。它和 `hunter_se` 生成的建图、定位数据流完全相同（已核对），可以退役 | 小 | — |
+
+**结论：**
+- 车上测出的 Hunter 特有事实，比如转向角是内侧轮角、遥控模式是 2、前轮轮距，**全部收在驱动和档案里，没有动核心**。这说明约定（`CHASSIS_CONTRACT.md` 加档案）这一层是对的。
+- 核心的改动都是"第一次支持某一类车或某一类传感器"的一次性扩展，以后同类的车可以直接复用。
+- 但检索出约 25 处核心仍然写死 Tracer、Orin 或 Livox，见下一节。最大的缺口在**部署**和 **Studio** 这两侧：今天 Hunter 是手动启动的，开机自启的路径根本走不通。
+
+## 2. 核心里仍然写死某台车的地方
+
+严重程度分三级：**挡路**（新车用不了）、**要绕**（能用，但要手工处理或改环境）、**名字**（只是命名或注释）。标 ✓ 的已逐行核对。
+
+### 2.1 挡路
+
+| # | 位置 | 问题 | 建议 |
+|---|---|---|---|
+| B1 ✓ | `apps/tracer/autostart.sh`（`HERE` 决定 apps 目录，`apps_dir` 不是 `tracer` 就拒绝；`ROBOT`、`SITE` 默认是 Tracer 的） | 只有 `apps_dir: tracer` 的车能开机自启，Hunter 走不通。`ROBOT_KIT.md` 和 `ROBOT_PROFILE.md` 因此让接入者"不要写 `apps_dir`" | 启动脚本挪到公共目录（比如 `apps/common/` 或 `tools/deploy/`），apps 目录从 `bringup.env` 读；`ROBOT` 和 `SITE` 必须给 |
+| B2 ✓ | `autostart.sh` 等时钟时要求 `timedatectl … NTPSynchronized = yes`，还用 `systemctl --user` | Hunter 跑在 Xavier 的容器里，容器里没有 systemd，会一直卡在等时钟 | 等时钟改成可选（或者由档案的 `bringup` 设置）；允许宿主机的 systemd 单元去拉起容器（启动方式和平台解耦） |
+| B3 ✓ | `super_lio_dora_node.cpp:104-114` 按数据形状猜点云格式，只认 MID360 和 XYZITRR，不看驱动描述里声明的 `point_format` | 一个输出 `XYZI` 的新雷达能通过档案检查，但 super_lio 会丢掉每一帧，里程计为空，而且启动时不报错 | 把 `point_format` 传给 super_lio，不支持的格式在档案检查时就报错。点云格式的清单现在散在三处（schema、hdl、super_lio），合成一份 |
+| B4 | `render_configs.py:439-443`：`cloud_to_scan` 只开放 `z_band` 和 `range`，角度范围固定 ±π | 视场不到 360° 的雷达，或者车身挡住一部分视野，都没法配置 | 档案的 `obstacles` 加 `angle_min/max`（默认 ±π） |
+
+### 2.2 要绕
+
+| # | 位置 | 问题 | 建议 |
+|---|---|---|---|
+| W1 ✓ | Studio `plugins/dviz/src/nav_panel.rs:188-195`、`dviz-protocol` | 控制模式按 Tracer 的码表显示，2 显示成 "UART"，可 Hunter 被遥控接管时报的就是 2。**Studio 会把"遥控接管中"显示成 UART** | 驱动的 `state` 里加一个和车型无关的字段（比如 `rc: bool` 或 `control: "rc"`），Studio 显示这个字段；`control_mode` 只作为原始值 |
+| W2 ✓ | `live.py:113` 日志目录默认 `~/nvme/tracer_nav/dora_logs`；`live.py:781` 的 `--robot` 默认 `tracer_mini` | 别的车做 L4 时，可能读到 Tracer 的日志，或者用错档案 | `--robot` 改成必填；日志目录按 `robot_id` 生成。`nav_logger.py` 的默认目录同样处理 |
+| W3 | `apps/tracer/autostop.sh` 没有记录时就停 `tracer-nav`；`dora-nav.service.in` 的描述和 `Conflicts=` 写死 | 别的车会停错数据流，单元文件也不对 | 从 `bringup.env` 读 `DATAFLOW_NAME`；单元文件由档案生成 |
+| W4 | `autostart.sh:130-131` 的 `$HOME/dora-lab/env.sh`、`$HOME/nvme/...`；`chassis_suite.py:44`、`sim_suite.py:66-67` 的 `~/nvme/...` 默认值 | 都是 Orin 上的目录布局，换一台机器就要设一堆环境变量（Xavier 上就是这样绕过去的） | 不给默认值，改成必须设置；或者统一放进一个环境文件 |
+| W5 ✓ | `render_configs.py:23-24` 的 `STOP_ZONE_MARGIN 0.10`、`PLAN_CLEARANCE 0.05` | 更快或更大的车要改核心代码 | 改成档案字段，默认值不变（Tracer 的 golden 文件不变） |
+| W6 | `schema.py`：运动学只有差速和阿克曼两种，差速车强制 `max_reverse = 0` | 能倒车的差速车描述不了；全向车（比如 Go2 横移）也不行 | 差速车允许写 `max_reverse`；`holonomic` 等需要时再加 |
+| W7 | `cmd_gate` 对 `vy` 不限幅，直接放行 | 现在规划器总是发 `vy = 0`，没出事；但能横移的车会缺一道保护 | 加 `max_vy`，默认 0，表示强制为零 |
+| W8 | `tools/conformance/new_kit.py` 生成骨架时只会生成差速车加 Livox | 用它起一个阿克曼套件，生成器会拒绝（档案里 `modules.astar_planner` 不合法），要手改 | 生成器按运动学类型和雷达驱动给模板，并改掉过时的注释 |
+| W9 | `templates/bridge.json` 写死转发端口 9998，而 `nav_command.py` 读 `NAV_COMMAND_PORT` | 改了端口以后，Studio 的指令就发不到了 | 两边用同一个渲染值 |
+| W10 ✓ | `CMakeLists.txt:60-65` 底盘驱动的列表是手写的 | 新加一个 C++ 驱动要改顶层 CMake（Python 驱动不受影响） | 按目录自动发现 `modules/chassis/*/CMakeLists.txt` |
+| W11 | Studio nav-bridge 的 `install.sh` 只装 `tracer.json`；回放和仿真测试只在 `tracer-nav` 运行时拒绝执行 | 别的车装和测都要手改 | 提示改成 `apps/<apps_dir>`；守卫改成任何 `*-nav` 在跑都拒绝 |
+| W12 | hdl 的 `input_format` 默认 `MID360` | 驱动描述漏写 `point_format` 时，会被静默当成 Mid-360 解析 | 雷达驱动描述里 `point_format` 改成必填（和 B3 一起做） |
+
+### 2.3 名字和注释（不挡路，接入指南写之前顺手改）
+
+- `tools/tracer_ctl.py` 改名为 `nav_ctl.py`，保留旧名做转发；同步改模板和 `sim_suite` 里的引用。
+- `nav_logger.py` 和启动脚本放在 `apps/tracer/`，但其实是所有车共用的，应挪到公共目录（和 B1 一起做）。
+- 零散的 Tracer 字样：`cmd_gate` 的注释、super_lio 默认配置里的 `/tmp/super_lio_tracer_unused` 和 `/livox/*`、`hdl_localization_tracer.json`、sim2d 默认配置里的 `/home/nvidia/...`、Studio nav-bridge 默认的 `robot_id`、footprint 和模型、`.gitignore` 只列了 `tracer-nav.viz.yml`、`static_checks.GOLDEN_TESTS` 只登记了 Tracer。
+- 文档：`ROBOT_PROFILE.md` 和 `ROBOT_KIT.md` 里"开机自启只服务 tracer"的说法要随 B1 一起改；车型列表补上 `hunter_se`；`README.md` 的旧流程（"在 yml 里注释掉 livox/mickrobot"）要重写；几个模块 README 把 `apps/tracer/gen` 改成 `apps/<apps_dir>/gen`。
+
+### 2.4 检查过、没问题的
+
+- **规划器节点**（A*、Hybrid-A*）、**RPP**、`goal_resume`、`pose_fuser`、`loc_trust`、`loc_refine`、`nav_command`：车的参数全部来自档案。
+- **`tools/map`**：默认值和车无关。
+- **Studio**：Zenoh 主题按 `dviz/<robot_id>/…` 命名；里程计只显示速度 v，阿克曼车也能用；footprint 从生成的 `bridge.json` 来。
+- **`CHASSIS_CONTRACT.md`**：已是最新。
+
+## 3. 建议的处理顺序
+
+1. **部署解耦（B1、B2、W3、W4）**：启动、停止、单元文件和环境改成按档案生成，并且能在容器里用。做完以后 Hunter 能和 Tracer 一样开机自启（Hunter 的开机自启另外要用户 go），接入指南里也能写一条所有车都一样的路径。
+2. **点云格式（B3、W12），视场角度（B4）**：防止新雷达"能通过检查却静默失效"。
+3. **Studio（W1、W11）**：遥控状态用和车型无关的字段，安装和测试脚本不再只认 Tracer。之后做"Studio 同时接两台车"时直接用得上。
+4. **L4 工具和生成器（W2、W8、W9）**：`live` 的 `--robot` 必填、日志按 `robot_id` 分开，`new_kit` 能起阿克曼套件。
+5. **参数化（W5、W6、W7、W10）**：默认值不变，Tracer 的 golden 不变。
+6. **改名和文档（2.3）**：放在写接入指南之前。
+
+每一项都要保证 Tracer 不变：golden、Tracer L2 和 selftest 照过，Orin 上已部署的检出不受影响（改动只在分支上）。
