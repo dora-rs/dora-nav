@@ -13,12 +13,14 @@ input errors exit 2 with the reason on stderr; the unused --xy-bounds crop is go
 histogram and one `floor estimate:` line (and a WARNING when --z-min is within 0.05 m of it); with --trajectory a
 summary line (poses, first / last, end-to-origin distance, largest step) and exit 2 on a step > 0.5 m between
 consecutive poses (a super_lio restart or a jump). Without --trajectory every non-occupied cell is free, as in the
-original (a WARNING says so: unknown-is-lethal protection is lost).
+original (a WARNING says so: unknown-is-lethal protection is lost). --floor-plane fits the floor plane inside the
+given bounds and makes every height relative to it, for a sloped floor (Hunter SE room, 1-2 deg).
 
 Output: occupied 0, free 254, unknown 205; yaml mode trinary, negate 0, occupied_thresh 0.65, free_thresh 0.196,
 origin = lower-left corner of the grid (nav_costmap::loadMapYaml reads PGM row r as grid row h-1-r).
 Usage: python3 tools/map/pcd_to_grid.py --pcd F [F ...] --out DIR --z-min Z --z-max Z [--res 0.05]
        [--trajectory T] [--max-range 8.0] [--free-bounds XMIN YMIN XMAX YMAX] [--drop-isolated]
+       [--floor-plane XMIN YMIN XMAX YMAX]
 Exit codes: 0 ok, 2 input error."""
 import argparse
 import json
@@ -214,10 +216,43 @@ def write_map(out_dir, occ, origin_xy, res, free=None):
     return pgm, yml
 
 
+def fit_floor_plane(pts, bounds, iters=4, keep_m=0.03):
+    """Least-squares plane z = a x + b y + c through the floor inside bounds (XMIN YMIN XMAX YMAX): start from the
+    points within 0.15 m of the densest 0.02 m z bin in [-0.3, 0.3], then refit on the points within keep_m of the
+    plane. Returns (a, b, c, n_points)."""
+    x0, y0, x1, y1 = bounds
+    inb = (pts[:, 0] >= x0) & (pts[:, 0] <= x1) & (pts[:, 1] >= y0) & (pts[:, 1] <= y1)
+    low = inb & (np.abs(pts[:, 2]) <= 0.3)
+    hist, edges = np.histogram(pts[low, 2], bins=FLOOR_BINS)
+    if not low.any() or hist.max() == 0:
+        raise InputError(f"floor plane: no points with -0.3 <= z <= 0.3 inside {bounds}")
+    k = int(hist.argmax())
+    m = low & (np.abs(pts[:, 2] - (edges[k] + edges[k + 1]) / 2) <= 0.15)
+    coef = None
+    for _ in range(iters):
+        if m.sum() < 3:
+            raise InputError(f"floor plane: too few floor points inside {bounds}")
+        A = np.c_[pts[m, 0], pts[m, 1], np.ones(m.sum())]
+        coef, *_ = np.linalg.lstsq(A, pts[m, 2], rcond=None)
+        m = low & (np.abs(pts[:, 2] - _xy1(pts) @ coef) <= keep_m)
+    return float(coef[0]), float(coef[1]), float(coef[2]), int(m.sum())
+
+
+def _xy1(pts):
+    return np.c_[pts[:, 0], pts[:, 1], np.ones(len(pts))]
+
+
 def _run(a):
     pts = np.vstack([read_pcd_xyz(p) for p in a.pcd])
     if len(pts) == 0:
         raise InputError("no finite points in " + " ".join(a.pcd))
+    if a.floor_plane:
+        fa, fb, fc, n = fit_floor_plane(pts, a.floor_plane)
+        slope = np.degrees(np.arctan(np.hypot(fa, fb)))
+        print(f"floor plane: z = {fa:.4f} x + {fb:.4f} y + {fc:.3f} (slope {slope:.2f} deg, {n} points); "
+              "heights below are above this plane")
+        pts = pts.copy()
+        pts[:, 2] -= _xy1(pts) @ np.array([fa, fb, fc])
     hist, edges = np.histogram(pts[:, 2], bins=np.arange(np.floor(pts[:, 2].min()), pts[:, 2].max() + 0.2, 0.1))
     print("z histogram (0.1 m bins; the floor is the densest low bin):")
     for c, e in zip(hist, edges):
@@ -280,6 +315,9 @@ def main(argv=None):
     ap.add_argument("--free-bounds", type=float, nargs=4, default=None, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
                     help="with --trajectory: free only inside these map-frame bounds")
     ap.add_argument("--drop-isolated", action="store_true", help="turn isolated occupied cells into free cells")
+    ap.add_argument("--floor-plane", type=float, nargs=4, default=None, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
+                    help="fit the floor plane inside these map-frame bounds and take every z (the band, the "
+                         "histograms) as height above it -- for a sloped floor")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:

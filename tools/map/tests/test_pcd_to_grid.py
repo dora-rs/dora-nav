@@ -262,3 +262,46 @@ def test_drop_isolated_does_not_free_cells_outside_free_bounds(box):
             "--free-bounds", "0", "0", "1.5", "3.2", "--drop-isolated"]
     assert run([*args, "--out", tmp / "o"]) == 0
     assert _cell(tmp / "o", 2.0, 1.0) == 205          # outside the bounds: stays unknown
+
+
+def _sloped_floor_pcd(tmp, pcd, a=0.03, b=0.02, c=-0.08):
+    """A 1-2 deg sloped floor (as in the Hunter's test room): z = a x + b y + c, 0.05 m spacing."""
+    gx, gy = np.meshgrid(np.arange(0.05, 4.6, 0.05), np.arange(0.05, 3.2, 0.05))
+    z = a * gx + b * gy + c
+    floor = np.stack([gx.ravel(), gy.ravel(), z.ravel(), np.ones(gx.size)], axis=1)
+    out = tmp / "sloped.pcd"
+    _write_pcd(out, np.vstack([_read_box_pcd(pcd), floor]))
+    return out
+
+
+def test_sloped_floor_enters_a_flat_band(box):
+    # the far corner's floor (z ~ +0.12) is inside [0.10, 0.60]: without the plane option it becomes obstacles
+    pcd, tmp = box
+    f = _sloped_floor_pcd(tmp, pcd)
+    assert run(["--pcd", f, "--out", tmp / "o", *BAND, "--trajectory", _traj_csv(tmp / "t.csv")]) == 0
+    assert _cell(tmp / "o", 4.3, 2.9) == 0
+
+
+def test_floor_plane_band_is_height_above_the_fitted_floor(box, capsys):
+    pcd, tmp = box
+    f = _sloped_floor_pcd(tmp, pcd)
+    out = tmp / "o"
+    assert run(["--pcd", f, "--out", out, *BAND, "--trajectory", _traj_csv(tmp / "t.csv"),
+                "--floor-plane", "0.2", "0.2", "4.4", "3.0"]) == 0
+    text = capsys.readouterr().out
+    m = re.search(r"^floor plane: z = (-?[\d.]+) x \+ (-?[\d.]+) y \+ (-?[\d.]+) \(slope ([\d.]+) deg, (\d+) points\)",
+                  text, re.M)
+    assert m, text
+    assert float(m.group(1)) == pytest.approx(0.03, abs=0.002) and float(m.group(2)) == pytest.approx(0.02, abs=0.002)
+    assert float(m.group(3)) == pytest.approx(-0.08, abs=0.005) and int(m.group(5)) > 3000
+    fe = re.search(r"^floor estimate: z = (-?[\d.]+) m", text, re.M)
+    assert fe and abs(float(fe.group(1))) <= 0.01          # heights are now above the fitted floor
+    assert _cell(out, 4.3, 2.9) != 0                        # the sloped floor is no obstacle
+    assert _cell(out, 0.0, 1.6) == 0                        # walls stay
+    assert _cell(out, 2.3, 1.6) == 254
+
+
+def test_floor_plane_without_floor_points_is_an_error(box, capsys):
+    pcd, tmp = box
+    assert run(["--pcd", pcd, "--out", tmp / "o", *BAND, "--floor-plane", "10", "10", "11", "11"]) == 2
+    assert "floor plane" in capsys.readouterr().err
