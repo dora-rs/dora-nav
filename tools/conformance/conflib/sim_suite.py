@@ -63,8 +63,7 @@ CONNECT = "tcp/127.0.0.1:%d" % BRIDGE_PORT
 LISTEN = "tcp/127.0.0.1:%d" % BRIDGE_PORT
 FORWARD = "127.0.0.1:%d" % NAV_PORT
 BRIDGE_NODE = "viz_bridge"
-STUDIO_DIR_DEFAULT = "~/nvme/dora-lab/tmp/nav-bridge-target/release"
-DORA_NAV_DEFAULT = "~/nvme/DORA_NAV"
+STUDIO_DIR_DEFAULT = "~/nvme/dora-lab/tmp/nav-bridge-target/release"   # the Orin's; elsewhere set STUDIO_BRIDGE_DIR
 
 # node -> its binary under <DORA_NAV>/build, its script under the repo (nav_sim_cmd.yml.in)
 BUILD = {
@@ -826,7 +825,7 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
     work = os.path.abspath(str(work))
     check_work_dir(repo, work)
     bins = studio_bins(studio_dir)
-    dora_nav = os.path.abspath(os.path.expanduser(os.environ.get("DORA_NAV") or DORA_NAV_DEFAULT))
+    dora_nav = os.path.abspath(os.path.expanduser(os.environ.get("DORA_NAV") or repo))   # default: this checkout
     check_stack(dora_nav, repo)
     check_leftovers()
     os.makedirs(work, exist_ok=True)

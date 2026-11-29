@@ -45,7 +45,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROBE_PATH = os.path.join(os.path.dirname(HERE), "nodes", "contract_probe.py")
 MONITOR_PATH = os.path.join(os.path.dirname(HERE), "nodes", "state_monitor.py")
 PROBE_PORT = 19995
-DORA_NAV_DEFAULT = "~/nvme/DORA_NAV"
 VCAN_SETUP = ("sudo modprobe vcan", "sudo ip link add dev vcan0 type vcan", "sudo ip link set up vcan0")
 RESTART_KEYS = ("restart_policy", "restart_delay", "max_restart_delay")
 CONTRACT_INPUTS = ("cmd_vel", "arm", "estop")
@@ -239,13 +238,13 @@ def check_leftovers(case, probe_port=PROBE_PORT):
 # --- the case -------------------------------------------------------------------------------------------------------
 
 def _resolve_node_path(repo, apps_dir, path):
-    """A driver node path is relative to apps/<apps_dir>/: build/ binaries come from $DORA_NAV (default
-    ~/nvme/DORA_NAV, the built checkout), everything else (Python nodes in modules/) from this repo."""
+    """A driver node path is relative to apps/<apps_dir>/: build/ binaries come from $DORA_NAV (default: this repo,
+    the checkout the tool runs from, with its build/), everything else (Python nodes in modules/) from this repo."""
     if os.path.isabs(path):
         return path
     rel = os.path.normpath(os.path.join("apps", apps_dir, path))
     if rel == "build" or rel.startswith("build" + os.sep):
-        root = os.path.expanduser(os.environ.get("DORA_NAV") or DORA_NAV_DEFAULT)
+        root = os.path.expanduser(os.environ.get("DORA_NAV") or repo)
     else:
         root = repo
     return os.path.join(os.path.abspath(root), rel)

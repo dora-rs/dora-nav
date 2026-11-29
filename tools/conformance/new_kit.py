@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
-"""new_kit.py <robot> [--new-driver <name>] [--kinematics differential|ackermann] [--lidar <driver>] [--repo DIR]:
-scaffold a robot kit (docs/ROBOT_KIT.md).
+"""new_kit.py <robot> [--driver <existing> | --new-driver <name>] [--kinematics differential|ackermann]
+[--lidar <driver>] [--imu <driver>] [--repo DIR]: scaffold a robot kit (docs/ROBOT_KIT.md, docs/INTEGRATION.md).
+
+Two entries: --driver reuses a chassis driver that is already in robots/_drivers/ (the robot gets only its profile and
+kit; its chassis.params keys come from the driver's config.required_params, and the kinematics type from what the
+driver's config reads: wheelbase / max_steering_angle = ackermann, max_angular = differential; a mismatch with
+--kinematics is refused); --new-driver scaffolds a new chassis driver as well (below). --imu names a separate IMU
+driver (kind imu) for sensors.imu (needed when the lidar has no built-in IMU; it replaces a built-in one).
 
 Writes robots/<robot>/robot.yaml (the structure and comments of the reference profile for the kinematics type:
 robots/tracer_mini for differential, robots/hunter_se for ackermann; every physical value TODO; the sensors part from
@@ -77,8 +83,8 @@ CHASSIS = """\
 chassis:
   driver: {driver}                # robots/_drivers/<driver>.yaml
   node_id: {node_id}              # id of the chassis node in the dataflow
-  params: TODO                    # mapping merged into the chassis node's config, e.g. {{port: can0}}; the driver lists
-                                  # the keys it requires (config.required_params)
+  params: {params}{params_pad}# mapping merged into the chassis node's config, e.g. {{port: can0}}; the driver lists
+                                  # the keys it requires (config.required_params){params_note}
 
 """
 
@@ -98,11 +104,11 @@ LIDAR_NETWORK = """\
     network: {{{network}}}    # the lidar's address and the host's
 """
 SEPARATE_IMU = """\
-  imu:                            # a separate IMU: {lidar} has none built in
-    driver: TODO                  # robots/_drivers/<driver>.yaml of kind imu{imu_choices}
+  imu:                            # a separate IMU: {why}
+    driver: {imu}{imu_pad}# robots/_drivers/<driver>.yaml of kind imu{imu_choices}
     mount: TODO                   # {{xyz: [x, y, z], rpy: [r, p, y]}} the IMU frame in base_footprint
     accel_unit: g                 # the unit of the driver's accel output
-    params: TODO                  # mapping merged into the IMU driver's config, e.g. {{port: /dev/serial/by-id/...}}
+    params: {imu_params}{imu_params_pad}# mapping merged into the IMU driver's config, e.g. {{port: /dev/serial/by-id/...}}
 """
 
 OBSTACLES = """
@@ -184,8 +190,32 @@ def _lidar_network_keys(desc):
     return keys
 
 
-def robot_yaml(repo, robot, driver, kinematics, lidar):
-    """The scaffolded robots/<robot>/robot.yaml. EnvError for an unknown kinematics type or lidar driver."""
+def driver_kinematics(desc):
+    """The kinematics type a chassis driver description serves, from the profile fields its config reads:
+    kinematics.wheelbase / max_steering_angle -> ackermann, kinematics.max_angular -> differential; None if neither
+    (or both)."""
+    fields = set(v for v in ((desc.get("config") or {}).get("from_profile") or {}).values() if isinstance(v, str))
+    ack = bool(fields & {"kinematics.wheelbase", "kinematics.max_steering_angle"})
+    diff = "kinematics.max_angular" in fields
+    if ack == diff:
+        return None
+    return "ackermann" if ack else "differential"
+
+
+def _params(desc):
+    """The params mapping of a reused driver: {key: TODO} per config.required_params ({} when it needs none)."""
+    req = (desc.get("config") or {}).get("required_params") or []
+    return "{%s}" % ", ".join("%s: TODO" % k for k in req) if req else "{}"
+
+
+def _pad(text, col=30):
+    return " " * max(1, col - len(text))
+
+
+def robot_yaml(repo, robot, driver, kinematics, lidar, reuse=None, imu=None):
+    """The scaffolded robots/<robot>/robot.yaml. EnvError for an unknown kinematics type or lidar / IMU driver.
+    reuse: the description of the existing chassis driver `driver` (--driver), None for a new or unnamed one.
+    imu: a separate IMU driver name (--imu), None for none / a placeholder."""
     if kinematics not in KINEMATICS_TYPES:
         raise EnvError("--kinematics %s: one of %s" % (kinematics, ", ".join(KINEMATICS_TYPES)))
     lidars = _drivers_of_kind(repo, "lidar")
@@ -193,18 +223,29 @@ def robot_yaml(repo, robot, driver, kinematics, lidar):
         raise EnvError("--lidar %s: no lidar driver robots/_drivers/%s.yaml (known: %s). A new lidar model needs its "
                        "driver first (docs/ROBOT_KIT.md)" % (lidar, lidar, ", ".join(sorted(lidars)) or "none"))
     desc = lidars[lidar]
+    imus = _drivers_of_kind(repo, "imu")
+    if imu is not None and imu not in imus:
+        raise EnvError("--imu %s: no IMU driver robots/_drivers/%s.yaml (known: %s)"
+                       % (imu, imu, ", ".join(sorted(imus)) or "none"))
+    params = _params(reuse) if reuse is not None else "TODO"
     kw = {"robot": robot, "driver": driver or "TODO", "node_id": robot, "kinematics": kinematics,
-          "ref": REFERENCE[kinematics], "origin": ORIGIN[kinematics]}
+          "ref": REFERENCE[kinematics], "origin": ORIGIN[kinematics], "params": params, "params_pad": _pad(params, 24),
+          "params_note": ("\n                                  # (reused driver %s: fill its keys)" % driver)
+          if reuse is not None else ""}
     text = ROBOT_HEAD.format(**kw) + KINEMATICS[kinematics] + CHASSIS.format(**kw)
     text += LIDAR.format(lidar=lidar, lidar_pad=" " * max(1, 22 - len(lidar)))
     builtin_imu = "imu" in ((desc.get("node") or {}).get("outputs") or [])
-    if builtin_imu:
+    if builtin_imu and imu is None:
         text += LIDAR_BUILTIN_IMU.format(imu_in_lidar=LIDAR_IMU_KNOWN.get(
             lidar, "TODO                  # {xyz: [x, y, z], rpy: [r, p, y]} the built-in IMU in the lidar frame"))
     text += LIDAR_NETWORK.format(network=", ".join("%s: TODO" % k for k in _lidar_network_keys(desc)))
-    if not builtin_imu:
-        imus = sorted(_drivers_of_kind(repo, "imu"))
-        text += SEPARATE_IMU.format(lidar=lidar, imu_choices=" (known: %s)" % ", ".join(imus) if imus else "")
+    if imu is not None or not builtin_imu:
+        name = imu or "TODO"
+        imu_params = _params(imus[imu]) if imu is not None else "TODO"
+        text += SEPARATE_IMU.format(
+            why=("replaces %s's built-in one" % lidar) if builtin_imu else ("%s has none built in" % lidar),
+            imu=name, imu_pad=_pad(name, 22), imu_params=imu_params, imu_params_pad=_pad(imu_params, 22),
+            imu_choices="" if imu is not None else (" (known: %s)" % ", ".join(sorted(imus)) if imus else ""))
     text += OBSTACLES + MODULES_HEAD + MODULES[kinematics] + ROBOT_TAIL.format(**kw)
     return text
 
@@ -433,10 +474,38 @@ DRIVER_KIN = {
 }
 
 
-def plan(repo, robot, driver, kinematics="differential", lidar=DEFAULT_LIDAR):
-    """[(path, text, executable)] for every file to write; nothing is touched."""
+def resolve(repo, new_driver=None, kinematics=None, reuse=None):
+    """(kinematics type, the reused driver's description or None). EnvError: both --driver and --new-driver, an
+    unknown --driver (not a chassis driver in robots/_drivers/), or a --kinematics the reused driver does not serve.
+    kinematics None: the reused driver's type, else differential."""
+    if reuse is not None and new_driver is not None:
+        raise EnvError("--driver %s and --new-driver %s: give one (reuse an existing chassis driver, or scaffold a new "
+                       "one)" % (reuse, new_driver))
+    if kinematics is not None and kinematics not in KINEMATICS_TYPES:
+        raise EnvError("--kinematics %s: one of %s" % (kinematics, ", ".join(KINEMATICS_TYPES)))
+    desc = None
+    if reuse is not None:
+        chassis = _drivers_of_kind(repo, "chassis")
+        if reuse not in chassis:
+            raise EnvError("--driver %s: no chassis driver robots/_drivers/%s.yaml (known: %s); a new one: --new-driver"
+                           % (reuse, reuse, ", ".join(sorted(chassis)) or "none"))
+        desc = chassis[reuse]
+        dk = driver_kinematics(desc)
+        if kinematics is None:
+            kinematics = dk
+        elif dk is not None and dk != kinematics:
+            raise EnvError("--driver %s serves %s robots (its config reads the profile's %s fields), not --kinematics "
+                           "%s" % (reuse, dk, dk, kinematics))
+    return kinematics or "differential", desc
+
+
+def plan(repo, robot, driver, kinematics=None, lidar=DEFAULT_LIDAR, reuse=None, imu=None):
+    """[(path, text, executable)] for every file to write; nothing is touched. driver: a new chassis driver to
+    scaffold (--new-driver); reuse: an existing one (--driver); imu: a separate IMU driver (--imu)."""
     _names(robot, driver)
-    files = [(os.path.join("robots", robot, "robot.yaml"), robot_yaml(repo, robot, driver, kinematics, lidar), False),
+    kinematics, desc = resolve(repo, driver, kinematics, reuse)
+    files = [(os.path.join("robots", robot, "robot.yaml"),
+              robot_yaml(repo, robot, driver or reuse, kinematics, lidar, reuse=desc, imu=imu), False),
              (os.path.join("robots", robot, "kit.yaml"), KIT_YAML.format(robot=robot), False)]
     if driver:
         ev = ", ".join("%s: %s" % (e, e) for e in EVENTS)
@@ -454,13 +523,13 @@ def plan(repo, robot, driver, kinematics="differential", lidar=DEFAULT_LIDAR):
     return files
 
 
-def scaffold(repo, robot, driver=None, kinematics="differential", lidar=DEFAULT_LIDAR):
+def scaffold(repo, robot, driver=None, kinematics=None, lidar=DEFAULT_LIDAR, reuse=None, imu=None):
     """Write the kit under repo. EnvError (writes nothing) on a bad name, a missing repo or an existing target.
     Returns the written paths relative to the repo."""
     repo = os.path.abspath(str(repo))
     if not os.path.isdir(os.path.join(repo, "robots")):
         raise EnvError("--repo %s: no robots/ directory, not a DORA_NAV tree" % repo)
-    files = plan(repo, robot, driver, kinematics, lidar)
+    files = plan(repo, robot, driver, kinematics, lidar, reuse, imu)
     targets = [os.path.join("robots", robot)]
     if driver:
         targets.append(os.path.join("modules", "chassis", driver + "_dora"))
@@ -486,24 +555,35 @@ def scaffold(repo, robot, driver=None, kinematics="differential", lidar=DEFAULT_
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="new_kit.py", description="Scaffold a robot kit (docs/ROBOT_KIT.md).")
     ap.add_argument("robot", help="profile name = directory robots/<robot>/")
-    ap.add_argument("--new-driver", metavar="NAME", help="also scaffold a chassis driver description, node "
+    ap.add_argument("--driver", metavar="NAME", help="reuse this existing chassis driver (robots/_drivers/NAME.yaml): "
+                    "only the profile and kit are written")
+    ap.add_argument("--new-driver", metavar="NAME", help="also scaffold a new chassis driver: description, node "
                     "module README and hardware double")
-    ap.add_argument("--kinematics", choices=KINEMATICS_TYPES, default="differential",
-                    help="drive type: picks the kinematics, planner and driver template (default: %(default)s)")
+    ap.add_argument("--kinematics", choices=KINEMATICS_TYPES, default=None,
+                    help="drive type: picks the kinematics, planner and driver template (default: the --driver's "
+                    "type, else differential)")
     ap.add_argument("--lidar", default=DEFAULT_LIDAR, metavar="DRIVER",
                     help="lidar driver (robots/_drivers/<DRIVER>.yaml, kind lidar); one without a built-in IMU gets "
                     "a sensors.imu block (default: %(default)s)")
+    ap.add_argument("--imu", metavar="DRIVER", help="separate IMU driver (robots/_drivers/<DRIVER>.yaml, kind imu) "
+                    "for sensors.imu")
     ap.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
     args = ap.parse_args(argv)
     try:
-        written = scaffold(args.repo, args.robot, args.new_driver, args.kinematics, args.lidar)
+        written = scaffold(args.repo, args.robot, args.new_driver, args.kinematics, args.lidar, args.driver,
+                           args.imu)
     except EnvError as e:
         print("new_kit.py: %s" % e, file=sys.stderr)
         return 2
     for rel in written:
         print("wrote " + rel)
-    print("next: fill every TODO, then python3 tools/conformance/run.py check --robot %s --site <site> --level 0"
-          % args.robot)
+    r = args.robot
+    print("next (docs/INTEGRATION.md):\n"
+          "  1. fill every TODO in the files above%s\n"
+          "  2. a site: sites/<site>/site.yaml (map, start pose, test_goals)\n"
+          "  3. python3 tools/conformance/run.py check --robot %s --site <site> --level 0   (then --level 1, 2)\n"
+          "  4. python3 tools/profile/render.py --robot %s --site <site>"
+          % ("" if not args.new_driver else ", and implement modules/chassis/%s_dora/" % args.new_driver, r, r))
     return 0
 
 

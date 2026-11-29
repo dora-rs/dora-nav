@@ -107,8 +107,8 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | 字段 | 说明 |
 |---|---|
 | `site` | 场地名，等于目录名 |
-| `map.pcd` | 点云地图，**绝对路径**（hdl、`loc_refine`、Studio） |
-| `map.grid_yaml` | 栅格地图的 yaml，**绝对路径**（规划器、Studio） |
+| `map.pcd` | 点云地图，**绝对路径，或相对场地目录 `sites/<场地>/` 的路径（加载时换成绝对路径；不认 `~`）**（hdl、`loc_refine`、Studio） |
+| `map.grid_yaml` | 栅格地图的 yaml，**绝对路径，或相对场地目录 `sites/<场地>/` 的路径（加载时换成绝对路径；不认 `~`）**（规划器、Studio） |
 | `start_pose` | 车体冷启动位姿 `{x, y, yaw_deg}`（角度单位是度）。hdl 的初始位姿由它和雷达安装复合得到 |
 | `test_goals` | 可不写，默认 `[]`。一致性仿真用的目标点列表 `[{id, x, y, yaw_deg}]`（地图坐标系，`id` 不重复，`yaw_deg` 默认 0，单位度） |
 
@@ -144,7 +144,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
        --trajectory <地图目录>/log/<YYYYmmdd_HHMMSS>/lio_odom.jsonl
    ```
    写 `<地图目录>/map.pgm` 和 `map.yaml`。**高度带 `--z-min` / `--z-max` 是地图坐标系的高度，相对地面**（地图原点在建图起点的地面上，不是在雷达上）。先随便给个高度带跑一遍，读打印的 `floor estimate: z = … m` 那一行：地面应在 z ≈ 0（±0.05 m）；差得多说明传感器档案里的安装量不对，要先改档案再重新建图。然后 `--z-min` 取地面以上、高过地面起伏和噪声的一点，`--z-max` 取略高于车体的高度，再跑一遍。打印的孤立障碍格要看一眼：是噪点就加 `--drop-isolated`。把栅格打开看（`map.pgm` 是普通的 PGM 图），不对就调高度带。
-6. **写 `sites/<场地>/site.yaml`。** 字段见上面"场地档案"。`map.pcd` 和 `map.grid_yaml` 写第 4、5 步的绝对路径；`start_pose: {x: 0.0, y: 0.0, yaw_deg: 0.0}`（原点就是建图起点）。注释里写怎么重新生成这张地图（第 1–5 步的命令）。地图不进仓库。
+6. **写 `sites/<场地>/site.yaml`。** 字段见上面"场地档案"。`map.pcd` 和 `map.grid_yaml` 写第 4、5 步的绝对路径（小的、能重新生成的地图也可以放进场地目录，写相对路径，例子见 `sites/sim_box_3p2x4p6`）；`start_pose: {x: 0.0, y: 0.0, yaw_deg: 0.0}`（原点就是建图起点）。注释里写怎么重新生成这张地图（第 1–5 步的命令）。地图不进仓库。
 7. **生成定位数据流，跑，检查。**
    ```bash
    python3 tools/profile/render.py --robot <档案> --flow localization --site <场地> [--log-dir <运行记录目录>]
@@ -242,7 +242,7 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
    - **独立 IMU**：雷达没有内置 IMU 时写 `sensors.imu`（驱动、`mount`、`accel_unit`、`params`），并去掉 `sensors.lidar.imu_in_lidar` / `imu_accel_unit`；非 Livox 的雷达驱动描述要写 `point_format`；
    - 再逐个看要用的模块的默认配置（`modules/.../config/*_default.*`、`astar_planner_config.json`，里面的 `_comment` 或注释说明了这些值的来历），和 Tracer 档案的 `modules` 对比：超时、容差、膨胀半径之类按新车定；物理量（限速、轮廓、外参）不在这里写，由档案派生。
 2. **驱动。** 底盘或雷达和现有的不同，就加一个驱动描述 `robots/_drivers/<驱动>.yaml`（先 `implemented: false`），实现底盘节点时守 `docs/CHASSIS_CONTRACT.md`，再补 `config:` 和节点块，改成 `implemented: true`。
-3. **场地。** 新地图就加 `sites/<场地>/site.yaml`（地图用绝对路径）；没有地图、也没有 ROS 时，先按"做一个新场地（不用 ROS）"建图。
+3. **场地。** 新地图就加 `sites/<场地>/site.yaml`（地图用绝对路径，或相对场地目录）；没有地图、也没有 ROS 时，先按"做一个新场地（不用 ROS）"建图。
 4. **检查。**
    ```bash
    python3 tools/profile/render.py --robot <新档案名> --site <场地> --configs-only --out /tmp/check   # 校验 + 节点配置

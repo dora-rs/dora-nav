@@ -273,3 +273,66 @@ def test_unknown_lidar_or_kinematics_exit_2_and_write_nothing(tmp_path):
     assert p.returncode == 2
     assert run_new_kit(repo, "car", "--kinematics", "omni").returncode == 2
     assert not os.path.exists(os.path.join(repo, "robots", "car"))
+
+
+# --- step 3 (2026-11-28 draft): two entries, reuse an existing chassis driver or scaffold a new one ------------------
+
+def test_reuse_driver_takes_its_kinematics_params_and_writes_no_driver_files(tmp_path):
+    repo = make_repo(tmp_path)
+    p = run_new_kit(repo, "car", "--driver", "hunter_v2", "--lidar", "rslidar_helios16p", "--imu", "wit_hwt9073")
+    assert p.returncode == 0, p.stderr
+    assert "wrote robots/car/robot.yaml" in p.stdout and "_drivers" not in p.stdout   # only the profile and kit
+    assert not os.path.exists(os.path.join(repo, "modules", "chassis", "car_dora"))
+    robot = yaml.safe_load(open(os.path.join(repo, "robots", "car", "robot.yaml")))
+    assert robot["kinematics"]["type"] == "ackermann"                 # from what hunter_v2's config reads
+    assert robot["chassis"]["driver"] == "hunter_v2" and robot["chassis"]["params"] == {"port": "TODO"}
+    assert robot["sensors"]["imu"]["driver"] == "wit_hwt9073" and robot["sensors"]["imu"]["params"] == {"port": "TODO"}
+    _fill(os.path.join(repo, "robots", "car", "robot.yaml"), os.path.join(REPO, "robots", "hunter_se", "robot.yaml"))
+    assert todo_paths(repo, "car") == []
+    rs = {r.id: r for r in run_static(repo, "car", "garage_20261121", str(tmp_path / "w"))}
+    for k in ("static.profile", "static.render", "static.chassis_contract"):
+        assert rs[k].result == "PASS", (k, rs[k].evidence)
+
+
+@pytest.mark.parametrize("driver,kin", [("tracer_agilex", "differential"), ("ref_ackermann", "ackermann")])
+def test_reuse_driver_kinematics_is_inferred(tmp_path, driver, kin):
+    repo = make_repo(tmp_path)
+    assert run_new_kit(repo, "car", "--driver", driver).returncode == 0
+    robot = yaml.safe_load(open(os.path.join(repo, "robots", "car", "robot.yaml")))
+    assert robot["kinematics"]["type"] == kin and robot["chassis"]["driver"] == driver
+    assert new_kit.driver_kinematics(yaml.safe_load(open(os.path.join(REPO, "robots", "_drivers",
+                                                                      driver + ".yaml")))) == kin
+
+
+@pytest.mark.parametrize("args,words", [
+    (["--driver", "hunter_v2", "--kinematics", "differential"], ["serves ackermann"]),
+    (["--driver", "tracer_agilex", "--kinematics", "ackermann"], ["serves differential"]),
+    (["--driver", "no_such_base"], ["known:", "hunter_v2", "--new-driver"]),
+    (["--driver", "livox_mid360"], ["no chassis driver"]),                      # a lidar, not a chassis driver
+    (["--driver", "tracer_agilex", "--new-driver", "x_base"], ["give one"]),
+    (["--imu", "no_such_imu", "--lidar", "rslidar_helios16p"], ["known:", "wit_hwt9073"]),
+])
+def test_bad_entry_options_exit_2_and_write_nothing(tmp_path, args, words):
+    repo = make_repo(tmp_path)
+    p = run_new_kit(repo, "car", *args)
+    assert p.returncode == 2, p.stdout
+    for w in words:
+        assert w in p.stderr, (w, p.stderr)
+    assert not os.path.exists(os.path.join(repo, "robots", "car"))
+
+
+def test_separate_imu_replaces_the_lidar_builtin_one(tmp_path):
+    """--imu with a lidar that has an IMU (Livox): sensors.imu, and no imu_in_lidar (the schema allows one source)."""
+    repo = make_repo(tmp_path)
+    assert run_new_kit(repo, "car", "--imu", "wit_hwt9073").returncode == 0
+    robot = yaml.safe_load(open(os.path.join(repo, "robots", "car", "robot.yaml")))
+    assert "imu_in_lidar" not in robot["sensors"]["lidar"] and robot["sensors"]["imu"]["driver"] == "wit_hwt9073"
+    assert "replaces livox_mid360's built-in one" in open(os.path.join(repo, "robots", "car", "robot.yaml")).read()
+
+
+def test_next_steps_name_the_guide_render_and_check(tmp_path):
+    repo = make_repo(tmp_path)
+    out = run_new_kit(repo, "car", "--new-driver", "car_base").stdout
+    for w in ("docs/INTEGRATION.md", "implement modules/chassis/car_base_dora/", "run.py check --robot car",
+              "tools/profile/render.py --robot car"):
+        assert w in out, w

@@ -35,7 +35,7 @@
 | 底盘报什么状态：遥控模式、故障码、电量、是否失联 | 驱动的"不能动"判断、替身的事件 |
 | 底盘怎么进入和退出"接受运动指令"状态，指令超时多久自己停 | 驱动、替身 |
 | 遥控器和急停按钮有没有 | 替身要不要模拟 `rc_override`（见"例外"） |
-| 场地地图（`map.pcd`、栅格 yaml，绝对路径）和冷启动位姿 | `sites/<场地>/site.yaml` |
+| 场地地图（`map.pcd`、栅格 yaml，绝对路径或相对场地目录）和冷启动位姿 | `sites/<场地>/site.yaml` |
 | 模型文件和它的许可 | `studio.model`、`model/NOTICE.md` |
 
 ## 第 1 步：脚手架
@@ -118,7 +118,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
 - **驱动里不许有只为测试存在的分支**：比如 `port` 以 `vcan` 开头就换一条路径。测试用的和实车用的是同一份代码，只是配置指向替身。
 - 节点输出里有 `state`，否则 L1 直接 FAIL（`chassis.case`）。
 - 配置默认文件 `modules/chassis/<驱动>_dora/config/<驱动>_default.json` 里要有 `cmd_timeout_s`。`max_v`、`max_w` 只由驱动描述的 `config.from_profile` 从档案的 `kinematics` 派生：默认文件里不写（或写 `null`），节点拿不到数字就拒绝启动（规则 1：物理量只有一处）。
-- 节点是 C++ 时，二进制要在 `$DORA_NAV/build/` 里（`DORA_NAV` 默认 `~/nvme/DORA_NAV`）。Python 节点放在仓库里，节点块的 `path` 相对 `apps/<apps_dir>/`（比如 `../../modules/chassis/<驱动>_dora/<节点>.py`）。
+- 节点是 C++ 时，二进制要在 `$DORA_NAV/build/` 里（`DORA_NAV` 默认是当前检出，构建见 `docs/INTEGRATION.md`；C++ 驱动的目录有自己的 `CMakeLists.txt` 就会被顶层 CMake 自动发现，不用改核心文件）。Python 节点放在仓库里，节点块的 `path` 相对 `apps/<apps_dir>/`（比如 `../../modules/chassis/<驱动>_dora/<节点>.py`）。
 
 #### 阿克曼车
 
@@ -239,7 +239,7 @@ test_goals:
 
 ## 第 6 步：运行和对照期望
 
-所有命令在仓库根目录运行，`python3` 要装了 PyYAML（dora-lab 机器上就是 `source ~/dora-lab/env.sh` 之后的 `python3`，dora 的 venv）。工作目录不许在 `apps/` 里（默认 `$TMPDIR/conformance/<车>`）。场地里的地图是本机绝对路径：换机器要用这台机器的场地（比如 opt5 用 `garage_20261121_opt5`），`selftest` 的 `--site` 也一样；地图文件在本机不存在时 L2 退出码 2。
+所有命令在仓库根目录运行，`python3` 要装了 PyYAML（dora-lab 机器上就是 `source ~/dora-lab/env.sh` 之后的 `python3`，dora 的 venv）。工作目录不许在 `apps/` 里（默认 `$TMPDIR/conformance/<车>`）。场地里的地图多是本机绝对路径：换机器要用这台机器的场地（比如 opt5 用 `garage_20261121_opt5`），`selftest` 的 `--site` 也一样；地图文件在本机不存在时 L2 退出码 2。`sim_box_3p2x4p6` 的地图在仓库里（相对路径），任何检出都能直接用。
 
 ```bash
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0   # 不需要别的东西

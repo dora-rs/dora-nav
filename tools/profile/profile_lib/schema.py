@@ -421,10 +421,17 @@ def load_robot(path):
 
 
 def load_site(path):
+    """The site. map.pcd / map.grid_yaml: absolute, or relative to the site's own directory (sites/<site>/); a relative
+    one is made absolute here, so every consumer (renderer, conformance, Studio bridge) gets an absolute path (the
+    nodes run in apps/<apps_dir>/, where a relative path would resolve to the wrong place)."""
     s, fail = _load(path, SITE_SPEC)
-    for key in ("pcd", "grid_yaml"):        # the nodes run in apps/<apps_dir>/: a relative map would resolve there
-        if not os.path.isabs(s["map"][key]):
-            fail("map." + key, "expected an absolute path, got %r" % s["map"][key])
+    here = os.path.dirname(os.path.abspath(str(path)))
+    for key in ("pcd", "grid_yaml"):
+        v = s["map"][key]
+        if not os.path.isabs(v):
+            if v.startswith("~") or "\n" in v:
+                fail("map." + key, "expected an absolute path or one relative to the site directory, got %r" % v)
+            s["map"][key] = os.path.normpath(os.path.join(here, v))
     return s
 
 

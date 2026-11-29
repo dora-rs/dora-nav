@@ -47,6 +47,8 @@ DORA-NAV 的目标是提供面向软硬件融合场景提供一体化导航整�
 
 ## 快速开始
 
+> **按机器人档案运行、接入一台新车**（推荐）：见 [docs/INTEGRATION.md](docs/INTEGRATION.md)。档案生成数据流（`tools/profile/render.py`），一致性工具 L0–L4 检查（`tools/conformance/`），已接入 Tracer Mini 和 Hunter SE。下面是早期手写数据流（`apps/run.yml` 等）的流程，dora 版本以 INTEGRATION.md 为准（1.1.0）。
+
 ### 1. 环境安装
 
 按目标平台选择安装文档：

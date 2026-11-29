@@ -1,3 +1,5 @@
+import os
+
 import pytest
 import yaml
 
@@ -177,12 +179,23 @@ def test_non_finite_number_is_an_error(tmp_path, bad):
     assert "sensors.lidar.mount.xyz" in msg
 
 
-@pytest.mark.parametrize("pcd,grid,field", [
-    ("maps/map.pcd", "/m/map.yaml", "map.pcd"),
-    ("/m/map.pcd", "map.yaml", "map.grid_yaml"),
-])
-def test_relative_site_map_path_is_an_error(tmp_path, pcd, grid, field):
+@pytest.mark.parametrize("pcd,grid", [("maps/map.pcd", "/m/map.yaml"), ("/m/map.pcd", "map.yaml"),
+                                      ("../shared/map.pcd", "./map.yaml")])
+def test_relative_site_map_path_is_relative_to_the_site_dir(tmp_path, pcd, grid):
+    """Step 3 (2026-11-28): a relative map path resolves against the site file's directory, made absolute at load (the
+    nodes run in apps/<apps_dir>/); an absolute one stays as it is."""
     p = write(tmp_path, "site: g\nmap: {pcd: %s, grid_yaml: %s}\nstart_pose: {x: 0, y: 0}\n" % (pcd, grid), "s.yaml")
+    s = load_site(p)
+    here = os.path.dirname(os.path.abspath(p))
+    for key, v in (("pcd", pcd), ("grid_yaml", grid)):
+        want = v if os.path.isabs(v) else os.path.normpath(os.path.join(here, v))
+        assert s["map"][key] == want and os.path.isabs(s["map"][key])
+
+
+@pytest.mark.parametrize("pcd,field", [("~/maps/map.pcd", "map.pcd")])
+def test_home_relative_site_map_path_is_an_error(tmp_path, pcd, field):
+    """~ is not expanded (it would differ per user and per container): absolute or relative to the site dir only."""
+    p = write(tmp_path, "site: g\nmap: {pcd: %s, grid_yaml: /m/map.yaml}\nstart_pose: {x: 0, y: 0}\n" % pcd, "s.yaml")
     with pytest.raises(ProfileError) as e:
         load_site(p)
-    assert str(e.value).startswith(p + ": " + field + ": ") and "absolute" in str(e.value), str(e.value)
+    assert str(e.value).startswith(p + ": " + field + ": ") and "relative to the site directory" in str(e.value)

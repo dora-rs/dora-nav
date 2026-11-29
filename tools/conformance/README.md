@@ -51,7 +51,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
   python3 tools/conformance/run.py check --robot ref_ackermann --site sim_box_3p2x4p6 --level 2   # 仿真；场地是自编的 3.2 x 4.6 m 方盒子（`sim_box_3p2x4p6`），它的 test_goals 有直行、横移、转 90 度、掉头
   ```
 
-  方盒子的地图是生成的，不在仓库里：`python3 tools/profile/make_box_site.py <目录>`（在仓库根目录跑；唯一的参数是输出目录，写出 `map.pgm`、`map.yaml`、`map.pcd`，每次逐字节相同）。`<目录>` 就是 `sites/sim_box_3p2x4p6/site.yaml` 里 `map` 指的目录，那个文件开头写了完整的命令。别的机器上把地图生成到任意目录，再复制一份这个场地（换个场地名，像 `garage_20261121_opt5` 之于 `garage_20261121`），把 `map` 指到那个目录。
+  方盒子的地图是生成的，生成结果就放在场地目录里（`sites/sim_box_3p2x4p6/map.*`，`site.yaml` 用相对路径），所以任何检出都能直接跑。重新生成：`python3 tools/profile/make_box_site.py sites/sim_box_3p2x4p6`（在仓库根目录跑，每次逐字节相同；`tools/profile/tests/test_make_box_site.py` 核对仓库里的文件和生成器一致）。
 
 ## 退出码
 
@@ -62,7 +62,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | `live` | 这一步 PASS | 这一步 FAIL | 被拒绝（什么也没发）、环境问题或工具内部错误；**不一定什么也没发**，见下 |
 | `new_kit.py` | 写好了 | 不用 | 目标已存在、名字不合法、`--repo` 不对（什么也没写） |
 
-退出码 2 是环境或工具问题，**不是判定**：`vcan0` 不存在或没起来、`dora` 找不到或连不上、Studio 二进制缺失、替身中途退出、探针不应答、有残留的 `conf-*` 数据流或替身进程、端口被占、L2 场地的地图文件在本机不存在（场地里是绝对路径，换机器要用这台机器的场地）、运行被 Ctrl-C / SIGTERM / SIGHUP 打断（清理照样做完，只有 finally 开头切换处理函数之前的几条字节码不在保护之内。清理进行中到达的这三个信号先记下，不会打断清理，清理做完以后再停止运行；`run.py` 启动时已被忽略的信号，比如 `nohup` 下的 SIGHUP、后台作业的 SIGINT，仍然忽略）。其中"替身中途退出"和"探针不应答"可能是驱动引起的（崩溃或发了坏帧）：数据流启动以后的退出码 2，原因那一行会给出底盘节点日志 `<work>/l1/out/<uuid>/log_<底盘节点>.jsonl`。
+退出码 2 是环境或工具问题，**不是判定**：`vcan0` 不存在或没起来、`dora` 找不到或连不上、Studio 二进制缺失、替身中途退出、探针不应答、有残留的 `conf-*` 数据流或替身进程、端口被占、L2 场地的地图文件在本机不存在（场地里多是本机绝对路径，换机器要用这台机器的场地；`sim_box_3p2x4p6` 的地图在仓库里，哪里都能用）、运行被 Ctrl-C / SIGTERM / SIGHUP 打断（清理照样做完，只有 finally 开头切换处理函数之前的几条字节码不在保护之内。清理进行中到达的这三个信号先记下，不会打断清理，清理做完以后再停止运行；`run.py` 启动时已被忽略的信号，比如 `nohup` 下的 SIGHUP、后台作业的 SIGINT，仍然忽略）。其中"替身中途退出"和"探针不应答"可能是驱动引起的（崩溃或发了坏帧）：数据流启动以后的退出码 2，原因那一行会给出底盘节点日志 `<work>/l1/out/<uuid>/log_<底盘节点>.jsonl`。
 
 `live` 的退出码 2 不一定表示什么也没发（每种情况 stderr 都会说明）：
 - `goal` 发出目标以后、交出那一次撤防之前出了工具内部错误（stderr 是 `internal error (not a verdict)`）：退出之前 `cmd_live` 的兜底已经发了那一次撤防，并在 `live.json` 记下 `L4.goal` FAIL（`backstop: true`；`live.json` 写不进去时改为在 stderr 说明）；
@@ -87,8 +87,8 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 ## 环境
 
 - `dora`：在 `PATH` 里，或设 `DORA_BIN`，或 `~/.local/bin/dora`。
-- `DORA_NAV`：提供 `build/` 里的节点二进制，默认 `~/nvme/DORA_NAV`（车上的检出，只读）。Python 脚本、替身和 `render.py` 取自运行这个工具的仓库。
-- `STUDIO_BRIDGE_DIR`：Studio 桥的构建目录，默认 `~/nvme/dora-lab/tmp/nav-bridge-target/release`；桥在其下，`dviz_probe` 和 `dviz_cmd` 在其下的 `examples/`。
+- `DORA_NAV`：提供 `build/` 里的节点二进制，默认就是运行这个工具的检出（它的 `build/`）。只在二进制放在别的检出里时才设（比如 Orin 上用部署好的 `~/nvme/DORA_NAV`）。Python 脚本、替身和 `render.py` 总是取自运行这个工具的仓库。
+- `STUDIO_BRIDGE_DIR`：Studio 桥的构建目录（L2 要用），桥在其下，`dviz_probe` 和 `dviz_cmd` 在其下的 `examples/`。默认是 Orin 上的 `~/nvme/dora-lab/tmp/nav-bridge-target/release`，别的机器要设。
 
 ### 建立 `vcan0`
 

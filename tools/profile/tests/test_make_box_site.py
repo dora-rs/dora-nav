@@ -87,3 +87,18 @@ def test_site_loads():
     assert [g["id"] for g in s["test_goals"]] == ["A", "B", "C", "D"]
     assert s["start_pose"]["x"] == 1.0 and s["start_pose"]["y"] == 1.6
     assert s["map"]["pcd"].endswith("sim_box_3p2x4p6/map.pcd")
+
+
+def test_committed_maps_are_the_generators_output(tmp_path):
+    """The site's maps are committed (so the site works from any checkout) and must stay exactly what
+    make_box_site.py writes: regenerate and compare byte for byte."""
+    import filecmp
+    import subprocess
+    import sys
+    gen = os.path.join(REPO, "tools", "profile", "make_box_site.py")
+    subprocess.run([sys.executable, gen, str(tmp_path)], check=True, cwd=REPO, stdout=subprocess.PIPE)
+    site_dir = os.path.dirname(SITE)
+    for f in ("map.pcd", "map.pgm", "map.yaml"):
+        assert filecmp.cmp(str(tmp_path / f), os.path.join(site_dir, f), shallow=False), f
+    s = load_site(SITE)
+    assert s["map"]["pcd"] == os.path.join(site_dir, "map.pcd") and os.path.isfile(s["map"]["grid_yaml"])
