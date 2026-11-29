@@ -21,6 +21,9 @@ struct GateParams {
   // Reverse floor (<= 0), read only for Ackermann robots (profile max_reverse). Unset = no reversing (vx floor 0, as the
   // differential Tracer). Applies only together with max_vx.
   std::optional<double> min_vx;
+  // Lateral cap (plan 4 wrap-up W7): vy clamped to [-max_vy, max_vy] whatever the other caps; the default 0 forces vy to
+  // 0 (no robot Dora Nav drives today moves sideways, and every planner sends vy 0). Config key max_vy (>= 0).
+  double max_vy = 0.0;
 };
 
 class GateLogic {

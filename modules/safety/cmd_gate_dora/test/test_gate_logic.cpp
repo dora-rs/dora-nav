@@ -224,3 +224,24 @@ TEST(GateLogic, NoMinVxStillForwardOnly) {  // differential: no min_vx -> revers
   g.on_cmd(0.0, -0.1, 0.0, 0.0);
   auto o = g.output(0.1); expectTwist(o.first, 0.0, 0.0, 0.0); EXPECT_EQ(o.second, "ok");
 }
+
+// W7 (plan 4 wrap-up): vy is capped by max_vy; the default 0 forces it to 0, with or without the other caps
+TEST(GateLogic, VyForcedToZeroByDefault) {
+  EXPECT_DOUBLE_EQ(GateParams().max_vy, 0.0);
+  GateLogic g; g.on_status(0.0, 0); g.on_cmd(0.0, 0.3, 0.4, 0.1);
+  auto o = g.output(0.1); expectTwist(o.first, 0.3, 0.0, 0.1); EXPECT_EQ(o.second, "ok");
+  GateParams p; p.max_vx = 0.2; p.max_wz = 0.6;
+  GateLogic c(p); c.on_status(0.0, 0); c.on_cmd(0.0, 0.1, -0.4, 0.1);
+  o = c.output(0.1); expectTwist(o.first, 0.1, 0.0, 0.1);
+}
+
+TEST(GateLogic, MaxVyClampsBothWays) {
+  GateParams p; p.max_vy = 0.25;
+  GateLogic g(p); g.on_status(0.0, 0);
+  g.on_cmd(0.0, 0.0, 0.4, 0.0);
+  auto o = g.output(0.1); expectTwist(o.first, 0.0, 0.25, 0.0);
+  g.on_cmd(0.1, 0.0, -0.4, 0.0);
+  o = g.output(0.2); expectTwist(o.first, 0.0, -0.25, 0.0);
+  g.on_cmd(0.2, 0.0, 0.1, 0.0);
+  o = g.output(0.3); expectTwist(o.first, 0.0, 0.1, 0.0);
+}

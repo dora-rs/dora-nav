@@ -5,8 +5,8 @@
 // when every input has stopped.
 //   argv[1]: JSON parameters (default <module>/config/cmd_gate_default.json, robot-neutral: no speed caps; the
 //            robot's file is rendered by tools/profile, apps/<robot>/gen/cmd_gate.json);
-//            chassis_arm_grace_s (default 0.5)
-//   inputs : cmd_vel {"linear":{"x"},"angular":{"z"}} (controller), status {"status":0|2,...} (loc_trust_dora),
+//            chassis_arm_grace_s (default 0.5); max_vy (>= 0, default 0: the output's vy is always 0)
+//   inputs : cmd_vel {"linear":{"x","y"?},"angular":{"z"}} (controller; y capped by max_vy, default 0 = forced to 0), status {"status":0|2,...} (loc_trust_dora),
 //            estop {"estop":bool} (level: true holds until false; also disarms), arm {"arm":bool},
 //            chassis (optional) {"armed":bool,"reason",...} (tracer_dora_node state: not armed once
 //            chassis_arm_grace_s after arming -> the gate disarms too), tick (dora/timer/millis/50),
@@ -47,6 +47,13 @@ bool loadParams(const std::string& path, GateParams& p, double& chassis_arm_grac
     if (j.contains(k) && j[k].is_number() && j[k].get<double>() > 0) cap = j[k].get<double>();
   }
   if (j.contains("min_vx") && j["min_vx"].is_number() && j["min_vx"].get<double>() <= 0) p.min_vx = j["min_vx"].get<double>();
+  if (j.contains("max_vy")) {           // absent: 0 (vy forced to 0); a bad value is a config error, not a silent 0
+    if (!j["max_vy"].is_number() || j["max_vy"].get<double>() < 0) {
+      std::cerr << "[cmd_gate_dora] " << path << ": max_vy must be a number >= 0\n";
+      return false;
+    }
+    p.max_vy = j["max_vy"].get<double>();
+  }
   return true;
 }
 
@@ -106,7 +113,8 @@ int main(int argc, char** argv) {
       } else if (len > 0) {
         const json j = json::parse(data, data + len);
         if (id == "cmd_vel") {
-          core.on_cmd(t, j.at("linear").at("x").get<double>(), j.at("angular").at("z").get<double>());
+          const auto& lin = j.at("linear");
+          core.on_cmd(t, lin.at("x").get<double>(), lin.value("y", 0.0), j.at("angular").at("z").get<double>());
         } else if (id == "status") {
           core.on_status(t, j.at("status").get<int>());
         } else if (id == "estop") {

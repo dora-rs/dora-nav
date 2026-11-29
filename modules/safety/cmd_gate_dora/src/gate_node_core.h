@@ -20,7 +20,8 @@ namespace cmd_gate_dora {
 class GateNodeCore {
  public:
   explicit GateNodeCore(GateParams p = {}, double chassis_arm_grace_s = 0.5);
-  void on_cmd(double t, double vx, double wz);
+  void on_cmd(double t, double vx, double wz) { on_cmd(t, vx, 0.0, wz); }
+  void on_cmd(double t, double vx, double vy, double wz);   // vy capped by GateParams::max_vy (default 0: forced to 0)
   void on_status(double t, int code);
   void on_estop(double t, bool on);
   void on_arm(double t, bool arm);

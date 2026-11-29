@@ -15,7 +15,7 @@ void GateNodeCore::on_chassis(double t, bool armed, const std::string& reason) {
   if (armed_ && !armed && t - armed_since_ > chassis_arm_grace_s_ + 1e-9) disarm("chassis:" + reason);
 }
 
-void GateNodeCore::on_cmd(double t, double vx, double wz) { logic_.on_cmd(t, vx, 0.0, wz); }
+void GateNodeCore::on_cmd(double t, double vx, double vy, double wz) { logic_.on_cmd(t, vx, vy, wz); }
 
 void GateNodeCore::on_cancel_request(double) {
   if (armed_ && pending_cancel_.empty()) pending_cancel_ = "user";  // a disarm / e-stop in the same tick wins
@@ -63,7 +63,9 @@ std::string startupLine(const std::string& cfg, const GateParams& p) {
     << p.stale_status_s << " s, cancel_after " << p.cancel_after_s << " s, max_vx "
     << (p.max_vx ? std::to_string(*p.max_vx) : "off");
   if (p.min_vx) o << ", min_vx " << std::to_string(*p.min_vx);  // only when set: a robot without it logs as before
-  o << ", max_wz " << (p.max_wz ? std::to_string(*p.max_wz) : "off") << "; starts DISARMED";
+  o << ", max_wz " << (p.max_wz ? std::to_string(*p.max_wz) : "off");
+  if (p.max_vy > 0) o << ", max_vy " << std::to_string(p.max_vy);  // only when set: vy forced to 0 logs as before
+  o << "; starts DISARMED";
   return o.str();
 }
 

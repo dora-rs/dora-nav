@@ -211,6 +211,13 @@ TEST(GateNodeCore, StartupLineShowsMinVxOnlyWhenSet) {
             "0.300000, min_vx -0.200000, max_wz 0.158000; starts DISARMED");
 }
 
+TEST(GateNodeCore, StartupLineShowsMaxVyOnlyWhenSet) {   // W7: max_vy 0 (vy forced to 0) logs as before
+  GateParams p = tracer(); p.max_vy = 0.1;
+  EXPECT_EQ(startupLine("gen/cmd_gate.json", p),
+            "[cmd_gate_dora] gen/cmd_gate.json: stale_cmd 0.5 s, stale_status 0.5 s, cancel_after 2 s, max_vx "
+            "0.200000, max_wz 0.600000, max_vy 0.100000; starts DISARMED");
+}
+
 // Navigation interface v1 (docs/NAV_API.md): a user's cancel request ends the goal once, the gate stays armed.
 TEST(GateNodeCore, UserCancelWhileArmedCancelsOnceAndStaysArmed) {
   GateNodeCore c(tracer()); armedUntil1s(c);
@@ -234,4 +241,13 @@ TEST(GateNodeCore, DisarmInTheSameTickWinsOverUserCancel) {
   c.on_arm(1.02, false); c.on_cancel_request(1.03);
   const auto k = c.tick(1.05);
   EXPECT_TRUE(k.cancel); EXPECT_EQ(k.cancel_reason, "disarm"); EXPECT_FALSE(k.armed);
+}
+
+// W7: the node passes the command's vy to the gate, which caps it with max_vy (default 0: forced to 0)
+TEST(GateNodeCore, VyCappedByMaxVy) {
+  GateNodeCore c(tracer()); c.on_arm(0.0, true); c.on_status(0.0, 0); c.on_cmd(0.0, 0.1, 0.3, 0.1);
+  EXPECT_DOUBLE_EQ(c.tick(0.05).cmd.vy, 0.0);
+  GateParams p = tracer(); p.max_vy = 0.2;
+  GateNodeCore d(p); d.on_arm(0.0, true); d.on_status(0.0, 0); d.on_cmd(0.0, 0.1, 0.3, 0.1);
+  EXPECT_DOUBLE_EQ(d.tick(0.05).cmd.vy, 0.2);
 }
