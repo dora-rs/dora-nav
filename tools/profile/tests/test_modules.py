@@ -260,3 +260,41 @@ def test_package_module_is_found_with_its_root(tmp_path):
     write(pkg, "demo_loc", good())
     m = load_module(Layout(core, pkg, tmp_path / "ws"), "demo_loc", TYPES)
     assert m["_root"] == str(pkg)
+
+
+def test_file_may_not_set_underscore_fields(tmp_path):
+    core = tree(tmp_path)
+    d = good()
+    d["_legacy"] = True
+    d["config"]["a"]["from_profile"] = {"k": "sensors.lidar.mount"}
+    write(core, "demo_loc", d)
+    with pytest.raises(ProfileError, match="_legacy: reserved field"):
+        load_module(Layout(core), "demo_loc", TYPES)
+
+
+def role_desc(role, contract):
+    d = good()
+    d["role"] = role
+    d.pop("contract")
+    if contract is not None:
+        d["contract"] = contract
+    return d
+
+
+@pytest.mark.parametrize("role,contract", [("mapper", {"localization": 1}), ("obstacle", {"sensor": 1}),
+                                           ("tracker", None), ("tracker", {}), ("path_source", None),
+                                           ("world_model", None)])
+def test_contract_by_role_loads(tmp_path, role, contract):
+    core = tree(tmp_path)
+    write(core, "demo_loc", role_desc(role, contract))
+    load_module(Layout(core), "demo_loc", TYPES)
+
+
+@pytest.mark.parametrize("role,contract", [("chassis", {"localization": 1}), ("localization", None),
+                                           ("obstacle", {"localization": 1}), ("tracker", {"sensor": 1}),
+                                           ("localization", {"localization": 1, "sensor": 1})])
+def test_contract_by_role_errors(tmp_path, role, contract):
+    core = tree(tmp_path)
+    write(core, "demo_loc", role_desc(role, contract))
+    with pytest.raises(ProfileError, match="contract"):
+        load_module(Layout(core), "demo_loc", TYPES)

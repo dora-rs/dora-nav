@@ -120,7 +120,7 @@
 |---|---|---|
 | `module` | 是 | 名字，包内唯一，不能和核心重名 |
 | `role` | 是 | 上面角色表里的一个；`also` 列出它还能当的角色 |
-| `contract` | 是 | 实现的契约版本，比如 `{localization: 1}` |
+| `contract` | 按角色 | 实现的契约版本，键由角色定：`localization`、`mapper` 写 `{localization: N}`，`obstacle`、`sensor` 写 `{sensor: N}`，`chassis` 写 `{chassis: N}`，必填，键写错报错。`path_source`、`tracker`、`world_model` 还没有契约，不写或写 `{}`。骨干不写。版本要在核心支持的范围内 |
 | `flows` | 是 | 参与哪些流程（nav、mapping、localization） |
 | `requires` | 否 | 需要的传感器槽位（`slots`）、场地资源（可以按流程分开写） |
 | `provides` | 是 | 角色端口 → `{from: 节点/输出, type: 具体类型}`；一个输出可以同时是好几个端口 |

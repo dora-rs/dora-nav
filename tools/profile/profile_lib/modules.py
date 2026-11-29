@@ -17,6 +17,10 @@ ROLES = ("chassis", "sensor", "localization", "mapper", "obstacle", "world_model
 SPINE_ROLES = ("spine.navcmd", "spine.resume", "spine.gate", "spine.logger")
 SENSOR_KINDS = ("lidar3d", "lidar2d", "imu", "camera")
 CONTRACTS = {"localization": (1,), "chassis": (1,), "sensor": (1,)}   # contract versions the core supports
+# role -> the contract it implements (the mapper's is the localization contract's mapping section, the obstacle's the
+# sensor contract's obstacle-scan section); path_source, tracker, world_model have none yet
+ROLE_CONTRACT = {"localization": "localization", "mapper": "localization", "obstacle": "sensor",
+                 "chassis": "chassis", "sensor": "sensor"}
 FLOWS = ("nav", "mapping", "localization")
 TOP_KEYS = ("module", "role", "also", "contract", "flows", "kind", "requires", "provides", "observe", "nodes",
             "config", "writes_maps", "double", "replay", "sim", "fixed")
@@ -77,6 +81,9 @@ def load_module(layout, name, types):
         raise ProfileError("%s: expected a mapping of module fields" % shown)
     if m.get("module") != name:
         _fail(shown, "module", "expected the file's name %r, got %r" % (name, m.get("module")))
+    reserved = [k for k in m if str(k).startswith("_")]
+    if reserved:
+        _fail(shown, reserved[0], "reserved field: names starting with _ are the loader's markers, not for a file")
     m["_file"], m["_root"], m["_core"] = shown, root, root == layout.core
     return check_module(m, shown, types)
 
@@ -118,13 +125,20 @@ def check_module(m, mfile, types):
             _fail(mfile, "kind", "a sensor needs a kind, one of %s; got %r" % (", ".join(SENSOR_KINDS), m.get("kind")))
     elif "kind" in m:
         _fail(mfile, "kind", "only for role sensor")
-    # contract
-    if "contract" not in m:
-        if not spine:
-            _fail(mfile, "contract", "missing required field (e.g. {%s: 1})" % (role if role in CONTRACTS else "<role>"))
-    else:
-        c = m["contract"]
-        if not isinstance(c, dict) or not c:
+    # contract: the role says which contract (docs/NAV_MODULES.md)
+    want = ROLE_CONTRACT.get(role)
+    c = m.get("contract")
+    if want is None and not spine:   # path_source, tracker, world_model: no written contract yet
+        if c not in (None, {}):
+            _fail(mfile, "contract", "role %s has no contract yet; leave it out or write {}, got %r" % (role, c))
+    elif want is not None:
+        if c is None:
+            _fail(mfile, "contract", "missing required field (role %s: {%s: <version>})" % (role, want))
+        if not isinstance(c, dict) or set(c) != {want}:
+            _fail(mfile, "contract", "role %s implements the %s contract: expected {%s: <version>}, got %r"
+                  % (role, want, want, c))
+    if c:
+        if not isinstance(c, dict):
             _fail(mfile, "contract", "expected a mapping {role: version}, got %r" % (c,))
         for k, v in c.items():
             if k not in CONTRACTS:
