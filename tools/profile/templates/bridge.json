@@ -1,5 +1,5 @@
 {
-  "_comment": "Template of the viz bridge config (dorobot-studio runtime/nav-bridge), rendered by tools/profile into apps/<apps_dir>/gen/bridge.json. Studio's defaults (as config/tracer.json); the robot's values (robot_id, maps, footprint, model) come from the profiles; cmd.goal_enabled is turned on only by NAV_VIZ_CMD_GOAL_ENABLED=1 in ~/.config/dora-nav/env.",
+  "_comment": "Template of the viz bridge config (dorobot-studio runtime/nav-bridge), rendered by tools/profile into apps/<apps_dir>/gen/bridge.json. Studio's defaults (as config/tracer.json); the robot's values (robot_id, maps, footprint, model) come from the profiles; cmd.goal_enabled is turned on only by NAV_VIZ_CMD_GOAL_ENABLED=1 in ~/.config/dora-nav/env; cmd.forward = 127.0.0.1:<nav_api.operator_port> (default 9998), the same value the dataflow gives nav_command (NAV_COMMAND_PORT).",
   "listen": [
     "tcp/0.0.0.0:7450"
   ],
@@ -77,7 +77,6 @@
   "cmd": {
     "goal_enabled": false,
     "token_file": "~/.config/dviz/cmd_token",
-    "forward": "127.0.0.1:9998",
     "reply_timeout_ms": 1000,
     "max_goal_per_s": 2
   }

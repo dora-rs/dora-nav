@@ -63,7 +63,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
 字段表见 `docs/ROBOT_PROFILE.md`。你要做的：
 
 1. 填 `base.footprint`、`kinematics.max_linear` / `max_angular`、`chassis.params`、`sensors.lidar.mount` 和 `network`、`obstacles`。角度用弧度，位姿写 `{xyz: [x, y, z], rpy: [r, p, y]}`。
-   - **阿克曼车**（`new_kit.py --kinematics ackermann` 生成的模板已经是这样，只填 `TODO`；从差速模板改时照这里）：`kinematics.type` 改成 `ackermann`，加 `wheelbase`（m）、`max_steering_angle`（rad，**等效中心角**，范围 (0, π/2)）、`max_reverse`（m/s，0 ≤ … ≤ `max_linear`，不写 = 0 = 不倒车）；`max_angular` 可以删掉（派生为 `max_linear / min_turning_radius`），不要自己写最小转弯半径（派生值 `min_turning_radius = wheelbase / tan(max_steering_angle)`，写了报错）。`base_footprint` 取**后轴中点**在地面上的投影，`base.footprint` 的坐标都相对它（车头在 +x）。差速车写这几个字段，或阿克曼车缺任何一个必填字段，都报错。
+   - **阿克曼车**（`new_kit.py --kinematics ackermann` 生成的模板已经是这样，只填 `TODO`；从差速模板改时照这里）：`kinematics.type` 改成 `ackermann`，加 `wheelbase`（m）、`max_steering_angle`（rad，**等效中心角**，范围 (0, π/2)）、`max_reverse`（m/s，0 ≤ … ≤ `max_linear`，不写 = 0 = 不倒车）；`max_angular` 可以删掉（派生为 `max_linear / min_turning_radius`），不要自己写最小转弯半径（派生值 `min_turning_radius = wheelbase / tan(max_steering_angle)`，写了报错）。`base_footprint` 取**后轴中点**在地面上的投影，`base.footprint` 的坐标都相对它（车头在 +x）。差速车写 `wheelbase` / `max_steering_angle`，或阿克曼车缺任何一个必填字段，都报错；差速车可以写 `max_reverse`（> 0 时只放开安全门的倒车下限，A* 和差速控制器不规划倒车）。
    - **规划器**：把 `modules.astar_planner`（差速模板里有，阿克曼模板没有）**换成** `modules.hybrid_astar`，或者直接删掉：阿克曼车写 `astar_planner` 报错（它的规划器是 Hybrid-A*）。`hybrid_astar` 的键见 `modules/planner/global_planner/hybrid_astar_dora/README.md`，多数车不用调，默认值就能用（`turning_radius_margin` 默认 0.2 m、`resend_period_s` 默认 1 s）。
    - **目标容差**：阿克曼车的 `modules.pure_pursuit` 要放宽到 `xy_goal_tolerance: 0.10`、`yaw_goal_tolerance: 0.20`（`robots/ref_ackermann/robot.yaml` 的值，那里写了为什么），不然掉头类目标会 `ABORTED`；`path_timeout_s` 保持 2.5（规划器每 1 s 重发一次路径）。`cusp_dwell_s`、`cusp_tolerance` 用代码默认值，档案不能调。
    - **已知限制**：`max_reverse` 为 0 的阿克曼车，规划器对需要倒车才能到的目标直接报 `no_path`（没有只前进的搜索），所以 `test_goals`（第 5 步）只能选不用倒车就能到的点。
@@ -235,7 +235,7 @@ test_goals:
 - 至少 2 个点，其中两点相距 ≥ 0.5 m（L2 用它们测急停取消目标）。一个都没有时 `S2.*` 是 SKIP，等级就达不到。
 - 点必须在栅格地图的自由空间里，从冷启动位姿 `start_pose` 能规划过去。看着地图选，不要猜。
 - 新车用已有场地时不需要改 `site.yaml`，已有的 `test_goals` 照用。
-- **阿克曼车**的点要能用会倒车的规划到达：车不能原地转，换朝向要靠前进、倒车交替（三点掉头）。场地要留得下多点掉头：前进、倒车几段交替，每一段车体向外扩 0.15 m（停车区 0.10 m 加规划余量 0.05 m）都不碰墙；不需要放得下一整个转弯半径的圆。参考场地 `sites/sim_box_3p2x4p6`（3.2 × 4.6 m）的四个目标说明了 R ≈ 1.9 m 时这个大小够用（3.2 m 比 2R 还窄，掉头靠几段前进、倒车完成）。目标朝向不同于车头朝向的点要有，规划才有可测的倒车。参考场地 `sites/sim_box_3p2x4p6` 的 `test_goals` 有直行（A）、横移（B）、转 90°（C）、掉头（D）四种，照着选。目标点同样要在栅格地图自由空间里，并且离墙至少车体加停车区 0.10 m 再加规划余量 0.05 m。`max_reverse` 为 0 时规划器不倒车（已知限制，见第 2 步），要选前进就能到的点。
+- **阿克曼车**的点要能用会倒车的规划到达：车不能原地转，换朝向要靠前进、倒车交替（三点掉头）。场地要留得下多点掉头：前进、倒车几段交替，每一段车体向外扩 0.15 m（停车区 0.10 m 加规划余量 0.05 m，档案 `base.stop_zone_margin` / `base.plan_clearance` 的默认值）都不碰墙；不需要放得下一整个转弯半径的圆。参考场地 `sites/sim_box_3p2x4p6`（3.2 × 4.6 m）的四个目标说明了 R ≈ 1.9 m 时这个大小够用（3.2 m 比 2R 还窄，掉头靠几段前进、倒车完成）。目标朝向不同于车头朝向的点要有，规划才有可测的倒车。参考场地 `sites/sim_box_3p2x4p6` 的 `test_goals` 有直行（A）、横移（B）、转 90°（C）、掉头（D）四种，照着选。目标点同样要在栅格地图自由空间里，并且离墙至少车体加停车区 0.10 m 再加规划余量 0.05 m。`max_reverse` 为 0 时规划器不倒车（已知限制，见第 2 步），要选前进就能到的点。
 
 ## 第 6 步：运行和对照期望
 

@@ -35,11 +35,13 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `dataflow_name` | 默认 `<robot_id>-nav` | 数据流名（`dora start --name`），也是文件名 `<dataflow_name>.gen.yml` |
 | `base.footprint` | 必填 | 车体轮廓，凸多边形，≥ 3 个点 `[x, y]` |
 | `base.base_link` | 默认不变换 | `base_link` 在 `base_footprint` 下的位姿（Go2：机身中心离地 0.30 m） |
+| `base.stop_zone_margin` | 默认 0.10，≥ 0 | m，控制器的停车区 = 轮廓外扩这么多（`pure_pursuit.json` 的 `stop_zone`）。车更快、更大时加大 |
+| `base.plan_clearance` | 默认 0.05，≥ 0 | m，阿克曼规划器（Hybrid-A*）的碰撞轮廓 = 轮廓外扩 `stop_zone_margin + plan_clearance`，让路径离障碍至少一个停车区再多这么多 |
 | `kinematics.type` | 必填 | `differential` 或 `ackermann`（全向报"未实现"） |
 | `kinematics.max_linear` / `max_angular` | `max_linear` 必填，> 0；`max_angular` 差速车必填，阿克曼车可不写 | m/s、rad/s。限速的唯一来源：控制器、安全门、底盘节点都从这里取。阿克曼车不写 `max_angular` 时派生为 `max_linear / min_turning_radius`（写了就用写的） |
 | `kinematics.wheelbase` | 阿克曼必填，> 0 | m，前后轴距。差速车写了报错 |
 | `kinematics.max_steering_angle` | 阿克曼必填，(0, π/2) | rad，**等效单车模型的中心角**（不是内轮角、方向盘角）。硬件的转向量怎么换成它由驱动负责（`docs/CHASSIS_CONTRACT.md` "阿克曼"）。差速车写了报错 |
-| `kinematics.max_reverse` | 阿克曼默认 0，范围 0 ≤ … ≤ `max_linear` | m/s，最大倒车速度；0 = 不倒车。差速车写了报错（差速车的值按 0） |
+| `kinematics.max_reverse` | 默认 0，范围 0 ≤ … ≤ `max_linear` | m/s，最大倒车速度；0 = 不倒车。阿克曼车：规划器可倒车、控制器跟倒车段、`cmd_gate` 的下限 `min_vx`。差速车也可以写（> 0 时只放开 `cmd_gate` 的倒车下限 `min_vx`；A* 和差速控制器本来就不规划倒车，它们的配置不变；底盘驱动要自己能倒车）；不写或 0 时生成结果和以前一样 |
 | `kinematics.min_turning_radius` | 派生，不能写 | `wheelbase / tan(max_steering_angle)`，只在加载档案时算这一处；差速车没有。写了会报字段未知 |
 | `kinematics.min_linear` | 默认 0 | 行走的最低线速度（死区），≤ `max_linear`。Go2 是 0.2 |
 | `kinematics.rotate_to_heading` | `{min_angle: 0.785, angular_vel: max_angular}` | 行进中先原地转向的角度门限和角速度 |
@@ -59,10 +61,12 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `sensors.imu.params` | 默认 `{}` | 原样并入 IMU 节点的配置（像 `chassis.params`）：串口、波特率等。驱动描述的 `config.required_params` 里的键必须有 |
 | `obstacles.z_band` | 默认 `[0.10, 0.60]` | 点云转激光的高度范围（相对 `base_footprint`） |
 | `obstacles.range` | 默认 `[0.15, 8.0]` | 点云转激光的距离范围 |
+| `obstacles.angle_min` / `obstacles.angle_max` | 可不写（= −π / π），−π ≤ `angle_min` < `angle_max` ≤ π | rad，`base_footprint` 下（x 向前、逆时针为正）点云转激光保留的扇区：视场不到 360° 的雷达，或车身挡住一部分视野时用。不写时不进 `cloud_to_scan.json`（节点按 ±π） |
 | `modules.<模块>` | 默认无 | 按模块的调参，见下 |
 | `bringup.wait_for` | 默认派生 | 开机前等什么：`[{ping: <ip>}, {link_up: <网口>}]`。不写时由 `lidar_ip` 和底盘驱动的链路参数派生（推荐）。写了就照用，但和档案里的 IP、链路不一致时报错 |
 | `bringup.conflicting_user_units` | 默认 `[]` | 运行时要拒绝启动的 systemd 用户单元（Tracer：旧 ROS 版自启 `superlio-loc`、`tracer-loc`） |
 | `studio.model` | 可不写 | `{file, color, pose}`：Studio 显示的 3D 模型（STL / OBJ / GLB，路径相对档案目录）、颜色 RGBA、模型在 `base_footprint` 下的位姿。不写时 Studio 不画模型 |
+| `nav_api.operator_port` / `nav_api.app_port` | 默认 9998 / 9999，1–65535，两者不同 | `nav_command` 在本机回环上的 UDP 端口：操作端口（所有命令，Studio 的桥转发到这里）和应用端口（`docs/NAV_API.md`）。同一个值同时进数据流里 `navcmd` 的 `NAV_COMMAND_PORT` / `NAV_API_PORT`、Zenoh 网关的 `NAV_API_PORT` 和 `bridge.json` 的 `cmd.forward`；是默认值时不写进数据流（生成结果不变）。改了以后 `tools/tracer_ctl.py`、`run.py live` 要带 `--port`（或设 `NAV_COMMAND_PORT`），应用用新的应用端口 |
 | `nav_api.zenoh` | 可不写 | `{listen: [Zenoh 端点], token_file, max_goal_per_s}`：导航接口的远程网关（`docs/NAV_API.md`"远程传输"），写了导航数据流就多一个 `nav_api_zenoh` 节点。不写时没有远程访问，只有本机的应用端口 9999 |
 
 ### `modules`：只放调参
@@ -90,13 +94,14 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | | `lio.dora.point_format` | 雷达驱动描述的 `point_format`；super_lio 只按它解点云，不再按数据猜。`MID360` 是节点没有这个键时的默认，这时不写（MID360 的车生成结果不变） |
 | `loc_refine.yaml` | （地图） | 数据流的环境变量 `MAP_PCD` = 场地 `map.pcd` |
 | `astar_planner.json` | `map_yaml`、`footprint` | 场地 `map.grid_yaml`、`base.footprint`（删掉默认配置的 `robot_radius`，否则规划器优先用圆） |
-| `hybrid_astar.json`（阿克曼） | `map_yaml`、`footprint`、`minimum_turning_radius`、`allow_reverse` | 场地 `map.grid_yaml`；`base.footprint` **外扩 0.15 m**（停车区的 0.10 m 加 0.05 m 余量，`render_configs.py` 的 `STOP_ZONE_MARGIN + PLAN_CLEARANCE`，让规划出的路径离障碍至少一个停车区，控制器不会一上路就在墙前停住）；`min_turning_radius`；`max_reverse > 0` |
-| `pure_pursuit.json` | `footprint`、`stop_zone` | `base.footprint`；停车区 = 轮廓外扩 0.10 m（尖角延长） |
+| `hybrid_astar.json`（阿克曼） | `map_yaml`、`footprint`、`minimum_turning_radius`、`allow_reverse` | 场地 `map.grid_yaml`；`base.footprint` **外扩 `base.stop_zone_margin + base.plan_clearance`**（默认 0.10 + 0.05 = 0.15 m，让规划出的路径离障碍至少一个停车区，控制器不会一上路就在墙前停住）；`min_turning_radius`；`max_reverse > 0` |
+| `pure_pursuit.json` | `footprint`、`stop_zone` | `base.footprint`；停车区 = 轮廓外扩 `base.stop_zone_margin`（默认 0.10 m，尖角延长） |
 | | `desired_linear_vel`、`max_angular_vel`、`min_linear_vel`、`rotate_to_heading_*`、`final_heading_*` | `kinematics` |
 | | 只给阿克曼车：`allow_reversing`（true）、`max_reverse_vel`、`max_curvature`（= 1 / `min_turning_radius`）、`use_rotate_to_heading`（false）、`final_heading_in_place`（false） | `kinematics`；只写给阿克曼车，差速车的生成结果不变（前三个和 `final_heading_in_place` 差速车的配置里没有，`use_rotate_to_heading` 差速车保持模块默认的 true）。这些键写在 `modules.pure_pursuit` 里报错 |
 | `cmd_gate.json` | `max_vx`、`max_wz` | `kinematics.max_linear` / `max_angular` |
-| | `min_vx`（只给阿克曼车） | `-kinematics.max_reverse`；差速车的配置里没有这个键，下限仍是 0 |
-| `cloud_to_scan.json` | `z_min`、`z_max`、`range_min`、`range_max` | `obstacles` |
+| | `min_vx`（阿克曼车；差速车只在 `max_reverse` > 0 时） | `-kinematics.max_reverse`；不倒车的差速车配置里没有这个键，下限仍是 0 |
+| | （`max_vy`，不生成） | 横向速度上限，节点默认 0 = 输出的 `vy` 恒为 0（现在没有能横移的运动学类型；以后加全向车时由档案派生） |
+| `cloud_to_scan.json` | `z_min`、`z_max`、`range_min`、`range_max`；写了才有 `angle_min`、`angle_max` | `obstacles` |
 | `chassis.json` | 驱动描述 `config.from_profile` 列的键 | Tracer：`max_v`、`max_w` ← `kinematics`；`port` ← `chassis.params`。阿克曼参考驱动：`max_v`、`max_reverse`、`wheelbase`、`max_steering_angle` ← `kinematics` |
 | `imu.json`（有 `sensors.imu` 时） | 驱动的默认配置，并入 `sensors.imu.params` | `sensors.imu.params`；`accel_unit` 不进这个文件，进 `hdl.json` |
 | `lidar.json` | 主机和雷达 IP | `sensors.lidar.network`。默认配置的 `_comment` 不写进去：解析它的是预编译的 Livox SDK2，没核对过它怎么对待未知成员 |

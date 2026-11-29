@@ -165,6 +165,12 @@ class _Optional:
         self.spec = spec
 
 
+def _port(v):
+    if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 65535:
+        raise _Fail("expected a UDP port number 1..65535, got %r" % (v,))
+    return v
+
+
 ROBOT_SPEC = {
     "robot": Field(string, required=True),
     "robot_id": Field(string, required=True),
@@ -173,6 +179,10 @@ ROBOT_SPEC = {
     "base": {
         "footprint": Field(points, required=True),
         "base_link": _pose(False, True),
+        # m: the controller's stop zone is the footprint grown by stop_zone_margin; the Ackermann planner keeps it clear
+        # by plan_clearance more (render_configs; defaults as before the fields existed)
+        "stop_zone_margin": Field(_num, default=0.10),
+        "plan_clearance": Field(_num, default=0.05),
     },
     "kinematics": {
         "type": Field(kinematics_type, required=True),
@@ -217,6 +227,9 @@ ROBOT_SPEC = {
     "obstacles": {
         "z_band": Field(num_list(2), default=[0.10, 0.60]),
         "range": Field(num_list(2), default=[0.15, 8.0]),
+        # rad, in base_footprint (x forward, CCW): the sector cloud_to_scan keeps; left out = +-pi (and not written)
+        "angle_min": Field(_num, default=_MISSING),
+        "angle_max": Field(_num, default=_MISSING),
     },
     "modules": Field(module_map, default={}),
     "bringup": {
@@ -229,6 +242,11 @@ ROBOT_SPEC = {
     # the navigation interface's remote transport (docs/NAV_API.md "远程传输"): with nav_api.zenoh the nav dataflow
     # gets the nav_api_zenoh gateway node; without it nothing changes
     "nav_api": {
+        # nav_command's UDP ports on 127.0.0.1 (docs/NAV_API.md): operator (every command; Studio's bridge forwards
+        # here, cmd.forward of bridge.json) and app (applications, the Zenoh gateway). Rendered into the dataflow
+        # (NAV_COMMAND_PORT / NAV_API_PORT) and bridge.json from this one value; the defaults are not written.
+        "operator_port": Field(_port, default=9998),
+        "app_port": Field(_port, default=9999),
         "zenoh": _Optional({
             "listen": Field(string_list, required=True),   # Zenoh endpoints, e.g. [tcp/0.0.0.0:7460]
             "token_file": Field(string, default="~/.config/dora-nav/nav_api_token"),
@@ -401,12 +419,12 @@ def load_robot(path):
     if k["max_linear"] <= 0:
         fail("kinematics.max_linear", "must be positive")
     if k["type"] == "differential":
-        for f in ("wheelbase", "max_steering_angle", "max_reverse"):
+        for f in ("wheelbase", "max_steering_angle"):
             if k[f] is not None:
                 fail("kinematics." + f, "only an Ackermann robot (kinematics.type: ackermann) has this field")
         if k["max_angular"] is None:
             fail("kinematics.max_angular", "missing required field")
-        k["max_reverse"], k["min_turning_radius"] = 0.0, None
+        k["min_turning_radius"] = None
     else:
         for f in ("wheelbase", "max_steering_angle"):
             if k[f] is None:
@@ -415,22 +433,33 @@ def load_robot(path):
             fail("kinematics.wheelbase", "must be positive")
         if not 0 < k["max_steering_angle"] < math.pi / 2:
             fail("kinematics.max_steering_angle", "expected an angle in (0, pi/2) rad, got %g" % k["max_steering_angle"])
-        if k["max_reverse"] is None:
-            k["max_reverse"] = 0.0
-        if not 0 <= k["max_reverse"] <= k["max_linear"]:
-            fail("kinematics.max_reverse", "expected 0 <= max_reverse <= kinematics.max_linear (%g), got %g"
-                 % (k["max_linear"], k["max_reverse"]))
         # the one place the minimum turning radius is computed
         k["min_turning_radius"] = k["wheelbase"] / math.tan(k["max_steering_angle"])
         if k["max_angular"] is None:
             k["max_angular"] = k["max_linear"] / k["min_turning_radius"]
     if k["max_angular"] <= 0:
         fail("kinematics.max_angular", "must be positive")
+    # both kinds (W6: a differential robot may reverse too); default 0 = no reversing
+    if k["max_reverse"] is None:
+        k["max_reverse"] = 0.0
+    if not 0 <= k["max_reverse"] <= k["max_linear"]:
+        fail("kinematics.max_reverse", "expected 0 <= max_reverse <= kinematics.max_linear (%g), got %g"
+             % (k["max_linear"], k["max_reverse"]))
+    for f in ("stop_zone_margin", "plan_clearance"):
+        if p["base"][f] < 0:
+            fail("base." + f, "expected >= 0 m, got %g" % p["base"][f])
     if k["rotate_to_heading"]["angular_vel"] is None:
         k["rotate_to_heading"]["angular_vel"] = k["max_angular"]
     if k["min_linear"] > k["max_linear"]:
         fail("kinematics.min_linear", "%g exceeds kinematics.max_linear %g"
              % (k["min_linear"], k["max_linear"]))
+    if p["nav_api"]["operator_port"] == p["nav_api"]["app_port"]:
+        fail("nav_api.app_port", "the same port as nav_api.operator_port (%d)" % p["nav_api"]["app_port"])
+    o = p["obstacles"]
+    a_min, a_max = o.get("angle_min", -math.pi), o.get("angle_max", math.pi)
+    if not -math.pi <= a_min < a_max <= math.pi:
+        fail("obstacles.angle_min" if not -math.pi <= a_min else "obstacles.angle_max",
+             "expected -pi <= angle_min < angle_max <= pi (rad), got angle_min %g, angle_max %g" % (a_min, a_max))
     model = p["studio"].get("model")
     if model is not None:
         def mfail(field, reason):

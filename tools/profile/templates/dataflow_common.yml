@@ -18,6 +18,8 @@
 ##   @ROBOT_ID@                     the profile's robot_id (nav_command names it in the navigation interface's status)
 ##   @NAV_API_NODE@                 (alone on a line) the nav_api_zenoh gateway (profile nav_api.zenoh); dropped
 ##                                  without it
+##   @NAV_PORT_ENV@                 (alone on a line) navcmd's NAV_COMMAND_PORT / NAV_API_PORT from the profile's
+##                                  nav_api.operator_port / app_port; dropped when both are the defaults 9998 / 9999
 ##   @NAV_LOGGER_ENV@               (alone on a line) env: NAV_LOG_DIR: ~/nvme/<robot_id>_nav/dora_logs; the line is
 ##                                  dropped when that is nav_logger's own default (robot_id tracer)
 ## Node paths are relative to apps/<apps_dir>/ (Dora runs every node there). Keep "nodes:" the last top-level key:
@@ -89,6 +91,7 @@ nodes:
     max_restart_delay: 5.0
     env:
       NAV_ROBOT_ID: @ROBOT_ID@
+@NAV_PORT_ENV@
     inputs:
       tick: dora/timer/millis/100
       goal_status: pure_pursuit/goal_status     # docs/NAV_API.md: the status of the navigation interface

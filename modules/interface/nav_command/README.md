@@ -1,6 +1,6 @@
 # nav_command
 
-人发命令进导航数据流的入口（Plan 7 M5；设计 §4.5：武装只能来自人）。只在本机回环地址 `127.0.0.1:${NAV_COMMAND_PORT:-9998}` 收 UDP，车外的机器发不进来。配套命令行工具 `tools/tracer_ctl.py`。
+人发命令进导航数据流的入口（Plan 7 M5；设计 §4.5：武装只能来自人）。只在本机回环地址 `127.0.0.1:${NAV_COMMAND_PORT:-9998}` 收 UDP，车外的机器发不进来。配套命令行工具 `tools/tracer_ctl.py`。生成的数据流里，端口来自档案的 `nav_api.operator_port` / `app_port`（默认 9998 / 9999 时不写环境变量），Studio 桥 `bridge.json` 的 `cmd.forward` 用同一个值。
 
 | 数据报 `{"cmd":...}` | 输出 | 内容 |
 |---|---|---|

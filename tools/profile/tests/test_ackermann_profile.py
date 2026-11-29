@@ -68,7 +68,8 @@ def test_steering_angle_bounds(tmp_path, angle):
         _load(tmp_path, _ackermann_doc(max_steering_angle=angle))
 
 
-@pytest.mark.parametrize("field,value", [("wheelbase", 0.6), ("max_steering_angle", 0.3), ("max_reverse", 0.1)])
+# max_reverse is allowed on a differential robot since the plan 4 wrap-up (W6, tests/test_p4_params.py)
+@pytest.mark.parametrize("field,value", [("wheelbase", 0.6), ("max_steering_angle", 0.3)])
 def test_differential_rejects_ackermann_fields(tmp_path, field, value):
     doc = _tracer_doc()
     doc["kinematics"][field] = value

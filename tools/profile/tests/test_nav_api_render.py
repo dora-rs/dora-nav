@@ -25,7 +25,7 @@ def nodes(text):
 
 
 def test_no_nav_api_no_gateway():
-    assert HUNTER["nav_api"] == {"zenoh": None}
+    assert HUNTER["nav_api"] == {"operator_port": 9998, "app_port": 9999, "zenoh": None}
     assert "nav_api_zenoh" not in nodes(render_dataflow(HUNTER, SITE, REPO))
 
 

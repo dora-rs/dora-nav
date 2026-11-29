@@ -192,6 +192,8 @@ python3 tools/conformance/run.py live preflight --robot <车> --package <包> --
 - **应用端口 9999**：拒绝 `arm` 和 `release`，这两件事只留给车旁的人；
 - **操作员端口 9998**：`tools/tracer_ctl.py` 用它，也能 `cancel` 和 `status`。
 
+两个端口可以在档案里改（`nav_api.operator_port` / `nav_api.app_port`）：同一个值同时进数据流（`nav_command`、Zenoh 网关）和 Studio 桥的 `bridge.json`（`cmd.forward`），两边不会对不上；改了以后命令行工具要带 `--port`。
+
 要从别的机器访问，在档案里写 `nav_api.zenoh`，导航数据流里就会多一个 Zenoh 网关。它要令牌，急停和撤防除外，见 `docs/NAV_API.md`"远程传输"。远程参考客户端是 `tools/nav_api/nav_zenoh_client.py`。
 
 本机参考客户端是 `tools/nav_api/nav_client.py`，只用标准库，用法：
@@ -216,10 +218,9 @@ L2 的 N1 检查（`N1.*`）在仿真里检查这个接口的规则和时限。
 
 已知还没做的核心缺口（不影响已支持的传感器组合）：
 
-- 新点云格式（B3）；
-- 雷达视场角（B4）；
-- Studio 桥的转发端口写死（W9）；
 - Studio 安装脚本只装 Tracer 的配置（W11）；
-- 能倒车的差速车和全向车（W6、W7）。
+- 全向车（能横移）：`cmd_gate` 已有 `max_vy`（默认 0 = 横向速度恒为 0），但档案还没有全向的运动学类型。
+
+计划 4 收尾阶段 1 已补上：雷达驱动的 `point_format` 必填并传给 super_lio（B3；`XYZI` 在档案检查时报错）、视场角 `obstacles.angle_min/max`（B4）、停车区余量 `base.stop_zone_margin` / `plan_clearance`（W5）、差速车的 `max_reverse`（W6）、端口 `nav_api.operator_port` / `app_port`（W9），字段见 `ROBOT_PROFILE.md`。
 
 见边界清点报告 `docs/superpowers/plans/2026-11-28-hunter-se-p4-boundary.md`。

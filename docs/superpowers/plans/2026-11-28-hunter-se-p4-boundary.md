@@ -78,8 +78,13 @@
 | W8 `new_kit` 只会差速加 Livox | **已改**：`--kinematics differential|ackermann` 和 `--lidar <驱动>`；阿克曼模板照 `hunter_se`（无 `astar_planner`、驱动输出 `[state]`、`from_profile` 带轴距和转角）；雷达的 `network` 字段按驱动读的生成，雷达不带 IMU 时生成 `sensors.imu`；不认识的雷达退出码 2 并列出已有的。过时注释（"唯一的类型 / 唯一的雷达"）删掉。测试：三种组合填上真车的值后 `static.profile`、`static.render`、`static.chassis_contract` 都通过 |
 | W10 CMake 手写底盘列表 | **已改**：按 `modules/chassis/*/CMakeLists.txt` 自动发现（排序），`CHASSIS_EXCLUDE` 默认排除 `dora_mickrobot`（原来就注释掉）；`ranger_dora_node` 也加了 `if(NOT TARGET ugv_sdk)`，和 Tracer 谁先谁加。重新配置后 ctest 463 全过 |
 | W2 L4 默认 Tracer | **已改**：`live` 每一步 `--robot` 必填；日志目录 = `$NAV_LOG_DIR`，没设时用这台车的 `~/nvme/<robot_id>_nav/dora_logs`。渲染器给 nav 和 localization 数据流的 `nav_logger` 写同一个目录；Tracer（`robot_id: tracer`）正好是 `nav_logger` 的原默认值，不写 `env`，golden 不变。Hunter 以后的日志在 `~/nvme/hunter_nav/dora_logs`（2026-11-28 之前的实车日志仍在 `tracer_nav` 下） |
-| B3 / W12 点云格式 | **记下，未改**：第三台车如果用已支持的雷达（`livox_mid360` = MID360，`rslidar_helios16p` = XYZITRR），驱动直接复用，不受影响；用新雷达（尤其输出 `XYZI` 的）之前必须先做 B3 |
-| 其余 | 未做 |
+| B3 / W12 点云格式 | **已改**（2026-11-29，计划 4 收尾阶段 1，`8e7988d`）：雷达驱动描述的 `point_format` 必填（别的驱动写了报错）；格式清单只在 `schema.py`（`POINT_FORMATS`，super_lio 能用的子集 `SUPER_LIO_POINT_FORMATS`），`test_point_formats.py` 对着 hdl 和 super_lio 的源码检查。super_lio 从生成的 `lio.dora.point_format` 读格式（MID360 是节点默认，不写，Tracer golden 不变；Hunter 的 `super_lio.yaml` 多一行 `XYZITRR`），只解声明的格式，不再猜。**`XYZI` 在档案检查 / 生成时报错**（没有每点时间，super_lio 去畸变要用），不在 super_lio 里硬解 |
+| B4 雷达视场角 | **已改**（阶段 1）：档案 `obstacles.angle_min` / `angle_max`（rad，可不写，−π ≤ min < max ≤ π）；写了才进 `cloud_to_scan.json`，不写时生成文件逐字节不变 |
+| W5 停车区余量 | **已改**（阶段 1）：`base.stop_zone_margin`（默认 0.10）、`base.plan_clearance`（默认 0.05），进 `pure_pursuit.json` 的 `stop_zone` 和 `hybrid_astar.json` 的 `footprint`；golden 不变 |
+| W6 差速车倒车 | **已改**（阶段 1）：差速车可以写 `kinematics.max_reverse`（默认 0）。差速车上只有 `cmd_gate` 用它（> 0 时生成 `min_vx`）；A* 和差速控制器本来就不规划倒车，配置不变；不写或 0 时生成结果和以前一样 |
+| W7 横向速度 | **已改**（阶段 1，`6477aaa`）：`cmd_gate` 加 `max_vy`（默认 0 = 输出的 vy 恒为 0）。核对时发现节点本来就把 `linear.y` 丢掉（`GateNodeCore::on_cmd` 传 0），只是 `GateLogic` 不限幅；现在节点读 `linear.y`，由 `max_vy` 限幅。生成器不写它（还没有全向运动学），golden 不变 |
+| W9 指令端口 | **已改**（阶段 1）：档案 `nav_api.operator_port` / `app_port`（默认 9998 / 9999）。同一个值进 `navcmd` 的 `NAV_COMMAND_PORT` / `NAV_API_PORT`（导航和定位数据流）、Zenoh 网关的 `NAV_API_PORT`、`bridge.json` 的 `cmd.forward`；模板里删掉写死的 `forward`；默认值不写进数据流，golden 不变 |
+| 其余 | 未做（W1、W11 和 2.3 在计划 4 收尾的阶段 2、3） |
 
 ## 4. 建议的处理顺序
 

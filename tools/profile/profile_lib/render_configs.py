@@ -20,8 +20,9 @@ import yaml
 from .geometry import compose, inverse, quat, rot
 from .schema import SUPER_LIO_POINT_FORMATS, ProfileError, load_driver, load_driver_file
 
-STOP_ZONE_MARGIN = 0.10   # m: the collision stop zone is the footprint grown by this (Nav2 collision_monitor PolygonStop)
-PLAN_CLEARANCE = 0.05     # m: the planner keeps the controller's stop zone clear of obstacles with this much to spare
+# base.stop_zone_margin (default 0.10 m): the collision stop zone is the footprint grown by this (Nav2
+# collision_monitor PolygonStop); base.plan_clearance (default 0.05 m): the planner keeps the controller's stop zone
+# clear of obstacles with this much to spare (schema.ROBOT_SPEC)
 IMU_ACCEL_UNITS = ("g", "mps2")   # hdl imu.acceleration_unit (config_manager.cpp)
 
 _DELETE = object()        # a derived "value" that removes the key
@@ -224,9 +225,11 @@ def _derive_hybrid(robot, site, ctx=None):
     k = robot["kinematics"]
     return [
         (("map_yaml",), site["map"]["grid_yaml"], "the site's map.grid_yaml"),
-        # grown like the controller's stop zone (+ PLAN_CLEARANCE): the planner's collision check only rejects a
+        # grown like the controller's stop zone (+ base.plan_clearance): the planner's collision check only rejects a
         # footprint on lethal cells, so a raw footprint could hug a wall the controller then stops in front of
-        (("footprint",), _grow(robot["base"]["footprint"], STOP_ZONE_MARGIN + PLAN_CLEARANCE), "base.footprint"),
+        (("footprint",), _grow(robot["base"]["footprint"], robot["base"]["stop_zone_margin"]
+                               + robot["base"]["plan_clearance"]),
+         "base.footprint / base.stop_zone_margin / base.plan_clearance"),
         (("minimum_turning_radius",), k["min_turning_radius"], "kinematics.wheelbase / kinematics.max_steering_angle"),
         (("allow_reverse",), k["max_reverse"] > 0, "kinematics.max_reverse"),
     ]
@@ -246,7 +249,7 @@ def _derive_pure_pursuit(robot, site, ctx=None):
         ]
     return ackermann + [
         (("footprint",), copy.deepcopy(fp), "base.footprint"),
-        (("stop_zone",), _grow(fp, STOP_ZONE_MARGIN), "base.footprint"),
+        (("stop_zone",), _grow(fp, robot["base"]["stop_zone_margin"]), "base.footprint / base.stop_zone_margin"),
         (("desired_linear_vel",), k["max_linear"], "kinematics.max_linear"),
         (("max_angular_vel",), k["max_angular"], "kinematics.max_angular"),
         (("min_linear_vel",), k["min_linear"], "kinematics.min_linear"),
@@ -259,7 +262,9 @@ def _derive_pure_pursuit(robot, site, ctx=None):
 
 def _derive_cmd_gate(robot, site, ctx=None):
     k = robot["kinematics"]
-    reverse = [(("min_vx",), -k["max_reverse"] + 0.0, "kinematics.max_reverse")] if k["type"] == "ackermann" else []
+    # Ackermann: always; differential (W6): only when it may reverse, so a forward-only robot's file is as before
+    reverse = ([(("min_vx",), -k["max_reverse"] + 0.0, "kinematics.max_reverse")]
+               if k["type"] == "ackermann" or k["max_reverse"] > 0 else [])
     return [(("max_vx",), k["max_linear"], "kinematics.max_linear"),
             (("max_wz",), k["max_angular"], "kinematics.max_angular")] + reverse
 
@@ -468,9 +473,12 @@ def _render_driver(kind, name, field, robot, site, repo):
 
 def _render_cloud_to_scan(robot, site):
     o = robot["obstacles"]
-    # angle_min / angle_max / increment stay at the code defaults (cloud_to_scan.h)
-    return {"_comment": _comment(robot, site, "the node's code defaults (cloud_to_scan.h)"),
-            "z_min": o["z_band"][0], "z_max": o["z_band"][1], "range_min": o["range"][0], "range_max": o["range"][1]}
+    # increment stays at the code default (cloud_to_scan.h); angle_min / angle_max only when the profile gives them
+    # (absent: the code default +-pi, and the file is as before)
+    out = {"_comment": _comment(robot, site, "the node's code defaults (cloud_to_scan.h)"),
+           "z_min": o["z_band"][0], "z_max": o["z_band"][1], "range_min": o["range"][0], "range_max": o["range"][1]}
+    out.update({k: o[k] for k in ("angle_min", "angle_max") if k in o})
+    return out
 
 
 def _render_sim2d(robot, site, chassis_doc, repo):
