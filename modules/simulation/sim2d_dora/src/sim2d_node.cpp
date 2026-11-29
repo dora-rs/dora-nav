@@ -1,6 +1,7 @@
 // sim2d_dora_node (Plan 7 M4): 2D kinematic simulator for closed-loop navigation tests (sim2d.h). One integration step
 // per tick on this node's monotonic clock; the pose is ground truth in the map frame (perfect localization).
-//   argv[1] or env SIM2D_CONFIG: JSON config (default <module>/config/sim2d_garage.json); env SIM2D_MAP overrides map_yaml
+//   argv[1] or env SIM2D_CONFIG: JSON config (default <module>/config/sim2d_default.json: robot-neutral, no map, so the
+//            node refuses to start without a config or SIM2D_MAP); env SIM2D_MAP overrides map_yaml
 //   inputs : cmd_vel {"linear":{"x"},"angular":{"z"}}, tick (dora/timer/millis/50)
 //   outputs: map_base  Odometry JSON as pose_fuser (frame map, child base_footprint, twist v / w), every tick
 //            scan      LaserScan binary (nav_costmap), every 2nd tick
@@ -31,10 +32,15 @@ void send(void* ctx, const char* id, const std::string& s) {
 
 int main(int argc, char** argv) {
   const char* env_cfg = std::getenv("SIM2D_CONFIG");
-  const std::string cfg_path = argc > 1 ? argv[1] : env_cfg ? env_cfg : std::string(SIM2D_DORA_DIR) + "/config/sim2d_garage.json";
+  const std::string cfg_path = argc > 1 ? argv[1] : env_cfg ? env_cfg : std::string(SIM2D_DORA_DIR) + "/config/sim2d_default.json";
   SimConfig cfg; std::string err;
   if (!loadSimConfig(cfg_path, cfg, err)) { std::cerr << "[sim2d] " << err << "\n"; return 2; }
   if (const char* m = std::getenv("SIM2D_MAP")) cfg.map_yaml = m;
+  if (cfg.map_yaml.empty()) {
+    std::cerr << "[sim2d] " << cfg_path << " names no map: give the rendered sim2d.json (argv[1] or SIM2D_CONFIG; "
+                 "tools/profile/render.py) or set SIM2D_MAP\n";
+    return 2;
+  }
   nav_costmap::OccupancyGrid map;
   if (!nav_costmap::loadMapYaml(cfg.map_yaml, map, err)) { std::cerr << "[sim2d] " << err << "\n"; return 2; }
   std::cout << "[sim2d] " << cfg_path << ": map " << cfg.map_yaml << " (" << map.width << "x" << map.height << "), start ("

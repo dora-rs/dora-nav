@@ -17,7 +17,7 @@
 | `scan` | 输出 | LaserScan 二进制，每 2 个 tick |
 | `sim_state` | 输出 | `{"timestamp","x","y","yaw","v","w","collisions","clearance","min_clearance"}` |
 
-配置：`argv[1]` 或环境变量 `SIM2D_CONFIG`（默认 `config/sim2d_garage.json`），`SIM2D_MAP` 覆盖地图路径。`sim2d_garage.json` 用正式图 `garage_20261121`（2026-11-21 晚重建：用户整理了车库，通道都 ≥ 1 m），起点 = 建图起点 = P5 (0, 0, 0)，地图原样当世界、不清任何区域。（旧图 `garage_20261105` 在 P5 一带有建图后挪走的东西，当时要在实车停过的位姿处清掉半径 0.51 m 的圆，见 M4 验证文档。）
+配置：`argv[1]` 或环境变量 `SIM2D_CONFIG`，`SIM2D_MAP` 覆盖地图路径。平时给的是档案生成的 `sim2d.json`（`apps/<apps_dir>/gen/` 或 `--out` 的目录）。都不给时读中性的 `config/sim2d_default.json`，它没有地图，节点报错退出（以前默认读 Tracer 的 `sim2d_garage.json`）。手写的 `sim2d_garage.json` 是 Tracer 的例子（单元测试读它），用正式图 `garage_20261121`（2026-11-21 晚重建：用户整理了车库，通道都 ≥ 1 m），起点 = 建图起点 = P5 (0, 0, 0)，地图原样当世界、不清任何区域。（旧图 `garage_20261105` 在 P5 一带有建图后挪走的东西，当时要在实车停过的位姿处清掉半径 0.51 m 的圆，见 M4 验证文档。）
 
 ## 场景节点和示例数据流
 
@@ -30,7 +30,7 @@ python3 ../tools/profile/render.py --robot tracer_mini --site garage_20261121 --
 dora run nav_sim2d.yml
 ```
 
-地图不在场地档案写的位置时，按 `nav_sim2d.yml` 开头的说明用 `SIM2D_MAP`（和规划器的 `PLANNER_MAP`）改。`config/sim2d_garage.json` 仍是 sim2d 不带参数时的默认配置（起点 P5），`nav_sim2d.yml` 不用它。
+地图不在场地档案写的位置时，按 `nav_sim2d.yml` 开头的说明用 `SIM2D_MAP`（和规划器的 `PLANNER_MAP`）改。`config/sim2d_garage.json`（起点 P5）只是手写的例子，`nav_sim2d.yml` 不用它。
 
 ## 测试
 

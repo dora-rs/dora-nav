@@ -1,7 +1,7 @@
 # Phase 1-2 sensor profile of the Hunter SE experiment (design docs/superpowers/specs/2026-11-26-hunter-se-ackermann-design.md
 # section 9): RoboSense RS-Helios-16P + WitMotion HWT9073-485, for bringing up the sensors and for mapping. NOT a robot
-# kit (no kit.yaml): the agent that builds the Hunter kit writes robots/hunter_se itself, and this directory is removed
-# from its worktree. Rendered with --configs-only; the chassis entry only satisfies the schema and is never started.
+# kit (no kit.yaml); the Hunter's kit is robots/hunter_se. Rendered with --configs-only or --flow mapping; the chassis
+# entry only satisfies the schema and is never started.
 # Mounts were measured on the Hunter (2026-11-27, facts sheet
 # handoff/hunter_lab/facts/hardware_facts.md on the Xavier). base_footprint = the rear axle centre on the ground.
 robot: sensor_rig_helios_wit

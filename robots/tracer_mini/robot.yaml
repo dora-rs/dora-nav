@@ -63,12 +63,16 @@ modules:                          # tuning over each module's default file (modu
     # and has no recovery, so every cell closer than 0.35 m (0.30 + one cell) to an obstacle costs like a 1 m detour
     clearance_radius: 0.35
     clearance_penalty: 1000
+  super_lio:                      # the Tracer's values before the module default became robot-neutral (plan 4 wrap-up):
+    lio.map.save_map_dir: /tmp/super_lio_tracer_unused   # kept so its render stays byte-identical to the golden;
+    lio.ros.lidar_topic: /livox/lidar                    # unused (save_map is off, the Dora node reads no topics)
+    lio.ros.imu_topic: /livox/imu
 
 bringup:                          # autostart waits for a ping of sensors.lidar.network.lidar_ip and for the link
                                   # chassis.params.port (derived; bringup.wait_for would replace that)
   conflicting_user_units: [superlio-loc, tracer-loc]   # the old ROS 2 stack's user units. autostart.sh refuses
-                                  # while one is active; the unit's Conflicts= (apps/tracer/dora-nav.service.in) and
-                                  # install_autostart.sh --enable name the same two literally: change all three together
+                                  # while one is active; apps/common/install_autostart.sh writes them into the unit's
+                                  # Conflicts= and checks them on --enable (render, then reinstall after a change)
 
 studio:
   model:

@@ -1,6 +1,7 @@
 // cmd_gate_dora_node (Plan 7 M4): the last stage before the chassis. Zero velocity unless armed, no e-stop, a fresh
-// trusted localization status and a fresh command; caps 0.2 m/s / 0.6 rad/s with no reversing (Tracer config); cancels
-// the goal once after 2 s of continuous localization loss, and (Plan 7 M5b) once on every armed -> disarmed transition.
+// trusted localization status and a fresh command; caps the speeds from its config (rendered from the robot's
+// kinematics; reversing only with min_vx); cancels the goal once after 2 s of continuous localization loss, and
+// (Plan 7 M5b) once on every armed -> disarmed transition.
 // Times are this node's monotonic clock at receipt (the ROS node used its receive time too); the timer keeps judging
 // when every input has stopped.
 //   argv[1]: JSON parameters (default <module>/config/cmd_gate_default.json, robot-neutral: no speed caps; the
@@ -8,8 +9,8 @@
 //            chassis_arm_grace_s (default 0.5); max_vy (>= 0, default 0: the output's vy is always 0)
 //   inputs : cmd_vel {"linear":{"x","y"?},"angular":{"z"}} (controller; y capped by max_vy, default 0 = forced to 0), status {"status":0|2,...} (loc_trust_dora),
 //            estop {"estop":bool} (level: true holds until false; also disarms), arm {"arm":bool},
-//            chassis (optional) {"armed":bool,"reason",...} (tracer_dora_node state: not armed once
-//            chassis_arm_grace_s after arming -> the gate disarms too), tick (dora/timer/millis/50),
+//            chassis (optional) {"armed":bool,"reason",...} (the chassis driver's state, docs/CHASSIS_CONTRACT.md:
+//            not armed once chassis_arm_grace_s after arming -> the gate disarms too), tick (dora/timer/millis/50),
 //            cancel_request (optional) {"reason"?,"goal_id"?} (nav_command, docs/NAV_API.md): cancel the goal while
 //            armed, reason "user"; the gate stays armed
 //   outputs: cmd_vel (every tick, zeros included), state {"timestamp","reason","armed","estop"} (on change + every 1 s),

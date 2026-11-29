@@ -60,12 +60,14 @@ def test_scaffolded_yaml_shapes(tmp_path):
 
 
 def test_robot_template_has_the_tracer_structure(tmp_path):
-    """The template keeps the reference profile's fields (only studio, which is optional, may be missing)."""
+    """The template keeps the reference profile's fields (only studio, which is optional, may be missing, and the
+    Tracer's legacy modules.super_lio values, kept only so its render stays byte-identical to the golden)."""
     repo = make_repo(tmp_path)
     assert run_new_kit(repo, "demo").returncode == 0
     mine = yaml.safe_load(open(os.path.join(repo, "robots", "demo", "robot.yaml")))
     ref = yaml.safe_load(open(os.path.join(REPO, "robots", "tracer_mini", "robot.yaml")))
-    ref_keys = {k for k in keys(ref) if k.count(".") < 2 and not k.startswith(("studio", "apps_dir", "dataflow_name"))}
+    ref_keys = {k for k in keys(ref) if k.count(".") < 2
+                and not k.startswith(("studio", "apps_dir", "dataflow_name", "modules.super_lio"))}
     assert ref_keys - keys(mine) == set(), ref_keys - keys(mine)   # TODO leaves (a pose's xyz, ...) are not compared
     for k in ("use_collision_detection", "stop_zone_max_points", "max_allowed_time_to_collision", "path_timeout_s",
               "scan_timeout_s", "pose_timeout_s"):

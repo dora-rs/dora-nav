@@ -5,18 +5,19 @@
 # the IMU pose in base_footprint (sensors.lidar.mount composed with imu_in_lidar: translation, then roll / pitch /
 # yaw in degrees, R = Rz Ry Rx). The two below are identity placeholders for a run without the generator.
 # Tuning from Super-LIO config/livox_360.yaml as run on the Tracer Mini (Plan 5a): blind 2.0 -> 0.5 for small rooms.
-# Publishes TF odom -> base_footprint (send_tf). Map saving off.
+# Publishes TF odom -> base_footprint (send_tf). Map saving off (the mapping render sets save_map and save_map_dir).
+# lio.ros.* topics are Super-LIO's ROS names: the Dora node reads its inputs from the dataflow, not from them.
 /**:
   ros__parameters:
     lio.map.save_map: false
     lio.map.if_filter: true
-    lio.map.save_map_dir: "/tmp/super_lio_tracer_unused"
+    lio.map.save_map_dir: "/tmp/super_lio_unused"
     lio.map.map_name: "map.pcd"
     lio.map.ds_size: 0.25
     lio.map.save_interval: 500
 
-    lio.ros.lidar_topic: "/livox/lidar"
-    lio.ros.imu_topic: "/livox/imu"
+    lio.ros.lidar_topic: "/lidar"
+    lio.ros.imu_topic: "/imu"
     lio.ros.global_frame: odom
     lio.ros.robot_frame: base_footprint
     lio.output.send_tf: true

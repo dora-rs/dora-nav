@@ -5,7 +5,7 @@
 # garage moments from 3 bags + 132 fault cases (docs/validation/2026-11-05-plan5c-tracer-relocalization.md).
 loc_refine:
   ros__parameters:
-    window_s: 1.0            # stack this much of /livox/points (10 Hz Mid-360) per solve
+    window_s: 1.0            # stack this much of the lidar cloud per solve (10 scans of a 10 Hz lidar)
     min_points: 5000         # data_ready: stacked points (after 5 cm voxel)
     min_range: 0.5           # drop points closer than this (the robot's own body)
     dump_dir: ""             # "" = off; else each solve's scan -> <dump_dir>/scan_<id>.pcd (offline tuning)
