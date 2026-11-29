@@ -35,7 +35,7 @@ def test_tracer_all_pass(tmp_path):
     assert all(r.result == "PASS" for r in rs), [(r.id, r.evidence) for r in rs if r.result != "PASS"]
     for k in ("static.profile", "static.render", "static.configs", "static.drivers_implemented", "static.kit",
               "static.double", "static.model", "static.rpp_safety", "static.bridge_identity", "static.golden",
-              "static.chassis_contract"):
+              "static.chassis_contract", "static.no_ros"):
         assert k in d
 
 

@@ -263,6 +263,7 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 |---|---|
 | `static.profile` | 档案和场地能加载，没有字段错误，没有 `TODO` |
 | `static.render` | 完整生成（数据流和全部配置）能在内存里做出来 |
+| `static.no_ros` | 渲染出的节点不依赖 ROS：C++ 节点的 `ldd` 输出和 RPATH / RUNPATH 里没有 `/opt/ros`；Python 节点不 import `rclpy` / `rospy`；节点 `env` 里没有 `ROS_*` / `AMENT_*`；渲染用了机器人包时，包根下 `build*/CMakeCache.txt`（上两层）里没有 `/opt/ros`。还没编出来的节点不算问题，只在证据里计数；核心自己的编译缓存不查 |
 | `static.configs` | `--configs-only` 生成的节点配置写到 `<work>/gen` |
 | `static.drivers_implemented` | 档案用的两个驱动都是 `implemented: true` |
 | `static.kit` | `kit.yaml` 合法，`robot` 等于目录名 |
