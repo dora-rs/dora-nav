@@ -3,6 +3,7 @@
 ## every other line is copied. Placeholders as in dataflow_common.yml (the nodes below are copies of its nodes of the
 ## same id; keep them equal), and:
 ##   @NAV_LOGGER@        nav_logger.py as seen from apps/<apps_dir>/ (it lives in apps/common/)
+##   @ROBOT_ID@          the profile's robot_id (nav_command's status, docs/NAV_API.md)
 ##   @NAV_LOGGER_ENV@    (alone on a line) env: NAV_LOG_DIR: <--log-dir>, else ~/nvme/<robot_id>_nav/dora_logs (as
 ##                       nav); the line is dropped when that is nav_logger's own default (robot_id tracer)
 ## No chassis, no planner, no controller: the car is only driven by the user's RC remote. navcmd stays for the manual
@@ -66,9 +67,13 @@ nodes:
     restart_policy: on-failure
     restart_delay: 0.5
     max_restart_delay: 5.0
+    env:
+      NAV_ROBOT_ID: @ROBOT_ID@
     inputs:
       tick: dora/timer/millis/100
-    outputs: [arm, estop, goal, initialpose]
+      pose: pose_fuser/map_base                 # docs/NAV_API.md status: no gate, chassis or goal in this flow
+      trust: loc_trust/status
+    outputs: [arm, estop, goal, initialpose, cancel_request]
   - id: nav_logger
     path: @NAV_LOGGER@
 @NAV_LOGGER_ENV@

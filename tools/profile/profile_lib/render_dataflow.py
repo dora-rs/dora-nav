@@ -443,6 +443,7 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
         blocks["@CHASSIS_NODE@"] = _emit_node(_placed(layout, robot, chassis_d, _node_block(
             "chassis", chassis_d, chassis_file, chassis_id, subst)))
     inline = dict(subst)
+    inline["@ROBOT_ID@"] = _scalar(robot["robot_id"])
     # nav: the bare name for apps_dir tracer (its golden file), ../common/ otherwise; mapping / localization always
     # ../common/; into a workspace: absolute
     inline["@NAV_LOGGER@"] = nav_logger_path(robot) if nav else NAV_LOGGER_PATH

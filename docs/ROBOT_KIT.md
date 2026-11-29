@@ -310,6 +310,13 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 | `S2.not_armed`、`S2.goal`（每个目标 `S2.goal.<id>`）、`S2.estop_cancels`、`S2.arm_refused`、`S2.release_refused`、`S2.bad_token`、`S2.estop_no_token` | 命令安全：没武装时目标被拒；武装后每个 `test_goals` 点到达；急停取消目标；Studio 不能 `arm` / `release`；没有令牌的目标被拒、没有令牌的急停仍然有效 |
 | `S3.robot_id` | 桥用档案的 `robot_id` 应答 |
 | `S3.model` | 桥提供的模型 sha256 等于档案里模型文件的 |
+| `N1.status` | 导航接口（`docs/NAV_API.md`）的状态里有位姿、定位和安全门，都不陈旧，`robot_id` 对 |
+| `N1.app_arm_refused`、`N1.app_release_refused` | 应用端口拒绝 `arm`、`release`（`not_allowed`） |
+| `N1.goal_refused` | 急停中的目标报 `estop_active`，撤防时的报 `not_armed` |
+| `N1.cancel` | 武装后发目标，ACTIVE 以后取消：1 s 内状态变成 `CANCELED`（`user`），安全门仍然武装 |
+| `N1.cancel_not_active` | 再取消同一个已结束的目标：`not_active` |
+| `N1.goal_status` | 一个目标的结束（任一终态）出现在状态里 |
+| `N1.app_estop` | 应用端口的 `estop`：1 s 内状态里 `gate.estop` 为真 |
 
 **L4**（实车，只能用户在场时跑，见"做完的定义"）：`L4.trust`、`L4.refine`、`L4.chassis`（开始前状态）、`L4.arm`、`L4.goal`、`L4.disarm`、`L4.estop`、`L4.release`。
 

@@ -17,6 +17,10 @@ void GateNodeCore::on_chassis(double t, bool armed, const std::string& reason) {
 
 void GateNodeCore::on_cmd(double t, double vx, double wz) { logic_.on_cmd(t, vx, 0.0, wz); }
 
+void GateNodeCore::on_cancel_request(double) {
+  if (armed_ && pending_cancel_.empty()) pending_cancel_ = "user";  // a disarm / e-stop in the same tick wins
+}
+
 void GateNodeCore::on_status(double t, int code) { logic_.on_status(t, code); }
 
 void GateNodeCore::on_estop(double, bool on) {

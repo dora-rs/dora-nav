@@ -81,8 +81,11 @@ def test_drain_emits_and_replies_to_each_datagram():
         got = []
         nc.drain(srv, lambda out, payload: got.append((out, payload)))
         assert got == [("arm", {"arm": True})]
-        assert json.loads(cli.recv(4096)) == {"ok": True, "outputs": ["arm"]}
-        assert json.loads(cli.recv(4096)) == {"ok": False, "outputs": []}
+        r1, r2 = json.loads(cli.recv(4096)), json.loads(cli.recv(4096))
+        # the old reply's fields stay (tools/tracer_ctl.py, the Studio bridge); v1 fields are added
+        assert {k: r1[k] for k in ("ok", "outputs")} == {"ok": True, "outputs": ["arm"]}
+        assert {k: r2[k] for k in ("ok", "outputs")} == {"ok": False, "outputs": []}
+        assert r1["v"] == 1 and r1["result"] == "ok" and r2["result"] == "bad_request"
     finally:
         srv.close(); cli.close()
 
@@ -145,3 +148,81 @@ def test_tracer_ctl_returns_the_reply():
         assert _ctl().send_command({"cmd": "estop"}, srv.getsockname()[1], timeout=1.0) == {"ok": True, "outputs": ["estop"]}
     finally:
         th.join(); srv.close()
+
+
+# --- navigation interface v1 (docs/NAV_API.md) ----------------------------------------------------------------------
+
+def _cache(t=100.0, armed=True, estop=False, goal=None, gate_age=0.1):
+    c = nc.StatusCache("hunter")
+    c.on_input("gate", {"armed": armed, "estop": estop, "reason": "ok"}, t - gate_age)
+    if goal:
+        c.on_input("goal_status", {"id": goal[0], "state": goal[1], "reason": ""}, t - 0.2)
+    return c
+
+
+def test_app_port_refuses_arm_and_release():
+    for k in ("arm", "release"):
+        outs, r = nc.handle(cmd(cmd=k, id="r1"), nc.APP, _cache(), 100.0)
+        assert outs == [] and r["result"] == "not_allowed" and r["id"] == "r1" and "outputs" not in r
+
+
+def test_operator_port_still_arms():
+    outs, r = nc.handle(cmd(cmd="arm"), nc.OPERATOR, _cache(), 100.0)
+    assert outs == [("arm", {"arm": True})] and r["ok"] and r["outputs"] == ["arm"]
+
+
+def test_app_goal_needs_an_armed_gate_without_estop_and_fresh_state():
+    g = cmd(cmd="goal", x=1.0, y=2.0, yaw=0.5, goal_id="g7", id="req1")
+    assert nc.handle(g, nc.APP, _cache(armed=False), 100.0)[1]["result"] == "not_armed"
+    assert nc.handle(g, nc.APP, _cache(estop=True), 100.0)[1]["result"] == "estop_active"
+    assert nc.handle(g, nc.APP, _cache(gate_age=3.0), 100.0)[1]["result"] == "gate_unknown"
+    assert nc.handle(g, nc.APP, nc.StatusCache(), 100.0)[1]["result"] == "gate_unknown"
+    outs, r = nc.handle(g, nc.APP, _cache(), 100.0)
+    assert r["result"] == "ok" and r["goal_id"] == "g7" and r["id"] == "req1"
+    assert outs == [("goal", {"id": "g7", "source": "user", "x": 1.0, "y": 2.0, "yaw": 0.5})]
+
+
+def test_goal_id_defaults_to_the_request_id():
+    outs, r = nc.handle(cmd(cmd="goal", x=1, y=2, id="abc"), nc.APP, _cache(), 100.0)
+    assert r["goal_id"] == "abc" and outs[0][1]["id"] == "abc"
+
+
+def test_cancel_sends_a_cancel_request_and_checks_the_goal_id():
+    outs, r = nc.handle(cmd(cmd="cancel"), nc.APP, _cache(), 100.0)
+    assert outs == [("cancel_request", {"reason": "user"})] and r["ok"]
+    outs, r = nc.handle(cmd(cmd="cancel", goal_id="g1"), nc.APP, _cache(goal=("g1-r2", "ACTIVE")), 100.0)
+    assert outs == [("cancel_request", {"reason": "user", "goal_id": "g1"})] and r["ok"]   # a resend of g1
+    for goal in (("g2", "ACTIVE"), ("g1", "SUCCEEDED"), None):
+        outs, r = nc.handle(cmd(cmd="cancel", goal_id="g1"), nc.APP, _cache(goal=goal), 100.0)
+        assert outs == [] and r["result"] == "not_active", goal
+
+
+def test_estop_and_disarm_are_always_taken_on_the_app_port():
+    for k, out in (("estop", ("estop", {"estop": True})), ("disarm", ("arm", {"arm": False}))):
+        outs, r = nc.handle(cmd(cmd=k), nc.APP, nc.StatusCache(), 100.0)       # even with no status at all
+        assert outs == [out] and r["ok"]
+
+
+def test_status_snapshot_parts_ages_and_stale():
+    c = nc.StatusCache("hunter")
+    c.on_input("pose", {"header": {"frame_id": "map"},
+                        "pose": {"position": {"x": 1.0, "y": 2.0, "z": 0.0},
+                                 "orientation": {"x": 0.0, "y": 0.0, "z": math.sin(0.25), "w": math.cos(0.25)}}}, 99.5)
+    c.on_input("trust", {"status": 0, "reason": "ok"}, 97.0)                  # 3 s old: stale
+    c.on_input("chassis", {"armed": False, "reason": "boot", "battery_v": 26.4}, 99.9)
+    c.on_input("goal_status", {"id": "g1", "state": "SUCCEEDED", "reason": ""}, 90.0)
+    c.on_input("chassis", {"no": "armed field"}, 99.95)                       # malformed: ignored
+    outs, r = nc.handle(cmd(cmd="status"), nc.APP, c, 100.0)
+    s = r["status"]
+    assert outs == [] and r["ok"] and s["robot_id"] == "hunter"
+    assert s["pose"]["x"] == 1.0 and abs(s["pose"]["yaw"] - 0.5) < 1e-9 and s["pose"]["age_s"] == 0.5
+    assert s["chassis"]["battery_v"] == 26.4 and s["chassis"]["age_s"] == 0.1
+    assert s["goal"]["state"] == "SUCCEEDED"                                  # a goal is never stale
+    assert s["gate"] is None and sorted(s["stale"]) == ["gate", "localization"]
+
+
+def test_bad_requests_are_answered_not_raised():
+    for raw in (b"{junk", b"[]", cmd(cmd="fly"), cmd(cmd="goal", x="1", y=2), cmd(cmd="cancel", goal_id=3)):
+        outs, r = nc.handle(raw, nc.APP, _cache(), 100.0)
+        assert outs == [] and r["result"] == "bad_request" and not r["ok"]
+    assert nc.parse_command(cmd(cmd="status")) == []          # a valid request that sends nothing

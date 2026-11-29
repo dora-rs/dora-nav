@@ -62,6 +62,21 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 - **替身报 `steer`。** 替身的 `motion` 事件报 `v` 和 `steer`（前轮转角，rad，中心角），不报 `w`；一致性工具按 `w = v·tan(steer) / 轴距` 换算（只对 `kinematics.type: ackermann` 的车做）。`steer` 报硬件实际收到的转向角，所以替身要把硬件的量换成中心角报出来。字段见 `docs/ROBOT_KIT.md` 的 3c。
 - `odom` 照旧可选。`state` 和差速车相同。
 
+## 运动控制权（厂商直控入口和适配器共存时）
+
+厂商集成包里可以同时有两个入口：
+- Dora Nav 的底盘适配器（本契约）；
+- 厂商直控入口，比如 D1 那样的 Vendor Spec 节点，给 Octos 直接调用厂商功能。
+
+两个入口**不能同时**向底盘发运动命令。规则：
+
+1. **适配器武装期间，直控入口拒绝运动类命令。** 停车类命令（急停、停止）照收，因为它们只会让车更安全。
+2. **直控入口持有控制权时，适配器拒绝 `arm`。** `state` 里的 `reason` 报 `arm_refused:vendor_control`，套 L1 C10 的格式。
+3. **两者在厂商包里共用一把控制权锁**，比如 D1 的 `controller_guard.py`。谁先拿到谁用，用完要显式释放：适配器在撤防后释放，直控入口在 release_control 后释放。
+4. **可选：在 `state` 里加 `control` 字段**，值是 `"nav"` 或 `"vendor"`，表示现在谁持有控制权。导航接口的状态（`docs/NAV_API.md`）会原样带出底盘的 `state`。
+
+**判定**：只有一个入口的包（比如 `agilex-hunter-dora-node`）不受这一节约束。现在还没有自动检查：一致性工具 C10 的 `not_ready` 只认 `no_feedback` 和 `low_battery`。第一个有两个入口的包接入时，给 C10 加一个 `vendor_control` 状态，替身要能模拟"直控入口持有控制权"。
+
 ## 和档案的关系
 
 - 底盘节点的配置文件由驱动描述的 `config:` 生成：先取驱动的默认配置，再并入档案的 `chassis.params`，最后写入派生值（比如 Tracer 的 `max_v` / `max_w` 取自 `kinematics.max_linear` / `max_angular`；阿克曼车的驱动描述还派生 `max_reverse`、`wheelbase`、`max_steering_angle`，参考实现 `robots/_drivers/ref_ackermann.yaml`）。

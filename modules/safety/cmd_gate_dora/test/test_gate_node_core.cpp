@@ -210,3 +210,28 @@ TEST(GateNodeCore, StartupLineShowsMinVxOnlyWhenSet) {
             "[cmd_gate_dora] gen/cmd_gate.json: stale_cmd 0.5 s, stale_status 0.5 s, cancel_after 2 s, max_vx "
             "0.300000, min_vx -0.200000, max_wz 0.158000; starts DISARMED");
 }
+
+// Navigation interface v1 (docs/NAV_API.md): a user's cancel request ends the goal once, the gate stays armed.
+TEST(GateNodeCore, UserCancelWhileArmedCancelsOnceAndStaysArmed) {
+  GateNodeCore c(tracer()); armedUntil1s(c);
+  c.on_cancel_request(1.02);
+  auto k = c.tick(1.05);
+  EXPECT_TRUE(k.cancel); EXPECT_EQ(k.cancel_reason, "user"); EXPECT_TRUE(k.armed); EXPECT_EQ(k.reason, "ok");
+  c.on_status(1.25, 0); c.on_cmd(1.25, 0.15, 0.1);
+  k = c.tick(1.3);                       // no repeat: the gate is armed
+  EXPECT_FALSE(k.cancel); EXPECT_TRUE(k.armed); EXPECT_DOUBLE_EQ(k.cmd.vx, 0.15);
+}
+
+TEST(GateNodeCore, UserCancelWhileDisarmedDoesNothing) {
+  GateNodeCore c(tracer()); c.on_status(0.0, 0);
+  c.on_cancel_request(0.1);
+  const auto k = c.tick(0.15);
+  EXPECT_FALSE(k.cancel); EXPECT_FALSE(k.armed);
+}
+
+TEST(GateNodeCore, DisarmInTheSameTickWinsOverUserCancel) {
+  GateNodeCore c(tracer()); armedUntil1s(c);
+  c.on_arm(1.02, false); c.on_cancel_request(1.03);
+  const auto k = c.tick(1.05);
+  EXPECT_TRUE(k.cancel); EXPECT_EQ(k.cancel_reason, "disarm"); EXPECT_FALSE(k.armed);
+}

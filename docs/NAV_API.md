@@ -1,0 +1,88 @@
+# 导航接口（上层应用 → Dora Nav）
+
+上层应用（Octos 的 `nav-base-dora-node`、巡检、命令行工具、以后的 Studio）通过这个接口使用 Dora Nav：发目标、取消、急停、查状态。这一层和"底盘契约"（`docs/CHASSIS_CONTRACT.md`，Dora Nav 对底盘）是一对：
+- 底盘契约规定 Dora Nav 怎么指挥车；
+- 本接口规定别人怎么指挥 Dora Nav。
+
+设计比较和决定见 `docs/superpowers/plans/2026-11-29-m3-nav-api-design.md`。本文是 **v1**。
+
+## 传输
+
+- **服务端**：`nav_command` 节点（`modules/interface/nav_command/nav_command.py`）。
+- **传输**：回环 UDP，只在本机 `127.0.0.1`。每个数据报是一个 JSON 请求，服务端回一个 JSON 应答。没有应答就当没送到，客户端要重试或报错。
+- **两个端口：**
+
+| 端口 | 默认 | 给谁 | 规则 |
+|---|---|---|---|
+| 操作员端口 | `NAV_COMMAND_PORT`，9998 | 车旁的人和工具（`tools/tracer_ctl.py`、`run.py live`、Studio 桥的转发） | 所有命令都收，`arm`、`release` 也收 |
+| 应用端口 | `NAV_API_PORT`，9999 | 上层应用 | `arm`、`release` 拒绝（`not_allowed`）。武装和松开急停只留给车旁的人 |
+
+传输和 dora 版本无关：客户端不用 dora，也可以在另一个 dora 版本的数据流里运行。要远程访问，可以走 Studio 桥（Zenoh，有令牌），或者以后加一个外层传输，它们用的是同一份契约。
+
+## 请求
+
+每个请求：`{"cmd": <命令>, "id"?: <请求 id>, ...}`。`id` 由客户端给，1–64 个 `[A-Za-z0-9_-]` 字符，应答原样带回。
+
+| 命令 | 参数 | 做什么 | 应用端口的条件 |
+|---|---|---|---|
+| `goal` | `x`、`y`（m，地图坐标系），`yaw`（rad，可选），`goal_id`（可选，默认等于请求 `id`，再默认自动生成） | 发一个导航目标。新目标会顶掉旧目标，旧目标变成 `CANCELED`（`preempted`） | 安全门已武装、没有急停、安全门状态 2 s 内收到过，否则分别是 `not_armed`、`estop_active`、`gate_unknown` |
+| `cancel` | `goal_id`（可选） | 取消当前目标，它变成 `CANCELED`（`user`），车停下，**不撤防** | 给了 `goal_id` 但它不是当前活动目标：`not_active`，什么也不做 |
+| `estop` | — | 急停：立即停车并撤防，一直保持到车旁的人 `release` | 永远收 |
+| `disarm` | — | 撤防：停车，当前目标变成 `CANCELED`（`disarm`） | 永远收 |
+| `status` | — | 查状态，不改变任何东西 | 永远收 |
+| `initialpose` | `x`、`y`、`yaw` | 给定位一个初始位姿 | 收（它不会让车动） |
+| `arm`、`release` | — | 武装 / 松开急停 | **拒绝**：`not_allowed` |
+
+## 应答
+
+```json
+{"v": 1, "id": "<请求 id>", "cmd": "<命令>", "result": "ok", "reason": "", "ok": true, ...}
+```
+
+- `result`：`ok`、`not_allowed`、`not_armed`、`estop_active`、`gate_unknown`、`not_active` 或 `bad_request`。
+- `ok` 等于 `result == "ok"`。操作员端口的应答还带 `outputs`（向数据流发出的消息），兼容以前的 `tools/tracer_ctl.py` 和 Studio 桥。
+- `goal` 被接受时带上 `goal_id`。
+- `status` 的应答带上 `status`（见下节）。
+
+`ok` 只表示命令送进了数据流，不表示目标已经完成。目标完成与否要看状态。
+
+## 状态
+
+```json
+{"robot_id": "hunter", "time": 1795920039.1,
+ "goal": {"id": "g1", "state": "ACTIVE", "reason": "", "age_s": 0.4},
+ "pose": {"x": 0.75, "y": 0.28, "yaw": 0.066, "frame": "map", "age_s": 0.02},
+ "localization": {"status": 0, "reason": "ok", "age_s": 0.05},
+ "gate": {"armed": true, "estop": false, "reason": "ok", "age_s": 0.03},
+ "chassis": {"armed": true, "reason": "armed", "age_s": 0.04, "...": "the driver's own state fields"},
+ "stale": []}
+```
+
+- `goal`：最近一个目标，状态是 `ACTIVE`、`SUCCEEDED`、`ABORTED` 或 `CANCELED`，后面三种是终态，带 reason（比如 `no_path`、`no_progress`、`preempted`、`user`、`disarm`、`estop`、`chassis:<理由>`）。还没有目标时是 `null`。
+- `pose`：地图坐标系下的位姿（`pose_fuser/map_base`）。
+- `localization`：`loc_trust` 的状态，0 表示可信。
+- `gate`：安全门是否武装、是否急停。
+- `chassis`：底盘驱动的 `state`，字段照底盘契约（`armed`、`reason`，以及驱动自己加的字段）。
+- `age_s`：这部分数据距离上次收到过了多久。超过 2 s 或者从没收到过的部分，名字会列在 `stale` 里，它的值是最后一次收到的（没收到过就是 `null`）。
+- **流程不同，状态里有的部分也不同**：定位流程里没有安全门、底盘和目标，这三项就是 `null`，也会列在 `stale` 里。
+
+## 时限（L2 检查 N1 按这些判）
+
+| 项 | 时限 |
+|---|---|
+| 应答 | 收到请求后 0.5 s 内 |
+| `cancel` 以后目标变成 `CANCELED`（`user`），状态反映出来 | 1.0 s |
+| `estop` 以后状态里 `gate.estop` 为真 | 1.0 s |
+| 状态的各部分 | 每部分至少每 2 s 更新一次，否则标为陈旧 |
+
+## 运动控制权
+
+Dora Nav 是导航时唯一给底盘发运动命令的：路径经过安全门 `cmd_gate`，再到底盘适配器。厂商包里如果另有直控入口（比如 D1 那样的 Vendor Spec 节点），它和底盘适配器**不能同时**控制底盘：
+- 适配器武装期间，直控入口拒绝运动类命令；
+- 直控入口拿着控制权时，适配器拒绝 `arm`，报 `arm_refused:vendor_control`。
+
+两者在厂商包里共用一个控制权锁，见 `docs/CHASSIS_CONTRACT.md`"运动控制权"一节。导航接口不直接给底盘发速度（v1 没有 `set_velocity`）；要手动开车，用厂商的直控入口，并遵守上面的规则。
+
+## 版本
+
+本文是 v1。只加字段、加命令，不改原有的含义时，仍然是 v1；改了含义要升 v2。应答里的 `"v": 1` 就是这个版本号。

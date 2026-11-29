@@ -9,10 +9,12 @@
 //   inputs : cmd_vel {"linear":{"x"},"angular":{"z"}} (controller), status {"status":0|2,...} (loc_trust_dora),
 //            estop {"estop":bool} (level: true holds until false; also disarms), arm {"arm":bool},
 //            chassis (optional) {"armed":bool,"reason",...} (tracer_dora_node state: not armed once
-//            chassis_arm_grace_s after arming -> the gate disarms too), tick (dora/timer/millis/50)
+//            chassis_arm_grace_s after arming -> the gate disarms too), tick (dora/timer/millis/50),
+//            cancel_request (optional) {"reason"?,"goal_id"?} (nav_command, docs/NAV_API.md): cancel the goal while
+//            armed, reason "user"; the gate stays armed
 //   outputs: cmd_vel (every tick, zeros included), state {"timestamp","reason","armed","estop"} (on change + every 1 s),
 //            cancel {"timestamp","reason"}: "loc_lost" (once per loss episode), "disarm" / "estop" /
-//                   "chassis:<chassis reason>" (once per armed -> disarmed transition)
+//                   "chassis:<chassis reason>" (once per armed -> disarmed transition), "user" (a cancel_request)
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -99,7 +101,7 @@ int main(int argc, char** argv) {
           if (k.cancel_reason == "loc_lost")
             std::cout << "[cmd_gate_dora] localization lost for " << params.cancel_after_s << " s: goal cancelled" << std::endl;
           else
-            std::cout << "[cmd_gate_dora] disarmed (" << k.cancel_reason << "): goal cancelled" << std::endl;
+            std::cout << "[cmd_gate_dora] " << (k.cancel_reason == "user" ? std::string("user cancel") : "disarmed (" + k.cancel_reason + ")") << ": goal cancelled" << std::endl;
         }
       } else if (len > 0) {
         const json j = json::parse(data, data + len);
@@ -113,6 +115,8 @@ int main(int argc, char** argv) {
           core.on_arm(t, j.at("arm").get<bool>());
         } else if (id == "chassis") {
           core.on_chassis(t, j.at("armed").get<bool>(), j.value("reason", std::string()));
+        } else if (id == "cancel_request") {
+          core.on_cancel_request(t);
         }
       }
     } catch (const std::exception& e) {

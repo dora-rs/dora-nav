@@ -88,3 +88,42 @@ nav-base 这个角色本身有用：它把 Octos 的 SPEC 动词翻译成导航�
 1. 选哪个方案（推荐 C）。
 2. 传输：先回环 UDP（推荐），还是一开始就上 Zenoh 或 HTTP。
 3. `nav-base-dora-node` 在 dorarobotics 仓库：由我们改成客户端，还是只交契约，由维护它的人改。
+
+## 决定（用户，2026-11-29）
+
+- **方案 C：导航接口 v1。**
+- **传输**：先用回环 UDP，扩展 `nav_command`。
+- **`nav-base-dora-node`**：Dora Nav 只提供契约和参考客户端，由维护它的人按契约改成客户端。
+
+## 进度（实现）
+
+| 项 | 状态 |
+|---|---|
+| 契约 | **完成**：`docs/NAV_API.md`（v1：命令、应答、状态、时限、运动控制权、版本） |
+| 取消 | **完成**：`cmd_gate` 新增 `cancel_request` 输入。武装时用户取消只发一次，原因是 `user`，不撤防；同一个周期里撤防或急停优先。加了 3 项 gtest |
+| 服务端 | **完成**：`nav_command` 新增状态缓存（目标、位姿、定位、安全门、底盘）、`cancel` / `status` 命令、应用端口 9999（服务端执行规则）。v1 应答保留旧的 `ok` / `outputs`，Studio 桥和 `tracer_ctl` 照用。单元测试 19 项 |
+| 接线 | **完成**：模板里 `navcmd` 加上状态输入、`cancel_request` 输出和 `NAV_ROBOT_ID`，`cmd_gate` 接 `cancel_request`，定位流程只有位姿和定位。Tracer golden 用明确列出的 `NAV_API_ADDED` 差异核对，部署在 Orin 上的 `tracer_nav.yml` 不动 |
+| L2 检查 | **完成**：N1 共 8 项（状态、应用端口拒绝 `arm` 和 `release`、拒绝目标的理由、取消、重复取消报 `not_active`、目标结束出现在状态里、应用端口急停），假栈单元测试和真节点都跑过 |
+| 客户端 | **完成**：`tools/nav_api/nav_client.py`（只用标准库，带命令行）；`tools/tracer_ctl.py` 加了 `cancel` 和 `status` |
+| 文档 | **完成**：`docs/INTEGRATION.md` 第 10 节；`docs/CHASSIS_CONTRACT.md`"运动控制权"一节（还没有自动检查）；`docs/ROBOT_KIT.md` 的 L2 期望结果加上 N1；一致性工具 README |
+
+**回归**：
+
+| 项 | 结果 |
+|---|---|
+| pytest | 1302 通过 |
+| Hunter 包测试 | 10 通过 |
+| 开机脚本测试 | 85 通过 |
+| ctest | 466 通过（多了 `cmd_gate` 的 3 项） |
+| Tracer L2 | 58 PASS，golden 通过 |
+| Hunter L2（树内） | 60 PASS |
+| ref_ackermann L2 | 60 PASS |
+| Hunter 包 L2（工作区） | 60 PASS |
+
+真节点上（ref_ackermann）：取消 0.30 s 后状态变成 `CANCELED (user)`，安全门仍武装；应用端口急停 0.20 s 后状态里 `gate.estop` 为真。
+
+**还没做：**
+- `nav-base-dora-node` 改成客户端（交给维护它的人）；
+- 实车演示：在 Hunter 上用应用端口发目标再取消，要用户 go；
+- 远程传输（Zenoh 或 HTTP 外层）；
+- C10 的 `vendor_control`。

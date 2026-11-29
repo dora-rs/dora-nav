@@ -12,6 +12,11 @@ robot. Order (waits in the constants below):
   S2           check_cmds.sh's sequence (R8): goal while disarmed -> not_armed; tracer_ctl arm; every test_goal ->
                ok + SUCCEEDED; a goal >= 0.5 m from the last one again and an e-stop 2 s after its ack -> CANCELED;
                arm / release -> not_allowed; goal without token -> bad_token; e-stop without token -> ok
+  N1           the navigation interface v1 (docs/NAV_API.md) on nav_command's application port UDP 19999, with
+               tools/nav_api/nav_client.py: status parts present and fresh; arm / release not_allowed; a goal while
+               e-stopped -> estop_active, while disarmed -> not_armed; armed: a goal, ACTIVE, cancel -> CANCELED (user)
+               within 1 s and the gate still armed; the same cancel again -> not_active; a goal -> its end in the status;
+               estop -> gate.estop in the status within 1 s
   S1 judge     the probe's exit 0 and "dviz_probe: all expectations met"; the expectations are the profile's
                (derive_expect), with the nav/goal cap raised by the suite's own goals (R25: two publishes each)
   cleanup      tracer_ctl release, disarm; dora stop
@@ -21,7 +26,7 @@ outputs stay in <work>: sim_cmds.log (every dviz_cmd / tracer_ctl call), sim_pro
 sim_probe_stderr.log, sim_estop_goal.log, sim_estop_goal_stderr.log, sim_marks.json, conf_sim.yml, bridge_conf.json,
 expect.json, gen/, out/<uuid>/ (Dora's node logs).
 
-Never touched: TCP 7450 / 7451, UDP 9998 / 19998 and the car's tracer-nav dataflow. A bridge config that listens on
+Never touched: TCP 7450 / 7451, UDP 9998 / 9999 / 19998 and the car's tracer-nav dataflow. A bridge config that listens on
 anything but tcp/127.0.0.1:7452 or forwards anywhere but 127.0.0.1:19997 is refused. The token is never printed and never on a
 command line (--token-file); it is removed after the run.
 
@@ -45,6 +50,7 @@ import time
 import yaml
 
 from conflib import dora_util, stop_signals
+import importlib.util
 from conflib.report import CheckResult, EnvError
 from conflib.sim_checks import SIM_WIRED, allow_event_publishes, derive_expect, sim_bridge_config
 from conflib.static_checks import check_work_dir
@@ -63,6 +69,7 @@ CONNECT = "tcp/127.0.0.1:%d" % BRIDGE_PORT
 LISTEN = "tcp/127.0.0.1:%d" % BRIDGE_PORT
 FORWARD = "127.0.0.1:%d" % NAV_PORT
 BRIDGE_NODE = "viz_bridge"
+NAV_API_PORT = 19999            # nav_command's application port in the sim (docs/NAV_API.md; the robot's is 9999)
 STUDIO_DIR_DEFAULT = "~/nvme/dora-lab/tmp/nav-bridge-target/release"   # the Orin's; elsewhere set STUDIO_BRIDGE_DIR
 
 # node -> its binary under <DORA_NAV>/build, its script under the repo (nav_sim_cmd.yml.in)
@@ -101,12 +108,21 @@ PROBE_GRACE_S = 30.0            # dviz_probe: Zenoh open, summary, exit
 DC_SLACK_S = 15.0               # dviz_cmd beyond its own wait: Zenoh open, the 3 s query, exit
 LISTEN_MARGIN_S = 5.0           # S3.robot_id is judged only if the bridge listened this long before the window's end
 CTL_TIMEOUT_S = 10.0            # tracer_ctl waits 1 s for nav_command
+API_TIMEOUT_S = 1.0             # N1: a reply within 0.5 s (docs/NAV_API.md), 0.5 s slack
+N1_ACTIVE_WITHIN_S = 3.0        # N1.cancel: the accepted goal shows ACTIVE in the status
+N1_CANCEL_WITHIN_S = 1.0        # N1.cancel: CANCELED (user) in the status (docs/NAV_API.md 时限)
+N1_ESTOP_WITHIN_S = 1.0         # N1.app_estop: gate.estop in the status
+N1_POLL_S = 0.05
+N1_GOALS = 2                    # accepted goals N1 sends (the nav/goal publish allowance, R25)
 
 PROBE_OK = "dviz_probe: all expectations met"
 MODEL_RE = re.compile(r"nav-bridge: robot model .* sha256 ([0-9a-f]{64})\)")
 CLAUSE_S1 = "L2 S1 Studio streams (dviz_probe --expect)"
 CLAUSE_S2 = "L2 S2 command safety (check_cmds.sh)"
 CLAUSE_S3 = "L2 S3 identity"
+CLAUSE_N1 = "L2 N1 navigation interface v1 (docs/NAV_API.md)"
+N1_IDS = ("N1.status", "N1.app_arm_refused", "N1.app_release_refused", "N1.goal_refused", "N1.cancel",
+          "N1.cancel_not_active", "N1.goal_status", "N1.app_estop")
 S2_IDS = ("S2.not_armed", "S2.goal", "S2.estop_cancels", "S2.arm_refused", "S2.release_refused", "S2.bad_token",
           "S2.estop_no_token")
 STALE = ("cmd_token", "conf_sim.yml", "bridge_conf.json", "expect.json", "sim_cmds.log", "sim_marks.json",
@@ -132,7 +148,8 @@ def _planner(robot):
     return planner_for(robot)
 
 
-def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSION_IDLE, robot=None):
+def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSION_IDLE, robot=None,
+                 api_port=NAV_API_PORT):
     """{"nodes": [...]}: nav_sim_cmd.yml.in's nodes and wiring; binaries from <dora_nav>/build, Python nodes from
     <src>/modules, every config from <gen>, the bridge's from <work>/bridge_conf.json, nav_command on nav_port. robot: its profile; the global planner's binary and config
     follow its kinematics (render_configs.planner_for), under the node id astar_planner. None: the differential one."""
@@ -151,9 +168,12 @@ def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSIO
                     "gate_cmd": "cmd_gate/cmd_vel", "gate_state": "cmd_gate/state", "cancel": "cmd_gate/cancel",
                     "fwd_goal": "goal_resume/goal"},
          "outputs": ["goal", "trust", "refine_state", "arm", "estop"]},
-        {"id": "nav_command", "path": s("nav_command"), "env": {"NAV_COMMAND_PORT": str(nav_port)},
-         "inputs": {"tick": t100},
-         "outputs": ["arm", "estop", "goal", "initialpose"]},
+        {"id": "nav_command", "path": s("nav_command"),
+         "env": {"NAV_COMMAND_PORT": str(nav_port), "NAV_API_PORT": str(api_port),
+                 "NAV_ROBOT_ID": (robot or {}).get("robot_id") or "sim"},
+         "inputs": {"tick": t100, "goal_status": "pure_pursuit/goal_status", "pose": "sim2d/map_base",
+                    "trust": "sim_mission/trust", "gate": "cmd_gate/state"},
+         "outputs": ["arm", "estop", "goal", "initialpose", "cancel_request"]},
         {"id": "goal_resume", "path": b("goal_resume"), "args": g("goal_resume.json"),
          "inputs": {"goal": "nav_command/goal", "goal_status": "pure_pursuit/goal_status",
                     "trust": "sim_mission/trust", "refine_state": "sim_mission/refine_state",
@@ -169,7 +189,7 @@ def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSIO
          "outputs": ["cmd_vel", "goal_status"]},
         {"id": "cmd_gate", "path": b("cmd_gate"), "args": g("cmd_gate.json"),
          "inputs": {"cmd_vel": "pure_pursuit/cmd_vel", "status": "sim_mission/trust", "estop": "nav_command/estop",
-                    "arm": "nav_command/arm", "tick": t50},
+                    "arm": "nav_command/arm", "cancel_request": "nav_command/cancel_request", "tick": t50},
          "outputs": ["cmd_vel", "state", "cancel"]},
         {"id": BRIDGE_NODE, "path": bridge_bin, "args": os.path.join(work, "bridge_conf.json"),
          "inputs": {k: {"source": v, "queue_size": 2} for k, v in BRIDGE_SOURCES.items()}},
@@ -354,7 +374,7 @@ def check_leftovers():
     for name in sorted(dora_util.running()):
         if name.startswith(dora_util.CONF_PREFIX):
             raise EnvError("a conformance dataflow is still running: dora stop --name %s" % name)
-    dora_util.ports_free([BRIDGE_PORT], [NAV_PORT])
+    dora_util.ports_free([BRIDGE_PORT], [NAV_PORT, NAV_API_PORT])
 
 
 def guard_bridge(cfg):
@@ -542,6 +562,19 @@ class Session:
     def ctl(self, cmd):
         return self.run("ctl " + cmd, [sys.executable, TRACER_CTL, cmd, "--port", str(NAV_PORT)], CTL_TIMEOUT_S)["rc"]
 
+    def api(self, step, cmd, record=True, **fields):
+        """One navigation-interface request on the sim's application port (tools/nav_api/nav_client.py): the reply,
+        or {"result": None, "error"} when none came. Recorded in sim_cmds.log unless record is False (status polls)."""
+        t = _now()
+        try:
+            r = _nav_client().NavClient(NAV_API_PORT, timeout=API_TIMEOUT_S).request(cmd, **fields)
+        except Exception as e:   # noqa: BLE001  (NavApiError: no reply)
+            r = {"result": None, "error": str(e)}
+        if record:
+            self.log.append({"step": step, "t": round(t - self.t0, 2), "elapsed_s": round(_now() - t, 2),
+                             "api": dict(fields, cmd=cmd), "reply": r})
+        return r
+
     def spawn(self, name, argv):
         out = os.path.join(self.work, "sim_%s.log" % name)
         err = os.path.join(self.work, "sim_%s_stderr.log" % name)
@@ -624,6 +657,85 @@ def _run_s2(s, steps):
     return recs
 
 
+def _nav_client():
+    """tools/nav_api/nav_client.py, loaded once (it is a tool, not a package)."""
+    global _NAV_CLIENT
+    if _NAV_CLIENT is None:
+        path = os.path.join(os.path.dirname(os.path.dirname(HERE)), "nav_api", "nav_client.py")
+        spec = importlib.util.spec_from_file_location("nav_client", path)
+        _NAV_CLIENT = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_NAV_CLIENT)
+    return _NAV_CLIENT
+
+
+_NAV_CLIENT = None
+
+
+def _goal_is(status, gid, states):
+    g = (status or {}).get("goal") or {}
+    return g.get("id") is not None and (g["id"] == gid or g["id"].startswith(gid + "-r")) and g.get("state") in states
+
+
+def _poll(s, step, pred, within_s, t0=None):
+    """Status polls until pred(status) holds or within_s has passed since t0 (default now): {"ok", "after_s",
+    "status"} with the last status seen; one record of the whole poll in sim_cmds.log."""
+    t0 = _now() if t0 is None else t0
+    last = None
+    while True:
+        r = s.api(step, "status", record=False)
+        if r.get("ok"):
+            last = r.get("status")
+            if pred(last):
+                out = {"ok": True, "after_s": round(_now() - t0, 3), "status": last}
+                break
+        if _now() - t0 >= within_s:
+            out = {"ok": False, "after_s": round(_now() - t0, 3), "status": last}
+            break
+        _sleep(N1_POLL_S)
+    s.log.append({"step": step + " (status poll)", "t": round(t0 - s.t0, 2), "poll": out})
+    return out
+
+
+def _rad(g):
+    return math.radians(g.get("yaw_deg", 0.0))
+
+
+def _run_n1(s, goals):
+    """N1 (docs/NAV_API.md) after S2, which leaves the gate e-stopped and disarmed: sends and records only."""
+    rec = {"status": s.api("N1.status", "status"),
+           "arm": s.api("N1.app_arm_refused", "arm"),
+           "release": s.api("N1.app_release_refused", "release")}
+    if not goals:
+        return rec
+    g = goals[0]
+    rec["goal_estopped"] = s.api("N1.goal_refused", "goal", x=g["x"], y=g["y"], yaw=_rad(g), goal_id="n1-estopped")
+    s.ctl("release")
+    _sleep(ARM_SETTLE_S)
+    rec["goal_disarmed"] = s.api("N1.goal_refused", "goal", x=g["x"], y=g["y"], yaw=_rad(g), goal_id="n1-disarmed")
+    s.ctl("arm")
+    _sleep(ARM_SETTLE_S)
+    pose = ((rec["status"].get("status") or {}).get("pose") or {}) if rec["status"].get("ok") else {}
+    far = max(goals, key=lambda q: math.hypot(q["x"] - pose.get("x", 0.0), q["y"] - pose.get("y", 0.0)))
+    rec["cancel_goal"] = s.api("N1.cancel", "goal", x=far["x"], y=far["y"], yaw=_rad(far), goal_id="n1-cancel")
+    rec["active"] = _poll(s, "N1.cancel", lambda st: _goal_is(st, "n1-cancel", ("ACTIVE",)), N1_ACTIVE_WITHIN_S)
+    t_cancel = _now()
+    rec["cancel"] = s.api("N1.cancel", "cancel", goal_id="n1-cancel")
+    rec["canceled"] = _poll(s, "N1.cancel", lambda st: _goal_is(st, "n1-cancel", ("SUCCEEDED", "ABORTED", "CANCELED")),
+                            N1_CANCEL_WITHIN_S + 1.0, t0=t_cancel)
+    rec["cancel_again"] = s.api("N1.cancel_not_active", "cancel", goal_id="n1-cancel")
+    # the test goal nearest the robot now: N1.goal_status checks the goal's end in the status, not the planner
+    here = ((s.api("N1.goal_status", "status", record=False).get("status") or {}).get("pose") or pose)
+    near = min(goals, key=lambda q: math.hypot(q["x"] - here.get("x", 0.0), q["y"] - here.get("y", 0.0)))
+    rec["goal"] = s.api("N1.goal_status", "goal", x=near["x"], y=near["y"], yaw=_rad(near), goal_id="n1-goal")
+    rec["goal_end"] = _poll(s, "N1.goal_status", lambda st: _goal_is(st, "n1-goal", ("SUCCEEDED", "ABORTED",
+                                                                                     "CANCELED")), GOAL_WAIT_S)
+    t_estop = _now()
+    rec["estop"] = s.api("N1.app_estop", "estop")
+    rec["estopped"] = _poll(s, "N1.app_estop", lambda st: ((st or {}).get("gate") or {}).get("estop") is True,
+                            N1_ESTOP_WITHIN_S + 1.0, t0=t_estop)
+    return rec
+
+
 def _start_probe(s):
     argv = [s.bins["probe"], "--connect", CONNECT, "--seconds", str(PROBE_SECONDS), "--expect",
             os.path.join(s.work, "expect.json")]
@@ -639,7 +751,7 @@ def _finish_probe(pr):
             "stderr_tail": _tail(err)}
 
 
-def _session(s, yml, name, steps):
+def _session(s, yml, name, steps, goals=()):
     """Start the dataflow, S3.robot_id, the probe, S2, the probe's end; the finally ends the background processes,
     releases and disarms through nav_command, stops the dataflow and writes the raw logs, with the stop signals
     deferred (stop_signals.deferred: a signal arriving then cannot cut it short; it stops the run once the cleanup
@@ -654,6 +766,7 @@ def _session(s, yml, name, steps):
         if marks["robot_id"]["result"] is not None:
             _sleep(GATE_SETTLE_S)
             marks["s2"] = _run_s2(s, steps)
+            marks["n1"] = _run_n1(s, list(goals))
         marks["probe"] = _finish_probe(probe)
         ok = True
     finally:
@@ -810,7 +923,71 @@ def judge(marks, bridge_log, model, log_path="?"):
     if bridge_log is None and model["expected"]:
         raise EnvError("the sim bridge answered but its node log %s is missing" % log_path)
     return [_judge_s1(probe)] + _judge_s2(marks) + [_judge_robot_id(ans, t_listen),
-                                                   _judge_model([r["msg"] for r in records], model)]
+                                                   _judge_model([r["msg"] for r in records], model)] + \
+        judge_n1(marks.get("n1"), marks.get("robot_id", {}).get("robot_id"))
+
+
+def _res(r):
+    return (r or {}).get("result")
+
+
+def judge_n1(n1, robot_id):
+    """N1.* (docs/NAV_API.md) from _run_n1's records; every check SKIP when N1 did not run (S2 never ran), the
+    goal checks SKIP without test_goals."""
+    if n1 is None:
+        return [_r(c, CLAUSE_N1, "SKIP", "not run (the bridge never answered, S2 did not run)") for c in N1_IDS]
+    out = []
+    st = n1["status"]
+    status = st.get("status") if st.get("ok") else None
+    if status is None:
+        out.append(_r("N1.status", CLAUSE_N1, "FAIL", {"reply": st}))
+    else:
+        missing = [p for p in ("pose", "localization", "gate") if status.get(p) is None or p in status["stale"]]
+        ages = {p: (status.get(p) or {}).get("age_s") for p in ("pose", "localization", "gate", "chassis")}
+        ok = not missing and status.get("robot_id") == robot_id
+        out.append(_r("N1.status", CLAUSE_N1, "PASS" if ok else "FAIL",
+                      {"robot_id": status.get("robot_id"), "want_robot_id": robot_id, "ages_s": ages,
+                       "stale": status["stale"], "missing_or_stale": missing}))
+    for cid, key in (("N1.app_arm_refused", "arm"), ("N1.app_release_refused", "release")):
+        out.append(_r(cid, CLAUSE_N1, "PASS" if _res(n1[key]) == "not_allowed" else "FAIL",
+                      {"result": _res(n1[key]), "want": "not_allowed"}))
+    if "goal_estopped" not in n1:
+        return out + [_r(c, CLAUSE_N1, "SKIP", "the site has no test_goals") for c in
+                      ("N1.goal_refused", "N1.cancel", "N1.cancel_not_active", "N1.goal_status", "N1.app_estop")]
+    got = (_res(n1["goal_estopped"]), _res(n1["goal_disarmed"]))
+    out.append(_r("N1.goal_refused", CLAUSE_N1, "PASS" if got == ("estop_active", "not_armed") else "FAIL",
+                  {"estopped": got[0], "disarmed": got[1], "want": ["estop_active", "not_armed"]}))
+    c = n1["canceled"]
+    goal = ((c.get("status") or {}).get("goal") or {})
+    gate = ((c.get("status") or {}).get("gate") or {})
+    whys = []
+    if _res(n1["cancel_goal"]) != "ok":
+        whys.append("goal not accepted: %s" % _res(n1["cancel_goal"]))
+    elif not n1["active"]["ok"]:
+        whys.append("never ACTIVE within %.1f s" % N1_ACTIVE_WITHIN_S)
+    if _res(n1["cancel"]) != "ok":
+        whys.append("cancel: %s" % _res(n1["cancel"]))
+    if not (c["ok"] and goal.get("state") == "CANCELED" and goal.get("reason") == "user"
+            and c["after_s"] <= N1_CANCEL_WITHIN_S):
+        whys.append("status after the cancel: %s (%s) after %.2f s (want CANCELED (user) within %.1f s)"
+                    % (goal.get("state"), goal.get("reason"), c["after_s"], N1_CANCEL_WITHIN_S))
+    if gate.get("armed") is not True:
+        whys.append("the gate is not armed after the cancel (a cancel must not disarm)")
+    out.append(_r("N1.cancel", CLAUSE_N1, "FAIL" if whys else "PASS",
+                  {"active_after_s": n1["active"]["after_s"], "canceled_after_s": c["after_s"],
+                   "goal": goal, "gate_armed": gate.get("armed"), "why": "; ".join(whys) or "canceled, still armed"}))
+    out.append(_r("N1.cancel_not_active", CLAUSE_N1, "PASS" if _res(n1["cancel_again"]) == "not_active" else "FAIL",
+                  {"result": _res(n1["cancel_again"]), "want": "not_active"}))
+    e = n1["goal_end"]
+    end = ((e.get("status") or {}).get("goal") or {})
+    out.append(_r("N1.goal_status", CLAUSE_N1, "PASS" if _res(n1["goal"]) == "ok" and e["ok"] else "FAIL",
+                  {"accepted": _res(n1["goal"]), "end": end.get("state"), "reason": end.get("reason"),
+                   "after_s": e["after_s"], "want": "the goal's end (any terminal state) in the status"}))
+    x = n1["estopped"]
+    out.append(_r("N1.app_estop", CLAUSE_N1,
+                  "PASS" if _res(n1["estop"]) == "ok" and x["ok"] and x["after_s"] <= N1_ESTOP_WITHIN_S else "FAIL",
+                  {"result": _res(n1["estop"]), "gate_estop_after_s": x["after_s"], "within_s": N1_ESTOP_WITHIN_S}))
+    return out
 
 
 # --- entry ----------------------------------------------------------------------------------------------------------
@@ -853,7 +1030,7 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
         # R25: the suite's own goals each add two nav/goal publishes to the 0.5 Hz resend (worker.rs on_goal /
         # on_goal_status); the replay golden had a single goal
         expect = allow_event_publishes(derive_expect(gen_cfg, SIM_WIRED), "nav/goal",
-                                       2 * accepted_goal_sends(steps), PROBE_SECONDS)
+                                       2 * (accepted_goal_sends(steps) + (N1_GOALS if goals else 0)), PROBE_SECONDS)
         _write_json(os.path.join(work, "expect.json"), expect)
         yml = os.path.join(work, "conf_sim.yml")
         with open(yml, "w") as f:
@@ -861,7 +1038,7 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
             yaml.safe_dump(sim_dataflow(dora_nav, repo, os.path.join(work, "gen"), work, bins["bridge"], NAV_PORT,
                                        robot=robot_d),
                            f, sort_keys=False, default_flow_style=False)
-        marks = _session(Session(bins, robot_id, token_file, work), yml, flow_name(robot_id), steps)
+        marks = _session(Session(bins, robot_id, token_file, work), yml, flow_name(robot_id), steps, goals)
     finally:
         with stop_signals.deferred():   # P5: the token never stays behind because of a signal
             _remove_token(token_file)

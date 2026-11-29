@@ -181,7 +181,33 @@ python3 tools/conformance/run.py live preflight --robot <车> --package <包> --
 - C++ 适配器包的构建模板；
 - 用 `apps/common/` 的开机自启脚本从工作区启动。
 
-## 10. 自查：核心有没有被改
+## 10. 上层应用：导航接口
+
+上层应用（Octos 的导航 Skill、巡检、命令行）通过**导航接口 v1**（`docs/NAV_API.md`）使用 Dora Nav：
+- **命令**：发目标（带 id）、取消、急停、撤防、查状态；
+- **状态**：目标的生命周期（`ACTIVE / SUCCEEDED / ABORTED / CANCELED` + reason）、位姿、定位、安全门、底盘。
+
+传输是本机回环 UDP，和 dora 版本无关：
+- **应用端口 9999**：拒绝 `arm` 和 `release`，这两件事只留给车旁的人；
+- **操作员端口 9998**：`tools/tracer_ctl.py` 用它，也能 `cancel` 和 `status`。
+
+参考客户端是 `tools/nav_api/nav_client.py`，只用标准库，用法：
+
+```bash
+python3 tools/nav_api/nav_client.py status
+python3 tools/nav_api/nav_client.py goal 1.0 0.5 0.0 --wait 60      # 安全门要先由车旁的人武装
+python3 tools/nav_api/nav_client.py cancel
+```
+
+Octos 用 `nav-base-dora-node` 时，要它做导航接口的**客户端**，就像 TB3 的 vendor node 是 Nav2 action 接口的客户端：
+- 它和 Octos 桥在自己的数据流里，用自己的 dora 版本；
+- `go_to_pose` 对应 `goal`，`stop` 对应 `cancel`，`robot.estop` 对应 `estop`。
+
+每台车都复用这一个导航 Skill，车只需要实现底盘适配器。厂商包里还有直控入口时，按 `docs/CHASSIS_CONTRACT.md`"运动控制权"一节处理。
+
+L2 的 N1 检查（`N1.*`）在仿真里检查这个接口的规则和时限。
+
+## 11. 自查：核心有没有被改
 
 接入完成后在仓库根目录看 `git status`。改动只应该在第一节表里的那几处（`apps/<apps_dir>/` 里生成的文件不进 git）。要是不得不改别的地方，说明核心少了一种通用能力：把具体卡在哪里记下来，单独给核心提修改（带测试，Tracer 的 golden、L2 和 selftest 照过），不要混在这台车的改动里。
 

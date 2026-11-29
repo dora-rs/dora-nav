@@ -7,7 +7,10 @@ The generated dataflow is compared parsed, node by node, in order (id, path, arg
 queue_size, outputs, restart policy: every key of every node). Allowed differences, and only these:
   - CONFIG_MOVED: a node's config path points into gen/ (relative to the dataflow directory, apps/tracer/);
   - ARGS_ADDED: super_lio, loc_refine, loc_trust and cloud_to_scan get `args`, their generated config (before, the
-    first three read their *_tracer.* default and cloud_to_scan used its code defaults).
+    first three read their *_tracer.* default and cloud_to_scan used its code defaults);
+  - NAV_API_ADDED (2026-11-29, docs/NAV_API.md): navcmd, the navigation interface's server, gets NAV_ROBOT_ID, the
+    status inputs (goal_status, pose, trust, gate, chassis) and the cancel_request output; cmd_gate gets the
+    cancel_request input. Nothing else of the Tracer's dataflow changes.
 bridge.json equals the installed config with NAV_VIZ_CMD_GOAL_ENABLED=1, except the robot_model_* keys (new; the
 bridge of today ignores them) and keys starting with "_".
 """
@@ -56,6 +59,14 @@ ARGS_ADDED = {
     "loc_refine": "gen/loc_refine.yaml",
     "loc_trust": "gen/loc_trust.json",
     "cloud_to_scan": "gen/cloud_to_scan.json",
+}
+# navigation interface v1 (docs/NAV_API.md): node id -> keys added to the node (inputs merged, outputs appended)
+NAV_API_ADDED = {
+    "navcmd": {"env": {"NAV_ROBOT_ID": "tracer"},
+               "inputs": {"goal_status": "pure_pursuit/goal_status", "pose": "pose_fuser/map_base",
+                          "trust": "loc_trust/status", "gate": "cmd_gate/state", "chassis": "tracer/state"},
+               "outputs": ["cancel_request"]},
+    "cmd_gate": {"inputs": {"cancel_request": "navcmd/cancel_request"}},
 }
 NODE_CONFIGS = {"hdl.json", "super_lio.yaml", "loc_refine.yaml", "loc_trust.json", "goal_resume.json",
                 "astar_planner.json", "pure_pursuit.json", "cmd_gate.json", "cloud_to_scan.json", "chassis.json",
@@ -172,6 +183,15 @@ def expected_nodes():
     for node_id, args in ARGS_ADDED.items():
         assert "args" not in by_id[node_id], node_id
         by_id[node_id]["args"] = args
+    for node_id, added in NAV_API_ADDED.items():
+        d = by_id[node_id]
+        assert "env" not in d or "NAV_ROBOT_ID" not in d["env"], node_id
+        if "env" in added:
+            d.setdefault("env", {}).update(added["env"])
+        for k, src in added.get("inputs", {}).items():
+            assert k not in d["inputs"], (node_id, k)
+            d["inputs"][k] = src
+        d["outputs"] = list(d["outputs"]) + [o for o in added.get("outputs", []) if o not in d["outputs"]]
     return nodes
 
 

@@ -7,6 +7,8 @@
 // "estop", "chassis:<chassis reason>"); a loc_lost cancel in the same tick is merged into it. While still disarmed the
 // cancel is repeated once cancel_repeat_s (0.2 s) later: a goal_resume resend already in flight when the first one
 // went out would otherwise become ACTIVE behind it and drive on after a re-arm (M5b final review I1).
+// Navigation interface v1 (docs/NAV_API.md, 2026-11-29): a user's cancel request while armed cancels the goal once
+// (reason "user") through the same cancel output; the gate stays armed. While disarmed there is no goal to cancel.
 #pragma once
 
 #include <string>
@@ -23,6 +25,7 @@ class GateNodeCore {
   void on_estop(double t, bool on);
   void on_arm(double t, bool arm);
   void on_chassis(double t, bool armed, const std::string& reason);
+  void on_cancel_request(double t);
   struct Tick { Twist cmd; std::string reason, cancel_reason; bool armed = false, estop = false, cancel = false; };
   Tick tick(double t);
 

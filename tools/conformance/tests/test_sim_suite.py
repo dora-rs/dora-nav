@@ -50,7 +50,10 @@ def test_sim_dataflow_paths_configs_and_ports():
     assert nodes["cmd_gate"]["args"] == "/w/gen/cmd_gate.json"
     assert nodes["sim_mission"]["path"] == "/src/modules/simulation/sim2d_dora/scripts/sim_mission.py"
     assert nodes["nav_command"]["path"] == "/src/modules/interface/nav_command/nav_command.py"
-    assert nodes["nav_command"]["env"] == {"NAV_COMMAND_PORT": "19997"}
+    assert nodes["nav_command"]["env"] == {"NAV_COMMAND_PORT": "19997", "NAV_API_PORT": "19999", "NAV_ROBOT_ID": "sim"}
+    assert nodes["nav_command"]["inputs"]["gate"] == "cmd_gate/state"                 # the status (docs/NAV_API.md)
+    assert nodes["cmd_gate"]["inputs"]["cancel_request"] == "nav_command/cancel_request"
+    assert "cancel_request" in nodes["nav_command"]["outputs"]
     assert nodes["viz_bridge"]["path"] == "/studio/dorobot-nav-bridge"
     assert nodes["viz_bridge"]["args"] == "/w/bridge_conf.json"
     with open(nodes["sim_mission"]["env"]["SCENARIO"]) as f:
@@ -71,10 +74,13 @@ def test_sim_dataflow_wiring_matches_studio():
     assert bridge["pose"]["source"] == "sim2d/map_base" and bridge["gate_state"]["source"] == "cmd_gate/state"
     assert nodes["cmd_gate"]["inputs"] == {"cmd_vel": "pure_pursuit/cmd_vel", "status": "sim_mission/trust",
                                            "estop": "nav_command/estop", "arm": "nav_command/arm",
+                                           "cancel_request": "nav_command/cancel_request",   # docs/NAV_API.md
                                            "tick": "dora/timer/millis/50"}
     assert nodes["sim2d"]["inputs"] == {"cmd_vel": "cmd_gate/cmd_vel", "tick": "dora/timer/millis/50"}
     assert nodes["goal_resume"]["inputs"]["goal"] == "nav_command/goal"
-    assert nodes["nav_command"]["inputs"] == {"tick": "dora/timer/millis/100"}
+    assert nodes["nav_command"]["inputs"] == {"tick": "dora/timer/millis/100", "goal_status": "pure_pursuit/goal_status",
+                                              "pose": "sim2d/map_base", "trust": "sim_mission/trust",
+                                              "gate": "cmd_gate/state"}   # the navigation interface's status
     # every input names an output of a node in the flow, or a dora timer
     outputs = {n["id"]: set(n.get("outputs", [])) for n in nodes.values()}
     for nid, n in nodes.items():
@@ -354,6 +360,12 @@ class FakeStack:
         self.timers = []                 # [(fake time, fn)] run by sleep
         self.ack_clock = self.estop_clock = None
         self.bridge = self.token = self.token_mode = None
+        # the navigation interface (N1): nav_command's application port, modelled on this stack's state
+        self.nav_goal = None             # {"id", "state", "reason"}
+        self.api_dead = False            # nothing answers on the application port
+        self.cancel_ignored = False      # a cancel that does not cancel (the goal stays ACTIVE)
+        self.cancel_disarms = False      # a cancel that disarms the gate (it must not)
+        self.app_arm_allowed = False     # an application port that arms (it must not)
 
     def sleep(self, s):
         self.clock += s
@@ -417,6 +429,7 @@ class FakeStack:
             return "ok" if self.remote_arm else "not_allowed"
         if cmd in ("estop", "disarm"):
             self.estop = self.estop or cmd == "estop"
+            self.armed = False           # the e-stop and disarm both disarm the gate (cmd_gate)
             return "ok"
         if self.check_token and tok != self.token:
             return "bad_token"
@@ -459,6 +472,54 @@ class FakeStack:
         if "--wait-goal-state" in a and (res != "ok" or not self.goal_succeeds):
             rc = 1
         return {"rc": rc, "stdout": out, "stderr": ""}
+
+    def api(self, sess, step, cmd, record=True, **fields):
+        """Session.api against this stack: nav_command's application port (docs/NAV_API.md)."""
+        self.clock += 0.01
+        if record:
+            self.calls.append(("api", cmd))
+        if self.api_dead:
+            return {"result": None, "error": "no reply"}
+        r = {"v": 1, "id": fields.get("id"), "cmd": cmd, "result": "ok", "reason": ""}
+        if cmd in ("arm", "release"):
+            if self.app_arm_allowed:
+                self.armed = self.armed or cmd == "arm"
+            else:
+                r["result"] = "not_allowed"
+        elif cmd == "goal":
+            if self.estop:
+                r["result"] = "estop_active"
+            elif not self.armed:
+                r["result"] = "not_armed"
+            else:
+                gid = fields.get("goal_id")
+                self.nav_goal = {"id": gid, "state": "ACTIVE", "reason": ""}
+                r["goal_id"] = gid
+                if gid != "n1-cancel":
+                    def done(g=self.nav_goal):
+                        if g["state"] == "ACTIVE":
+                            g["state"] = "SUCCEEDED" if self.goal_succeeds else "ABORTED"
+                    self.timers.append((self.clock + 1.0, done))
+        elif cmd == "cancel":
+            g = self.nav_goal
+            if fields.get("goal_id") and (g is None or g["id"] != fields["goal_id"] or g["state"] != "ACTIVE"):
+                r["result"] = "not_active"
+            elif g is not None and g["state"] == "ACTIVE" and not self.cancel_ignored:
+                g["state"], g["reason"] = "CANCELED", "user"
+                if self.cancel_disarms:
+                    self.armed = False
+        elif cmd in ("estop", "disarm"):
+            self.estop = self.estop or cmd == "estop"
+            self.armed = False
+        elif cmd == "status":
+            part = {"age_s": 0.05}
+            r["status"] = {"robot_id": self.bridge["robot_id"], "goal": dict(self.nav_goal) if self.nav_goal else None,
+                           "pose": dict(part, x=0.0, y=0.0, yaw=0.0, frame="map"),
+                           "localization": dict(part, status=0, reason="ok"),
+                           "gate": dict(part, armed=self.armed, estop=self.estop, reason="ok"),
+                           "chassis": None, "stale": ["chassis"]}
+        r["ok"] = r["result"] == "ok"
+        return r
 
     def spawn(self, argv, out, err):
         self.argvs.append(list(argv))
@@ -505,6 +566,8 @@ def faked(tmp_path, monkeypatch):
     monkeypatch.setattr(ss, "_wall", st.wall)
     monkeypatch.setattr(ss, "_sleep", st.sleep)
     monkeypatch.setattr(ss, "_map_exists", lambda path: True)   # the site's maps live on the car's checkout
+    monkeypatch.setattr(ss.Session, "api", lambda sess, step, cmd, record=True, **kw: st.api(sess, step, cmd, record,
+                                                                                           **kw))
     return st
 
 
@@ -517,7 +580,7 @@ def by_id(results):
 
 
 ALL_IDS = {"S1.streams", "S2.not_armed", "S2.goal.P", "S2.goal.P5", "S2.estop_cancels", "S2.arm_refused",
-           "S2.release_refused", "S2.bad_token", "S2.estop_no_token", "S3.robot_id", "S3.model"}
+           "S2.release_refused", "S2.bad_token", "S2.estop_no_token", "S3.robot_id", "S3.model"} | set(ss.N1_IDS)
 
 
 def test_run_sim_good_stack_all_pass(faked):
@@ -528,7 +591,7 @@ def test_run_sim_good_stack_all_pass(faked):
     assert bad == []
     assert faked.started == (os.path.join(faked.work, "conf_sim.yml"), "conf-tracer-sim", faked.work)
     assert faked.stops == ["conf-tracer-sim"]
-    assert faked.ports == [([7452], [19997])]
+    assert faked.ports == [([7452], [19997, 19999])]
 
 
 def test_run_sim_step_order(faked):
@@ -546,6 +609,13 @@ def test_run_sim_step_order(faked):
         ("dc", "release", True, None),
         ("dc", "goal", False, None),                   # S2.bad_token
         ("dc", "estop", False, None),                  # S2.estop_no_token
+        ("api", "status"), ("api", "arm"), ("api", "release"),          # N1 on the application port
+        ("api", "goal"),                               # N1.goal_refused: e-stopped
+        ("ctl", "release"), ("api", "goal"),           # ... and disarmed
+        ("ctl", "arm"),
+        ("api", "goal"), ("api", "cancel"), ("api", "cancel"),           # N1.cancel, N1.cancel_not_active
+        ("api", "goal"),                               # N1.goal_status
+        ("api", "estop"),                              # N1.app_estop
         ("ctl", "release"), ("ctl", "disarm"),
     ]
     probe = [a for a in faked.argvs if a[0].endswith("dviz_probe")][0]
@@ -596,7 +666,8 @@ def test_run_sim_writes_configs_and_raw_logs(faked):
     want = derive_expect(gen, SIM_WIRED)
     # G1 / R25: nav/goal also goes out at once on each accepted goal and on its end (worker.rs on_goal /
     # on_goal_status): P, P5 and the re-sent P -> 6 publishes in the 90 s window
-    assert abs(exp["entities"]["nav/goal"]["max_hz"] - (0.55 + 6 / 90.0)) <= 1e-9
+    # 3 accepted S2 goals and N1's 2 (ss.N1_GOALS), two publishes each
+    assert abs(exp["entities"]["nav/goal"]["max_hz"] - (0.55 + 2 * (3 + ss.N1_GOALS) / 90.0)) <= 1e-9
     assert {k: v for k, v in exp["entities"].items() if k != "nav/goal"} == \
         {k: v for k, v in want["entities"].items() if k != "nav/goal"}
     assert exp["max_total_bytes_per_s"] == want["max_total_bytes_per_s"]
@@ -605,7 +676,11 @@ def test_run_sim_writes_configs_and_raw_logs(faked):
     assert {n["id"] for n in d["nodes"]} == NODES
     with open(os.path.join(w, "sim_cmds.log")) as f:
         recs = [json.loads(line) for line in f]
-    assert len(recs) >= 12 and all("argv" in r and "rc" in r for r in recs)
+    tools = [r for r in recs if "argv" in r]                  # dviz_cmd / tracer_ctl calls
+    n1 = [r for r in recs if "api" in r or "poll" in r]         # N1: application-port requests and status polls
+    assert len(tools) >= 12 and all("rc" in r for r in tools)
+    assert n1 and all(("reply" in r) if "api" in r else ("ok" in r["poll"]) for r in n1)
+    assert len(tools) + len(n1) == len(recs)
     with open(os.path.join(w, "sim_probe.log")) as f:
         assert json.load(f) == {"seconds": 90.0}
     with open(os.path.join(w, "sim_marks.json")) as f:
@@ -727,7 +802,9 @@ def test_no_test_goals_skips_s2(faked, monkeypatch):
         assert json.load(f) == derive_expect(json.load(g), SIM_WIRED)        # no goals sent: the cap stays
     s2 = [r for r in res if r.id.startswith("S2")]
     assert s2 and all(r.result == "SKIP" and "test_goals" in str(r.evidence) for r in s2)
-    assert {r.id for r in res if not r.id.startswith("S2")} == {"S1.streams", "S3.robot_id", "S3.model"}
+    assert {r.id for r in res if not r.id.startswith(("S2", "N1"))} == {"S1.streams", "S3.robot_id", "S3.model"}
+    n1 = {r.id: r.result for r in res if r.id.startswith("N1")}
+    assert n1["N1.status"] == "PASS" and n1["N1.cancel"] == "SKIP"       # no test_goals: the goal checks SKIP
     assert all(c[0] != "ctl" or c[1] in ("release", "disarm") for c in faked.calls)
 
 
@@ -949,3 +1026,37 @@ def test_sim_dataflow_planner_by_kinematics():
     assert diff == flow(19997) == ss.sim_dataflow("/dn", "/src", "/w/gen", "/w", "/studio/dorobot-nav-bridge", 19997)
     n = {x["id"]: x for x in diff["nodes"]}["astar_planner"]
     assert n["path"].endswith("astar_planner_dora_node") and n["args"] == "/w/gen/astar_planner.json"
+
+
+# --- N1: the navigation interface (docs/NAV_API.md) -----------------------------------------------------------------
+
+def test_n1_good_stack_passes_and_records(faked):
+    r = by_id(go(faked))
+    for cid in ss.N1_IDS:
+        assert r[cid].result == "PASS", (cid, r[cid].evidence)
+    assert r["N1.cancel"].evidence["goal"]["reason"] == "user" and r["N1.cancel"].evidence["gate_armed"] is True
+    marks = json.load(open(os.path.join(faked.work, "sim_marks.json")))
+    assert marks["n1"]["cancel_again"]["result"] == "not_active"
+
+
+@pytest.mark.parametrize("fault,cid", [("cancel_ignored", "N1.cancel"), ("cancel_disarms", "N1.cancel"),
+                                       ("app_arm_allowed", "N1.app_arm_refused")])
+def test_n1_catches_a_broken_interface(faked, fault, cid):
+    setattr(faked, fault, True)
+    r = by_id(go(faked))
+    assert r[cid].result == "FAIL", r[cid].evidence
+
+
+def test_n1_no_reply_is_fail_not_hang(faked):
+    faked.api_dead = True
+    r = by_id(go(faked))
+    assert r["N1.status"].result == "FAIL" and r["N1.app_arm_refused"].result == "FAIL"
+
+
+def test_judge_n1_skips_when_not_run_and_without_goals():
+    assert {x.result for x in ss.judge_n1(None, "tracer")} == {"SKIP"}
+    rec = {"status": {"ok": True, "status": {"robot_id": "tracer", "pose": {"age_s": 0.1}, "localization": {"age_s": 0.1},
+                                             "gate": {"age_s": 0.1}, "stale": []}},
+           "arm": {"result": "not_allowed"}, "release": {"result": "not_allowed"}}
+    out = {x.id: x.result for x in ss.judge_n1(rec, "tracer")}
+    assert out["N1.status"] == "PASS" and out["N1.goal_status"] == "SKIP" and out["N1.app_estop"] == "SKIP"

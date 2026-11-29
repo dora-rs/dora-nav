@@ -28,7 +28,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 |---|---|---|
 | L0 | 静态：`static.*` | 只要仓库 |
 | L1 | 底盘契约：`C1`–`C11`（比如 C3 是 `C3.cmd_match`、`C3.cmd_capped` 和反向限速、收到后退指令不许向前开的 `C3.cmd_capped_neg`；阿克曼车另有 `C3.steer_capped`、`C3.no_turn_in_place`，见下面"阿克曼"） | `vcan0`、`dora`、驱动的二进制、替身 |
-| L2 | 仿真整链：`S1`–`S3` | `dora`、Studio 桥（`$STUDIO_BRIDGE_DIR`）、`$DORA_NAV/build/` 里的节点 |
+| L2 | 仿真整链：`S1`–`S3`，以及导航接口 `N1`（`docs/NAV_API.md`） | `dora`、Studio 桥（`$STUDIO_BRIDGE_DIR`）、`$DORA_NAV/build/` 里的节点 |
 | L3 | 录包回放（可选） | 没有实现，不参与 |
 | L4 | 实车清单：`L4.*` | 真车、用户在场、每一步用户说 go |
 
@@ -77,6 +77,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 |---|---|
 | L1 探针控制 | UDP 19995 |
 | L2 Studio 桥 | TCP 7452，只听 `127.0.0.1`（`tcp/127.0.0.1:7452`；客户端都在本机） |
+| L2 导航接口 | UDP 19999（仿真里 `nav_command` 的应用端口；车上是 9999） |
 | L2 `nav_command` | UDP 19997 |
 | L4（实车） | UDP 9998，只有 `live` 用 |
 | 绝不使用 | TCP 7450、7451，UDP 19998 |
