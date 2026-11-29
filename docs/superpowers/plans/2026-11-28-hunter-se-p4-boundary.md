@@ -53,6 +53,8 @@
 
 ### 2.3 名字和注释（不挡路，接入指南写之前顺手改）
 
+（2026-11-29 计划 4 收尾阶段 3 处理了，做了什么、没做什么见第 3 节"处理进度"的三行 2.3。）
+
 - `tools/tracer_ctl.py` 改名为 `nav_ctl.py`，保留旧名做转发；同步改模板和 `sim_suite` 里的引用。
 - `nav_logger.py` 和启动脚本放在 `apps/tracer/`，但其实是所有车共用的，应挪到公共目录（和 B1 一起做）。
 - 零散的 Tracer 字样：`cmd_gate` 的注释、super_lio 默认配置里的 `/tmp/super_lio_tracer_unused` 和 `/livox/*`、`hdl_localization_tracer.json`、sim2d 默认配置里的 `/home/nvidia/...`、Studio nav-bridge 默认的 `robot_id`、footprint 和模型、`.gitignore` 只列了 `tracer-nav.viz.yml`、`static_checks.GOLDEN_TESTS` 只登记了 Tracer。
@@ -86,7 +88,9 @@
 | W9 指令端口 | **已改**（阶段 1）：档案 `nav_api.operator_port` / `app_port`（默认 9998 / 9999）。同一个值进 `navcmd` 的 `NAV_COMMAND_PORT` / `NAV_API_PORT`（导航和定位数据流）、Zenoh 网关的 `NAV_API_PORT`、`bridge.json` 的 `cmd.forward`；模板里删掉写死的 `forward`；默认值不写进数据流，golden 不变 |
 | W1 遥控接管显示成 UART | **已改**（2026-11-29，计划 4 收尾阶段 2，`deb42d4`；Studio 分支 `feat/p4-either-robot` 的 `ee24266`）：契约 v1 的 `state` 加可选的布尔 `rc`（有人用遥控器接管 = `true`；驱动说不清或还没收到底盘的模式时不带；版本仍是 1，`control_mode` 照旧是原始值）。Tracer 驱动（C++）`rc` = `control_mode` 3（ugv_sdk 的 `CONTROL_MODE_RC`，`src/state_message.h`，gtest 2 个）；Hunter `rc` = `control_mode` 2 或 3；两个参考驱动跟上（Tracer 3、`ref_ackermann` 2）。L1 新检查 `C2.rc_flag`（带了就必须是布尔，不带的驱动 PASS）；`C7.rc_override` 对报 `rc` 的驱动还要求接管期间报 `true`、松开后不再报 `true`，不报的驱动照旧判。selftest 加 `B19`（`rc` 报成数字）→ C2，共 25 个。Studio：`dviz-protocol` 加 `chassis_rc`，桥原样转发，面板只按 `rc` 显示 "RC"，否则显示原始码（"mode 2"），-1 仍是 "no feedback"；旧桥不带这个字段照常工作。`dviz_probe` 的摘要多一个 `last_status`。车上的厂商包 `pkgs/agilex-hunter-dora-node` 里的适配器还没跟上（另一个仓库） |
 | W11 安装和测试脚本只认 Tracer | **已改**（Studio `4865844`）：`install.sh --apps-dir <apps_dir>`（默认 `tracer`，和以前一样），提示里写 `apps/<apps_dir>/gen/bridge.json`，不是普通目录名的拒绝；`tests/replay/run_replay.sh` 和 `tests/sim/run_sim.sh` 在任何 `*-nav` 数据流运行时都拒绝（以前回放只认 `tracer-nav`，仿真没有这个守卫）。`install_sh` 测试加 2 个；守卫用假 `dora` 手工试过（`hunter-nav`、`tracer-nav` 拒绝，`nav-replay`、`conf-*` 放行） |
-| 其余 | 未做（2.3 在计划 4 收尾的阶段 3） |
+| 2.3 改名 | **已改**（2026-11-29，计划 4 收尾阶段 3，`bc2c588`）：`tools/nav_ctl.py`；`tools/tracer_ctl.py` 留作转发（同样的命令、输出、退出码，stderr 提示新名字），Orin 上的用法照旧。`run.py live`、L2 仿真、文档跟着改。模板注释改名后，每台车生成的数据流多一行注释不同（render id 跟着变），节点配置和 golden 不变 |
+| 2.3 零散的 Tracer 字样 | **已改**（`f1ac3ed`）：super_lio 默认配置的 `save_map_dir`、`lio.ros.*` 改成中性值（节点不读这些话题，`save_map` 关着），Tracer 的旧值挪进 `robots/tracer_mini` 的 `modules.super_lio`，Tracer 生成结果逐字节不变；sim2d 不带配置时读中性的 `sim2d_default.json`（没有地图就报错），不再默认读 Tracer 的 `sim2d_garage.json`；`cmd_gate`、`loc_refine` 注释。**没改**：`hdl_localization_tracer.json`（设计 8. 定的模块示例，测试钉住它，名字本来就对）；Studio nav-bridge 默认的 `robot_id`、footprint、模型（在 Studio 仓库，本阶段不动）。**已经是好的**：`.gitignore` 早在 B1 就是 `apps/*/*.viz.yml`（`apps/tracer/.gitignore` 只管 Tracer 自己的旧名）；`static_checks.GOLDEN_TESTS` 按 `tests/golden/<robot>/` 登记，只有 Tracer 有基准文件（档案化以前手写的配置），别的车生来就是生成的，没有可比的手写版本，所以不登记 |
+| 2.3 文档 | **已改**（阶段 3 最后一个提交）：`ROBOT_PROFILE.md`、`ROBOT_KIT.md` 的车型列表加 `hunter_se`（真车阿克曼例子，和 `tracer_mini` 真车差速例子并列），go2 的"开机脚本还不支持"、`sim_box` "地图不在仓库里"等过时说法删掉，指向 `docs/superpowers/` 的设计改成指向 `INTEGRATION.md`（设计只作记录）；`README.md` 的运行流程改成档案流程；模块 README 的 `apps/tracer/gen` → `apps/<apps_dir>/gen`；`INTEGRATION.md` 加"按车定的可选项"表和 `rc`，§8 两台真车的对照表补上运动学、传感器、主机、实车结果 |
 
 ## 4. 建议的处理顺序
 

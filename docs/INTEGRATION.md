@@ -73,7 +73,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
 
 另外写出驱动描述 `robots/_drivers/<驱动>.yaml`（`implemented: false`）、`modules/chassis/<驱动>_dora/README.md`（驱动必须做到的事）和替身骨架 `double/fake_<驱动>.py`。然后：
 
-1. 照 `docs/CHASSIS_CONTRACT.md` 写节点，末尾的对照表逐条核对。Python 节点放在模块目录里就行；C++ 节点在模块目录放自己的 `CMakeLists.txt`，会被自动发现。
+1. 照 `docs/CHASSIS_CONTRACT.md` 写节点，末尾的对照表逐条核对。Python 节点放在模块目录里就行；C++ 节点在模块目录放自己的 `CMakeLists.txt`，会被自动发现。底盘报得出控制模式时，`state` 里带可选的 `rc`（布尔，遥控器接管中；按自己的码表填，比如 Tracer `control_mode` 3、Hunter 2 或 3，还不知道时不带）：Studio 按它显示 "RC"，L1 的 `C2.rc_flag`、`C7.rc_override` 会查它。
 2. 写替身：替身模拟的是硬件，不是驱动（`docs/ROBOT_KIT.md` 第 3c 节）。
 3. 驱动描述补上 `config:`，填 `node.path`，改成 `implemented: true`。
 
@@ -86,6 +86,19 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
 | `--imu` | `wit_hwt9073` | 雷达没有 IMU 时必须给；雷达有 IMU 时给了就代替雷达的 |
 
 新型号的雷达或 IMU 要先加传感器驱动（`robots/_drivers/<名字>.yaml`，`kind: lidar` / `imu`）。雷达驱动描述必须写 `point_format`（`MID360`、`XYZITRR`、`XYZI` 之一，和雷达节点真实输出的格式一致），生成器把它传给 hdl 和 super_lio。里程计 super_lio 要靠每个点的时间去畸变，只能用 `MID360` 和 `XYZITRR`；声明 `XYZI` 的雷达在档案检查（`static.profile` / `render.py`）时就报错，这种雷达要让节点输出 `MID360` 或 `XYZITRR`。
+
+### 按车定的可选项
+
+不写就是默认值，生成结果和不写时一样（Tracer 一项都没写）。字段的范围和细节见 `docs/ROBOT_PROFILE.md`。
+
+| 档案字段 | 默认 | 什么时候要写 |
+|---|---|---|
+| `obstacles.angle_min` / `angle_max` | ±π | 雷达视场不满 360°，或车体挡住一部分（rad，进 `cloud_to_scan.json`） |
+| `base.stop_zone_margin` / `base.plan_clearance` | 0.10 / 0.05 m | 车更快、更大，要更大的停车区（控制器）或离障碍更远的路径（Hybrid-A*） |
+| `kinematics.max_reverse`（差速车） | 0 | 差速车也要倒车时（只进安全门的 `min_vx`；规划器和控制器照旧不规划倒车）。阿克曼车本来就必填 |
+| `nav_api.operator_port` / `nav_api.app_port` | 9998 / 9999 | 端口被占用，或一台机器上跑两套；同一个值进数据流和 Studio 桥的 `bridge.json`，命令行工具要带 `--port` |
+
+安全门 `cmd_gate` 的 `max_vy` 默认 0（横向速度恒为 0），档案还不能设：没有全向的运动学类型。
 
 ## 5. 场地
 
@@ -136,10 +149,15 @@ python3 tools/conformance/run.py check --robot ref_ackermann --site sim_box_3p2x
 
 | | Hunter SE | Tracer Mini |
 |---|---|---|
+| 运动学、规划器 | 阿克曼，会倒车的 Hybrid-A* | 差速，栅格 A* |
+| 传感器 | RoboSense Helios-16P（`rslidar_helios16p`，XYZITRR，没有 IMU）+ WitMotion HWT9073-485（`wit_hwt9073`，RS-485 230400） | Livox Mid-360（`livox_mid360`，自带 IMU） |
+| 主机 | AGX Xavier（Ubuntu 22.04 容器，没有 ROS） | AGX Orin（原生） |
 | 档案 | `robots/hunter_se/` | `robots/tracer_mini/` |
 | 驱动 | `robots/_drivers/hunter_v2.yaml`、`modules/chassis/hunter_dora/`（Python） | `robots/_drivers/tracer_agilex.yaml`、`modules/chassis/tracer_dora_node/`（C++） |
 | 场地 | `sites/area_3p2x4p6_20261127`（地图在车上那台机器） | `sites/garage_20261121`（同上） |
 | L1 / L2 | `run.py check --robot hunter_se --site <场地> --level 2` | `run.py check --robot tracer_mini --site <场地> --level 2` |
+| 实车 | L4 的 A′、B、C 到过，掉头 D 还没到 | L4 通过（`kit.yaml` 的 `claims: 4`） |
+| 仓库外的版本 | 机器人包 `agilex-hunter-dora-node`（第 9 节） | — |
 
 ## 9. 在仓库外接入：机器人包
 
@@ -190,7 +208,7 @@ python3 tools/conformance/run.py live preflight --robot <车> --package <包> --
 
 传输是本机回环 UDP，和 dora 版本无关：
 - **应用端口 9999**：拒绝 `arm` 和 `release`，这两件事只留给车旁的人；
-- **操作员端口 9998**：`tools/tracer_ctl.py` 用它，也能 `cancel` 和 `status`。
+- **操作员端口 9998**：`tools/nav_ctl.py` 用它，也能 `cancel` 和 `status`。
 
 两个端口可以在档案里改（`nav_api.operator_port` / `nav_api.app_port`）：同一个值同时进数据流（`nav_command`、Zenoh 网关）和 Studio 桥的 `bridge.json`（`cmd.forward`），两边不会对不上；改了以后命令行工具要带 `--port`。
 
@@ -218,9 +236,8 @@ L2 的 N1 检查（`N1.*`）在仿真里检查这个接口的规则和时限。
 
 已知还没做的核心缺口（不影响已支持的传感器组合）：
 
-- Studio 安装脚本只装 Tracer 的配置（W11）；
 - 全向车（能横移）：`cmd_gate` 已有 `max_vy`（默认 0 = 横向速度恒为 0），但档案还没有全向的运动学类型。
 
-计划 4 收尾阶段 1 已补上：雷达驱动的 `point_format` 必填并传给 super_lio（B3；`XYZI` 在档案检查时报错）、视场角 `obstacles.angle_min/max`（B4）、停车区余量 `base.stop_zone_margin` / `plan_clearance`（W5）、差速车的 `max_reverse`（W6）、端口 `nav_api.operator_port` / `app_port`（W9），字段见 `ROBOT_PROFILE.md`。
+计划 4 收尾已补上：雷达驱动的 `point_format` 必填（B3）、上面"按车定的可选项"里的字段（B4、W5、W6、W9）、底盘 `state` 的 `rc`（W1）；Studio 的安装脚本 `install.sh --apps-dir <apps_dir>` 不再只装 Tracer（W11，Studio 分支 `feat/p4-either-robot`）。
 
 见边界清点报告 `docs/superpowers/plans/2026-11-28-hunter-se-p4-boundary.md`。

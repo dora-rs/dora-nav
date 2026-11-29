@@ -2,7 +2,7 @@
 
 这份文件给一个 AI 代理：你只拿到这份文件、仓库和厂商资料，要做出一台新车的**套件**，不用问任何人。做不到的事（批准例外、上实车）这里都写明了谁来做。
 
-背景：`docs/ROBOT_PROFILE.md`（档案）、`docs/CHASSIS_CONTRACT.md`（底盘接口约定）、`tools/conformance/README.md`（测试工具）。设计：`docs/superpowers/specs/2026-11-25-robot-kit-conformance-design.md`。参考实现：`tracer_mini`（L1、L2 已通过；L4 要用户在车旁时才跑）；腿式机器人：`go2_mid360` + 驱动 `go2_twist`（L0–L2 已通过，L4 还没做）；阿克曼：`ref_ackermann` + 驱动 `ref_ackermann`（一致性工具的**参考车**：车和它的底盘协议 `tools/conformance/selftest/ackermann_can.py` 都是自编的测试协议，不对应任何真实硬件，只用于测试，数值不要抄进真车。看它是怎么满足阿克曼要求的：档案 `robots/ref_ackermann/robot.yaml`、驱动描述 `robots/_drivers/ref_ackermann.yaml`、驱动 `tools/conformance/selftest/minimal_ackermann_driver.py`、替身 `tools/conformance/selftest/fake_ackermann_base.py`、场地 `sites/sim_box_3p2x4p6`）。
+背景：`docs/INTEGRATION.md`（接入指南，从头到尾的步骤）、`docs/ROBOT_PROFILE.md`（档案）、`docs/CHASSIS_CONTRACT.md`（底盘接口约定）、`tools/conformance/README.md`（测试工具）。（设计过程的记录在 `docs/superpowers/specs/2026-11-25-robot-kit-conformance-design.md`，规则以本文为准。）两台真车是照着做的例子：差速 `tracer_mini`（AgileX Tracer Mini + Livox Mid-360，C++ 驱动 `tracer_agilex`，L4 已通过）；阿克曼 `hunter_se`（AgileX Hunter SE + RoboSense Helios-16P + WitMotion HWT9073 独立 IMU，Python 驱动 `hunter_v2` = `modules/chassis/hunter_dora/`，替身在它的 `double/`，L0–L2 已通过、实车到过 A′、B、C）。另外：腿式机器人：`go2_mid360` + 驱动 `go2_twist`（L0–L2 已通过，L4 还没做）；阿克曼：`ref_ackermann` + 驱动 `ref_ackermann`（一致性工具的**参考车**：车和它的底盘协议 `tools/conformance/selftest/ackermann_can.py` 都是自编的测试协议，不对应任何真实硬件，只用于测试，数值不要抄进真车。看它是怎么满足阿克曼要求的：档案 `robots/ref_ackermann/robot.yaml`、驱动描述 `robots/_drivers/ref_ackermann.yaml`、驱动 `tools/conformance/selftest/minimal_ackermann_driver.py`、替身 `tools/conformance/selftest/fake_ackermann_base.py`、场地 `sites/sim_box_3p2x4p6`）。
 
 ## 套件是什么
 
@@ -102,7 +102,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
 | 规则 | 驱动要做 | 检查 |
 |---|---|---|
 | 启动时撤防 | 启动和崩溃重启后只听，不向硬件发运动指令，直到收到 `arm`；`state` 里 `armed:false`。驱动描述的节点块写 `restart_policy: on-failure`（脚手架已写），不要把武装状态存到文件或别处带过重启 | C1 |
-| `state` 输出 | 变化时立即发，平时至少每 0.2 s 一次，带 `armed` 和 `reason`；带 `error_code` 时 0 = 没故障（`live preflight` 这样读），硬件自己的状态码放别的字段（见契约） | C2 |
+| `state` 输出 | 变化时立即发，平时至少每 0.2 s 一次，带 `armed` 和 `reason`；带 `error_code` 时 0 = 没故障（`live preflight` 这样读），硬件自己的状态码放别的字段（见契约）。可选的 `rc`（布尔，遥控器接管中）：硬件报得出控制模式就按自己的码表填（Tracer `control_mode` 3，Hunter 2 或 3），还不知道时不带；Studio 按它显示 "RC" | C2 |
 | `cmd_vel` | 传给硬件，并按配置的 `max_v` / `max_w` 再限一次（差速车不倒车就 v ≥ 0）；收到后退指令时绝不向前开。阿克曼车见下面"阿克曼车" | C3 |
 | 命令超时 | 武装时最新 `cmd_vel` 比 `cmd_timeout_s` 旧就发零速。**`cmd_timeout_s` ≤ 0.5 s** | C4 |
 | 撤防 | `arm:false` 后车停住：持续发零速，或先发零速再切到不接受运动的状态 | C5, C11 |
@@ -127,7 +127,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
 - **换算。** `cmd_vel` 的 (v, w) → 速度 v 和转向角 δ = atan(轴距 · w / v)。倒车（v < 0）用同一个公式（w / v 是曲率）。
 - **转向角限幅。** |δ| ≤ `max_steering_angle`。检查 `C3.steer_capped`：发一条曲率超过最小转弯半径的指令，硬件收到的 |steer| 不能超过 `max_steering_angle`（余量 0.01 rad）。
 - **v ≈ 0 时不动。** v 为零（或绝对值很小）、w ≠ 0 时发零速度，不求 atan（不能出 NaN），也不能往前挪着转。检查 `C3.no_turn_in_place`：发 (v, w) = (0, 0.2)，之后没有任何非零运动帧。
-- **倒车限到 −`max_reverse`。** v ∈ [−`max_reverse`, `max_v`]。检查 `C3.cmd_capped_neg`：反向超限指令到硬件时，v 不向前，也不低于 −`max_reverse`（余量 0.002），并且非零的 w 保持负号（按上面的公式保持曲率，倒车时 w 自然是负的）。`max_reverse` 为 0 的车，后退指令发 v = 0。
+- **倒车限到 −`max_reverse`。** v ∈ [−`max_reverse`, `max_v`]。检查 `C3.cmd_capped_neg`：反向超限指令到硬件时，v 不向前，也不低于 −`max_reverse`（余量 0.002），并且非零的 w 保持负号（探针指令是 (−v, −w)，曲率 w / v 和正向的一样；这只说的是这条指令，倒车时 w 不一定是负的）。`max_reverse` 为 0 的车，后退指令发 v = 0。
 - **转向角的约定由驱动换算。** 档案里的 `max_steering_angle` 是等效中心角；硬件用别的量（内轮角、方向盘角、电机编码值）时，驱动自己换成中心角再比较和限幅。换算公式写进待确认清单（手册或实测）。
 - **停车只看速度。** 撤防、急停、超时后发零速度；转向角不一定要回零，检查也不看它。
 - **配置里的物理量**：`wheelbase`、`max_steering_angle`、`max_reverse`、`max_v` 都不写进驱动的默认配置，由驱动描述的 `config.from_profile` 从档案的 `kinematics` 派生（见 3b）；节点拿不到数字就拒绝启动。
@@ -245,7 +245,7 @@ test_goals:
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0   # 不需要别的东西
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 1   # 要 vcan0、dora、驱动二进制，约几分钟
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 2   # 还要 Studio 桥和工具，TCP 7452、UDP 19997 空闲；阿克曼车的场地和 `test_goals` 见第 5 步
-python3 tools/conformance/run.py selftest --site <场地>                         # 检查本身的自检，约 20 分钟，要 24/24
+python3 tools/conformance/run.py selftest --site <场地>                         # 检查本身的自检，约 20 分钟，要 25/25
 ```
 
 - 跑一个等级会连带跑比它低的所有等级。每个检查一行 `PASS|FAIL|SKIP|EXEMPT <编号> — <证据>`，最后一行 `level: L2`。完整报告在 `<work>/report.json`。
@@ -353,9 +353,9 @@ exceptions:
 ## 做完的定义
 
 1. L0、L1、L2 都通过：`run.py check --level 2` 退出码 0，最后一行 `level: L2`，没有 FAIL，没有 SKIP（已批准例外变成的 EXEMPT 除外；SKIP 不算通过，比如没声明 `not_ready` 的 `C10.not_ready`）。
-2. `run.py selftest` 仍然 24/24 PASS。
+2. `run.py selftest` 仍然 25/25 PASS。
 3. 审查员（另一个代理或人）按下面的检查表看过。
-4. 单元测试仍然全过：`python3 -m pytest -q tools/conformance/tests tools/profile/tests`，以及 `cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`；你的替身自己的测试也全过：`python3 -m pytest -q modules/chassis/<驱动>_dora/double/tests`。
+4. 单元测试仍然全过：`python3 -m pytest -q tools/conformance/tests tools/profile/tests`，以及 `cd apps/common && python3 -m pytest -q test_viz_overlay.py`；你的替身自己的测试也全过：`python3 -m pytest -q modules/chassis/<驱动>_dora/double/tests`。
 5. `kit.yaml` 的 `claims` 只写已经达到的等级（做完是 2）。`claims: 4` 要等 L4 在实车上通过才写。
 6. 交付时附上"待用户确认"清单：猜过的值、拿不到出处的值、提出的例外、契约里做不到的条目和对契约的解释、只能在实车上验证的假设。
 

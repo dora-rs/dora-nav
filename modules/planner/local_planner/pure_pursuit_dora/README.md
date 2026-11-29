@@ -24,7 +24,7 @@
 
 ## 参数
 
-`argv[1]` = JSON，键名同 `ControllerParams`（Nav2 参数名）。`config/pure_pursuit_default.json`（默认）= 旧节点的数值（0.18 m/s、到点 0.40 m / 5°、不做碰撞检查），另加位姿超时 1.0 s。Tracer 用的是由机器人档案生成的 `apps/tracer/gen/pure_pursuit.json`（以前手写的 `pure_pursuit_tracer.json` 在 `tests/golden/tracer_mini/`；superlio_bringup `nav2_tracer_map.yaml`：0.2 m/s、前视 0.3–0.9 m、到点 0.05 m / 0.1396 rad、进度 0.3 m / 15 s、停车区 = 轮廓外扩 0.10 m、`max_points` 3、扫描超时 1.0 s；路径超时 2.5 s = 规划器 2.5 个周期；位姿超时 0.5 s）。
+`argv[1]` = JSON，键名同 `ControllerParams`（Nav2 参数名）。`config/pure_pursuit_default.json`（默认）= 旧节点的数值（0.18 m/s、到点 0.40 m / 5°、不做碰撞检查），另加位姿超时 1.0 s。车上用的是由机器人档案生成的 `apps/<apps_dir>/gen/pure_pursuit.json`（Tracer 以前手写的 `pure_pursuit_tracer.json` 在 `tests/golden/tracer_mini/`；superlio_bringup `nav2_tracer_map.yaml`：0.2 m/s、前视 0.3–0.9 m、到点 0.05 m / 0.1396 rad、进度 0.3 m / 15 s、停车区 = 轮廓外扩 0.10 m、`max_points` 3、扫描超时 1.0 s；路径超时 2.5 s = 规划器 2.5 个周期；位姿超时 0.5 s）。
 
 ## 测试
 

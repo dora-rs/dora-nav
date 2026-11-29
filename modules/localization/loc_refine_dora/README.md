@@ -17,7 +17,7 @@
 
 ## 参数
 
-`argv[1]` = ROS 参数文件格式的 YAML（默认 `config/loc_refine_default.yaml`，拷自 superlio_bringup，门限在 Plan 5c 用 24 个车库时刻 + 132 个故障例标定，不含地图；车上用的 `apps/tracer/gen/loc_refine.yaml` 由机器人档案生成，见 `docs/ROBOT_PROFILE.md`）；环境变量 `MAP_PCD` 覆盖 `map_pcd`。地图或参数文件读不到时打印路径、退出码 2。
+`argv[1]` = ROS 参数文件格式的 YAML（默认 `config/loc_refine_default.yaml`，拷自 superlio_bringup，门限在 Plan 5c 用 24 个车库时刻 + 132 个故障例标定，不含地图；车上用的 `apps/<apps_dir>/gen/loc_refine.yaml` 由机器人档案生成，见 `docs/ROBOT_PROFILE.md`）；环境变量 `MAP_PCD` 覆盖 `map_pcd`。地图或参数文件读不到时打印路径、退出码 2。
 
 和 ROS 节点的区别：点云直接是 base 系的 `cloud_body`（不再查 TF）；所有时间都用数据时间戳（回放可复现）；求解在后台线程，地图也在后台加载（加载期间照常累积扫描）。
 

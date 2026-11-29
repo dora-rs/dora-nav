@@ -47,7 +47,7 @@ DORA-NAV 的目标是提供面向软硬件融合场景提供一体化导航整�
 
 ## 快速开始
 
-> **按机器人档案运行、接入一台新车**（推荐）：见 [docs/INTEGRATION.md](docs/INTEGRATION.md)。档案生成数据流（`tools/profile/render.py`），一致性工具 L0–L4 检查（`tools/conformance/`），已接入 Tracer Mini 和 Hunter SE。下面是早期手写数据流（`apps/run.yml` 等）的流程，dora 版本以 INTEGRATION.md 为准（1.1.0）。
+> **按机器人档案运行、接入一台新车**：见 [docs/INTEGRATION.md](docs/INTEGRATION.md)。档案生成数据流（`tools/profile/render.py`），一致性工具 L0–L4 检查（`tools/conformance/`）。两台真车是例子：Tracer Mini（差速、Livox MID360、Orin）和 Hunter SE（阿克曼、RoboSense Helios-16P + WitMotion IMU、Xavier）。dora 版本以 INTEGRATION.md 为准（1.1.0）。
 
 ### 1. 环境安装
 
@@ -69,18 +69,24 @@ cd ..
 
 子模块可通过 CMake 开关独立控制，如 `-DBUILD_MAPPING=OFF` 关闭建图节点（见 `CMakeLists.txt` 顶部）。
 
-### 3. 运行
+### 3. 运行（按机器人档案）
+
+一台车 = 机器人档案 `robots/<车>/robot.yaml`（物理量、底盘、雷达、IMU、调参）+ 场地档案 `sites/<场地>/site.yaml`（地图、起点）。数据流和全部节点配置都由它们生成，不手改（[docs/ROBOT_PROFILE.md](docs/ROBOT_PROFILE.md)）。以 Tracer 为例（Hunter：`--robot hunter_se --site area_3p2x4p6_20261127`，目录 `apps/hunter`）：
 
 ```shell
-dora run apps/run.yml        # 完整导航（默认使用 rslidar 雷达）
-dora run apps/localization.yml   # 仅定位
-dora run apps/mapping.yml        # 建图
-dora run apps/lidar.yml          # 点云可视化
+python3 tools/profile/render.py --robot tracer_mini --site garage_20261121    # 写 apps/tracer/tracer-nav.gen.yml、gen/、bringup.env
+python3 tools/conformance/run.py check --robot tracer_mini --site garage_20261121 --level 0 --work /tmp/conf   # 档案和生成结果的静态检查（L1、L2 见 INTEGRATION.md）
+dora up
+(cd apps/tracer && dora start tracer-nav.gen.yml --name tracer-nav --detach)  # 启动后底盘只听不动
+python3 tools/nav_ctl.py arm                                                  # 车旁的人确认场地安全后武装
+python3 tools/nav_ctl.py goal 1.0 0.5 0                                       # 目标：地图坐标 m、朝向度
+python3 tools/nav_ctl.py disarm
 ```
 
-- `dora run` 在本机隔离运行数据流，无需 `dora up`；如需 list/stop/logs 管理，改用 `dora up` + `dora start apps/xxx.yml --detach` + `dora down`。
-- 节点的工作目录以 yml 所在目录（`apps/`）为根，配置中的相对路径均以此为基准。
-- 更换雷达/底盘：在对应 yml 中注释/启用 livox 或 mickrobot 节点即可。
+- 换雷达、底盘、IMU：改档案的 `sensors`、`chassis`（驱动描述在 `robots/_drivers/`），重新生成；新车按 INTEGRATION.md 接入，不改核心。
+- 开机自启：所有车共用 `apps/common/autostart.sh`，按 `ROBOT`、`SITE`、`NAV_APPS_DIR` 运行（[apps/common/README.md](apps/common/README.md)）。
+- 上层应用通过导航接口 v1 发目标、取消、查状态（[docs/NAV_API.md](docs/NAV_API.md)）。
+- 早期手写的数据流（`apps/run.yml`、`localization.yml`、`mapping.yml`、`lidar.yml`）还在，用 `dora run apps/xxx.yml` 运行；它们不走档案，节点的工作目录是 `apps/`。
 
 ## 地图工具
 

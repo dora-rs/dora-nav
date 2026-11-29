@@ -21,7 +21,7 @@ hdl 信号的映射（`HdlSignals`）：位姿 `status` 不是 `CORRECTED` → m
 
 ## 参数
 
-`argv[1]` = JSON（默认 `config/loc_trust_default.json`；车上用的 `apps/tracer/gen/loc_trust.json` 由机器人档案生成，见 `docs/ROBOT_PROFILE.md`）：`trust`（LocTrust 参数，名字和默认值同 ROS 版）、`lio_health`（`require_scan` 同 ROS 节点为 true）、`hdl`（`max_fitness`、`match_window_n`）。Tracer 的阈值由三个车库包 + 故障注入标定（Plan 7 M3 验证文档）。
+`argv[1]` = JSON（默认 `config/loc_trust_default.json`；车上用的 `apps/<apps_dir>/gen/loc_trust.json` 由机器人档案生成，见 `docs/ROBOT_PROFILE.md`）：`trust`（LocTrust 参数，名字和默认值同 ROS 版）、`lio_health`（`require_scan` 同 ROS 节点为 true）、`hdl`（`max_fitness`、`match_window_n`）。Tracer 的阈值由三个车库包 + 故障注入标定（Plan 7 M3 验证文档）。
 
 ## 测试
 

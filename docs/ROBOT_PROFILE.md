@@ -2,7 +2,7 @@
 
 DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写一处，一个场地的地图只写一处，生成器 `tools/profile/render.py` 由它们生成数据流、每个节点的配置、可视化桥的配置和开机参数。节点照旧读自己的配置文件；共用的导航模块、开机脚本和 Studio 都不按车改。
 
-设计：`docs/superpowers/specs/2026-11-24-robot-profile-design.md`。底盘节点要守的接口：`docs/CHASSIS_CONTRACT.md`。
+接入一台新车的完整步骤和两个真车例子：`docs/INTEGRATION.md`。底盘节点要守的接口：`docs/CHASSIS_CONTRACT.md`。（设计过程的记录在 `docs/superpowers/specs/2026-11-24-robot-profile-design.md`，字段和行为以本文为准。）
 
 ## 文件
 
@@ -15,7 +15,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `tools/profile/templates/` | 数据流模板 `dataflow_common.yml`（雷达和底盘以外的全部节点）、桥配置模板 `bridge.json` |
 | `tests/golden/tracer_mini/` | 档案化以前 Tracer 手写的配置和数据流（06fac01 的原样拷贝）和车上装的桥配置。只给一致性测试用 |
 
-现有档案：`robots/tracer_mini`（AgileX Tracer Mini + Mid-360，车上在用）、`robots/go2_mid360`（Unitree Go2 + Mid-360，第二期做成的套件：替身和仿真上过了 L0–L2，L4 还没做，开机脚本还不支持）、`robots/ref_ackermann`（一致性工具的阿克曼**参考车**：车和它的底盘协议都是自编的，不对应任何真实硬件，所有数都是测试值，只用来跑阿克曼的检查，不是真车的模板）。现有场地：`sites/garage_20261121`（Orin 上的路径）、`sites/garage_20261121_opt5`（同一张地图，opt5 上的路径）、`sites/sim_box_3p2x4p6`（自编的 3.2 × 4.6 m 方盒子房间，只在仿真里用，`ref_ackermann` 的 L2 用它；地图是生成的，不在仓库里：`python3 tools/profile/make_box_site.py <目录>` 重新生成，`<目录>` 是它 `site.yaml` 里 `map` 指的目录，那个文件开头写了完整的命令；别的机器上把地图生成到任意目录，再复制一份这个场地、换个名字，把 `map` 指过去）。
+现有档案：`robots/tracer_mini`（AgileX Tracer Mini + Mid-360，Orin，车上在用，L4 通过：**真车的差速例子**）、`robots/hunter_se`（AgileX Hunter SE + RoboSense Helios-16P + WitMotion HWT9073 独立 IMU，Xavier，驱动 `hunter_v2`：**真车的阿克曼例子**；L0–L2 通过，实车到过 A′、B、C，掉头 D 还没到）、`robots/sensor_rig_helios_wit`（Hunter 上的传感器组，只用来建图，不是套件）、`robots/go2_mid360`（Unitree Go2 + Mid-360，第二期做成的套件：替身和仿真上过了 L0–L2，L4 还没做）、`robots/ref_ackermann`（一致性工具的阿克曼**参考车**：车和它的底盘协议都是自编的，不对应任何真实硬件，所有数都是测试值，只用来跑阿克曼的检查，不是真车的模板）。现有场地：`sites/garage_20261121`（Tracer 的车库，Orin 上的路径）、`sites/garage_20261121_opt5`（同一张地图，opt5 上的路径）、`sites/area_3p2x4p6_20261127`（Hunter 的测试区，地图在 Xavier 上，不在仓库里；不用 ROS 建的图，做法写在它的 `site.yaml` 开头）、`sites/sim_box_3p2x4p6`（自编的 3.2 × 4.6 m 方盒子房间，只在仿真里用，`ref_ackermann` 的 L2 用它；地图是生成的，放在仓库里、和 `site.yaml` 同目录（相对路径），任何检出上都能直接用；`python3 tools/profile/make_box_site.py sites/sim_box_3p2x4p6` 重新生成同样的字节）。
 
 ## 约定（不进档案）
 
@@ -66,7 +66,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `bringup.wait_for` | 默认派生 | 开机前等什么：`[{ping: <ip>}, {link_up: <网口>}]`。不写时由 `lidar_ip` 和底盘驱动的链路参数派生（推荐）。写了就照用，但和档案里的 IP、链路不一致时报错 |
 | `bringup.conflicting_user_units` | 默认 `[]` | 运行时要拒绝启动的 systemd 用户单元（Tracer：旧 ROS 版自启 `superlio-loc`、`tracer-loc`） |
 | `studio.model` | 可不写 | `{file, color, pose}`：Studio 显示的 3D 模型（STL / OBJ / GLB，路径相对档案目录）、颜色 RGBA、模型在 `base_footprint` 下的位姿。不写时 Studio 不画模型 |
-| `nav_api.operator_port` / `nav_api.app_port` | 默认 9998 / 9999，1–65535，两者不同 | `nav_command` 在本机回环上的 UDP 端口：操作端口（所有命令，Studio 的桥转发到这里）和应用端口（`docs/NAV_API.md`）。同一个值同时进数据流里 `navcmd` 的 `NAV_COMMAND_PORT` / `NAV_API_PORT`、Zenoh 网关的 `NAV_API_PORT` 和 `bridge.json` 的 `cmd.forward`；是默认值时不写进数据流（生成结果不变）。改了以后 `tools/tracer_ctl.py`、`run.py live` 要带 `--port`（或设 `NAV_COMMAND_PORT`），应用用新的应用端口 |
+| `nav_api.operator_port` / `nav_api.app_port` | 默认 9998 / 9999，1–65535，两者不同 | `nav_command` 在本机回环上的 UDP 端口：操作端口（所有命令，Studio 的桥转发到这里）和应用端口（`docs/NAV_API.md`）。同一个值同时进数据流里 `navcmd` 的 `NAV_COMMAND_PORT` / `NAV_API_PORT`、Zenoh 网关的 `NAV_API_PORT` 和 `bridge.json` 的 `cmd.forward`；是默认值时不写进数据流（生成结果不变）。改了以后 `tools/nav_ctl.py`、`run.py live` 要带 `--port`（或设 `NAV_COMMAND_PORT`），应用用新的应用端口 |
 | `nav_api.zenoh` | 可不写 | `{listen: [Zenoh 端点], token_file, max_goal_per_s}`：导航接口的远程网关（`docs/NAV_API.md`"远程传输"），写了导航数据流就多一个 `nav_api_zenoh` 节点。不写时没有远程访问，只有本机的应用端口 9999 |
 
 ### `modules`：只放调参
@@ -230,7 +230,7 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
 
 **一台新车要交一整套"套件"（档案、驱动、硬件替身、场地目标点），并通过一致性测试。步骤、规则、"做完"的定义和审查员检查表见 `docs/ROBOT_KIT.md`；脚手架：`python3 tools/conformance/new_kit.py <车> [--new-driver <驱动>]`；测试工具：`tools/conformance/README.md`。** 下面是档案本身的要点，`ROBOT_KIT.md` 以它们为基础。
 
-1. **机器人档案。** 复制 `robots/tracer_mini/robot.yaml`（或 `robots/go2_mid360/robot.yaml`）到 `robots/<新档案名>/robot.yaml`，改 `robot`、`robot_id` 和物理量：
+1. **机器人档案。** 复制 `robots/tracer_mini/robot.yaml`（差速；腿式看 `robots/go2_mid360/robot.yaml`，阿克曼看 `robots/hunter_se/robot.yaml`；Tracer 的 `modules.super_lio` 三项是旧值，只为它的生成结果不变，不要抄）到 `robots/<新档案名>/robot.yaml`，改 `robot`、`robot_id` 和物理量：
    - 选好 `base_footprint` 参考点，所有车体量都相对它；
    - 雷达安装量的是雷达坐标系的原点和朝向。资料给的是相对 `base_link` 的值时，先换算到 `base_footprint`（Go2 档案的注释里有算法）；
    - **`modules` 至少写 `pure_pursuit` 的安全项。** 模块的中性默认值是给仿真和单元测试用的：`pure_pursuit_default.json` 不做碰撞检查（`use_collision_detection: false`，也就没有停车区），也不检查路径和激光是否过期（`path_timeout_s`、`scan_timeout_s` 是 0）。照抄 Tracer 生成的 `pure_pursuit.json` 里的这几项（Go2 的档案就是这么写的）：
@@ -245,8 +245,8 @@ python3 tools/profile/render.py --robot <档案名> --site <场地名> [--config
          pose_timeout_s: 0.5
      ```
      其中 `stop_zone_max_points` 和 `max_allowed_time_to_collision` 和默认值相同，也写出来，免得默认值改了悄悄影响这台车。
-   - **阿克曼车**：`kinematics.type: ackermann`，写 `wheelbase`、`max_steering_angle`、`max_reverse`（`max_angular` 可不写），`base_footprint` 取后轴中点；规划器的调参写 `modules.hybrid_astar`（不是 `astar_planner`）；目标容差放宽（见上）。可抄的完整例子是 `robots/ref_ackermann/robot.yaml`（测试用的参考车，数值是测试值，不要抄进真车）；
-   - **独立 IMU**：雷达没有内置 IMU 时写 `sensors.imu`（驱动、`mount`、`accel_unit`、`params`），并去掉 `sensors.lidar.imu_in_lidar` / `imu_accel_unit`；非 Livox 的雷达驱动描述要写 `point_format`；
+   - **阿克曼车**：`kinematics.type: ackermann`，写 `wheelbase`、`max_steering_angle`、`max_reverse`（`max_angular` 可不写），`base_footprint` 取后轴中点；规划器的调参写 `modules.hybrid_astar`（不是 `astar_planner`）；目标容差放宽（见上）。真车的例子是 `robots/hunter_se/robot.yaml`（轴距、等效中心转角、倒车限速都有出处，注释里写了）；`robots/ref_ackermann/robot.yaml` 是测试用的参考车，结构一样，数值是测试值，不要抄进真车；
+   - **独立 IMU**：雷达没有内置 IMU 时写 `sensors.imu`（驱动、`mount`、`accel_unit`、`params`），并去掉 `sensors.lidar.imu_in_lidar` / `imu_accel_unit`（例子：`robots/hunter_se`）；新的雷达驱动描述必须写 `point_format`（见"驱动描述"）；
    - 再逐个看要用的模块的默认配置（`modules/.../config/*_default.*`、`astar_planner_config.json`，里面的 `_comment` 或注释说明了这些值的来历），和 Tracer 档案的 `modules` 对比：超时、容差、膨胀半径之类按新车定；物理量（限速、轮廓、外参）不在这里写，由档案派生。
 2. **驱动。** 底盘或雷达和现有的不同，就加一个驱动描述 `robots/_drivers/<驱动>.yaml`（先 `implemented: false`），实现底盘节点时守 `docs/CHASSIS_CONTRACT.md`，再补 `config:` 和节点块，改成 `implemented: true`。
 3. **场地。** 新地图就加 `sites/<场地>/site.yaml`（地图用绝对路径，或相对场地目录）；没有地图、也没有 ROS 时，先按"做一个新场地（不用 ROS）"建图。
