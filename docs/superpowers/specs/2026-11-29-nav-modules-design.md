@@ -177,7 +177,7 @@ Dora Nav 的核心要变成一个**装配导航模块的运行时**：
 | `localization.state` | `loc.state/v1` | `{"timestamp","state","reason"}`。状态取 WAIT_DATA、RELOCALIZING、CONVERGING、TRACKING、FAILED；变化时立即发，平时 ≥ 1 Hz，间隔 ≤ 1.0 s。丢失后恢复的顺序是先 RELOCALIZING 或 CONVERGING，再 TRACKING（goal_resume 依赖这个，`goal_resume_dora/README.md:10`）。 |
 | `localization.map_odom` | `pose.map_odom/v1` | 可选。 |
 | 输入 `task.initialpose` | `initialpose/v1` | 人工给的初始位姿。收到后 ≤ 5 s 内进入 RELOCALIZING 或 CONVERGING，在它附近重新定位。 |
-| 输入 `chassis.odom` | `odom.wheel/v1` | 可选。今天底盘契约的 `odom`：wheel_odom → wheel_base_footprint。 |
+| 输入 `chassis.odom` | `odom.wheel/v2` | 可选。底盘契约的 `odom`，加上 `stamp_mono`（6.3 节）。 |
 
 - **频率只在输入数据在流的时候才要求。** 传感器停了，模块可以不再发；**不发就等于不可信**，所有消费者都必须这样理解（cmd_gate 今天就是这样）。lio3d 的 loc_trust、loc_refine 没有定时器，所以它们就是这样工作的。lio3d 的实测（2026-11-29 实车 A 部分）：pose 10.0 Hz（最大间隔 0.133 s），trust 10.0 Hz（0.134 s），state 1.7 Hz（0.61 s），都满足。
 - **地图坐标系：** `localization.pose` 用的 `map` 坐标系，必须就是场地的地图坐标系：也就是 `grid_yaml`、`start_pose`、`test_goals` 所在的那个。模块自己的地图原点不同，就由模块把输出转换过来（12.1 节 carto2d 的偏移）。
@@ -189,10 +189,28 @@ Dora Nav 的核心要变成一个**装配导航模块的运行时**：
 
 ### 6.3 传感器契约 v1（`docs/SENSOR_CONTRACT.md`，这次写全）
 
+- **时间基准（审阅后加，新类型都要遵守）：**
+  - 新的传感器类型和里程计类型，时间戳一律是**本机 CLOCK_MONOTONIC 的秒数**：全系统同一个时钟，不是"进程启动以来"。Python 的 `time.monotonic()`、C++ 的 `std::chrono::steady_clock` 在 Linux 上都是它，**不要减去进程自己的起点**。
+  - 今天的类型照原样登记，注册表的"时钟"一栏写明：
+    - 底盘 `odom` 的 `header.timestamp` 是进程内的时间（C++ 节点和 Python 包节点都这样），记为 `proc`，不能和别的时钟比；
+    - `state` 用墙上时间，记为 `wall`；
+    - 雷达链各类型照它们今天的语义登记。
+  - 要做融合的模块（比如 carto2d 用轮速里程计）只接受 `mono` 时钟的类型。所以新加 `odom.wheel/v2` = v1 加 `header.stamp_mono`（CLOCK_MONOTONIC 秒）。这只是在 JSON 里加一个字段，旧的消费者不受影响。树内 C++ 底盘节点和 Tracer 包的节点都加上它。
+  - 判断"数据新不新"，消费者一律用自己的接收时间，不用消息里的时间戳。今天就是这样。
+  - `localization.pose` 的 `header.timestamp` 照今天，是生产者自己的时钟；消费者不拿它和别的时钟比。
 - **`scan.sensor/v1`（新）：** 2D 雷达在传感器坐标系下的一圈扫描。
-  - 线上格式和今天的 LaserScan 二进制一样：小端，`f64 stamp, f32 angle_min, f32 angle_increment, f32 range_min, f32 range_max, u32 n, n×f32 ranges`，没有回波为 +inf，见 `nav_costmap/src/laser_scan.h`。
-  - 区别只在坐标系：角度 0 是传感器的 +x 方向，逆时针为正。
+  - 二进制，小端：`f64 stamp, f64 scan_time, f32 angle_min, f32 angle_increment, f32 time_increment, f32 range_min, f32 range_max, u32 n, n×f32 ranges`。
+    - `stamp`：这一圈**第一条射线**的时间（CLOCK_MONOTONIC）；
+    - `scan_time`：这一圈的时长；
+    - `time_increment`：相邻射线的时间差。第 i 条射线的时间是 `stamp + i·time_increment`。
+  - 没有回波为 +inf。角度 0 是传感器的 +x 方向，逆时针为正。
   - 安装位置不放在消息里，写在档案的 `sensors.<名字>.mount`，渲染时交给需要它的模块。
+  - 驱动怎么打时间戳：
+    - RPLIDAR 没有硬件时间，就用收到这一圈最后一个采样点时的本机时间，减去 `scan_time`，作为 `stamp`；
+    - `scan_time` 用 SDK 报的转速算，没有就用相邻两圈的间隔；
+    - 误差上限写进驱动的 README。
+  - Cartographer 要的 `TimedPointCloudData`：时间取一圈的**结束**时刻，每个点的相对时间是负数（照 cartographer_ros 的 `sensor_bridge`），在 carto2d 节点里转换。
+  - **回放：** 录制节点存下原来的 CLOCK_MONOTONIC 时间戳；回放时所有端口统一平移同一个偏移量（`现在 − 第一条的时间`），保住相对时序。**sim2d：** 用本机 CLOCK_MONOTONIC 打时间戳。
 - **`scan.base/v1`：** 今天的格式，base_footprint 坐标系。`obstacle.scan` 用的就是它。
 - **`cloud.<格式>/v1`：** 点云。格式就是驱动描述里的 `point_format`（MID360、XYZITRR、XYZI），和 Xavier 计划 4 的 B3/W12 是同一个东西，变基时对上。
 - **`imu/v1`：** 今天 super_lio 和 hdl 读的 IMU JSON。
@@ -213,11 +231,12 @@ Dora Nav 的核心要变成一个**装配导航模块的运行时**：
 | `loc.state/v1` | json | — | loc_refine/state |
 | `initialpose/v1` | json | map | navcmd/initialpose、loc_refine/initialpose |
 | `odom.lio/v1` | json | odom → body | super_lio/odom |
-| `odom.wheel/v1` | json | wheel_odom → wheel_base_footprint | 底盘 `odom` |
+| `odom.wheel/v1` | json | wheel_odom → wheel_base_footprint；时钟 `proc` | 底盘 `odom`（今天） |
+| `odom.wheel/v2` | json | 同上，加 `header.stamp_mono`（`mono`） | **新**：两个 Tracer 底盘节点 |
 | `cloud.MID360/v1`、`cloud.XYZITRR/v1`、`cloud.XYZI/v1` | binary | 传感器 / body | livox、rslidar、super_lio/cloud_body |
 | `imu/v1` | json | 传感器 | livox、wit_imu |
 | `scan.base/v1` | binary | base_footprint | cloud_to_scan、sim2d |
-| `scan.sensor/v1` | binary | 传感器 | **新**：rplidar、sim2d（新输出） |
+| `scan.sensor/v1` | binary（布局见 6.3 节） | 传感器；时钟 `mono` | **新**：rplidar、sim2d（新输出） |
 | `goal/v1` | json | map | navcmd、goal_resume（加一个可选的 `kind`，默认 `"map"`） |
 | `goal_status/v1` | json | — | pure_pursuit |
 | `path/v1` | json | map | astar / hybrid |
@@ -228,7 +247,11 @@ Dora Nav 的核心要变成一个**装配导航模块的运行时**：
 - **版本规则：**
   - v1 一旦发布，不改字段的意义。JSON 可以加可选字段。
   - 二进制布局一变，就是 v2。
-  - 消费者在描述里写明接受哪些类型，渲染时检查。
+  - **类型都是具体的，不用通配：**
+    - 每个输出在描述里声明一个具体类型（`type:`）；
+    - 每个输入声明它接受的具体类型清单（`accepts:`）；
+    - 渲染时按"输出的类型在输入的清单里"检查。
+  - 只看角色名、或者用 `cloud.*` 这种通配都不算数。例：super_lio 今天只解析 MID360 和 XYZITRR（`super_lio_dora_node.cpp:104-114`），所以它的 `pointcloud` 输入写 `accepts: [cloud.MID360/v1, cloud.XYZITRR/v1]`；接一个 XYZI 雷达，在渲染时就报错，不会等到运行时才被丢掉。
 - **包可以加类型，** 但名字要带包的前缀（比如 `mypkg.esdf/v1`）。核心的契约只引用核心类型。
 - **以后：** 大数据类型（图像、ESDF）可以用 Arrow 的结构化格式，记在注册表的编码一栏里。这次不做。
 
@@ -258,15 +281,15 @@ role: localization
 contract: {localization: 1}
 flows: [nav, localization]          # 参与哪些流程
 requires:
-  sensors: [{kind: lidar3d, provides: [cloud.*/v1]}, {kind: imu}]   # 按种类匹配档案里的传感器
+  slots: [lidar3d, imu]               # 传感器槽位，按 8.5 节绑定
   site: [pcd, grid_yaml]
-provides:                             # 角色端口 → 本模块的 节点/输出
-  localization.pose: pose_fuser/map_base
-  localization.trust: loc_trust/status
-  localization.state: loc_refine/state
-  localization.map_odom: pose_fuser/map_odom
-  odom.lio: super_lio/odom            # 给观察者和别的模块；不是定位契约的一部分
-  cloud.body: super_lio/cloud_body
+provides:                             # 角色端口 → 本模块的 节点/输出，加上具体类型
+  localization.pose: {from: pose_fuser/map_base, type: pose.map_base/v1}
+  localization.trust: {from: loc_trust/status, type: loc.trust/v1}
+  localization.state: {from: loc_refine/state, type: loc.state/v1}
+  localization.map_odom: {from: pose_fuser/map_odom, type: pose.map_odom/v1}
+  odom.lio: {from: super_lio/odom, type: odom.lio/v1}          # 给观察者和别的模块；不是定位契约的一部分
+  viz.cloud: {from: super_lio/cloud_body, type: cloud.XYZI/v1}
 observe:                              # 黑匣子另外要记的（输入名: 节点/输出），名字照今天的
   refine_initialpose: loc_refine/initialpose
   hdl_pose: hdl/pose
@@ -278,13 +301,13 @@ nodes:                                # 就是今天模板里的节点块；外�
     args: "@GEN@/super_lio.yaml"
     env: {CLOUD_BODY: "1"}
     inputs:
-      pointcloud: {port: sensor.lidar.cloud, queue_size: 4}
-      imu: {port: sensor.imu.imu, queue_size: 400}
+      pointcloud: {port: sensor.lidar3d.cloud, accepts: [cloud.MID360/v1, cloud.XYZITRR/v1], queue_size: 4}
+      imu: {port: sensor.imu.imu, accepts: [imu/v1], queue_size: 400}
     outputs: [odom, odom_imu, cloud_world, cloud_body]
   - id: hdl
     ...
       initialpose: loc_refine/initialpose          # 模块内部：照写 节点/输出
-      manual_initialpose: {port: task.initialpose}
+      manual_initialpose: {port: task.initialpose, accepts: [initialpose/v1]}
   ...
 config:                               # 每个节点一份 gen 文件，规则照今天的 _MODULES / _DERIVE
   super_lio: {default: ..., derive: [lidar_extrinsics, imu_units]}
@@ -301,23 +324,23 @@ also: [mapper]                        # 同一个模块在 mapping 流程里当�
 contract: {localization: 1}
 flows: [nav, localization, mapping]
 requires:
-  sensors: [{kind: lidar2d, provides: [scan.sensor/v1]}]
-  optional: [chassis.odom]
+  slots: [lidar2d]
   site: {nav: [pbstream, grid_yaml], localization: [pbstream], mapping: []}
 provides:
-  localization.pose: carto/map_base
-  localization.trust: carto/trust
-  localization.state: carto/state
+  localization.pose: {from: carto/map_base, type: pose.map_base/v1}
+  localization.trust: {from: carto/trust, type: loc.trust/v1}
+  localization.state: {from: carto/state, type: loc.state/v1}
+  viz.grid: {from: carto/grid, type: grid.costmap/v1}
 writes_maps: [pbstream, grid_yaml]    # 建图时写出的文件
 nodes:
   - id: carto
     path: build/carto2d_dora_node     # 包里的相对路径（照 M2 的规则）
     args: "@GEN@/carto2d.json"
-    env: {CARTO_MODE: "@FLOW_MODE@", NAV_MAP_OUT: "@MAP_OUT@"}
+    env: {CARTO_MODE: "@FLOW_MODE@", NAV_MAP_OUT: "@MAP_OUT@", CARTO_MAP_ORIGIN: "@MAP_ORIGIN@"}
     inputs:
-      scan: {port: sensor.lidar2d.scan, queue_size: 4}
-      odom: {port: chassis.odom, queue_size: 100, optional: true}
-      initialpose: {port: task.initialpose}
+      scan: {port: sensor.lidar2d.scan, accepts: [scan.sensor/v1], queue_size: 4}
+      odom: {port: chassis.odom, accepts: [odom.wheel/v2], queue_size: 100, optional: true}
+      initialpose: {port: task.initialpose, accepts: [initialpose/v1], flows: [nav, localization]}
       tick: dora/timer/millis/100
     outputs: [map_base, trust, state, grid]
 config:
@@ -332,20 +355,24 @@ config:
 | `role` | 是 | 第 6 节的角色之一；`also` 列出它还能当的角色 |
 | `contract` | 是 | 实现的契约版本，比如 `{localization: 1}` |
 | `flows` | 是 | 参与哪些流程 |
-| `requires` | 否 | 需要的传感器种类、可选端口、场地资源（可以按流程分开写） |
-| `provides` | 是 | 角色端口 → `节点/输出`，类型取自注册表；一个输出可以同时是好几个端口 |
+| `requires` | 否 | 需要的传感器槽位（`slots`）、场地资源（可以按流程分开写） |
+| `provides` | 是 | 角色端口 → `{from: 节点/输出, type: 具体类型}`；一个输出可以同时是好几个端口 |
 | `observe` | 否 | 黑匣子要额外记录的输出 |
-| `nodes` | 是 | 节点块，键和今天的 `NODE_KEYS` 一样；外部输入写成 `{port: <角色端口>, queue_size?, optional?}` |
+| `nodes` | 是 | 节点块，键和今天的 `NODE_KEYS` 一样；外部输入写成 `{port: <角色端口或传感器槽位>, accepts: [具体类型…], queue_size?, optional?, flows?}` |
 | `config` | 否 | 每个节点：`default`、`from_profile`、`required_params`，再加 `derive`（引用核心有名字的派生函数） |
 | `double` / `replay` | 按角色 | 一致性测试用的替身或回放数据（11.2 节） |
-| `sim` | 否 | 在 L2 里能不能跑：`{inputs: [sensor.lidar2d.scan, chassis.odom]}`；没有这一项就用 `sim_truth`（11.3 节） |
+| `sim` | 否 | 在 L2 里能不能跑：`{slots: [lidar2d], odom: true}`；没有这一项就用 `sim_truth`（11.3 节） |
 
-**占位符：** `@GEN@`、`@ROBOT_ID@`、`@MAP_<资源>@`、`@FLOW_MODE@`、`@MAP_OUT@`，以及今天已有的那些。由渲染器填写。
+**占位符：** `@GEN@`、`@ROBOT_ID@`、`@MAP_<资源>@`、`@FLOW_MODE@`、`@MAP_OUT@`、`@MAP_ORIGIN@`，以及今天已有的那些。由渲染器填写。
 
 **派生（`derive`）：** 今天 `_DERIVE` 里的函数改成有名字的、可以引用的条目，比如 `footprint_stop_zone`、`lidar_extrinsics`、`map_pcd`、`grid_yaml`、`start_pose`、`sensor_mount`。
 
 - 包不能往核心里加 Python 派生代码，但可以引用核心提供的这些，也可以用 `from_profile` 直接取档案字段。
-- 档案里的 `modules.<模块名或节点名>.*` 不再是一张封闭的表：凡是在模块默认配置文件里出现的键，都可以调。
+- 档案里的 `modules.<模块名或节点名>.*` 不再是一张封闭的表，但**保留今天的保护规则**（审阅后改）：
+  - 只能调默认文件里有的键，值的种类要相同；
+  - **由档案拥有的物理参数不能调：** 凡是 `derive` 或 `from_profile` 写的键（车体轮廓、停车区、速度上限、外参、地图、网络……），调它就报错，报错信息照今天：`… is derived from the profile; set <字段> instead`（`render_configs.py:265-280`）；
+  - 合并顺序照今天：`default ← modules.<名字>（只有可调的键）← derive / from_profile（最后写，覆盖一切）`。
+- 加一个单元测试：对每个核心模块描述，试着在 `modules.*` 里调它派生的每个键，都必须被拒绝。
 
 ### 8.4 兼容旧的驱动描述
 
@@ -354,10 +381,22 @@ config:
 | 旧的 `kind` | 角色 | 提供的端口 |
 |---|---|---|
 | chassis | `chassis` | `chassis.state`、`chassis.odom` |
-| lidar | `sensor`，种类 lidar3d | `sensor.lidar.cloud`；输出里有 imu 的，再加 `sensor.lidar.imu` |
-| imu | `sensor`，种类 imu | `sensor.imu.imu` |
+| lidar | `sensor`，种类 lidar3d | 实例的 `cloud`，类型 `cloud.<point_format>/v1`；输出里有 imu 的，再提供 `imu`（`imu/v1`），可以供 `imu` 槽位用 |
+| imu | `sensor`，种类 imu | 实例的 `imu`（`imu/v1`） |
 
 `node.id` 和占位符的规则照今天。所以 Hunter 包、Tracer 包一个字不改。新写的驱动用新格式，比如 `role: sensor`、`kind: lidar2d`。
+
+### 8.5 传感器槽位（审阅后加）
+
+消费者不写具体传感器的名字，而是写**槽位**，比如 `{port: sensor.lidar3d.cloud}`、`{port: sensor.imu.imu}`。渲染器按下面的规则把槽位绑到档案里的传感器实例：
+
+| 槽位 | 绑定规则 |
+|---|---|
+| `lidar3d`、`lidar2d`、`camera`… | 档案里这个种类只有一个，就绑它。有好几个时，必须在 `pipeline.bindings` 里写明：`{<模块>.<槽位>: <传感器名>}`。 |
+| `imu` | **照今天的规则：有单独的 IMU（档案里 kind 是 imu 的传感器）就用它；没有，就用已绑定的 3D 雷达的内置 IMU。** 外参随之而定：用单独 IMU 时取它的 `mount`，用内置 IMU 时取雷达的 `imu_in_lidar`。外参由核心派生函数交给消费者，比如 super_lio、hdl 的 `lidar_extrinsics`。 |
+
+- 旧的驱动描述按 8.4 节变成实例：`lidar` 实例提供 `cloud`，输出里有 imu 的再提供 `imu`。
+- 所以今天 Tracer（没有单独 IMU，用 Mid-360 内置 IMU）和 Hunter（有单独的 WIT IMU）都照原样接上。
 
 ## 9. 档案和场地
 
@@ -402,8 +441,16 @@ pipeline: {localization: carto2d, mapper: carto2d, obstacle: scan_to_base}
 
 1. **算出要哪些模块。** 由流程决定角色集合：
    - nav：传感器、定位、障碍物、任务、路径来源、跟踪器，加上骨干；
-   - localization：传感器、定位、黑匣子；
-   - mapping：传感器、建图器、黑匣子。
+   - localization：传感器、定位、navcmd（只给 `initialpose` 和状态；今天的 `dataflow_localization.yml` 就有它）、黑匣子；
+   - mapping：传感器、建图器、黑匣子。mapping 流程里没有 navcmd，也没有场地。
+
+   **输入可以按流程声明**（审阅后加）：描述里的输入可以带 `flows: [...]`，不在这些流程里时，这个输入不接线，也不算"必需输入缺来源"。例：carto2d 的 `initialpose` 写 `flows: [nav, localization]`。
+
+   **mapping 的起始坐标**（审阅后加）：
+   - mapping 照今天不接受 `--site`，因为建图之前还没有场地。
+   - 加一个可选参数 `--map-origin x,y,yaw_deg`，意思是：建图起点在将来地图坐标系里的位姿。渲染器把它交给建图器。
+   - 不给的话就是 (0, 0, 0)：新地图自己定义坐标系，新场地的 `start_pose` 写 (0, 0, 0)，`test_goals` 按这张图写。
+   - 想和一张已有场地的坐标系对齐时才给，比如仿真里给世界坐标系的起点。
 
    **只听的底盘（我的决定）：**
    - localization 和 mapping 流程里，只要选中的模块消费 `chassis.odom`（比如 carto2d 用轮速里程计），底盘节点就也加进来，但只接 `tick`。
@@ -420,7 +467,7 @@ pipeline: {localization: carto2d, mapper: carto2d, obstacle: scan_to_base}
 5. **黑匣子的输入：**
    - 角色端口用固定的名字：`trust`、`refine_state`、`map_base`。L4 和今天的日志都认这些名字，所以 `localization.state` 在黑匣子里仍然叫 `refine_state`。
    - 再加上各模块 `observe` 里的项，加上骨干自己的项。
-6. **配置文件：** 每个节点一份 gen 文件。`default ← from_profile ← derive ← modules.<名字>`，规则照今天。
+6. **配置文件：** 每个节点一份 gen 文件。合并顺序和保护规则见 8.3 节"派生"一段：物理参数由档案拥有，最后写，`modules.*` 碰不到。
 7. **检查：** 今天的 `_check_graph` 照留；加上类型检查、安全规则（6.1 节）、每个角色端口只有一个生产者、必需的输入都有来源。错误信息要写清楚是哪个模块、哪个端口、什么类型。
 8. **Studio 桥**（`viz_bridge.yml.in`）和 `viz_overlay.py` 改成按角色端口取来源。可选的显示端口没有就不订阅：
    - `viz.cloud`：lio3d 提供 `super_lio/cloud_body`；
@@ -497,16 +544,32 @@ Tracer 现有的 L2 检查项和结果不变：它的 lio3d 在 L2 里用的是 
   - `odom`：`odom.wheel/v1`，可选；
   - `initialpose`；
   - `tick`。
-- **SLAM 模式**（mapping 流程）：
-  - 用 `MapBuilder`，一条轨迹。
-  - 收到 Stop 时 `FinishTrajectory`，再用 `SerializeStateToFile` 写 `map.pbstream`，接着用 `io/submap_painter` 把子图画成占据栅格，写 `map.pgm` 和 `map.yaml`（map_server 格式，`nav_costmap::loadMapYaml` 能读）。
+- **SLAM 模式**（mapping 流程）：用 `MapBuilder`，一条轨迹。保存（收到 Stop，或者以后的 `save_map` 命令）**严格按这个顺序**（审阅后改）：
+  1. 对当前轨迹 `FinishTrajectory`；从这时起不再加任何数据。
+  2. 调 `pose_graph()->RunFinalOptimization()`。它会等后台所有计算做完（`WaitForAllComputations`，`pose_graph_2d.cc:841-858`），最后的回环才算进去。
+  3. 从**同一个**优化后的状态导出所有产物，都先写到临时文件：
+     - `SerializeStateToFile` 写 pbstream；
+     - 按同一组子图位姿，用 `io/submap_painter` 画占据栅格，写 pgm 和 yaml；
+     - 写坐标系偏移文件 `map.carto.yaml`。
+  4. 全部写好、落盘（fsync）以后，再一起改名成正式文件名。任何一步失败：旧文件不动，不留半套产物，`state` 报 FAILED 并写明原因，节点以非零码退出。
+  5. 最终优化可能要几秒到几十秒。停 mapping 流程的工具要给足等待时间（`dora stop --grace-duration`，默认 120 s），并且在日志里等到"已保存"再结束。
 - **定位模式**（nav 和 localization 流程）：
   - 加载 pbstream，把它冻结（`LoadState(frozen=true)`），再开一条带 `pure_localization_trimmer` 的轨迹。
-  - 收到初始位姿时，用 `initial_trajectory_pose` 开一条新轨迹。
-- **地图坐标系对齐（我的决定）：**
-  - Cartographer 的 map 原点是建图开始的地方。建图时节点把场地的 `start_pose` 当作这个原点在场地坐标系里的位置：导出的栅格的原点按它平移，偏移量写进 `map.carto.yaml`。
-  - 定位时，节点读这个文件，把所有输出转换到场地坐标系。
-  - 这样 `pbstream`、导出的栅格、`start_pose`、`test_goals` 都在同一个坐标系里。在仿真里，它和 sim2d 的世界坐标系也是同一个（建图从 `start_pose` 出发），定位精度可以直接和真值比。
+  - 选项里设 `collate_by_trajectory: true`，让每条轨迹有自己的排序队列，作为第二道保险。
+  - **重定位，严格按这个顺序**（收到初始位姿时，审阅后改）：
+    1. 立即发 trust = 2、state = RELOCALIZING；
+    2. 对旧轨迹 `FinishTrajectory`。共享排序器会把它的队列标记为结束，不再等它的数据（`ordered_multi_queue.cc`）；
+    3. 用 `initial_trajectory_pose` 开新轨迹，位姿是把初始位姿换到 carto 坐标系里的结果（见下面的坐标系对齐）；
+    4. 把"当前轨迹 id"切到新轨迹，之后的扫描和里程计只喂给它；
+    5. 旧轨迹 id 的回调（局部 SLAM 结果）一律丢掉。
+  - 验收（L1-loc 和 P4）：连续给至少三次初始位姿，包括一次在附近、一次远处（"绑架"），每次都要在规定时间内**重新收敛到真值的误差限度以内**；只看到 state 变成 RELOCALIZING 不算。
+- **地图坐标系对齐（审阅后改成完整的平面刚体变换）：**
+  - Cartographer 的 map 原点是建图开始的地方。建图时 `--map-origin` 给出 T = (x, y, yaw)，也就是 carto 坐标系在地图（场地）坐标系里的位姿，完整写进 `map.carto.yaml`；不给就是单位变换。
+  - **输出位姿：** pose_site = T ∘ pose_carto，朝向一起转。
+  - **输入的初始位姿：** pose_carto = T⁻¹ ∘ pose_site。
+  - **导出的栅格：** 今天的栅格加载器只读原点的 x、y，不读 yaw（`occupancy_grid.cpp:49`）。所以栅格**直接在场地坐标系里画**：每个子图的位姿先乘上 T 再交给 `submap_painter`，画出来的 pgm 和场地坐标轴对齐，yaml 的 yaw 永远是 0。光在 yaml 里写 yaw 没有用。
+  - **为什么必须连朝向一起：** 车库场地的 `start_pose` 朝向是 4.4°；只平移不转，离起点 5 m 处会差约 0.38 m。
+  - **单元测试：** 非零 yaw（比如 4.4° 和 90°）下，输出位姿、初始位姿、栅格三者一致：栅格上一个已知的墙角，换算出来的位置误差小于一个格子。
 - **输出：**
   - `map_base`：pose.map_base/v1，取最新的局部 SLAM 结果，乘上全局优化给出的 map ← local 变换；按扫描帧率发，约 10 Hz。
   - `trust`（我的决定，不按"最近几秒有没有约束"判断）：
@@ -544,7 +607,9 @@ Tracer 现有的 L2 检查项和结果不变：它的 lio3d 在 L2 里用的是 
 - 场地 `tracer_garage_carto`：资源是 `pbstream` 加 `grid_yaml`，由 mapping 流程在实车上建出来（P4）。
 - **仿真（我的决定）：**
   - 世界用今天的 `garage_20261121` 栅格，sim2d 按它合成扫描。
-  - **先建一张仿真图：** mapping 流程里没有规划器，所以由测试工具里的 `sim_tour` 夹具开车。它按真值沿着场地的一圈路点给 sim2d 发速度。它只是测试工具，不属于导航，也不经过 cmd_gate，因为仿真里没有真底盘。carto2d 当建图器，产出 `pbstream`、栅格和 `map.carto.yaml`，作为夹具存下来（场地 `sim_garage_carto`）。
+  - **先建一张仿真图：** mapping 流程里没有规划器，所以由测试工具里的 `sim_tour` 夹具开车。它按真值沿着场地的一圈路点给 sim2d 发速度。它只是测试工具，不属于导航，也不经过 cmd_gate，因为仿真里没有真底盘。
+    - carto2d 当建图器，`--map-origin` 给世界坐标系里的起点，**带朝向**。
+    - 产出 `pbstream`、栅格和 `map.carto.yaml`，作为夹具存下来（场地 `sim_garage_carto`）。
   - **L2 在环：** 规划器用 carto 导出的那张栅格，和实车一样；sim2d 照用原来的世界栅格合成扫描。两者在同一个坐标系里（见 12.1 节）。
 
 ## 13. 路线图里的每一项放在哪
@@ -606,6 +671,16 @@ Tracer 现有的 L2 检查项和结果不变：它的 lio3d 在 L2 里用的是 
 - carto2d 的 trust 判据：12.1 节；
 - 只听的底盘：第 10 节；
 - 地图坐标系对齐和仿真建图：12.1、12.3 节。
+
+第二轮审阅（2026-11-29，用户转来，8 条，逐条在代码里核过，都成立），已经改进上面各节：
+1. 配置保护：物理参数由档案拥有，`modules.*` 不能调（8.3 节，第 10 节第 6 步）；
+2. 地图对齐用完整的平面刚体变换，栅格直接在场地坐标系里画（12.1 节）；
+3. 重定位的顺序：撤销 trust → 结束旧轨迹 → 开新轨迹 → 切换 → 丢掉旧回调；验收要求每次都重新收敛（12.1 节）；
+4. 流程的角色集合：localization 流程有 navcmd；输入可以按流程声明；mapping 的起点用 `--map-origin`（第 10 节）；
+5. 传感器槽位和 IMU 规则（8.5 节）；
+6. 具体类型加 `accepts`，不用通配（第 7 节）；
+7. 时间基准：CLOCK_MONOTONIC、扫描的开始时刻和时长、`odom.wheel/v2`（6.3 节、第 7 节）；
+8. 保存地图前必须等最终优化做完，产物原子落盘（12.1 节）。
 
 **用户决定（2026-11-29）：和 Xavier 的计划 4 怎么排，选了 A。**
 - 现在就开始，先做不碰 `render_dataflow.py`、`render_configs.py`、`schema.py` 的部分（P1a），以及 P3 里能单独做的部分。
