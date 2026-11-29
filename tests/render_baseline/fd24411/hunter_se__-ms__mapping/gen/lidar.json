@@ -1,0 +1,26 @@
+{
+  "common": {
+    "msg_source": 1,
+    "send_point_cloud_dora": true
+  },
+  "lidar": [
+    {
+      "driver": {
+        "dense_points": true,
+        "difop_port": 7788,
+        "end_angle": 360,
+        "host_address": "10.0.0.100",
+        "imu_port": 0,
+        "lidar_type": "RSHELIOS_16P",
+        "max_distance": 150,
+        "min_distance": 0.2,
+        "msop_port": 6699,
+        "start_angle": 0,
+        "tail_layer_bytes": 0,
+        "ts_first_point": true,
+        "use_lidar_clock": false,
+        "user_layer_bytes": 0
+      }
+    }
+  ]
+}
