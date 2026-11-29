@@ -204,6 +204,33 @@ def _placed(layout, robot, d, block):
     return block
 
 
+NAV_API_ZENOH = "modules/interface/nav_api_zenoh/nav_api_zenoh.py"
+ZENOH_ENDPOINT_RE = re.compile(r"(tcp|udp|tls|quic)/[^\s/,]+:\d{1,5}")
+
+
+def nav_api_node(robot, layout):
+    """@NAV_API_NODE@: the nav_api_zenoh gateway's node block for profile nav_api.zenoh, "" without it."""
+    z = robot["nav_api"]["zenoh"]
+    if z is None:
+        return ""
+    rfile = _robot_file(robot)
+    if not z["listen"]:
+        raise ProfileError("%s: nav_api.zenoh.listen: expected at least one Zenoh endpoint" % rfile)
+    for i, e in enumerate(z["listen"]):
+        if not ZENOH_ENDPOINT_RE.fullmatch(e):
+            raise ProfileError("%s: nav_api.zenoh.listen[%d]: %r is not a Zenoh endpoint like tcp/0.0.0.0:7460"
+                               % (rfile, i, e))
+    if not z["max_goal_per_s"] > 0:
+        raise ProfileError("%s: nav_api.zenoh.max_goal_per_s: expected > 0" % rfile)
+    path = os.path.join(layout.core, NAV_API_ZENOH) if layout.external else "../../" + NAV_API_ZENOH
+    return _emit_node({"id": "nav_api_zenoh", "path": path, "restart_policy": "on-failure", "restart_delay": 1.0,
+                       "max_restart_delay": 10.0,
+                       "env": {"NAV_ROBOT_ID": robot["robot_id"], "NAV_ZENOH_LISTEN": ",".join(z["listen"]),
+                               "NAV_ZENOH_TOKEN_FILE": z["token_file"],
+                               "NAV_ZENOH_MAX_GOAL_PER_S": str(z["max_goal_per_s"])},
+                       "inputs": {"tick": "dora/timer/millis/1000"}})
+
+
 def _absolute_template_line(core, line):
     m = _TEMPLATE_PATH_RE.match(line)
     return "%s%s" % (m.group(1), os.path.join(core, m.group(2))) if m else line
@@ -439,6 +466,7 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
         "@LIDAR_NODE@": _emit_node(_placed(layout, robot, lidar, _node_block("lidar", lidar, lfile, lidar_id, subst))),
     }
     if nav:
+        blocks["@NAV_API_NODE@"] = nav_api_node(robot, layout)
         chassis_d, chassis_file = drivers["chassis"]
         blocks["@CHASSIS_NODE@"] = _emit_node(_placed(layout, robot, chassis_d, _node_block(
             "chassis", chassis_d, chassis_file, chassis_id, subst)))

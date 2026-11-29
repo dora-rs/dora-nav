@@ -63,6 +63,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `bringup.wait_for` | 默认派生 | 开机前等什么：`[{ping: <ip>}, {link_up: <网口>}]`。不写时由 `lidar_ip` 和底盘驱动的链路参数派生（推荐）。写了就照用，但和档案里的 IP、链路不一致时报错 |
 | `bringup.conflicting_user_units` | 默认 `[]` | 运行时要拒绝启动的 systemd 用户单元（Tracer：旧 ROS 版自启 `superlio-loc`、`tracer-loc`） |
 | `studio.model` | 可不写 | `{file, color, pose}`：Studio 显示的 3D 模型（STL / OBJ / GLB，路径相对档案目录）、颜色 RGBA、模型在 `base_footprint` 下的位姿。不写时 Studio 不画模型 |
+| `nav_api.zenoh` | 可不写 | `{listen: [Zenoh 端点], token_file, max_goal_per_s}`：导航接口的远程网关（`docs/NAV_API.md`"远程传输"），写了导航数据流就多一个 `nav_api_zenoh` 节点。不写时没有远程访问，只有本机的应用端口 9999 |
 
 ### `modules`：只放调参
 

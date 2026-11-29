@@ -16,6 +16,8 @@
 ##   @MAP_PCD@                      the site's map.pcd (absolute)
 ##   @NAV_LOGGER@                   nav_logger.py as seen from apps/<apps_dir>/ (it lives in apps/common/)
 ##   @ROBOT_ID@                     the profile's robot_id (nav_command names it in the navigation interface's status)
+##   @NAV_API_NODE@                 (alone on a line) the nav_api_zenoh gateway (profile nav_api.zenoh); dropped
+##                                  without it
 ##   @NAV_LOGGER_ENV@               (alone on a line) env: NAV_LOG_DIR: ~/nvme/<robot_id>_nav/dora_logs; the line is
 ##                                  dropped when that is nav_logger's own default (robot_id tracer)
 ## Node paths are relative to apps/<apps_dir>/ (Dora runs every node there). Keep "nodes:" the last top-level key:
@@ -161,3 +163,4 @@ nodes:
       cmd_arm: navcmd/arm
       cmd_estop: navcmd/estop
       cmd_initialpose: navcmd/initialpose
+@NAV_API_NODE@

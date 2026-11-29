@@ -19,6 +19,41 @@
 
 传输和 dora 版本无关：客户端不用 dora，也可以在另一个 dora 版本的数据流里运行。要远程访问，可以走 Studio 桥（Zenoh，有令牌），或者以后加一个外层传输，它们用的是同一份契约。
 
+## 远程传输（Zenoh）
+
+要从别的机器访问，在档案里打开网关：
+
+```yaml
+nav_api:
+  zenoh:
+    listen: [tcp/0.0.0.0:7460]                        # Zenoh 端点；只给本机用就写 tcp/127.0.0.1:7460
+    token_file: ~/.config/dora-nav/nav_api_token      # 默认值
+    max_goal_per_s: 2                                 # goal + initialpose 的限速（令牌桶，突发 2）
+```
+
+渲染后，导航数据流里多一个 `nav_api_zenoh` 节点（`modules/interface/nav_api_zenoh/`）：
+- 它在 `navapi/<robot_id>/v1/cmd` 上提供一个 Zenoh queryable：查询的内容是一个 v1 请求加 `"token"`，应答就是 `nav_command` 的 v1 应答；
+- 规则仍然只在 `nav_command` 里执行；网关只加网络需要的东西：令牌、限速，以及在网关就拒绝 `arm` / `release`。
+
+| 命令 | 令牌 | 网关自己的拒绝 |
+|---|---|---|
+| `estop`、`disarm` | 不要 | 无：网络上谁都能让车停下 |
+| `goal`、`cancel`、`initialpose`、`status` | 要 | `bad_token`（没带或不对）、`disabled`（车上没有可用的令牌文件）、`rate_limited`（只限 goal 和 initialpose） |
+| `arm`、`release` | — | `not_allowed`：网络上永远不开放 |
+| 别的、或者超过 1024 字节 | — | `bad_request` |
+
+`nav_command` 不应答时，网关回 `unavailable`。
+
+- **令牌**：放在车上的文件里，必须是 600 权限：`( umask 077; mkdir -p ~/.config/dora-nav; head -c 24 /dev/urandom | base64 > ~/.config/dora-nav/nav_api_token )`。把同一个令牌安全地复制到客户端。比较是常数时间的；令牌不会出现在应答或日志里。
+- **状态不主动发布。** Zenoh 的订阅没法逐个检查令牌，所以状态只能通过带令牌的 `status` 查询来取，客户端自己轮询。以后要推送，用 Zenoh 自带的访问控制（ACL 加 TLS 或用户名密码）。
+- **网络**：令牌在 Zenoh 的 TCP 上是明文的。要跨网段用，就放在 VPN 或 Tailscale 里，或者给 Zenoh 配 TLS。
+- **依赖**：车上 dora 守护进程的 Python 要能 `import zenoh`（eclipse-zenoh 1.10.2，和 Studio 桥的 Zenoh 版本相同）。
+- **参考客户端**：`tools/nav_api/nav_zenoh_client.py`，方法和本机客户端一样：
+  ```bash
+  python3 tools/nav_api/nav_zenoh_client.py --connect tcp/<车的地址>:7460 --robot <robot_id> status
+  ```
+- **一致性检查**：L2 的 N2 在仿真里检查网关：查状态要令牌、`arm` 被拒、带令牌的目标送到 `nav_command`、错误令牌被拒、限速、不带令牌的急停。运行检查的 Python 里没有 Zenoh 时，N2 是 SKIP。
+
 ## 请求
 
 每个请求：`{"cmd": <命令>, "id"?: <请求 id>, ...}`。`id` 由客户端给，1–64 个 `[A-Za-z0-9_-]` 字符，应答原样带回。

@@ -77,7 +77,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 |---|---|
 | L1 探针控制 | UDP 19995 |
 | L2 Studio 桥 | TCP 7452，只听 `127.0.0.1`（`tcp/127.0.0.1:7452`；客户端都在本机） |
-| L2 导航接口 | UDP 19999（仿真里 `nav_command` 的应用端口；车上是 9999） |
+| L2 导航接口 | UDP 19999（仿真里 `nav_command` 的应用端口；车上是 9999）；TCP 17460（N2 的 Zenoh 网关，只听 `127.0.0.1`；车上默认 7460） |
 | L2 `nav_command` | UDP 19997 |
 | L4（实车） | UDP 9998，只有 `live` 用 |
 | 绝不使用 | TCP 7450、7451，UDP 19998 |

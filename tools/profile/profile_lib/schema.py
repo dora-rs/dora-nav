@@ -226,6 +226,15 @@ ROBOT_SPEC = {
     "studio": {
         "model": Field(mapping, default=_MISSING),
     },
+    # the navigation interface's remote transport (docs/NAV_API.md "远程传输"): with nav_api.zenoh the nav dataflow
+    # gets the nav_api_zenoh gateway node; without it nothing changes
+    "nav_api": {
+        "zenoh": _Optional({
+            "listen": Field(string_list, required=True),   # Zenoh endpoints, e.g. [tcp/0.0.0.0:7460]
+            "token_file": Field(string, default="~/.config/dora-nav/nav_api_token"),
+            "max_goal_per_s": Field(_num, default=2.0),     # goal + initialpose rate limit (token bucket, burst 2)
+        }),
+    },
 }
 
 # studio.model is validated by its own sub-spec, applied only when present

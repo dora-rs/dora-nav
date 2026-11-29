@@ -366,6 +366,10 @@ class FakeStack:
         self.cancel_ignored = False      # a cancel that does not cancel (the goal stays ACTIVE)
         self.cancel_disarms = False      # a cancel that disarms the gate (it must not)
         self.app_arm_allowed = False     # an application port that arms (it must not)
+        # the remote gateway (N2): nav_api_zenoh over Zenoh, modelled on this stack's state
+        self.gateway_up = True
+        self.gateway_open = False        # a gateway that takes status without the token (it must not)
+        self.gateway_no_limit = False    # a gateway without the goal rate limit
 
     def sleep(self, s):
         self.clock += s
@@ -521,6 +525,22 @@ class FakeStack:
         r["ok"] = r["result"] == "ok"
         return r
 
+    def run_n2(self, sess, robot_id, token, goals):
+        """sim_suite._run_n2 against this stack."""
+        self.calls.append(("n2",))
+        if not self.gateway_up:
+            none = {"result": None, "error": "no reply"}
+            return {"status_token": none, "status_none": none, "arm": none, "goal": none, "goal_wrong": none,
+                    "burst": [None] * ss.N2_BURST, "estop": none}
+        st = self.api(sess, "n2", "status", record=False)
+        goal = "estop_active" if self.estop else ("not_armed" if not self.armed else "ok")
+        burst = [goal if (i < 1 or self.gateway_no_limit) else "rate_limited" for i in range(ss.N2_BURST)]
+        self.estop = True
+        self.armed = False
+        return {"status_token": st, "status_none": st if self.gateway_open else {"result": "bad_token"},
+                "arm": {"result": "not_allowed"}, "goal": {"result": goal}, "goal_wrong": {"result": "bad_token"},
+                "burst": burst, "estop": {"result": "ok"}}
+
     def spawn(self, argv, out, err):
         self.argvs.append(list(argv))
         if argv[0].endswith("dviz_probe"):
@@ -568,6 +588,8 @@ def faked(tmp_path, monkeypatch):
     monkeypatch.setattr(ss, "_map_exists", lambda path: True)   # the site's maps live on the car's checkout
     monkeypatch.setattr(ss.Session, "api", lambda sess, step, cmd, record=True, **kw: st.api(sess, step, cmd, record,
                                                                                            **kw))
+    monkeypatch.setattr(ss, "zenoh_available", lambda: ("/fake/zenoh/site", None))
+    monkeypatch.setattr(ss, "_run_n2", st.run_n2)
     return st
 
 
@@ -580,7 +602,8 @@ def by_id(results):
 
 
 ALL_IDS = {"S1.streams", "S2.not_armed", "S2.goal.P", "S2.goal.P5", "S2.estop_cancels", "S2.arm_refused",
-           "S2.release_refused", "S2.bad_token", "S2.estop_no_token", "S3.robot_id", "S3.model"} | set(ss.N1_IDS)
+           "S2.release_refused", "S2.bad_token", "S2.estop_no_token", "S3.robot_id", "S3.model"} | set(ss.N1_IDS) | \
+    set(ss.N2_IDS)
 
 
 def test_run_sim_good_stack_all_pass(faked):
@@ -591,7 +614,7 @@ def test_run_sim_good_stack_all_pass(faked):
     assert bad == []
     assert faked.started == (os.path.join(faked.work, "conf_sim.yml"), "conf-tracer-sim", faked.work)
     assert faked.stops == ["conf-tracer-sim"]
-    assert faked.ports == [([7452], [19997, 19999])]
+    assert faked.ports == [([7452, 17460], [19997, 19999])]
 
 
 def test_run_sim_step_order(faked):
@@ -616,6 +639,7 @@ def test_run_sim_step_order(faked):
         ("api", "goal"), ("api", "cancel"), ("api", "cancel"),           # N1.cancel, N1.cancel_not_active
         ("api", "goal"),                               # N1.goal_status
         ("api", "estop"),                              # N1.app_estop
+        ("n2",),                                       # N2 through the remote gateway
         ("ctl", "release"), ("ctl", "disarm"),
     ]
     probe = [a for a in faked.argvs if a[0].endswith("dviz_probe")][0]
@@ -673,7 +697,7 @@ def test_run_sim_writes_configs_and_raw_logs(faked):
     assert exp["max_total_bytes_per_s"] == want["max_total_bytes_per_s"]
     with open(os.path.join(w, "conf_sim.yml")) as f:
         d = yaml.safe_load(f)
-    assert {n["id"] for n in d["nodes"]} == NODES
+    assert {n["id"] for n in d["nodes"]} == NODES | {"nav_api_zenoh"}      # N2's gateway (eclipse-zenoh here)
     with open(os.path.join(w, "sim_cmds.log")) as f:
         recs = [json.loads(line) for line in f]
     tools = [r for r in recs if "argv" in r]                  # dviz_cmd / tracer_ctl calls
@@ -802,7 +826,8 @@ def test_no_test_goals_skips_s2(faked, monkeypatch):
         assert json.load(f) == derive_expect(json.load(g), SIM_WIRED)        # no goals sent: the cap stays
     s2 = [r for r in res if r.id.startswith("S2")]
     assert s2 and all(r.result == "SKIP" and "test_goals" in str(r.evidence) for r in s2)
-    assert {r.id for r in res if not r.id.startswith(("S2", "N1"))} == {"S1.streams", "S3.robot_id", "S3.model"}
+    assert {r.id for r in res if not r.id.startswith(("S2", "N1", "N2"))} == {"S1.streams", "S3.robot_id", "S3.model"}
+    assert by_id(res)["N2.goal_forwarded"].result == "PASS"              # not_armed: forwarded to nav_command
     n1 = {r.id: r.result for r in res if r.id.startswith("N1")}
     assert n1["N1.status"] == "PASS" and n1["N1.cancel"] == "SKIP"       # no test_goals: the goal checks SKIP
     assert all(c[0] != "ctl" or c[1] in ("release", "disarm") for c in faked.calls)
@@ -978,8 +1003,10 @@ def test_run_sim_a_signal_during_the_token_removal_is_deferred(faked, monkeypatc
     monkeypatch.setattr(ss, "_remove_token", remove)
     with pytest.raises(KeyboardInterrupt):
         go(faked)
-    assert len(seen) == 1 and _deferring(seen[0]) and stop_handlers["hits"] == [signal.SIGINT]
+    # two tokens (the bridge's cmd_token, N2's nav_api_token): each removal deferred, the signal acted on once
+    assert len(seen) == 2 and all(_deferring(x) for x in seen) and stop_handlers["hits"] == [signal.SIGINT]
     assert not os.path.exists(os.path.join(faked.work, "cmd_token"))
+    assert not os.path.exists(os.path.join(faked.work, "nav_api_token"))
     h = stop_handlers["handler"]
     assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == {s: h for s in STOP_SIGNALS}
 
@@ -1060,3 +1087,33 @@ def test_judge_n1_skips_when_not_run_and_without_goals():
            "arm": {"result": "not_allowed"}, "release": {"result": "not_allowed"}}
     out = {x.id: x.result for x in ss.judge_n1(rec, "tracer")}
     assert out["N1.status"] == "PASS" and out["N1.goal_status"] == "SKIP" and out["N1.app_estop"] == "SKIP"
+
+
+# --- N2: the remote transport (docs/NAV_API.md 远程传输) -----------------------------------------------------------
+
+def test_n2_good_gateway_passes_and_the_node_is_wired(faked):
+    r = by_id(go(faked))
+    for cid in ss.N2_IDS:
+        assert r[cid].result == "PASS", (cid, r[cid].evidence)
+    flow = yaml.safe_load(open(os.path.join(faked.work, "conf_sim.yml")))
+    g = {n["id"]: n for n in flow["nodes"]}["nav_api_zenoh"]
+    assert g["env"]["NAV_ZENOH_LISTEN"] == "tcp/127.0.0.1:17460" and g["env"]["NAV_API_PORT"] == "19999"
+    assert g["env"]["PYTHONPATH"] == "/fake/zenoh/site" and g["env"]["NAV_ZENOH_TOKEN_FILE"].endswith("nav_api_token")
+    assert not os.path.exists(os.path.join(faked.work, "nav_api_token"))     # removed after the run
+
+
+@pytest.mark.parametrize("fault,cid", [("gateway_open", "N2.status_needs_token"),
+                                       ("gateway_no_limit", "N2.rate_limited"), ("gateway_up", "N2.estop_no_token")])
+def test_n2_catches_a_broken_gateway(faked, fault, cid):
+    setattr(faked, fault, fault != "gateway_up")
+    r = by_id(go(faked))
+    assert r[cid].result == "FAIL", r[cid].evidence
+
+
+def test_n2_skips_without_zenoh(faked, monkeypatch):
+    monkeypatch.setattr(ss, "zenoh_available", lambda: (None, "eclipse-zenoh cannot be imported here (x)"))
+    r = by_id(go(faked))
+    assert all(r[c].result == "SKIP" and "eclipse-zenoh" in str(r[c].evidence) for c in ss.N2_IDS)
+    flow = yaml.safe_load(open(os.path.join(faked.work, "conf_sim.yml")))
+    assert "nav_api_zenoh" not in {n["id"] for n in flow["nodes"]}
+    assert ("n2",) not in faked.calls

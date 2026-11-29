@@ -36,6 +36,7 @@
 - L1：虚拟 CAN `vcan0`（`sudo modprobe vcan; sudo ip link add dev vcan0 type vcan; sudo ip link set up vcan0`，重启后要重建）。
 - L2：Studio 的 nav-bridge 构建（dorobot-studio 仓库 `runtime/nav-bridge`，连同 `examples/` 下的 `dviz_probe`、`dviz_cmd`），设 `STUDIO_BRIDGE_DIR=<它的 release 目录>`；TCP 7452 和 UDP 19997 要空闲。
 - 实车：车的接口（比如 CAN 适配器）、雷达网口、IMU 串口。
+- 远程导航接口（可选，档案 `nav_api.zenoh`）：dora 守护进程的 Python 要有 eclipse-zenoh 1.10.2。不能往 venv 里装时，可以用 `uv pip install --target <目录>`，再把它加进 `PYTHONPATH`（Xavier 就是这样做的）。L2 的 N2 也要它。
 
 ## 3. 构建和自测
 
@@ -191,7 +192,9 @@ python3 tools/conformance/run.py live preflight --robot <车> --package <包> --
 - **应用端口 9999**：拒绝 `arm` 和 `release`，这两件事只留给车旁的人；
 - **操作员端口 9998**：`tools/tracer_ctl.py` 用它，也能 `cancel` 和 `status`。
 
-参考客户端是 `tools/nav_api/nav_client.py`，只用标准库，用法：
+要从别的机器访问，在档案里写 `nav_api.zenoh`，导航数据流里就会多一个 Zenoh 网关。它要令牌，急停和撤防除外，见 `docs/NAV_API.md`"远程传输"。远程参考客户端是 `tools/nav_api/nav_zenoh_client.py`。
+
+本机参考客户端是 `tools/nav_api/nav_client.py`，只用标准库，用法：
 
 ```bash
 python3 tools/nav_api/nav_client.py status

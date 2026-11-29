@@ -17,6 +17,11 @@ robot. Order (waits in the constants below):
                e-stopped -> estop_active, while disarmed -> not_armed; armed: a goal, ACTIVE, cancel -> CANCELED (user)
                within 1 s and the gate still armed; the same cancel again -> not_active; a goal -> its end in the status;
                estop -> gate.estop in the status within 1 s
+  N2           the remote transport (docs/NAV_API.md "远程传输"): the nav_api_zenoh gateway in the sim dataflow on
+               tcp/127.0.0.1:17460 (a token in <work>/nav_api_token), tools/nav_api/nav_zenoh_client.py: status needs
+               the token; arm not_allowed by the gateway; a goal with the token reaches nav_command (estop_active);
+               a wrong token bad_token; rapid goals rate_limited; estop without a token ok. SKIP when eclipse-zenoh
+               cannot be imported here
   S1 judge     the probe's exit 0 and "dviz_probe: all expectations met"; the expectations are the profile's
                (derive_expect), with the nav/goal cap raised by the suite's own goals (R25: two publishes each)
   cleanup      tracer_ctl release, disarm; dora stop
@@ -70,6 +75,9 @@ LISTEN = "tcp/127.0.0.1:%d" % BRIDGE_PORT
 FORWARD = "127.0.0.1:%d" % NAV_PORT
 BRIDGE_NODE = "viz_bridge"
 NAV_API_PORT = 19999            # nav_command's application port in the sim (docs/NAV_API.md; the robot's is 9999)
+ZENOH_PORT = 17460              # N2: the nav_api_zenoh gateway's endpoint in the sim (the robot's default is 7460)
+ZENOH_LISTEN = "tcp/127.0.0.1:%d" % ZENOH_PORT
+NAV_API_ZENOH = "modules/interface/nav_api_zenoh/nav_api_zenoh.py"
 STUDIO_DIR_DEFAULT = "~/nvme/dora-lab/tmp/nav-bridge-target/release"   # the Orin's; elsewhere set STUDIO_BRIDGE_DIR
 
 # node -> its binary under <DORA_NAV>/build, its script under the repo (nav_sim_cmd.yml.in)
@@ -114,6 +122,9 @@ N1_CANCEL_WITHIN_S = 1.0        # N1.cancel: CANCELED (user) in the status (docs
 N1_ESTOP_WITHIN_S = 1.0         # N1.app_estop: gate.estop in the status
 N1_POLL_S = 0.05
 N1_GOALS = 2                    # accepted goals N1 sends (the nav/goal publish allowance, R25)
+N2_READY_WITHIN_S = 15.0        # N2: the gateway answers (python start-up, Zenoh open)
+N2_TIMEOUT_S = 2.0              # N2: one query
+N2_BURST = 4                    # N2.rate_limited: goals sent back to back
 
 PROBE_OK = "dviz_probe: all expectations met"
 MODEL_RE = re.compile(r"nav-bridge: robot model .* sha256 ([0-9a-f]{64})\)")
@@ -123,9 +134,12 @@ CLAUSE_S3 = "L2 S3 identity"
 CLAUSE_N1 = "L2 N1 navigation interface v1 (docs/NAV_API.md)"
 N1_IDS = ("N1.status", "N1.app_arm_refused", "N1.app_release_refused", "N1.goal_refused", "N1.cancel",
           "N1.cancel_not_active", "N1.goal_status", "N1.app_estop")
+CLAUSE_N2 = "L2 N2 navigation interface remote transport (docs/NAV_API.md 远程传输)"
+N2_IDS = ("N2.status_needs_token", "N2.arm_refused", "N2.goal_forwarded", "N2.bad_token", "N2.rate_limited",
+          "N2.estop_no_token")
 S2_IDS = ("S2.not_armed", "S2.goal", "S2.estop_cancels", "S2.arm_refused", "S2.release_refused", "S2.bad_token",
           "S2.estop_no_token")
-STALE = ("cmd_token", "conf_sim.yml", "bridge_conf.json", "expect.json", "sim_cmds.log", "sim_marks.json",
+STALE = ("cmd_token", "nav_api_token", "conf_sim.yml", "bridge_conf.json", "expect.json", "sim_cmds.log", "sim_marks.json",
          "sim_probe.log", "sim_probe_stderr.log", "sim_estop_goal.log", "sim_estop_goal_stderr.log")
 
 # monkeypatched by the unit tests
@@ -149,7 +163,7 @@ def _planner(robot):
 
 
 def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSION_IDLE, robot=None,
-                 api_port=NAV_API_PORT):
+                 api_port=NAV_API_PORT, zenoh=None):
     """{"nodes": [...]}: nav_sim_cmd.yml.in's nodes and wiring; binaries from <dora_nav>/build, Python nodes from
     <src>/modules, every config from <gen>, the bridge's from <work>/bridge_conf.json, nav_command on nav_port. robot: its profile; the global planner's binary and config
     follow its kinematics (render_configs.planner_for), under the node id astar_planner. None: the differential one."""
@@ -193,7 +207,27 @@ def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSIO
          "outputs": ["cmd_vel", "state", "cancel"]},
         {"id": BRIDGE_NODE, "path": bridge_bin, "args": os.path.join(work, "bridge_conf.json"),
          "inputs": {k: {"source": v, "queue_size": 2} for k, v in BRIDGE_SOURCES.items()}},
-    ]}
+    ] + ([zenoh_node(src, (robot or {}).get("robot_id") or "sim", api_port, zenoh)] if zenoh else [])}
+
+
+def zenoh_node(src, robot_id, api_port, z):
+    """N2: the nav_api_zenoh gateway (as profile nav_api.zenoh renders it), on ZENOH_LISTEN, forwarding to the sim's
+    application port. z: {"token_file", "pythonpath"} (the eclipse-zenoh this tool imports, for the node's python)."""
+    env = {"NAV_ROBOT_ID": robot_id, "NAV_API_PORT": str(api_port), "NAV_ZENOH_LISTEN": ZENOH_LISTEN,
+           "NAV_ZENOH_TOKEN_FILE": z["token_file"], "NAV_ZENOH_MAX_GOAL_PER_S": "2.0"}
+    if z.get("pythonpath"):
+        env["PYTHONPATH"] = z["pythonpath"]
+    return {"id": "nav_api_zenoh", "path": os.path.join(src, NAV_API_ZENOH), "env": env,
+            "inputs": {"tick": "dora/timer/millis/1000"}}
+
+
+def zenoh_available():
+    """(pythonpath of the importable eclipse-zenoh, None) or (None, why not)."""
+    try:
+        import zenoh
+    except ImportError as e:
+        return None, "eclipse-zenoh cannot be imported here (%s): the remote transport is not checked" % e
+    return os.path.dirname(os.path.dirname(os.path.abspath(zenoh.__file__))), None
 
 
 # --- the S2 step table ----------------------------------------------------------------------------------------------
@@ -374,7 +408,7 @@ def check_leftovers():
     for name in sorted(dora_util.running()):
         if name.startswith(dora_util.CONF_PREFIX):
             raise EnvError("a conformance dataflow is still running: dora stop --name %s" % name)
-    dora_util.ports_free([BRIDGE_PORT], [NAV_PORT, NAV_API_PORT])
+    dora_util.ports_free([BRIDGE_PORT, ZENOH_PORT], [NAV_PORT, NAV_API_PORT])
 
 
 def guard_bridge(cfg):
@@ -421,9 +455,10 @@ def _profile(repo, robot, site, work):
         return robot_d, list(site_d.get("test_goals") or []), json.load(f)
 
 
-def _write_token(work):
-    """R24: 32 random bytes as hex in <work>/cmd_token, mode 0600, made with O_CREAT | O_EXCL."""
-    path = os.path.join(work, "cmd_token")
+def _write_token(work, name="cmd_token"):
+    """R24: 32 random bytes as hex in <work>/<name> (the bridge's cmd_token, N2's nav_api_token), mode 0600, made
+    with O_CREAT | O_EXCL."""
+    path = os.path.join(work, name)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.fchmod(fd, 0o600)
@@ -736,6 +771,64 @@ def _run_n1(s, goals):
     return rec
 
 
+def _zenoh_client():
+    """tools/nav_api/nav_zenoh_client.py, loaded once."""
+    global _ZENOH_CLIENT
+    if _ZENOH_CLIENT is None:
+        path = os.path.join(os.path.dirname(os.path.dirname(HERE)), "nav_api", "nav_zenoh_client.py")
+        spec = importlib.util.spec_from_file_location("nav_zenoh_client", path)
+        _ZENOH_CLIENT = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_ZENOH_CLIENT)
+    return _ZENOH_CLIENT
+
+
+_ZENOH_CLIENT = None
+
+
+def _zreq(s, step, client, cmd, **fields):
+    """One query through the gateway; the reply or {"result": None, "error"}; recorded in sim_cmds.log."""
+    t = _now()
+    try:
+        r = client.request(cmd, **fields)
+    except Exception as e:   # noqa: BLE001  (NavApiError: no reply)
+        r = {"result": None, "error": str(e)[:160]}
+    s.log.append({"step": step, "t": round(t - s.t0, 2), "elapsed_s": round(_now() - t, 2),
+                  "zenoh": dict(fields, cmd=cmd), "reply": r})
+    return r
+
+
+def _run_n2(s, robot_id, token, goals):
+    """N2 after N1 (which leaves the gate e-stopped): queries through the gateway, sends and records only."""
+    zc = _zenoh_client()
+    rec = {}
+    clients = {}
+    try:
+        for name, tok in (("token", token), ("none", None), ("wrong", "wrong-" + token[:8])):
+            clients[name] = zc.ZenohNavClient(ZENOH_LISTEN, robot_id, token=tok, timeout=N2_TIMEOUT_S)
+        t0 = _now()
+        while True:                    # the gateway answers once it is up
+            r = _zreq(s, "N2.status_needs_token", clients["token"], "status")
+            if r.get("result") is not None or _now() - t0 >= N2_READY_WITHIN_S:
+                break
+            _sleep(RETRY_S)
+        rec["status_token"] = r
+        rec["status_none"] = _zreq(s, "N2.status_needs_token", clients["none"], "status")
+        rec["arm"] = _zreq(s, "N2.arm_refused", clients["token"], "arm")
+        g = goals[0] if goals else {"x": 0.0, "y": 0.0}
+        rec["goal"] = _zreq(s, "N2.goal_forwarded", clients["token"], "goal", x=g["x"], y=g["y"], goal_id="n2-goal")
+        rec["goal_wrong"] = _zreq(s, "N2.bad_token", clients["wrong"], "goal", x=g["x"], y=g["y"], goal_id="n2-bad")
+        rec["burst"] = [_zreq(s, "N2.rate_limited", clients["token"], "goal", x=g["x"], y=g["y"],
+                              goal_id="n2-burst-%d" % i).get("result") for i in range(N2_BURST)]
+        rec["estop"] = _zreq(s, "N2.estop_no_token", clients["none"], "estop")
+    finally:
+        for c in clients.values():
+            try:
+                c.close()
+            except Exception:   # noqa: BLE001
+                pass
+    return rec
+
+
 def _start_probe(s):
     argv = [s.bins["probe"], "--connect", CONNECT, "--seconds", str(PROBE_SECONDS), "--expect",
             os.path.join(s.work, "expect.json")]
@@ -751,7 +844,7 @@ def _finish_probe(pr):
             "stderr_tail": _tail(err)}
 
 
-def _session(s, yml, name, steps, goals=()):
+def _session(s, yml, name, steps, goals=(), zenoh_token=None):
     """Start the dataflow, S3.robot_id, the probe, S2, the probe's end; the finally ends the background processes,
     releases and disarms through nav_command, stops the dataflow and writes the raw logs, with the stop signals
     deferred (stop_signals.deferred: a signal arriving then cannot cut it short; it stops the run once the cleanup
@@ -767,6 +860,8 @@ def _session(s, yml, name, steps, goals=()):
             _sleep(GATE_SETTLE_S)
             marks["s2"] = _run_s2(s, steps)
             marks["n1"] = _run_n1(s, list(goals))
+            if zenoh_token:
+                marks["n2"] = _run_n2(s, s.robot_id, zenoh_token, list(goals))
         marks["probe"] = _finish_probe(probe)
         ok = True
     finally:
@@ -924,7 +1019,9 @@ def judge(marks, bridge_log, model, log_path="?"):
         raise EnvError("the sim bridge answered but its node log %s is missing" % log_path)
     return [_judge_s1(probe)] + _judge_s2(marks) + [_judge_robot_id(ans, t_listen),
                                                    _judge_model([r["msg"] for r in records], model)] + \
-        judge_n1(marks.get("n1"), marks.get("robot_id", {}).get("robot_id"))
+        judge_n1(marks.get("n1"), marks.get("robot_id", {}).get("robot_id")) + \
+        judge_n2(marks.get("n2"), marks.get("robot_id", {}).get("robot_id"),
+                 None if marks.get("zenoh_skip") is None else marks["zenoh_skip"])
 
 
 def _res(r):
@@ -990,6 +1087,36 @@ def judge_n1(n1, robot_id):
     return out
 
 
+def judge_n2(n2, robot_id, skip_why=None):
+    """N2.* (docs/NAV_API.md 远程传输) from _run_n2's records."""
+    if n2 is None:
+        why = skip_why or "not run (the bridge never answered, S2 did not run)"
+        return [_r(c, CLAUSE_N2, "SKIP", why) for c in N2_IDS]
+    out = []
+    st, none = n2["status_token"], n2["status_none"]
+    ok = st.get("result") == "ok" and (st.get("status") or {}).get("robot_id") == robot_id and \
+        none.get("result") == "bad_token"
+    out.append(_r("N2.status_needs_token", CLAUSE_N2, "PASS" if ok else "FAIL",
+                  {"with_token": st.get("result"), "robot_id": (st.get("status") or {}).get("robot_id"),
+                   "without_token": none.get("result"), "error": st.get("error"),
+                   "want": ["ok", robot_id, "bad_token"]}))
+    out.append(_r("N2.arm_refused", CLAUSE_N2, "PASS" if _res(n2["arm"]) == "not_allowed" else "FAIL",
+                  {"result": _res(n2["arm"]), "want": "not_allowed"}))
+    # the sim's gate is e-stopped (after N1) or disarmed (no test_goals): nav_command's own refusal proves the gateway
+    # forwarded the goal; a refusal of the gateway's (bad_token, rate_limited, ...) or no reply does not
+    out.append(_r("N2.goal_forwarded", CLAUSE_N2, "PASS" if _res(n2["goal"]) in ("estop_active", "not_armed") else "FAIL",
+                  {"result": _res(n2["goal"]), "want": "estop_active or not_armed: nav_command's refusal, through "
+                   "the gateway"}))
+    out.append(_r("N2.bad_token", CLAUSE_N2, "PASS" if _res(n2["goal_wrong"]) == "bad_token" else "FAIL",
+                  {"result": _res(n2["goal_wrong"]), "want": "bad_token"}))
+    burst = n2["burst"]
+    out.append(_r("N2.rate_limited", CLAUSE_N2, "PASS" if "rate_limited" in burst and None not in burst else "FAIL",
+                  {"results": burst, "want": "at least one rate_limited among %d goals back to back" % N2_BURST}))
+    out.append(_r("N2.estop_no_token", CLAUSE_N2, "PASS" if _res(n2["estop"]) == "ok" else "FAIL",
+                  {"result": _res(n2["estop"]), "want": "ok"}))
+    return out
+
+
 # --- entry ----------------------------------------------------------------------------------------------------------
 
 def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
@@ -1020,6 +1147,13 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
         if os.path.lexists(p):
             os.remove(p)
     token_file = _write_token(work)
+    zenoh_pp, zenoh_skip = zenoh_available()
+    zenoh_cfg = zenoh_token = None
+    if zenoh_pp:
+        ztf = _write_token(work, "nav_api_token")
+        with open(ztf) as f:
+            zenoh_token = f.read().strip()
+        zenoh_cfg = {"token_file": ztf, "pythonpath": zenoh_pp}
     try:
         cfg = sim_bridge_config(gen_cfg, BRIDGE_PORT, NAV_PORT, token_file, SIM_WIRED)
         if mutate_bridge is not None:
@@ -1036,11 +1170,15 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
         with open(yml, "w") as f:
             f.write("# conformance L2 (tools/conformance/conflib/sim_suite.py); generated, do not edit\n")
             yaml.safe_dump(sim_dataflow(dora_nav, repo, os.path.join(work, "gen"), work, bins["bridge"], NAV_PORT,
-                                       robot=robot_d),
+                                       robot=robot_d, zenoh=zenoh_cfg),
                            f, sort_keys=False, default_flow_style=False)
-        marks = _session(Session(bins, robot_id, token_file, work), yml, flow_name(robot_id), steps, goals)
+        marks = _session(Session(bins, robot_id, token_file, work), yml, flow_name(robot_id), steps, goals,
+                         zenoh_token)
+        marks["zenoh_skip"] = zenoh_skip
     finally:
         with stop_signals.deferred():   # P5: the token never stays behind because of a signal
             _remove_token(token_file)
+            if zenoh_cfg:
+                _remove_token(zenoh_cfg["token_file"])
     log_path = os.path.join(dora_util.log_dir(work, marks["uuid"]), "log_%s.jsonl" % BRIDGE_NODE)
     return judge(marks, read_node_log(log_path), _model(gen_cfg), log_path)

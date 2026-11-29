@@ -142,3 +142,25 @@ nav-base 这个角色本身有用：它把 Octos 的 SPEC 动词翻译成导航�
 5. **应用端口撤防**：安全门和底盘都撤防（`disarm`），然后停掉数据流。
 
 整个过程只有 arm 走的是操作员端口，其余都走应用端口；应用端口不能 arm。
+
+## 远程传输（2026-11-29）
+
+**用户的决定**：用 Zenoh（不是推荐的 HTTP）；发目标、取消、初始位姿、查状态都要令牌，急停和撤防不要令牌，`arm` / `release` 不开放。
+
+**做法**：
+- **网关节点** `modules/interface/nav_api_zenoh/`：
+  - 档案写了 `nav_api.zenoh` 才加进导航数据流；
+  - 提供 queryable `navapi/<robot_id>/v1/cmd`，负责令牌（常数时间比较，令牌文件要 600 权限）、goal 和 initialpose 的限速，并在网关就拒绝 `arm` / `release`；
+  - 其余请求转发到 `nav_command` 的应用端口，规则仍然只在 `nav_command` 执行一处。
+- **状态不主动发布**：Zenoh 的订阅没法逐个检查令牌，所以状态只能通过带令牌的查询取。
+- **Zenoh 版本**：eclipse-zenoh 1.10.2，和 Studio 桥相同。这台 Xavier 的容器里 venv 归 root，所以装在 `deps/python`，由 `scripts/env.sh` 加进 `PYTHONPATH`。
+- **远程参考客户端**：`tools/nav_api/nav_zenoh_client.py`。
+- **L2 的 N2**（6 项）：仿真数据流带上网关（`tcp/127.0.0.1:17460`，令牌在工作目录，跑完删掉）。
+
+**测试**：
+- 网关单元测试 12 项，渲染测试 8 项，假栈测试 5 项；
+- 真节点（ref_ackermann L2）：N2 6 项全过，网关日志里没有令牌。
+
+**还没做**：
+- 实车上从另一台机器访问。要在车的局域网地址上开一个监听端口，算网络暴露，要用户同意；客户端那台机器也要装 eclipse-zenoh。
+- 推送状态（Zenoh ACL 加 TLS）。

@@ -317,6 +317,7 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 | `N1.cancel_not_active` | 再取消同一个已结束的目标：`not_active` |
 | `N1.goal_status` | 一个目标的结束（任一终态）出现在状态里 |
 | `N1.app_estop` | 应用端口的 `estop`：1 s 内状态里 `gate.estop` 为真 |
+| `N2.status_needs_token`、`N2.arm_refused`、`N2.goal_forwarded`、`N2.bad_token`、`N2.rate_limited`、`N2.estop_no_token` | 远程网关（Zenoh）：查状态要令牌；`arm` 被网关拒绝；带令牌的目标送到 `nav_command`（拿回它的拒绝理由）；错误令牌 `bad_token`；连发目标被限速；不带令牌的急停照收。运行检查的 Python 里没有 eclipse-zenoh 时是 SKIP |
 
 **L4**（实车，只能用户在场时跑，见"做完的定义"）：`L4.trust`、`L4.refine`、`L4.chassis`（开始前状态）、`L4.arm`、`L4.goal`、`L4.disarm`、`L4.estop`、`L4.release`。
 
