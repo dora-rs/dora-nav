@@ -25,9 +25,9 @@
 
 ### 2. 用现有 L1 验证可观察行为
 
-- [ ] 对照 `tools/conformance/conflib/chassis_checks.py`、`chassis_suite.py` 和现有 selftest，将已有用例映射到接口表。仅补实际存在的覆盖缺口。
-- [ ] 核对启动与重启撤防、只读预检、畸形急停、急停解除后的重新武装、过期命令、底盘失联、遥控接管和源节点退出。验证适配器状态以及替身观察到的硬件命令。阿克曼另外覆盖正反向限速、转角限幅、禁止原地转。
-- [ ] 每个新增判据至少由一个故障替身验证会失败。分别运行 Tracer、Hunter L1 与 selftest，报告包含驱动、档案、源码版本及失败检查编号。替身证据用于确认发出的指令，实车停止由 L4 核验。
+- [x] 对照 `tools/conformance/conflib/chassis_checks.py`、`chassis_suite.py` 和现有 selftest，将已有用例映射到接口表。仅补实际存在的覆盖缺口。（2026-11-28：映射写在 `CHASSIS_CONTRACT.md` 对照表的"检查"列。原来没有自动检查的 4 项补了 3 项：第 8 项崩溃重启 → `C1.restart_disarmed`（L1 第 3 轮），第 14 项坏的急停消息 → `C6.estop_malformed_empty`、`_not_json`、`_no_key`、`_not_bool`，第 19 项 `odom` → `C2.odom_format`（只在驱动输出 `odom` 时）。第 18 项链路补发在 vcan 上做不到：断开链路要 root，积压帧是内核和适配器的行为，仍靠审查和 L4）
+- [x] 核对启动与重启撤防、只读预检、畸形急停、急停解除后的重新武装、过期命令、底盘失联、遥控接管和源节点退出。验证适配器状态以及替身观察到的硬件命令。阿克曼另外覆盖正反向限速、转角限幅、禁止原地转。（2026-11-28：启动撤防 `C1.boot_disarmed`、重启撤防 `C1.restart_disarmed`、畸形急停 `C6.estop_malformed_*`、急停解除后重新武装 `C6.rearm` / `C11.after_estop`、过期命令 `C4.timeout_zero`、底盘失联 `C7.base_silent`、遥控接管 `C7.rc_override`、源节点退出 `C8.upstream_lost`；阿克曼 `C3.cmd_capped_neg`（倒车上限）、`C3.steer_capped`、`C3.no_turn_in_place`。只读预检是 L4 `live preflight`，不在 L1。每条都同时看 `state` 和替身收到的指令。顺带修了两处：参考驱动 `minimal_tracer_driver` 原来丢掉坏的急停消息（违反契约），现在按急停处理并输出 `odom`；`hunter_v2`、`ref_ackermann` 的驱动描述补上 `restart_policy`）
+- [x] 每个新增判据至少由一个故障替身验证会失败。分别运行 Tracer、Hunter L1 与 selftest，报告包含驱动、档案、源码版本及失败检查编号。替身证据用于确认发出的指令，实车停止由 L4 核验。（2026-11-28：故障驱动 `B16` 重启后恢复武装 → C1，`B17` 忽略坏的急停消息 → C6，`B18` `odom` 用栈自己的坐标系 → C2；selftest 24/24。真 Tracer 节点（C++）、`hunter_v2`（Python）、`ref_ackermann` 的新检查全部 PASS（Tracer 重启后 1.05 s 回来，撤防）。报告 `<work>/report.json`：档案 `meta.robot`、源码版本 `meta.provenance.git_head`、驱动在 L0 `static.chassis_contract`、每条检查有编号。同一轮 Hunter L2 的仿真目标 D 有一次 ABORTED（`no_progress`，规划路径和以往不同），与本步无关，归计划 5）
 
 ### 3. 跑通第三方接入流程
 

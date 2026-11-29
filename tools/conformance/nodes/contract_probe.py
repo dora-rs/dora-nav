@@ -17,6 +17,9 @@ reply {"ok":true,...} goes out after the op took effect:
   {"op":"stream","v":x,"w":y}  from now on one cmd_vel per tick (the first is sent at once); reply "t" = its send time
   {"op":"stream_off"}          stop the stream; reply "t_last" = send time of the last cmd_vel
   {"op":"arm","value":b} / {"op":"estop","value":b}   one message each; reply "t" = its send time
+  {"op":"estop_raw","payload":p}  one malformed estop message (contract: taken as an e-stop), p one of
+                               MALFORMED_ESTOP: empty (no bytes), not_json, no_key ({"stop":true}), not_bool
+                               ({"estop":"yes"}); logged as sent with "raw"; reply "t" = its send time
   {"op":"ping"}                reply "t", "t_ready" (the first tick)
   {"op":"exit"}                log {"kind":"exit"}, reply "t" = that time, leave: the chassis node sees InputClosed
 Dora's Stop: log {"kind":"stop"} and leave (nothing is sent after it). A closed input is logged, never a reason to
@@ -46,6 +49,10 @@ def decode(value):
         return {"_raw": raw[:200].decode("utf-8", "replace")}
 
 
+# the malformed estop messages of C6.estop_malformed_<name> (docs/CHASSIS_CONTRACT.md input estop): raw bytes
+MALFORMED_ESTOP = {"empty": b"", "not_json": b"estop!", "no_key": b'{"stop": true}', "not_bool": b'{"estop": "yes"}'}
+
+
 def twist(v, w):
     return {"linear": {"x": v, "y": 0.0, "z": 0.0}, "angular": {"x": 0.0, "y": 0.0, "z": w}}
 
@@ -70,6 +77,12 @@ class Probe:
         if out == "cmd_vel":
             self.t_last_cmd = t
             self.sent_this_tick = True
+        return t
+
+    def send_raw(self, out, raw):
+        self.node.send_output(out, pa.array(np.frombuffer(raw, np.uint8)))
+        t = time.monotonic()
+        self.rec(t, kind="sent", out=out, raw=raw.decode("utf-8", "replace"))
         return t
 
     def reply(self, addr, rid, **kv):
@@ -119,6 +132,12 @@ class Probe:
                 self.reply(addr, rid, ok=False, error="%s needs a boolean value" % name)
                 return False
             self.reply(addr, rid, t=self.send(name, {name: value}))
+        elif name == "estop_raw":
+            raw = MALFORMED_ESTOP.get(op.get("payload"))
+            if raw is None:
+                self.reply(addr, rid, ok=False, error="estop_raw needs payload in %s" % sorted(MALFORMED_ESTOP))
+                return False
+            self.reply(addr, rid, t=self.send_raw("estop", raw))
         elif name == "ping":
             self.reply(addr, rid, t=time.monotonic(), t_ready=self.t_ready)
         elif name == "exit":

@@ -81,18 +81,18 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 | 5 | `cmd_vel` 照发 | 武装、命令新鲜时把 (v, w) 发给硬件 | m/s、rad/s，机体系；一条新命令 2 个 tick + 0.1 s 内到硬件 | `cmd_gate/cmd_vel` | L1 `C3.cmd_match` |
 | 6 | 限速 | v ∈ [−`max_reverse`（不倒车为 0）, `max_v`]，\|w\| ≤ `max_w`；后退指令绝不向前开；负 w 不被镜像 | m/s、rad/s | 档案 `kinematics` → 驱动配置 | L1 `C3.cmd_capped`、`C3.cmd_capped_neg` |
 | 7 | 阿克曼换算 | δ = atan(L·w / v)，\|δ\| ≤ `max_steering_angle`（中心角）；\|v\| ≈ 0 时不动；硬件量（内轮角等）由驱动换算 | rad | 档案 `kinematics.wheelbase`、`max_steering_angle` | L1 `C3.steer_capped`、`C3.no_turn_in_place` |
-| 8 | 启动撤防 | 启动后只听，直到显式 `arm` | — | — | L1 `C1.boot_disarmed`；崩溃重启后撤防：—（L1 去掉了重启策略，见"必须做到"第 1 条） |
+| 8 | 启动撤防 | 启动后只听，直到显式 `arm` | — | — | L1 `C1.boot_disarmed`；崩溃重启后撤防：L1 `C1.restart_disarmed`（第 3 轮：保留驱动描述的 `restart_policy`，武装行驶中 SIGKILL，Dora 重启后必须报 `armed:false`、不动，直到显式 `arm`；驱动描述没有 `restart_policy` 时 SKIP） |
 | 9 | `state` | 变化时立即发，平时 ≤ 0.2 s 一次；每条都有布尔 `armed` 和非空 `reason`；带 `error_code` 时 0 = 无故障 | ≤ 0.3 s 间隔（含调度余量） | — | L1 `C2.state_rate`；`error_code`：L4 `preflight` |
 | 10 | 武装前检查 | 底盘没准备好（无反馈、低电量、故障、遥控、急停）时拒绝，`reason` 报 `arm_refused:<原因>` | 0.5 s 内报出 | 底盘反馈 | L1 `C10.not_ready`（替身的 `not_ready` 列表） |
 | 11 | 命令超时 | 武装中最新 `cmd_vel` 超过 `cmd_timeout_s`（≤ 0.5 s）就每个 tick 发零速 | 按 min(`cmd_timeout_s`, 0.5) + 2 tick + 0.1 s 判 | 驱动配置 `cmd_timeout_s` | L1 `C4.timeout_zero` |
 | 12 | 撤防停车 | `arm:false` 后停住，之后不动、`armed:false` | 2 tick + 0.1 s | `navcmd/arm` | L1 `C5.disarm_stop`、`C11.after_disarm` |
 | 13 | 急停 | `estop:true` 停住并撤防；急停中拒绝武装；松开后要显式 `arm` 才动，`arm` 后 0.3 s 内能动 | 2 tick + 0.1 s | `navcmd/estop` | L1 `C6.estop_stop`、`C6.estop_blocks_arm`、`C11.after_estop`、`C6.rearm` |
-| 14 | 坏的急停消息 | 空、不是 JSON、没有 `estop` 键、不是布尔：按 `true` | — | — | —（参考驱动和 Hunter 驱动有单元测试；L1 没有专门的检查） |
+| 14 | 坏的急停消息 | 空、不是 JSON、没有 `estop` 键、不是布尔：按 `true` | — | — | L1 `C6.estop_malformed_empty`、`_not_json`、`_no_key`、`_not_bool`（武装行驶中各发一次，按 `C6.estop_stop` 判） |
 | 15 | 底盘侧事件 | 失联、遥控接管、底盘故障：自己撤防，`reason` 写替身声明的理由 | 1.0 s 内发现 + 2 tick + 0.1 s | 底盘反馈 | L1 `C7.base_silent`、`C7.rc_override`、`C7.base_fault`、`C11.after_<事件>`（替身的 `events`） |
 | 16 | 上游没了 | `cmd_vel`/`arm`/`estop` 的来源退出：按撤防停车，`state` 报 `armed:false` | 1.0 s（含 Dora 送达 InputClosed）+ 2 tick + 0.1 s | Dora InputClosed / NodeFailed | L1 `C8.upstream_lost` |
 | 17 | 退出前停车 | Stop、SIGTERM、SIGINT：先按撤防停车再退出，硬件最后收到零速或待机 | — | Dora Stop / 信号 | L1 `C9.stop_zero` |
-| 18 | 链路补发 | 链路断了又接回、积压的帧一起补发时，硬件最后收到零速 | 例：反馈超过 `link_fresh_s` 就发零速 | 底盘反馈 | —（审查；L4） |
-| 19 | `odom`（可选） | JSON 里程计；坐标系名不和 Super-LIO 的 `odom` → `base_footprint` 重名 | m、四元数 | — | —（现在的数据流不读它） |
+| 18 | 链路补发 | 链路断了又接回、积压的帧一起补发时，硬件最后收到零速 | 例：反馈超过 `link_fresh_s` 就发零速 | 底盘反馈 | —（审查；L4）。L1 在 vcan 上做不到：断开再接回链路要 root（`ip link set down`），而且积压帧是内核和适配器的行为，替身看不到。相关的 `C7.base_silent` / `C11.after_base_silent` 只覆盖"反馈断了就停、接回后不自己动" |
+| 19 | `odom`（可选） | JSON 里程计；坐标系名不和 Super-LIO 的 `odom` → `base_footprint` 重名 | m、四元数 | — | L1 `C2.odom_format`（只在 `node.outputs` 有 `odom` 时）：第 1 轮至少收到一条，每条字段齐全、数值有限、四元数归一，坐标系不是 `odom`、`base_footprint`、`map`，父子不同 |
 | 20 | 替身 | 独立进程，stdin/stdout JSON 行；阿克曼报 `steer`（中心角）；至少模拟 `base_silent`，`rc_override`、`base_fault` 除非 `kit.yaml` 有批准的例外 | `ready` 5 s 内 | 驱动描述 `double:` | L0 `static.double`；L1 全部 |
 | 21 | 实车 | 只读预检、武装、短距离目标、撤防、急停 | 用户逐步 go | 档案 `kit.yaml` `live` | L4 `run.py live` |
 

@@ -3,7 +3,7 @@
 
 A small Dora node that keeps docs/CHASSIS_CONTRACT.md the way tracer_dora_node does (modules/chassis/tracer_dora_node,
 src/tracer_core.cpp) and speaks the AgileX Tracer CAN protocol (tracer_can.py of the double) on a virtual CAN
-interface, so the fake Tracer base and the L1 suite serve it unchanged. With env BAD=B1..B12 it breaks exactly one
+interface, so the fake Tracer base and the L1 suite serve it unchanged. With env BAD=B1..B12, B16..B18 it breaks exactly one
 contract rule; `run.py selftest` asserts that L1 catches each one (conflib/selftest.py).
 
 Run by dora with the daemon's python (the venv: dora, pyarrow, numpy); only main() imports them, so the logic
@@ -11,11 +11,14 @@ Run by dora with the daemon's python (the venv: dora, pyarrow, numpy); only main
 
 argv[1]  JSON config (the L1 chassis_test.json): port (a vcan interface only), cmd_timeout_s, max_v, max_w,
          stop_hold_s (0.5), min_battery_v (22.0), base_silent_s (1.0), link_fresh_s (0.15)
-env      BAD     unset or empty: the reference driver; B1..B12: one violation (BADS)
-inputs   cmd_vel {"linear":{"x"},"angular":{"z"}} (missing fields 0), arm {"arm":bool}, estop {"estop":bool},
+env      BAD     unset or empty: the reference driver; B1..B12, B16..B18: one violation (BADS)
+inputs   cmd_vel {"linear":{"x"},"angular":{"z"}} (missing fields 0), arm {"arm":bool}, estop {"estop":bool} (a
+         malformed estop message -- empty, not JSON, no estop key, not a boolean -- is an e-stop: contract),
          tick (dora/timer/millis/20): the CAN socket is read (0x211, 0x221, non-blocking), 0x111 sent, state published
 outputs  state   {"mode","armed","estop","reason","control_mode","vehicle_state","error_code","battery_v","timestamp"}
-                 on every change and otherwise every 0.2 s (odom is declared by the Tracer's node block, never sent)
+                 on every change and otherwise every 0.2 s
+         odom    every tick, integrated from the base's motion state (0x221), wheel_odom -> wheel_base_footprint as
+                 tracer_dora_node
 log      <dir of argv[1]>/minimal_driver.jsonl, appended: {"t","kind":"start","bad"}, {"kind":"exit","why",
          "send_failed"}, {"kind":"error","error"} -- the selftest checks that the intended variant ran, sent every
          frame and exited cleanly, so a crash is never taken for a caught violation
@@ -39,7 +42,12 @@ The variants (each changes this one behaviour and nothing else):
   B8 no clamp to max_v / max_w             B9 an rc takeover stops as it should but reports reason "disarm"
   B10 arm accepted without base feedback (the no_base_state check skipped; base_silent still stops it next tick)
   B11 armed before an e-stop: armed again by itself on the release (no new arm)
-  B12 drives forward on a reverse command: v mirrored to +|v|, then clamped to [0, max_v] as usual"""
+  B12 drives forward on a reverse command: v mirrored to +|v|, then clamped to [0, max_v] as usual
+  B16 keeps its arm across a crash: while armed it keeps a marker file next to its config (minimal_driver.armed);
+      started again within RESTORE_S of it, it boots armed (as B1) -- a driver that restores state after a restart
+  B17 ignores a malformed estop message (as the reference driver did before 2026-11-28)
+  B18 odom in the stack's frames: odom -> base_footprint (Super-LIO's), not wheel_odom -> wheel_base_footprint"""
+import math
 import json
 import os
 import signal
@@ -54,8 +62,10 @@ DOUBLE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, DOUBLE_DIR)
 import tracer_can as tc  # noqa: E402
 
-BADS = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12")
+BADS = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "B16", "B17", "B18")
 LOG_NAME = "minimal_driver.jsonl"
+ARMED_MARKER = "minimal_driver.armed"   # B16
+RESTORE_S = 30.0                        # B16: a marker at most this old (mtime) is restored
 TICK_S = 0.02
 STATE_PERIOD_S = 0.2           # the contract's cadence (and tracer_dora_node's)
 B6_STATE_PERIOD_S = 1.0
@@ -128,8 +138,12 @@ class MinimalTracer:
     """The driver's logic: explicit times (s, one monotonic clock) and CAN frames ((can_id, data) tuples) in, frames
     to send and states to publish out. No I/O."""
 
-    def __init__(self, cfg, bad=None):
+    def __init__(self, cfg, bad=None, marker=None, restore=False):
+        """marker: B16's armed-marker path (None: none kept); restore: B16 found a fresh marker at start."""
         self.bad = parse_bad(bad)
+        self.marker = marker if self.bad == "B16" else None
+        self.odom_x = self.odom_y = self.odom_yaw = 0.0
+        self.odom_t, self.odom_seq = None, 0
         self.cmd_timeout_s = float(cfg.get("cmd_timeout_s", 0.5))
         self.stop_hold_s = float(cfg.get("stop_hold_s", 0.5))
         self.max_v, self.max_w = float(cfg.get("max_v", 0.2)), float(cfg.get("max_w", 0.6))
@@ -145,8 +159,8 @@ class MinimalTracer:
         self.base = {"control_mode": 0, "vehicle_state": 0, "error_code": 0, "battery_v": 0.0, "v": 0.0, "w": 0.0}
         self._last_key = self._last_state_t = None
         self._rearm_on_release = False     # B11: armed when the e-stop came
-        self._boot_armed = self.bad == "B1"
-        if self._boot_armed:           # B1: armed from the start, no checks
+        self._boot_armed = self.bad == "B1" or (self.marker is not None and restore)
+        if self._boot_armed:           # B1: armed from the start, no checks (B16: restored after a restart)
             self.mode = "armed"
 
     # --- inputs -----------------------------------------------------------------------------------------------------
@@ -196,9 +210,13 @@ class MinimalTracer:
         return [COMMAND_MODE]
 
     def on_estop(self, t, msg):
-        on = msg.get("estop")
+        """{"estop": bool}; anything else (msg None for an empty or non-JSON message, no estop key, not a boolean) is
+        an e-stop (contract; B17: ignored)."""
+        on = msg.get("estop") if isinstance(msg, dict) else None
         if not isinstance(on, bool):
-            return []
+            if self.bad == "B17":
+                return []
+            on = True
         was, self.estop = self.estop, on
         if on:
             if self.bad == "B11" and not was:
@@ -263,7 +281,38 @@ class MinimalTracer:
             self.standby_pending = False
             if b["control_mode"] == 1:
                 frames.append(STANDBY)
+        self._persist()
         return frames, self._state(t)
+
+    def odom(self, t):
+        """The odom message for this tick: the base's reported v, w integrated (Euler) since the last call."""
+        if self.odom_t is not None and self.base_t is not None:
+            dt = max(0.0, t - self.odom_t)
+            self.odom_x += self.base["v"] * math.cos(self.odom_yaw) * dt
+            self.odom_y += self.base["v"] * math.sin(self.odom_yaw) * dt
+            self.odom_yaw += self.base["w"] * dt
+        self.odom_t = t
+        self.odom_seq += 1
+        frame, child = ("odom", "base_footprint") if self.bad == "B18" else ("wheel_odom", "wheel_base_footprint")
+        h = self.odom_yaw / 2.0
+        return {"header": {"timestamp": t, "seq": self.odom_seq, "frame_id": frame, "child_frame_id": child},
+                "pose": {"position": {"x": self.odom_x, "y": self.odom_y, "z": 0.0},
+                         "orientation": {"x": 0.0, "y": 0.0, "z": math.sin(h), "w": math.cos(h)}},
+                "twist": {"linear": {"x": self.base["v"], "y": 0.0, "z": 0.0},
+                          "angular": {"x": 0.0, "y": 0.0, "z": self.base["w"]}}}
+
+    def _persist(self):
+        """B16: the armed marker exists exactly while armed."""
+        if self.marker is None:
+            return
+        try:
+            if self.mode == "armed":
+                if not os.path.exists(self.marker):
+                    open(self.marker, "w").close()
+            elif os.path.exists(self.marker):
+                os.remove(self.marker)
+        except OSError:
+            pass
 
     def final_frames(self, t):
         """Last resort when no tick is left and the stop sequence has not ended: 3 zeros + standby at once."""
@@ -405,7 +454,12 @@ def main(argv=None):
     import pyarrow as pa
     from dora import Node
 
-    core = MinimalTracer(cfg, bad)
+    marker = os.path.join(os.path.dirname(os.path.abspath(argv[1])), ARMED_MARKER)
+    try:
+        restore = bad == "B16" and time.time() - os.path.getmtime(marker) <= RESTORE_S
+    except OSError:
+        restore = False
+    core = MinimalTracer(cfg, bad, marker=marker, restore=restore)
     send = _Sender(sock)
     flag = {"signal": False}
 
@@ -440,7 +494,10 @@ def main(argv=None):
                 if state is not None:
                     state["timestamp"] = time.time()
                     node.send_output("state", pa.array(np.frombuffer(json.dumps(state).encode(), np.uint8)))
-            elif iid in ("cmd_vel", "arm", "estop"):
+                node.send_output("odom", pa.array(np.frombuffer(json.dumps(core.odom(t)).encode(), np.uint8)))
+            elif iid == "estop":       # a malformed estop message is an e-stop: never dropped (contract)
+                send(core.on_estop(t, decode_json(ev["value"].to_numpy())))
+            elif iid in ("cmd_vel", "arm"):
                 msg = decode_json(ev["value"].to_numpy())
                 if isinstance(msg, dict):
                     send(getattr(core, "on_" + iid)(t, msg))

@@ -25,7 +25,8 @@ def all_pass():
            "C3.cmd_capped", "C3.cmd_capped_neg", "C4.timeout_zero", "C5.disarm_stop", "C11.after_disarm", "C6.estop_stop",
            "C6.estop_blocks_arm", "C11.after_estop", "C6.rearm", "C7.base_silent", "C11.after_base_silent",
            "C7.rc_override", "C11.after_rc_override", "C7.base_fault", "C11.after_base_fault", "C8.upstream_lost",
-           "C9.stop_zero"]
+           "C9.stop_zero", "C1.restart_disarmed", "C2.odom_format", "C6.estop_malformed_empty",
+           "C6.estop_malformed_not_json", "C6.estop_malformed_no_key", "C6.estop_malformed_not_bool"]
     return [r(i) for i in ids]
 
 
@@ -38,13 +39,13 @@ def with_result(results, cid, result):
 def test_selftest_table_is_the_plans():
     assert st.SELFTEST == {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"}, "B5": {"C8"},
                            "B6": {"C2"}, "B7": {"C9"}, "B8": {"C3"}, "B9": {"C7"}, "B10": {"C10"}, "B11": {"C11"},
-                           "B12": {"C3"}, "tracer_timeout_5s": {"C4"},
+                           "B12": {"C3"}, "B16": {"C1"}, "B17": {"C6"}, "B18": {"C2"}, "tracer_timeout_5s": {"C4"},
                            "good_ackermann": set(), "B13": {"C3"}, "B14": {"C3"}, "B15": {"C3"}}
 
 
 def test_every_bad_driver_targets_one_group_of_c1_to_c11():
     bads = [k for k in st.SELFTEST if k.startswith("B")]
-    assert bads == ["B%d" % n for n in range(1, 16)]
+    assert sorted(bads, key=lambda k: int(k[1:])) == ["B%d" % n for n in range(1, 19)]
     for k in bads:
         assert len(st.SELFTEST[k]) == 1, k
         (g,) = st.SELFTEST[k]
@@ -56,8 +57,8 @@ def test_every_bad_driver_targets_one_group_of_c1_to_c11():
 
 def test_order_is_guard_good_bad_timeout_ackermann_sim():
     assert st.ORDER == ("guard", "guard_double_args", "good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8",
-                        "B9", "B10", "B11", "B12", "tracer_timeout_5s", "good_ackermann", "B13", "B14", "B15",
-                        "sim_robot_id")
+                        "B9", "B10", "B11", "B12", "B16", "B17", "B18", "tracer_timeout_5s", "good_ackermann", "B13",
+                        "B14", "B15", "sim_robot_id")
     assert set(st.L1_CASES) == set(st.SELFTEST)
 
 
@@ -72,23 +73,24 @@ def _load(path, name):
 def test_the_driver_exists_and_shares_the_log_name():
     assert st.DRIVER_PATH == DRIVER and os.path.isfile(DRIVER)
     m = _load(DRIVER, "minimal_tracer_driver_t")
-    assert m.LOG_NAME == st.DRIVER_LOG and m.BADS == tuple("B%d" % n for n in range(1, 13))
+    assert m.LOG_NAME == st.DRIVER_LOG and m.BADS == tuple("B%d" % n for n in list(range(1, 13)) + [16, 17, 18])
     assert st.ACK_DRIVER_PATH == ACK_DRIVER and os.path.isfile(ACK_DRIVER)
     a = _load(ACK_DRIVER, "minimal_ackermann_driver_t")
     assert a.LOG_NAME == st.DRIVER_LOG and a.BADS == ("B13", "B14", "B15")
 
 
-def test_selftest_table_21():
-    """21 cases; B13-B15 target C3; good_ackermann, B13-B15 run robots/ref_ackermann with the Ackermann reference
-    driver; the Tracer's 17 are as before."""
-    assert len(st.ORDER) == 21 and len(set(st.ORDER)) == 21
+def test_selftest_table_24():
+    """24 cases; B13-B15 target C3; good_ackermann, B13-B15 run robots/ref_ackermann with the Ackermann reference
+    driver; the Tracer's 20 (B16-B18 added 2026-11-28)."""
+    assert len(st.ORDER) == 24 and len(set(st.ORDER)) == 24
     assert {k: st.SELFTEST[k] for k in ("B13", "B14", "B15")} == {"B13": {"C3"}, "B14": {"C3"}, "B15": {"C3"}}
     assert st.ACK_CASES == ("good_ackermann", "B13", "B14", "B15")
     for name in st.L1_CASES:
         want = (st.ACK_ROBOT, ACK_DRIVER) if name in st.ACK_CASES else (st.ROBOT, DRIVER)
         assert st.case_kit(name) == want, name
     assert st.ACK_ROBOT == "ref_ackermann" and st.ROBOT == "tracer_mini"
-    tracer = ["guard", "guard_double_args", "good"] + ["B%d" % n for n in range(1, 13)] + ["tracer_timeout_5s"]
+    tracer = ["guard", "guard_double_args", "good"] + ["B%d" % n for n in list(range(1, 13)) + [16, 17, 18]] + \
+        ["tracer_timeout_5s"]
     assert [n for n in st.ORDER if n not in st.ACK_CASES] == tracer + ["sim_robot_id"]
     with pytest.raises(ValueError):
         st.case_kit("guard")
@@ -174,7 +176,7 @@ def test_a_driver_problem_is_never_a_catch():
 
 def test_unknown_case_is_an_error():
     with pytest.raises(ValueError):
-        st.selftest_verdict("B16", all_pass())
+        st.selftest_verdict("B99", all_pass())
 
 
 def ack_all_pass():
@@ -210,7 +212,14 @@ def test_good_ackermann_needs_the_ackermann_checks(cid):
     assert v.result == "FAIL" and v.evidence["missing_checks"] == [cid]
     assert st.selftest_verdict("good_ackermann", all_pass()).evidence["missing_checks"] == [
         "C3.steer_capped", "C3.no_turn_in_place"]
-    assert "missing_checks" not in st.selftest_verdict("good", all_pass()).evidence    # the Tracer's case as before
+    assert st.selftest_verdict("good", all_pass()).evidence["missing_checks"] == []   # the Tracer's needs are met
+
+
+@pytest.mark.parametrize("cid", ["C1.restart_disarmed", "C2.odom_format", "C6.estop_malformed_not_bool"])
+def test_good_needs_the_2026_11_28_checks(cid):
+    """good is judged with the checks added for contract items 8, 14 and 19: without them it is not good."""
+    v = st.selftest_verdict("good", [x for x in all_pass() if x.id != cid])
+    assert v.result == "FAIL" and v.evidence["missing_checks"] == [cid]
 
 
 # --- the driver's own log -------------------------------------------------------------------------------------------
@@ -221,13 +230,17 @@ def write_log(path, recs):
             f.write(json.dumps(x) + "\n")
 
 
-def runs(bad, n=2):
-    """The driver's log of n clean runs, as minimal_tracer_driver writes it (B7 leaves on Stop with no frames)."""
+def runs(bad, n=3):
+    """The driver's log of n clean runs, as minimal_tracer_driver writes it (B7 leaves on Stop with no frames); run 3
+    is killed (a start without an exit) and started again by dora (a new pid)."""
+    def ex(t):
+        return {"t": t, "kind": "exit", "why": "stop", "stop_frames": 0 if bad == "B7" else 26, "send_failed": 0}
     out = []
-    for i in range(n):
-        out += [{"t": i, "kind": "start", "bad": bad},
-                {"t": i + 0.5, "kind": "exit", "why": "stop", "stop_frames": 0 if bad == "B7" else 26,
-                 "send_failed": 0}]
+    for i in range(min(n, 2)):
+        out += [{"t": i, "kind": "start", "bad": bad, "pid": 100 + i}, ex(i + 0.5)]
+    if n >= 3:
+        out += [{"t": 2, "kind": "start", "bad": bad, "pid": 200}, {"t": 2.5, "kind": "start", "bad": bad, "pid": 201},
+                ex(2.9)]
     return out
 
 
@@ -528,23 +541,30 @@ def test_a_real_tracer_that_never_ran_is_not_caught():
     assert v.result == "FAIL" and v.evidence["caught_by"] == [] and "real Tracer did not run" in v.evidence["why"]
 
 
-def test_driver_log_needs_both_runs(tmp_path):              # run 2 is where C9 is judged
+def test_driver_log_needs_all_three_runs(tmp_path):         # run 2: C9; run 3: the kill and the restart
     write_log(tmp_path / "one.jsonl", runs("B7", n=1))
-    assert "2 runs" in st.driver_problem(str(tmp_path / "one.jsonl"), "B7")
-    write_log(tmp_path / "three.jsonl", runs("B3", n=3))
-    assert "2 runs" in st.driver_problem(str(tmp_path / "three.jsonl"), "B3")
+    assert "3 runs" in st.driver_problem(str(tmp_path / "one.jsonl"), "B7")
+    write_log(tmp_path / "two.jsonl", runs("B3", n=2))
+    assert "3 runs" in st.driver_problem(str(tmp_path / "two.jsonl"), "B3")
+    rs = runs("B3")
+    write_log(tmp_path / "four.jsonl", rs + rs[:2])
+    assert "3 runs" in st.driver_problem(str(tmp_path / "four.jsonl"), "B3")
     rs = runs("B2")
-    write_log(tmp_path / "order.jsonl", [rs[0], rs[2], rs[1], rs[3]])          # start start exit exit
+    write_log(tmp_path / "order.jsonl", [rs[0], rs[2], rs[1], rs[3]] + rs[4:])  # start start exit exit
     assert st.driver_problem(str(tmp_path / "order.jsonl"), "B2") is not None
+    rs = runs("B2")
+    rs[5] = dict(rs[5], pid=rs[4]["pid"])                                       # run 3 never restarted
+    write_log(tmp_path / "pid.jsonl", rs)
+    assert "not restarted" in st.driver_problem(str(tmp_path / "pid.jsonl"), "B2")
 
 
 def test_driver_log_b7_must_leave_run_2_by_the_stop_path(tmp_path):
     rs = runs("B7")
-    rs[-1] = dict(rs[-1], why="stream_end")
+    rs[3] = dict(rs[3], why="stream_end")                                       # run 2's exit
     write_log(tmp_path / "a.jsonl", rs)
     assert "Stop path" in st.driver_problem(str(tmp_path / "a.jsonl"), "B7")
     rs = runs("B7")
-    rs[-1] = dict(rs[-1], stop_frames=26)                                       # ran the stop sequence after all
+    rs[3] = dict(rs[3], stop_frames=26)                                         # ran the stop sequence after all
     write_log(tmp_path / "b.jsonl", rs)
     assert "Stop path" in st.driver_problem(str(tmp_path / "b.jsonl"), "B7")
     write_log(tmp_path / "c.jsonl", runs("B7"))

@@ -17,6 +17,10 @@ Cases, in this order (ORDER), each a CheckResult selftest.<case> (level 0):
   good_ackermann     the Ackermann reference kit (ACK_CASES: robots/ref_ackermann, a made-up test protocol on vcan0)
                      with tools/conformance/selftest/minimal_ackermann_driver.py: judged as good (every C check PASS,
                      C3 with C3.steer_capped and C3.no_turn_in_place)
+  B16 .. B18         the Tracer driver again (added 2026-11-28 with the checks they prove): B16 C1
+                     (C1.restart_disarmed: restores its arm after a crash and restart), B17 C6
+                     (C6.estop_malformed_*: ignores a malformed estop message), B18 C2 (C2.odom_format: odom in the
+                     stack's own frames odom -> base_footprint)
   B13 .. B15         the Ackermann driver with env BAD=Bn: a C3 check FAILs -- B13 C3.steer_capped (no steer clamp),
                      B14 C3.cmd_capped_neg (no reverse cap at max_reverse), B15 C3.no_turn_in_place (v = 0, w != 0:
                      creeps forward)
@@ -62,16 +66,24 @@ TIMEOUT_5S = 5.0
 # all PASS
 SELFTEST = {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"}, "B5": {"C8"}, "B6": {"C2"},
             "B7": {"C9"}, "B8": {"C3"}, "B9": {"C7"}, "B10": {"C10"}, "B11": {"C11"}, "B12": {"C3"},
+            "B16": {"C1"}, "B17": {"C6"}, "B18": {"C2"},
             "tracer_timeout_5s": {"C4"},
             "good_ackermann": set(), "B13": {"C3"}, "B14": {"C3"}, "B15": {"C3"}}
 GOODS = ("good", "good_ackermann")           # judged as good: every C check PASS, every group present
-GOOD_NEEDS = {"good_ackermann": ("C3.steer_capped", "C3.no_turn_in_place")}  # and these checks among them
+GOOD_NEEDS = {"good": ("C1.restart_disarmed", "C2.odom_format", "C6.estop_malformed_empty",
+                       "C6.estop_malformed_not_json", "C6.estop_malformed_no_key", "C6.estop_malformed_not_bool"),
+              "good_ackermann": ("C3.steer_capped", "C3.no_turn_in_place", "C1.restart_disarmed",
+                                 "C6.estop_malformed_empty")}  # and these checks among them
 ACK_CASES = ("good_ackermann", "B13", "B14", "B15")      # ACK_ROBOT with ACK_DRIVER_PATH (case_kit)
-L1_CASES = ("good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12",
+L1_CASES = ("good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "B16", "B17", "B18",
             "tracer_timeout_5s") + ACK_CASES
-ORDER = ("guard", "guard_double_args") + L1_CASES + ("sim_robot_id",)     # 21 cases
+ORDER = ("guard", "guard_double_args") + L1_CASES + ("sim_robot_id",)     # 24 cases
 C_GROUPS = tuple("C%d" % n for n in range(1, 12))
-RUNS = 2                                     # chassis_suite.run_case: run 1 (C1-C8, C10, C11) and run 2 (C9)
+RUNS = 3                                     # chassis_suite.run_case: run 1 (C1-C8, C10, C11), run 2 (C9), run 3
+                                             # (C1.restart_disarmed: killed once, restarted by dora)
+# the driver log's start / exit records: runs 1 and 2 start and exit; run 3 starts, is killed (no exit), starts again
+# and exits
+DRIVER_SEQ = ["start", "exit", "start", "exit", "start", "start", "exit"]
 # the real Tracer ran: at boot (C1), passing commands before the C4 window (C3.cmd_match), stopping after it (C5)
 LIVENESS = {"tracer_timeout_5s": ("C1.boot_disarmed", "C3.cmd_match", "C5.disarm_stop")}
 
@@ -96,6 +108,9 @@ WHAT = {
     "B13": "Ackermann: no clamp of the steering angle to max_steering_angle (input cmd_vel)",
     "B14": "Ackermann: reverse not capped at max_reverse (input cmd_vel)",
     "B15": "Ackermann: v = 0, w != 0 creeps forward at 0.05 m/s (no turning in place)",
+    "B16": "restores its arm after a crash and restart (contract rule 1)",
+    "B17": "ignores a malformed estop message (input estop: taken as an e-stop)",
+    "B18": "odom in the stack's frames odom -> base_footprint (output odom)",
     "sim_robot_id": "the sim bridge with a wrong robot_id (S3)",
 }
 
@@ -177,8 +192,8 @@ def _read_jsonl(path):
 
 def driver_problem(log_path, bad):
     """None when the minimal driver's log shows exactly RUNS clean runs of variant bad (None = the reference driver):
-    start, exit, start, exit, every start with that BAD, no error, no failed CAN send, and for B7 run 2 (C9) left by
-    the Stop path (why "stop", no stop frames). Otherwise why not."""
+    DRIVER_SEQ (run 3: killed, started again by dora as a new process), every start with that BAD, no error, no failed
+    CAN send, and for B7 run 2 (C9) left by the Stop path (why "stop", no stop frames). Otherwise why not."""
     try:
         recs = _read_jsonl(log_path)
     except OSError:
@@ -194,15 +209,18 @@ def driver_problem(log_path, bad):
         return "the minimal driver failed: %s (%s)" % (str(errors[0].get("error"))[:200], log_path)
     exits = [r for r in recs if r.get("kind") == "exit"]
     seq = [r["kind"] for r in recs if r.get("kind") in ("start", "exit")]
-    if seq != ["start", "exit"] * RUNS:
-        return ("the minimal driver started %d times and exited cleanly %d times (%s); each case needs %d runs that "
-                "start and exit cleanly (crashed, killed or never started; %s)"
-                % (len(starts), len(exits), " ".join(seq), RUNS, log_path))
+    if seq != DRIVER_SEQ:
+        return ("the minimal driver started %d times and exited cleanly %d times (%s); each case needs %d runs: %s "
+                "(crashed, killed out of turn or never started; %s)"
+                % (len(starts), len(exits), " ".join(seq), RUNS, " ".join(DRIVER_SEQ), log_path))
+    if starts[2].get("pid") == starts[3].get("pid"):
+        return "run 3: the minimal driver was not restarted as a new process (pid %s; %s)" % (starts[2].get("pid"),
+                                                                                             log_path)
     failed = sum(r.get("send_failed") or 0 for r in exits if isinstance(r.get("send_failed"), int))
     if failed:
         return "the minimal driver could not send %d CAN frames (%s)" % (failed, log_path)
     if bad == "B7":
-        last = exits[-1]
+        last = exits[1]                # run 2's
         if last.get("why") != "stop" or last.get("stop_frames") != 0:
             return ("B7 did not leave run 2 by its Stop path (why %r, stop_frames %r; want 'stop', 0; %s)"
                     % (last.get("why"), last.get("stop_frames"), log_path))

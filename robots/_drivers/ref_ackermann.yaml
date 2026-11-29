@@ -18,6 +18,9 @@ config:                           # gen/chassis.json = default <- robot chassis.
 # no bringup_link_param: no real link to wait for (the driver accepts only a vcan interface)
 node:                             # the dataflow node block; its id is the profile's chassis.node_id
   path: ../../tools/conformance/selftest/minimal_ackermann_driver.py
+  restart_policy: on-failure      # a crash restarts it, disarmed (contract rule 1; L1 C1.restart_disarmed)
+  restart_delay: 1.0
+  max_restart_delay: 10.0
   args: "@GEN@/chassis.json"
   inputs:
     cmd_vel: cmd_gate/cmd_vel

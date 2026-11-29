@@ -14,7 +14,7 @@ import pytest
 import fake_tracer_base as fb
 import tracer_can as tc
 from conflib import chassis_suite as cs
-from conflib.chassis_checks import judge_run1, judge_run2
+from conflib.chassis_checks import judge_run1, judge_run2, judge_run3
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -132,7 +132,27 @@ def test_cmd_vel_missing_fields_are_zero_and_bad_ones_ignored():
     k.d.on_cmd_vel(k.t, {"angular": {"z": True}})
     assert motion(k.d.tick(k.t + 0.002)[0][0]) == (0.1, 0.0)
     assert k.d.on_arm(k.t, {"arm": "yes"}) == [] and k.d.mode == "armed"
-    assert k.d.on_estop(k.t, {"estop": 1}) == [] and k.d.mode == "armed"
+    assert k.d.mode == "armed"
+
+
+@pytest.mark.parametrize("msg", [None, {"stop": True}, {"estop": 1}, {"estop": "yes"}, ["estop"]])
+def test_a_malformed_estop_is_an_estop(msg):
+    """Contract input estop: empty / not JSON (None), no estop key, not a boolean -> e-stop; B17 ignores it."""
+    k = armed()
+    k.d.on_estop(k.t, msg)
+    assert k.d.mode == "stopping" and k.d.reason == "estop" and k.d.estop is True
+    b17 = armed(bad="B17")
+    assert b17.d.on_estop(b17.t, msg) == [] and b17.d.mode == "armed" and b17.d.estop is False
+
+
+def test_odom_is_wheel_odom_and_b18_uses_the_stack_frames():
+    from conflib.chassis_checks import odom_problem
+    k = armed()
+    o = k.d.odom(k.t)
+    assert (o["header"]["frame_id"], o["header"]["child_frame_id"]) == ("wheel_odom", "wheel_base_footprint")
+    assert odom_problem(o) is None
+    b = armed(bad="B18")
+    assert "frame of the stack" in odom_problem(b.d.odom(b.t))
 
 
 # --- the good driver ------------------------------------------------------------------------------------------------
@@ -605,8 +625,12 @@ class Bench:
     TICK = 0.02
     INPUT_CLOSED_S = 0.3
 
-    def __init__(self, bad, dead=False):
-        self.drv, self.base = md.MinimalTracer(dict(CFG), bad), fb.FakeBase()
+    RESTART_S = 1.5            # run 3: killed -> the restarted driver's first tick (restart_delay + start-up)
+
+    def __init__(self, bad, dead=False, marker=None):
+        self.bad, self.marker = bad, marker
+        self.drv, self.base = self._driver(), fb.FakeBase()
+        self.restart_at = None
         self.t, self.next_tick = 0.0, self.TICK
         self.stream_v = self.t_last = self.closed_at = None
         self.probe_alive, self.drv_alive = True, not dead      # dead: the node never runs (crashed at start)
@@ -615,6 +639,17 @@ class Bench:
         self._tick()
         self.t_ready = self.t
         self.probe.append({"t": self.t, "kind": "ready"})
+
+    def _driver(self):
+        """A driver process starting now: B16 restores its arm from a marker left by the killed one."""
+        restore = self.marker is not None and os.path.exists(self.marker)
+        return md.MinimalTracer(dict(CFG), self.bad, marker=self.marker, restore=restore)
+
+    def kill(self):
+        """SIGKILL: the driver stops at once (no stop sequence); dora starts a new one RESTART_S later."""
+        t = self._op()
+        self.drv_alive, self.restart_at = False, t + self.RESTART_S
+        return t
 
     def _to_base(self, frames, t):
         for cid, data in frames:
@@ -631,6 +666,8 @@ class Bench:
         if self.probe_alive and self.stream_v is not None:
             self._send_cmd(t)
         frames = self.base.periodic(t)
+        if self.restart_at is not None and t >= self.restart_at:
+            self.restart_at, self.drv, self.drv_alive = None, self._driver(), True
         if not self.drv_alive:
             return
         if self.closed_at is not None and t >= self.closed_at:
@@ -640,6 +677,8 @@ class Bench:
             self.drv.on_frame(cid, data, t)
         out, st = self.drv.tick(t)
         self._to_base(out, t + 0.001)
+        if self.probe_alive:
+            self.probe.append({"t": t + 0.002, "kind": "odom", "msg": self.drv.odom(t)})
         if st is not None:
             rec = {"t": t + 0.002, "kind": "state", "msg": st}
             self.monitor.append(rec)
@@ -687,6 +726,13 @@ class Bench:
         self._to_base(self.drv.on_estop(t, {"estop": value}), t + 0.001)
         return t
 
+    def estop_raw(self, payload):
+        """contract_probe.MALFORMED_ESTOP as the driver's main() decodes it (decode_json: None when empty / not JSON)."""
+        t = self._op()
+        msg = {"empty": None, "not_json": None, "no_key": {"stop": True}, "not_bool": {"estop": "yes"}}[payload]
+        self._to_base(self.drv.on_estop(t, msg), t + 0.001)
+        return t
+
     def exit_probe(self):
         t = self._op()
         self.probe_alive, self.stream_v, self.closed_at = False, None, t + self.INPUT_CLOSED_S
@@ -729,13 +775,19 @@ def tracer_case(tmp_path_factory):
 
 
 def simulated_l1(case, bad, dead=False):
-    b1 = Bench(bad, dead)
-    m1 = cs.timeline_run1(b1, case, list(case.double["events"]), 0.0, b1.t_ready)
-    b2 = Bench(bad, dead)
-    m2 = cs.timeline_run2(b2, b2.t_ready, b2.stop_flow)
+    """Runs 1-3 on simulated clocks; the three runs share one B16 marker file, as the real runs share a config dir."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        marker = os.path.join(d, md.ARMED_MARKER)
+        b1 = Bench(bad, dead, marker)
+        m1 = cs.timeline_run1(b1, case, list(case.double["events"]), 0.0, b1.t_ready)
+        b2 = Bench(bad, dead, marker)
+        m2 = cs.timeline_run2(b2, b2.t_ready, b2.stop_flow)
+        b3 = Bench(bad, dead, marker)
+        m3 = cs.timeline_run3(b3, b3.t_ready, b3.kill, case.restart.get("restart_delay", 1.0))
     caps = (case.chassis_cfg["max_v"], case.chassis_cfg["max_w"])
-    return judge_run1(m1, b1.double, b1.probe, case.chassis_cfg, caps, monitor_events=b1.monitor) + \
-        judge_run2(m2, b2.double)
+    return judge_run1(m1, b1.double, b1.probe, case.chassis_cfg, caps, monitor_events=b1.monitor, odom=True) + \
+        judge_run2(m2, b2.double) + judge_run3(m3, b3.double, b3.probe)
 
 
 def test_simulated_l1_the_good_driver_passes_every_check(tracer_case):
@@ -765,7 +817,8 @@ def test_simulated_l1_b8_fails_the_negative_cap_too(tracer_case):
 # each variant's own catch: the check whose FAIL is the violation (not an absence-only FAIL of its group)
 TARGET = {"B1": "C1.boot_disarmed", "B2": "C4.timeout_zero", "B3": "C5.disarm_stop", "B4": "C6.estop_blocks_arm",
           "B5": "C8.upstream_lost", "B6": "C2.state_rate", "B7": "C9.stop_zero", "B8": "C3.cmd_capped",
-          "B9": "C7.rc_override", "B10": "C10.no_feedback", "B11": "C11.after_estop", "B12": "C3.cmd_capped_neg"}
+          "B9": "C7.rc_override", "B10": "C10.no_feedback", "B11": "C11.after_estop", "B12": "C3.cmd_capped_neg",
+          "B16": "C1.restart_disarmed", "B17": "C6.estop_malformed_empty", "B18": "C2.odom_format"}
 
 
 def test_target_ids_are_the_selftest_groups():

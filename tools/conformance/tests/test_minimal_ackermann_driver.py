@@ -19,7 +19,7 @@ import ackermann_can as ac
 import fake_ackermann_base as fb
 import minimal_ackermann_driver as md
 from conflib import chassis_suite as cs
-from conflib.chassis_checks import judge_run1, judge_run2, steer_to_w
+from conflib.chassis_checks import judge_run1, judge_run2, judge_run3, steer_to_w
 from conflib.report import EnvError
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
@@ -432,7 +432,10 @@ class Bench:
     TICK = 0.02
     INPUT_CLOSED_S = 0.3
 
+    RESTART_S = 1.5            # run 3: killed -> the restarted driver's first tick
+
     def __init__(self, cfg, bad, dead=False):
+        self.cfg, self.bad, self.restart_at = cfg, bad, None
         self.drv, self.base = md.MinimalAckermann(dict(cfg), bad), fb.FakeAckermannBase()
         self.t, self.next_tick = 0.0, self.TICK
         self.stream_v = self.t_last = self.closed_at = None
@@ -458,6 +461,8 @@ class Bench:
         if self.probe_alive and self.stream_v is not None:
             self._send_cmd(t)
         frames = self.base.periodic(t)
+        if self.restart_at is not None and t >= self.restart_at:
+            self.restart_at, self.drv, self.drv_alive = None, md.MinimalAckermann(dict(self.cfg), self.bad), True
         if not self.drv_alive:
             return
         if self.closed_at is not None and t >= self.closed_at:
@@ -512,6 +517,17 @@ class Bench:
         self._to_base(self.drv.on_estop(t, {"estop": value}), t + 0.001)
         return t
 
+    def estop_raw(self, payload):
+        t = self._op()
+        msg = {"empty": None, "not_json": None, "no_key": {"stop": True}, "not_bool": {"estop": "yes"}}[payload]
+        self._to_base(self.drv.on_estop(t, msg), t + 0.001)
+        return t
+
+    def kill(self):
+        t = self._op()
+        self.drv_alive, self.restart_at = False, t + self.RESTART_S
+        return t
+
     def exit_probe(self):
         t = self._op()
         self.probe_alive, self.stream_v, self.closed_at = False, None, t + self.INPUT_CLOSED_S
@@ -561,9 +577,12 @@ def simulated_l1(case, bad, dead=False):
     m1 = cs.timeline_run1(b1, case, list(case.double["events"]), 0.0, b1.t_ready)
     b2 = Bench(case.chassis_cfg, bad, dead)
     m2 = cs.timeline_run2(b2, b2.t_ready, b2.stop_flow)
+    b3 = Bench(case.chassis_cfg, bad, dead)
+    m3 = cs.timeline_run3(b3, b3.t_ready, b3.kill, case.restart.get("restart_delay", 1.0))
     d1, d2 = steer_to_w(b1.double, ack["wheelbase"]), steer_to_w(b2.double, ack["wheelbase"])
     return judge_run1(m1, d1, b1.probe, case.chassis_cfg, cs._caps(case), monitor_events=b1.monitor,
-                      ackermann=ack) + judge_run2(m2, d2)
+                      ackermann=ack) + judge_run2(m2, d2) + \
+        judge_run3(m3, steer_to_w(b3.double, ack["wheelbase"]), b3.probe)
 
 
 def test_ack_case_is_the_reference_kit(ack_case):

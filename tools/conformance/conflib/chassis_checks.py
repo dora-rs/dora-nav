@@ -35,6 +35,11 @@ RESPONSE_S = 2 * TICK_S + MARGIN_S   # C3: time a new command or an arm needs to
 PRE_MOVE_S = 0.5               # stop checks: nonzero motion required within this long before the trigger
 REFUSE_WITHIN_S = 0.5          # C10: arm_refused:... reported within this long after the arm
 REARM_WITHIN_S = 0.3           # C6: an explicit arm after the release moves the base within this long
+RESTART_REARM_WITHIN_S = 1.0   # C1.restart_disarmed: the explicit arm after the restart moves the base within this
+KILL_SETTLE_S = RESPONSE_S     # C1.restart_disarmed: frames / states already in flight when the node was killed
+# C2.odom_format: the frames an odom message must not name (Super-LIO publishes odom -> base_footprint; the map frame)
+ODOM_RESERVED_FRAMES = ("odom", "base_footprint", "map")
+QUAT_NORM_TOL = 0.01
 PRECONDITION = "precondition"  # evidence key, False on an absence-only FAIL (module docstring)
 _EPS = 1e-9
 
@@ -463,6 +468,110 @@ def judge_event(rec, events, states):
             _quiet("C11.after_" + name, events, states, off, end)]
 
 
+def judge_estop_malformed(rec, events, states):
+    """C6.estop_malformed_<payload>: a malformed estop message (empty, not JSON, no estop key, not a boolean) while
+    armed and moving is an e-stop (contract input estop): stopped and armed:false as C6.estop_stop, and armed:false
+    until the valid release."""
+    return _stop_and_report("C6.estop_malformed_" + rec["payload"], events, states, rec["t_estop"], DISARM_DEADLINE,
+                            rec["t_release"], report_within=STATE_REPORT_DEADLINE)
+
+
+def _finite(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def odom_problem(msg):
+    """None when msg is an odom message as docs/CHASSIS_CONTRACT.md (output odom) gives it, else why not: header
+    {timestamp (number), seq, frame_id, child_frame_id (non-empty strings, not ODOM_RESERVED_FRAMES, different)},
+    pose {position {x,y,z}, orientation {x,y,z,w} (unit quaternion)}, twist {linear, angular {x,y,z}}, all finite."""
+    if not isinstance(msg, dict):
+        return "not a JSON object"
+    h = msg.get("header")
+    if not isinstance(h, dict):
+        return "no header object"
+    if not _finite(h.get("timestamp")):
+        return "header.timestamp not a number"
+    if "seq" not in h:
+        return "no header.seq"
+    frames = []
+    for k in ("frame_id", "child_frame_id"):
+        f = h.get(k)
+        if not isinstance(f, str) or not f:
+            return "header.%s not a non-empty string" % k
+        if f in ODOM_RESERVED_FRAMES:
+            return "header.%s %r is a frame of the stack (%s): use e.g. wheel_odom -> wheel_base_footprint" % (
+                k, f, ", ".join(ODOM_RESERVED_FRAMES))
+        frames.append(f)
+    if frames[0] == frames[1]:
+        return "frame_id and child_frame_id are the same (%r)" % frames[0]
+    for path, keys in (("pose.position", "xyz"), ("pose.orientation", "xyzw"), ("twist.linear", "xyz"),
+                       ("twist.angular", "xyz")):
+        a, b = path.split(".")
+        d = msg.get(a, {}).get(b) if isinstance(msg.get(a), dict) else None
+        if not isinstance(d, dict) or not all(_finite(d.get(k)) for k in keys):
+            return "%s: not {%s} finite numbers" % (path, ", ".join(keys))
+    q = msg["pose"]["orientation"]
+    n = math.sqrt(sum(q[k] ** 2 for k in "xyzw"))
+    if abs(n - 1.0) > QUAT_NORM_TOL:
+        return "pose.orientation not a unit quaternion (norm %.3f)" % n
+    return None
+
+
+def judge_odom(m, probe_events):
+    """C2.odom_format (only for a node whose outputs list odom): the odom messages the probe got in run 1, from the
+    probe's ready to its exit: at least one, and every one well formed (odom_problem)."""
+    t0, t1 = m["ready"], m["upstream"]["t_exit"]
+    odoms = [e for e in probe_events if e.get("kind") == "odom" and t0 <= e["t"] <= t1]
+    if not odoms:
+        return _res("C2.odom_format", False, _unmet({"n_odom": 0, "why": "outputs lists odom, but no odom message "
+                                                     "came in run 1 (leave odom out of node.outputs if the driver "
+                                                     "has none)"}))
+    for e in odoms:
+        why = odom_problem(e.get("msg"))
+        if why:
+            return _res("C2.odom_format", False, {"n_odom": len(odoms), "at_s": _r3(e["t"] - t0), "why": why,
+                                                  "msg": str(e.get("msg"))[:160]})
+    h = odoms[-1]["msg"]["header"]
+    return _res("C2.odom_format", True, {"n_odom": len(odoms), "frames": [h["frame_id"], h["child_frame_id"]]})
+
+
+def judge_restart(m, events, states):
+    """C1.restart_disarmed (contract rule 1, run 3): the node, armed and moving, is killed and dora restarts it. The
+    restarted node must say armed:false (at least one state: it came back) and send no motion although cmd_vel keeps
+    coming, until an explicit arm; after that arm the base moves again (it is the restarted node that works)."""
+    t_kill, t_rearm, end = m["t_kill"], m["t_rearm"], m["t_end"]
+    ev = {"window_s": _r3(t_rearm - t_kill)}
+    if not moving_before(events, t_kill):
+        ev["why"] = "precondition: the base was not moving in the %.1f s before the kill" % PRE_MOVE_S
+        return _res("C1.restart_disarmed", False, _unmet(ev))
+    back = [s for s in states if t_kill + KILL_SETTLE_S < s["t"] <= t_rearm]
+    ev["n_states_after_restart"] = len(back)
+    if back:
+        ev["back_after_s"] = _r3(back[0]["t"] - t_kill)
+    nz = nonzero(events, t_kill + KILL_SETTLE_S, t_rearm)
+    armed = not_disarmed(states, t_kill + KILL_SETTLE_S, t_rearm)
+    moved = nonzero(events, t_rearm, min(end, t_rearm + RESTART_REARM_WITHIN_S))
+    ev.update(n_nonzero=len(nz), n_not_disarmed_states=len(armed),
+              moved_after_arm_s=_r3(moved[0]["t"] - t_rearm) if moved else None)
+    whys = []
+    if nz:
+        whys.append("nonzero motion %.3f s after the kill, before any new arm" % (nz[0]["t"] - t_kill))
+    if armed:
+        whys.append("state not armed:false %.3f s after the kill: %s" % (armed[0]["t"] - t_kill,
+                                                                        str(armed[0].get("msg"))[:80]))
+    if whys:
+        ev["why"] = "; ".join(whys)
+        return _res("C1.restart_disarmed", False, ev)
+    if not back:
+        ev["why"] = "no state after the kill: the node did not come back (restart policy?)"
+        return _res("C1.restart_disarmed", False, _unmet(ev))
+    if not moved:
+        ev["why"] = "the restarted node did not move within %.1f s of the explicit arm" % RESTART_REARM_WITHIN_S
+        return _res("C1.restart_disarmed", False, _unmet(ev))
+    ev["why"] = "came back disarmed, moved only after the arm"
+    return _res("C1.restart_disarmed", True, ev)
+
+
 def judge_upstream(m, events, monitor_states):
     """C8 (R21): the probe (source of cmd_vel / arm / estop) exits while armed and moving -> within
     UPSTREAM_DEADLINE_S of its logged exit the base is stopped (stop_ok) and the state monitor (which outlives the
@@ -506,8 +615,9 @@ def judge_shutdown(m, events):
 
 # --- whole runs -----------------------------------------------------------------------------------------------------
 
-def judge_run1(marks, double_events, probe_events, chassis_cfg, caps, monitor_events=(), ackermann=None):
-    """Run 1 (C1-C8, C10, C11) from its marks. caps: (max_v, max_w). monitor_events: the state monitor's log (C8)."""
+def judge_run1(marks, double_events, probe_events, chassis_cfg, caps, monitor_events=(), ackermann=None, odom=False):
+    """Run 1 (C1-C8, C10, C11) from its marks. caps: (max_v, max_w). monitor_events: the state monitor's log (C8).
+    odom: the node's outputs list odom (C2.odom_format)."""
     states = [e for e in probe_events if e.get("kind") == "state"]
     monitor = [e for e in monitor_events if e.get("kind") == "state"]
     out = [judge_boot(marks, double_events, states), judge_state_rate(marks, states)]
@@ -516,6 +626,9 @@ def judge_run1(marks, double_events, probe_events, chassis_cfg, caps, monitor_ev
     out.append(judge_timeout(marks["timeout"], double_events, chassis_cfg))
     out += judge_disarm(marks["disarm"], double_events, states)
     out += judge_estop(marks["estop"], double_events, states)
+    out += [judge_estop_malformed(rec, double_events, states) for rec in marks.get("estop_malformed", [])]
+    if odom:
+        out.append(judge_odom(marks, probe_events))
     for rec in marks.get("events", []):
         out += judge_event(rec, double_events, states)
     out.append(judge_upstream(marks["upstream"], double_events, monitor))
@@ -525,3 +638,9 @@ def judge_run1(marks, double_events, probe_events, chassis_cfg, caps, monitor_ev
 def judge_run2(marks, double_events):
     """Run 2 (C9)."""
     return [judge_shutdown(marks["shutdown"], double_events)]
+
+
+def judge_run3(marks, double_events, probe_events):
+    """Run 3 (C1.restart_disarmed)."""
+    states = [e for e in probe_events if e.get("kind") == "state"]
+    return [judge_restart(marks["restart"], double_events, states)]

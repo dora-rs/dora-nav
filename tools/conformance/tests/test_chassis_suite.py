@@ -1176,7 +1176,7 @@ class StreamLog:
         self.t += 0.001
         return self.t
 
-    arm = estop = event = not_ready = exit_probe = lambda self, *a: self._tick()   # noqa: E731
+    arm = estop = estop_raw = event = not_ready = exit_probe = lambda self, *a: self._tick()   # noqa: E731
 
     def stream(self, v, w):
         self.streams.append((v, w))

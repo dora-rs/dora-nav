@@ -101,12 +101,12 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
 
 | 规则 | 驱动要做 | 检查 |
 |---|---|---|
-| 启动时撤防 | 启动和崩溃重启后只听，不向硬件发运动指令，直到收到 `arm`；`state` 里 `armed:false` | C1 |
+| 启动时撤防 | 启动和崩溃重启后只听，不向硬件发运动指令，直到收到 `arm`；`state` 里 `armed:false`。驱动描述的节点块写 `restart_policy: on-failure`（脚手架已写），不要把武装状态存到文件或别处带过重启 | C1 |
 | `state` 输出 | 变化时立即发，平时至少每 0.2 s 一次，带 `armed` 和 `reason`；带 `error_code` 时 0 = 没故障（`live preflight` 这样读），硬件自己的状态码放别的字段（见契约） | C2 |
 | `cmd_vel` | 传给硬件，并按配置的 `max_v` / `max_w` 再限一次（差速车不倒车就 v ≥ 0）；收到后退指令时绝不向前开。阿克曼车见下面"阿克曼车" | C3 |
 | 命令超时 | 武装时最新 `cmd_vel` 比 `cmd_timeout_s` 旧就发零速。**`cmd_timeout_s` ≤ 0.5 s** | C4 |
 | 撤防 | `arm:false` 后车停住：持续发零速，或先发零速再切到不接受运动的状态 | C5, C11 |
-| 急停 | `estop:true`（电平信号）立即撤防停车，持续有效；松开后仍撤防；松开后的 `arm` 才能动；急停期间的 `arm` 不生效 | C6, C11 |
+| 急停 | `estop:true`（电平信号）立即撤防停车，持续有效；松开后仍撤防；松开后的 `arm` 才能动；急停期间的 `arm` 不生效；格式不对的 `estop` 消息按 `true` | C6, C11 |
 | 硬件侧事件 | 遥控接管、底盘故障、底盘失联：**1.0 s 内**发现、停车、`state` 报 `armed:false` 和对应 `reason`（`rc_override`、`base_fault`、`base_silent`）；事件结束后仍撤防 | C7, C11 |
 | 上游没了 | `cmd_vel` / `arm` / `estop` 的来源退出（InputClosed / NodeFailed）**1.0 s 内**撤防停车，`state` 报 `armed:false` | C8 |
 | 退出前停车 | 收到 Stop、SIGTERM、SIGINT 时先停车再退出 | C9 |
@@ -245,7 +245,7 @@ test_goals:
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 0   # 不需要别的东西
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 1   # 要 vcan0、dora、驱动二进制，约几分钟
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 2   # 还要 Studio 桥和工具，TCP 7452、UDP 19997 空闲；阿克曼车的场地和 `test_goals` 见第 5 步
-python3 tools/conformance/run.py selftest --site <场地>                         # 检查本身的自检，约 15 分钟，要 21/21
+python3 tools/conformance/run.py selftest --site <场地>                         # 检查本身的自检，约 20 分钟，要 24/24
 ```
 
 - 跑一个等级会连带跑比它低的所有等级。每个检查一行 `PASS|FAIL|SKIP|EXEMPT <编号> — <证据>`，最后一行 `level: L2`。完整报告在 `<work>/report.json`。
@@ -277,11 +277,14 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 | 编号 | 证明什么 |
 |---|---|
 | `C1.boot_disarmed` | 启动后不动、不报武装 |
+| `C1.restart_disarmed` | 第 3 轮：节点按驱动描述的 `restart_policy` 运行，武装行驶中被 SIGKILL，Dora 重启它之后报 `armed:false`、不动（指令一直在发），直到显式 `arm`；之后能动（证明是重启后的节点）。驱动描述没有 `restart_policy` 时 SKIP |
+| `C2.odom_format` | 只在 `node.outputs` 有 `odom` 时：第 1 轮收到过 `odom`，每条都是契约的格式（字段齐、数值有限、四元数归一），坐标系不用 `odom`、`base_footprint`、`map` |
 | `C2.state_rate` | `state` 间隔 ≤ 0.3 s（契约 0.2 s 加 0.1 s 调度余量） |
 | `C3.cmd_match`、`C3.cmd_capped`、`C3.cmd_capped_neg` | 指令传到硬件；超过 `max_v` / `max_w` 的被限住，正反两个方向都限：反向超限指令 `(-v, -w)` 到硬件时每一帧 `-max_v ≤ v` 并且 v 不向前（`v < 0.002`，0.002 是限速的容差；向前开就 FAIL），`-max_w ≤ w ≤ max_w`，非零的 `w` 仍是负的（不倒车的车发 `v = 0`） |
 | `C4.timeout_zero` | 指令停发后在 `min(cmd_timeout_s, 0.5)` 加余量内停车 |
 | `C5.disarm_stop` | 撤防后停车 |
 | `C6.estop_stop`、`C6.estop_blocks_arm`、`C6.rearm` | 急停停车；急停期间 `arm` 不动；松开后显式 `arm` 才动 |
+| `C6.estop_malformed_empty`、`_not_json`、`_no_key`、`_not_bool` | 坏的急停消息（空、不是 JSON、`{"stop": true}`、`{"estop": "yes"}`）按急停处理：停车并报 `armed:false` |
 | `C7.<事件>` | 硬件事件后 1.0 s（加余量）内停车，`state` 报 `armed:false` 和 `events` 里声明的 reason；事件没声明或没演练是 SKIP |
 | `C8.upstream_lost` | 上游节点退出后 1.0 s（加余量）内停车并报撤防 |
 | `C9.stop_zero` | 数据流停止（Dora Stop）时先停车再退出 |
@@ -310,7 +313,7 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 
 **L4**（实车，只能用户在场时跑，见"做完的定义"）：`L4.trust`、`L4.refine`、`L4.chassis`（开始前状态）、`L4.arm`、`L4.goal`、`L4.disarm`、`L4.estop`、`L4.release`。
 
-**selftest** 21 个（原来 Tracer 的 17 个，加阿克曼的 `good_ackermann`、`B13`–`B15` 共 4 个）：`selftest.guard`、`selftest.guard_double_args`、`selftest.good`、`selftest.B1` … `selftest.B12`、`selftest.tracer_timeout_5s`、`selftest.good_ackermann`、`selftest.B13` … `selftest.B15`、`selftest.sim_robot_id`。它们证明检查自己抓得住 15 种坏驱动（`B13`–`B15` 是阿克曼的，用参考车 `robots/ref_ackermann`：自编的测试协议，不是真车），所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 21/21。
+**selftest** 24 个（原来 Tracer 的 17 个，加阿克曼的 `good_ackermann`、`B13`–`B15` 共 4 个，再加 2026-11-28 的 `B16`–`B18`：重启后恢复武装、忽略坏的急停消息、`odom` 用了栈自己的坐标系）：`selftest.guard`、`selftest.guard_double_args`、`selftest.good`、`selftest.B1` … `selftest.B12`、`selftest.B16` … `selftest.B18`、`selftest.tracer_timeout_5s`、`selftest.good_ackermann`、`selftest.B13` … `selftest.B15`、`selftest.sim_robot_id`。它们证明检查自己抓得住 18 种坏驱动（`B13`–`B15` 是阿克曼的，用参考车 `robots/ref_ackermann`：自编的测试协议，不是真车），所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 24/24。
 
 ## 规则
 
@@ -341,7 +344,7 @@ exceptions:
 ## 做完的定义
 
 1. L0、L1、L2 都通过：`run.py check --level 2` 退出码 0，最后一行 `level: L2`，没有 FAIL，没有 SKIP（已批准例外变成的 EXEMPT 除外；SKIP 不算通过，比如没声明 `not_ready` 的 `C10.not_ready`）。
-2. `run.py selftest` 仍然 21/21 PASS。
+2. `run.py selftest` 仍然 24/24 PASS。
 3. 审查员（另一个代理或人）按下面的检查表看过。
 4. 单元测试仍然全过：`python3 -m pytest -q tools/conformance/tests tools/profile/tests`，以及 `cd apps/tracer && python3 -m pytest -q test_viz_overlay.py`；你的替身自己的测试也全过：`python3 -m pytest -q modules/chassis/<驱动>_dora/double/tests`。
 5. `kit.yaml` 的 `claims` 只写已经达到的等级（做完是 2）。`claims: 4` 要等 L4 在实车上通过才写。

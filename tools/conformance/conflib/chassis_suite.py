@@ -3,8 +3,11 @@ conf-<robot>-chassis with the probe node (nodes/contract_probe.py: sends cmd_vel
 state monitor (nodes/state_monitor.py: logs state only and outlives the probe, for C8), talking to the hardware double
 (the driver description's double:, e.g. the fake Tracer base on vcan0) that runs outside the dataflow.
 
-run_case makes two runs, each with a fresh double and dataflow: run 1 covers C1-C8, C10, C11; run 2 covers C9 (dora
-stop). The timeline only sends, waits and records marks; chassis_checks judges afterwards from the double's events
+run_case makes three runs, each with a fresh double and dataflow: run 1 covers C1-C8, C10, C11 (and C2.odom_format
+when the node outputs odom); run 2 covers C9 (dora stop); run 3 covers C1.restart_disarmed: the node keeps the
+driver description's restart policy, is killed (SIGKILL) while armed and moving, and must come back disarmed. Only run
+3 keeps a restart policy (elsewhere a restart would hide a crash under test); without one in the driver description
+run 3 is not made and C1.restart_disarmed is a SKIP. The timeline only sends, waits and records marks; chassis_checks judges afterwards from the double's events
 and the probe's and monitor's logs, so the judgement is pure. The test config is <work>/chassis_test.json (the node's
 args). The dataflow and the double run in <work>/l1 (their cwd), so no generated config sits next to them (L0 renders
 the real one, port can_usb, into <work>/gen); the raw logs stay there: run<N>_double.jsonl, run<N>_probe.jsonl,
@@ -22,6 +25,7 @@ import dataclasses
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -33,7 +37,7 @@ import yaml
 
 from conflib import dora_util, stop_signals
 from conflib.chassis_checks import (EVENT_DEADLINE, REARM_WITHIN_S, REFUSE_WITHIN_S, UPSTREAM_DEADLINE_S,
-                                    judge_run1, judge_run2, steer_to_w, timeout_deadline)
+                                    judge_run1, judge_run2, judge_run3, steer_to_w, timeout_deadline)
 from conflib.kit import EVENTS, KitError, load_double
 from conflib.report import CheckResult, EnvError
 
@@ -70,6 +74,11 @@ UPSTREAM_WAIT_S = UPSTREAM_DEADLINE_S + 1.0   # C8: watch a second past the dead
 RUN2_SETTLE_S = 1.0                # C9: probe ready -> arm
 C9_STREAM_S = 1.0
 POST_STOP_S = 1.0                  # C9: dora stop returned -> stop listening
+MALFORMED_ESTOP = ("empty", "not_json", "no_key", "not_bool")   # C6.estop_malformed_<name> (contract_probe payloads)
+MALFORMED_WAIT_S = 0.6             # C6: malformed estop -> valid release
+MALFORMED_SETTLE_S = 0.2           # C6: release -> the next arm
+RESTART_UP_S = 6.0                 # C1.restart_disarmed: killed -> restart_delay + this for the node to come back
+RESTART_REARM_S = 1.0              # C1.restart_disarmed: the explicit arm after the restart -> end
 
 CMD_V, CMD_W = 0.1, 0.2            # C1 / C10 / C3 command (streamed from the start, disarmed or not)
 MOVE_V, MOVE_W = 0.1, 0.0          # C4 onwards
@@ -89,6 +98,7 @@ class ChassisCase:
     limits: dict = field(default_factory=dict)   # max_v / max_w from the profile's kinematics (C3 fallback)
     kinematics: dict = field(default_factory=dict)   # the profile's kinematics: type, wheelbase, max_steering_angle,
     #                                              max_reverse, min_turning_radius (Ackermann probe and judging)
+    restart: dict = field(default_factory=dict)  # the driver description's restart_policy / _delay / max_ (run 3)
 
 
 def flow_name(case):
@@ -268,23 +278,26 @@ def case_from_profile(repo, robot, site, work):
     node = _node_block("chassis", d, dfile, node_id, {"@GEN@": GEN_DIR, "@LIDAR@": lidar_id, "@CHASSIS@": node_id})
     node["path"] = _resolve_node_path(repo, robot_d["apps_dir"], node["path"])
     node["args"] = cfg_path
-    for k in RESTART_KEYS:
-        node.pop(k, None)
+    restart = {k: node.pop(k) for k in RESTART_KEYS if k in node}
     double["program"] = os.path.join(repo, double["program"])
     kin = robot_d["kinematics"]
     return ChassisCase(robot, node, cfg, double, dict(robot_d["chassis"]["params"]),
                        {"max_v": kin["max_linear"], "max_w": kin["max_angular"]},
                        {k: kin.get(k) for k in ("type", "wheelbase", "max_steering_angle", "max_reverse",
-                                                "min_turning_radius")})
+                                                "min_turning_radius")}, restart)
 
 
-def chassis_dataflow(case, probe_path, probe_log, probe_port, monitor_path=MONITOR_PATH, monitor_log=None):
+def chassis_dataflow(case, probe_path, probe_log, probe_port, monitor_path=MONITOR_PATH, monitor_log=None,
+                     restart=False):
     """{"nodes": [probe, monitor, chassis node]}: the chassis node's cmd_vel / arm / estop come from the probe, its
-    other inputs (the tick) stay; no restart policy (a restart would hide a crash under test). The monitor only logs
-    the chassis node's state and outlives the probe's exit (C8, R21). monitor_log: default next to probe_log."""
+    other inputs (the tick) stay; no restart policy (a restart would hide a crash under test), except with restart
+    (run 3): then case.restart, the driver description's. The monitor only logs the chassis node's state and outlives
+    the probe's exit (C8, R21). monitor_log: default next to probe_log."""
     node = json.loads(json.dumps(case.node_block))
     for k in RESTART_KEYS:
         node.pop(k, None)
+    if restart:
+        node.update(case.restart)
     cid = node["id"]
     inputs = dict(node.get("inputs") or {})
     for k in CONTRACT_INPUTS:
@@ -519,6 +532,9 @@ class Session:
     def estop(self, value):
         return self._op("estop", value=bool(value))["t"]
 
+    def estop_raw(self, payload):
+        return self._op("estop_raw", payload=payload)["t"]
+
     def stream(self, v, w):
         return self._op("stream", v=v, w=w)["t"]
 
@@ -620,6 +636,17 @@ def timeline_run1(s, case, events, t_double_ready, t_ready):
     e["t_end"] = s.now()
     m["estop"] = e
 
+    # C6: each malformed estop message while armed and moving is an e-stop; a valid release, then the next arm
+    m["estop_malformed"] = []
+    for payload in MALFORMED_ESTOP:
+        rec = {"payload": payload, "t_arm": s.arm(True)}
+        s.wait(MOVE_S)
+        rec["t_estop"] = s.estop_raw(payload)
+        s.wait(MALFORMED_WAIT_S)
+        rec["t_release"] = s.estop(False)
+        s.wait(MALFORMED_SETTLE_S)
+        m["estop_malformed"].append(rec)
+
     # C7 / C11c: each chassis-side event while armed and moving
     m["events"] = []
     for name in events:
@@ -653,6 +680,43 @@ def timeline_run2(s, t_ready, stop_flow):
     s.wait(POST_STOP_S)
     s._alive()
     return {"ready": t_ready, "shutdown": {"t_arm": t_arm, "t_stop": t_stop, "t_end": s.now()}}
+
+
+def timeline_run3(s, t_ready, kill, restart_delay):
+    """Run 3: armed and moving, the chassis node killed (SIGKILL; dora restarts it by the driver's restart policy),
+    commands keep coming but no new arm until the node had time to come back; then an explicit arm (C1.restart_disarmed).
+    kill() -> the time it was sent."""
+    s.wait(RUN2_SETTLE_S)
+    s.stream(MOVE_V, MOVE_W)
+    t_arm = s.arm(True)
+    s.wait(MOVE_S)
+    t_kill = kill()
+    s.wait(restart_delay + RESTART_UP_S)
+    t_rearm = s.arm(True)
+    s.wait(RESTART_REARM_S)
+    return {"ready": t_ready, "restart": {"t_arm": t_arm, "t_kill": t_kill, "t_rearm": t_rearm, "t_end": s.now()}}
+
+
+def node_pids(case):
+    """The pids of the chassis node under test: processes whose command line holds its config path (the node's only
+    argument, unique to this work directory) and its program."""
+    cfg, prog = case.node_block["args"], case.node_block["path"]
+    return sorted(pid for pid, argv in _proc_cmdlines().items() if cfg in argv and prog in argv and pid != os.getpid())
+
+
+def kill_node(case):
+    """SIGKILL the chassis node (a crash: no Stop, no stop sequence). EnvError when it is not running."""
+    pids = node_pids(case)
+    if not pids:
+        raise EnvError("run 3: the chassis node (%s %s) is not running: nothing to kill"
+                       % (case.node_block["path"], case.node_block["args"]))
+    t = _now()
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    return t
 
 
 # --- runs -----------------------------------------------------------------------------------------------------------
@@ -697,7 +761,7 @@ def _double_argv(case):
     return ([sys.executable, prog] if prog.endswith(".py") else [prog]) + list(case.double.get("args", []))
 
 
-def _run(case, work, n, timeline):
+def _run(case, work, n, timeline, restart=False):
     """One run in work (run_case: <work>/l1, the cwd of the dataflow and the double): fresh double, dataflow and
     probe; timeline(session, t_double_ready, t_ready, stop_flow) -> marks. The finally always stops the dataflow, ends
     the double and closes the probe socket, with the stop signals deferred (stop_signals.deferred: a signal arriving
@@ -715,8 +779,8 @@ def _run(case, work, n, timeline):
     yml = os.path.join(work, "conf_chassis_run%d.yml" % n)
     with open(yml, "w") as f:
         f.write("# conformance L1 run %d (tools/conformance/conflib/chassis_suite.py); generated, do not edit\n" % n)
-        yaml.safe_dump(chassis_dataflow(case, PROBE_PATH, probe_log, PROBE_PORT, monitor_log=monitor_log), f,
-                       sort_keys=False, default_flow_style=False)
+        yaml.safe_dump(chassis_dataflow(case, PROBE_PATH, probe_log, PROBE_PORT, monitor_log=monitor_log,
+                                        restart=restart), f, sort_keys=False, default_flow_style=False)
     double = probe = uuid = None
     marks, attempted, ok = None, False, False
     try:
@@ -808,11 +872,24 @@ def run_case(case, work, events=None):
     m1, d1, p1, mon1, logs1 = _run(case, run_dir, 1, lambda s, td, tr, stop: timeline_run1(s, case, names, td, tr))
     _check_monitor(p1, mon1, m1["upstream"]["t_exit"], run_dir, logs1, case.node_block["id"])
     m2, d2, _, _, _ = _run(case, run_dir, 2, lambda s, td, tr, stop: timeline_run2(s, tr, stop))
+    run3 = None
+    if case.restart.get("restart_policy") not in (None, "never"):
+        delay = case.restart.get("restart_delay") or 0.0
+        m3, d3, p3, _, _ = _run(case, run_dir, 3, lambda s, td, tr, stop: timeline_run3(
+            s, tr, lambda: kill_node(case), float(delay)), restart=True)
+        run3 = (m3, d3, p3)
     ack = _ackermann(case)
     if ack:                            # the double reports v and steer: w for the judgement (differential: as it is)
         d1, d2 = steer_to_w(d1, ack["wheelbase"]), steer_to_w(d2, ack["wheelbase"])
-    results = judge_run1(m1, d1, p1, case.chassis_cfg, _caps(case), monitor_events=mon1, ackermann=ack) + \
-        judge_run2(m2, d2)
+        if run3:
+            run3 = (run3[0], steer_to_w(run3[1], ack["wheelbase"]), run3[2])
+    results = judge_run1(m1, d1, p1, case.chassis_cfg, _caps(case), monitor_events=mon1, ackermann=ack,
+                         odom="odom" in (case.node_block.get("outputs") or [])) + judge_run2(m2, d2)
+    if run3:
+        results += judge_run3(run3[0], run3[1], run3[2])
+    else:
+        results.append(CheckResult("C1.restart_disarmed", 1, "contract rule 1: disarmed at start", "SKIP",
+                                   "the driver description declares no restart_policy: dora never restarts the node"))
     clause = "contract rule 3: chassis-side events"
     for ev in list(EVENTS) + [e for e in declared if e not in EVENTS]:
         if ev not in declared:
