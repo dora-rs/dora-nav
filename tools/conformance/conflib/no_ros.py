@@ -26,17 +26,48 @@ def _resolve(path, apps_dir):
     return p if p and os.path.isfile(p) else None
 
 
-def _out(run, cmd):
+def _tool(run, cmd):
+    """(exit code, output); exit code None when the tool cannot be started."""
     try:
         p = run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
-    except OSError:
-        return ""
-    return p.stdout or ""
+    except OSError as e:
+        return None, "%s: %s" % (cmd[0], e.strerror or e)
+    return p.returncode, p.stdout or ""
 
 
-def check_no_ros(dataflow, apps_dir, cmake_caches, run=subprocess.run):
-    """(problems, ids of nodes whose file does not exist (not built yet))."""
-    bad, missing = [], []
+def _kind(p):
+    """'elf', 'script' (starts with #!, or a .py file) or 'other' (read as a script too)."""
+    with open(p, "rb") as f:
+        head = f.read(4)
+    if head == b"\x7fELF":
+        return "elf"
+    return "script"
+
+
+def _check_elf(nid, p, run, bad):
+    rc, out = _tool(run, ["ldd", p])
+    if rc is None:
+        bad.append("node %s: cannot run ldd on %s (%s)" % (nid, p, out))
+        return False
+    static = "not a dynamic executable" in out or "statically linked" in out
+    if rc != 0 and not static:
+        bad.append("node %s: ldd %s failed (exit %s): %s" % (nid, p, rc, out.strip()[:200]))
+        return False
+    if ROS_PREFIX in out:
+        bad.append("node %s: ldd of %s shows %s" % (nid, p, ROS_PREFIX))
+    rc, out = _tool(run, ["readelf", "-d", p])
+    if rc is None or rc != 0:
+        bad.append("node %s: readelf -d %s failed (exit %s): %s" % (nid, p, rc, out.strip()[:200]))
+        return False
+    for line in out.splitlines():
+        if ROS_PREFIX in line and ("RPATH" in line or "RUNPATH" in line):
+            bad.append("node %s: %s has %s in %s" % (nid, p, ROS_PREFIX, "RUNPATH" if "RUNPATH" in line else "RPATH"))
+    return True
+
+
+def scan_no_ros(dataflow, apps_dir, cmake_caches, run=subprocess.run):
+    """(problems, ids not built, number of binaries fully inspected, number of scripts scanned)."""
+    bad, missing, binaries, scripts = [], [], 0, 0
     for node in (dataflow or {}).get("nodes") or []:
         nid = node.get("id", "?")
         for k in (node.get("env") or {}):
@@ -48,20 +79,30 @@ def check_no_ros(dataflow, apps_dir, cmake_caches, run=subprocess.run):
         p = _resolve(path, apps_dir)
         if p is None:
             missing.append(nid)
-        elif p.endswith(".py"):
+        elif _kind(p) == "elf":
+            binaries += _check_elf(nid, p, run, bad)
+        else:
+            scripts += 1
             with open(p, errors="replace") as f:
                 m = _PY_IMPORT.search(f.read())
             if m:
                 bad.append("node %s: %s imports %s" % (nid, p, m.group(2)))
-        else:
-            if ROS_PREFIX in _out(run, ["ldd", p]):
-                bad.append("node %s: ldd of %s shows %s" % (nid, p, ROS_PREFIX))
-            for line in _out(run, ["readelf", "-d", p]).splitlines():
-                if ROS_PREFIX in line and ("RPATH" in line or "RUNPATH" in line):
-                    bad.append("node %s: %s has %s in %s" % (nid, p, ROS_PREFIX, "RUNPATH" if "RUNPATH" in line
-                                                             else "RPATH"))
     for c in cmake_caches:
         with open(c, errors="replace") as f:
             if ROS_PREFIX in f.read():
                 bad.append("build cache %s names %s" % (c, ROS_PREFIX))
+    return bad, missing, binaries, scripts
+
+
+def check_no_ros(dataflow, apps_dir, cmake_caches, run=subprocess.run):
+    """(problems, ids of nodes whose file does not exist (not built yet))."""
+    bad, missing, _, _ = scan_no_ros(dataflow, apps_dir, cmake_caches, run)
     return bad, missing
+
+
+def evidence(binaries, scripts, missing):
+    """PASS evidence: always visible how much was really looked at."""
+    done = binaries + scripts
+    return "%s%d inspected, %d not built, %d scripts%s" % (
+        "" if done else "nothing inspected: ", done, len(missing), scripts,
+        " (not built: %s)" % ", ".join(missing) if missing else "")

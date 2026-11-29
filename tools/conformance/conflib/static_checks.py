@@ -197,19 +197,18 @@ def run_static(repo, robot, site, work):
     results.append(_guard("static.render", render_full))
 
     def no_ros():
-        from conflib.no_ros import check_no_ros
+        from conflib.no_ros import evidence, scan_no_ros
         files = render_outputs(repo, robot, site, env, configs_only=False)[1]
         dataflow = yaml.safe_load(files[0][1])          # the dataflow is the first file of a full render
         caches = []
         if repo.package:                                # the core's own cache legitimately names /opt/ros (Go2)
             for pat in ("build*", os.path.join("*", "build*")):       # top two levels
                 caches += glob.glob(os.path.join(repo.package, pat, "CMakeCache.txt"))
-        bad, missing = check_no_ros(dataflow, os.path.dirname(files[0][0]), sorted(caches))
+        bad, missing, nbin, nscr = scan_no_ros(dataflow, os.path.dirname(files[0][0]), sorted(caches))
         n = len(dataflow.get("nodes") or [])
         if bad:
             return _r("static.no_ros", "FAIL", "; ".join(bad))
-        return _r("static.no_ros", "PASS", "%d 个节点，%d 个没编出来%s" % (
-            n, len(missing), "（%s）" % ", ".join(missing) if missing else ""))
+        return _r("static.no_ros", "PASS", evidence(nbin, nscr, missing))
     results.append(_guard("static.no_ros", no_ros))
 
     gen = os.path.join(str(work), "gen")
