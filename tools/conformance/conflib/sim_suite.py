@@ -4,12 +4,12 @@ stands in for the chassis and the localization, an idle sim_mission sends only t
 listens on UDP 19997, goal_resume / astar / pure_pursuit / cmd_gate as on the robot, and the bridge runs the robot's
 generated bridge.json with listen tcp/127.0.0.1:7452 (loopback only), goal commands on and a token in <work>.
 
-The checks use only Studio's tools (dviz_cmd, dviz_probe) and tools/tracer_ctl.py --port 19997 as the person on the
+The checks use only Studio's tools (dviz_cmd, dviz_probe) and tools/nav_ctl.py --port 19997 as the person on the
 robot. Order (waits in the constants below):
   S3.robot_id  dviz_cmd --robot <profile robot_id> --cmd arm, no token, every 1 s for up to 30 s: not_allowed
   S1 start     dviz_probe --seconds 90 --expect <work>/expect.json in the background, as soon as the bridge has
                answered (a Zenoh client fails at once when nobody listens yet)
-  S2           check_cmds.sh's sequence (R8): goal while disarmed -> not_armed; tracer_ctl arm; every test_goal ->
+  S2           check_cmds.sh's sequence (R8): goal while disarmed -> not_armed; nav_ctl arm; every test_goal ->
                ok + SUCCEEDED; a goal >= 0.5 m from the last one again and an e-stop 2 s after its ack -> CANCELED;
                arm / release -> not_allowed; goal without token -> bad_token; e-stop without token -> ok
   N1           the navigation interface v1 (docs/NAV_API.md) on nav_command's application port UDP 19999, with
@@ -24,10 +24,10 @@ robot. Order (waits in the constants below):
                cannot be imported here
   S1 judge     the probe's exit 0 and "dviz_probe: all expectations met"; the expectations are the profile's
                (derive_expect), with the nav/goal cap raised by the suite's own goals (R25: two publishes each)
-  cleanup      tracer_ctl release, disarm; dora stop
+  cleanup      nav_ctl release, disarm; dora stop
   S3.model     the bridge log's "robot model ... sha256 <sha>" == bridge.json robot_model_sha256 == the model file's
 The steps only send and record (marks); judge() decides afterwards from the marks and the bridge's node log. Raw
-outputs stay in <work>: sim_cmds.log (every dviz_cmd / tracer_ctl call), sim_probe.log (dviz_probe's JSON summary),
+outputs stay in <work>: sim_cmds.log (every dviz_cmd / nav_ctl call), sim_probe.log (dviz_probe's JSON summary),
 sim_probe_stderr.log, sim_estop_goal.log, sim_estop_goal_stderr.log, sim_marks.json, conf_sim.yml, bridge_conf.json,
 expect.json, gen/, out/<uuid>/ (Dora's node logs).
 
@@ -64,7 +64,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONF_DIR = os.path.dirname(HERE)
 TOOL_REPO = os.path.dirname(os.path.dirname(CONF_DIR))
 MISSION_IDLE = os.path.join(CONF_DIR, "templates", "mission_idle.json")
-TRACER_CTL = os.path.join(TOOL_REPO, "tools", "tracer_ctl.py")
+NAV_CTL = os.path.join(TOOL_REPO, "tools", "nav_ctl.py")
 
 BRIDGE_PORT = 7452
 NAV_PORT = 19997
@@ -104,7 +104,7 @@ ANSWER_WITHIN_S = 30.0          # S3.robot_id: the bridge answers
 RETRY_S = 1.0                   # between two tries
 GATE_SETTLE_S = 2.0             # the first cmd_gate state reaches the bridge (check_cmds.sh)
 GATE_UNKNOWN_FOR_S = 10.0       # S2.not_armed: gate_unknown is tried again for this long
-ARM_SETTLE_S = 1.0              # tracer_ctl arm -> the gate is armed (check_cmds.sh)
+ARM_SETTLE_S = 1.0              # nav_ctl arm -> the gate is armed (check_cmds.sh)
 GOAL_WAIT_S = 60                # every test_goal SUCCEEDED
 CANCEL_WAIT_S = 20              # the e-stopped goal CANCELED
 ACK_WITHIN_S = 10.0             # e-stop goal: dviz_cmd started -> its ack line in sim_estop_goal.log
@@ -115,7 +115,7 @@ PROBE_SECONDS = 90
 PROBE_GRACE_S = 30.0            # dviz_probe: Zenoh open, summary, exit
 DC_SLACK_S = 15.0               # dviz_cmd beyond its own wait: Zenoh open, the 3 s query, exit
 LISTEN_MARGIN_S = 5.0           # S3.robot_id is judged only if the bridge listened this long before the window's end
-CTL_TIMEOUT_S = 10.0            # tracer_ctl waits 1 s for nav_command
+CTL_TIMEOUT_S = 10.0            # nav_ctl waits 1 s for nav_command
 API_TIMEOUT_S = 1.0             # N1: a reply within 0.5 s (docs/NAV_API.md), 0.5 s slack
 N1_ACTIVE_WITHIN_S = 3.0        # N1.cancel: the accepted goal shows ACTIVE in the status
 N1_CANCEL_WITHIN_S = 1.0        # N1.cancel: CANCELED (user) in the status (docs/NAV_API.md 时限)
@@ -399,7 +399,7 @@ def check_stack(dora_nav, src, robot=None):
     _need([os.path.join(dora_nav, "build", p) for p in BUILD.values()] +
           [os.path.join(dora_nav, "build", _planner(robot)[1])], "sim stack binary",
           "build it, or set DORA_NAV to the built checkout")
-    _need([os.path.join(src, p) for p in SCRIPTS.values()] + [TRACER_CTL, MISSION_IDLE], "sim stack file",
+    _need([os.path.join(src, p) for p in SCRIPTS.values()] + [NAV_CTL, MISSION_IDLE], "sim stack file",
           "a DORA_NAV tree with modules/ and tools/ is needed", executable=False)
 
 
@@ -595,7 +595,7 @@ class Session:
         return {"result": parse_result(r["stdout"]), "rc": r["rc"], "elapsed_s": r["elapsed_s"]}
 
     def ctl(self, cmd):
-        return self.run("ctl " + cmd, [sys.executable, TRACER_CTL, cmd, "--port", str(NAV_PORT)], CTL_TIMEOUT_S)["rc"]
+        return self.run("ctl " + cmd, [sys.executable, NAV_CTL, cmd, "--port", str(NAV_PORT)], CTL_TIMEOUT_S)["rc"]
 
     def api(self, step, cmd, record=True, **fields):
         """One navigation-interface request on the sim's application port (tools/nav_api/nav_client.py): the reply,

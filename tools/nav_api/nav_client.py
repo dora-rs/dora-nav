@@ -3,7 +3,7 @@
 
 Talks to nav_command's application port (loopback UDP, default 9999): goal, cancel, estop, disarm, status,
 initialpose. arm and release are refused there (not_allowed): they belong to the people at the robot (operator port
-9998, tools/tracer_ctl.py). No dora import: an application can use it from any process or any dora version.
+9998, tools/nav_ctl.py). No dora import: an application can use it from any process or any dora version.
 
     from nav_client import NavClient
     nav = NavClient()                                   # 127.0.0.1:9999

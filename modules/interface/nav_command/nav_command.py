@@ -3,8 +3,8 @@ person), and since 2026-11-29 the server of the navigation interface v1 (docs/NA
 
 Two loopback UDP ports (127.0.0.1 only: nothing off the robot reaches them). Each datagram is one JSON request; on
 every `tick` input the pending ones are handled, their messages sent into the dataflow, and the sender gets one reply
-datagram. No reply = not delivered (tools/tracer_ctl.py says so).
-  operator port ${NAV_COMMAND_PORT:-9998}  every command, arm and release included (people at the robot, tracer_ctl,
+datagram. No reply = not delivered (tools/nav_ctl.py says so).
+  operator port ${NAV_COMMAND_PORT:-9998}  every command, arm and release included (people at the robot, nav_ctl,
                                            run.py live, the Studio bridge's forward). Replies keep the old
                                            {"ok", "outputs"} and add the v1 fields
   app port      ${NAV_API_PORT:-9999}      the navigation interface for applications: arm and release are refused
@@ -229,7 +229,7 @@ def _reply(rid, cmd, result, reason, kind, outputs):
     r = {"v": API_VERSION, "id": rid if isinstance(rid, str) and REQ_ID_RE.fullmatch(rid) else None,
          "cmd": cmd[:32] if isinstance(cmd, str) else None, "result": result, "reason": reason, "ok": result == "ok"}
     if kind == OPERATOR:
-        r["outputs"] = outputs                 # the old reply's field (tools/tracer_ctl.py, the Studio bridge)
+        r["outputs"] = outputs                 # the old reply's field (tools/nav_ctl.py, the Studio bridge)
     return r
 
 

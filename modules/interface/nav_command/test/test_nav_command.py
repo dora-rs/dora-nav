@@ -82,7 +82,7 @@ def test_drain_emits_and_replies_to_each_datagram():
         nc.drain(srv, lambda out, payload: got.append((out, payload)))
         assert got == [("arm", {"arm": True})]
         r1, r2 = json.loads(cli.recv(4096)), json.loads(cli.recv(4096))
-        # the old reply's fields stay (tools/tracer_ctl.py, the Studio bridge); v1 fields are added
+        # the old reply's fields stay (tools/nav_ctl.py, the Studio bridge); v1 fields are added
         assert {k: r1[k] for k in ("ok", "outputs")} == {"ok": True, "outputs": ["arm"]}
         assert {k: r2[k] for k in ("ok", "outputs")} == {"ok": False, "outputs": []}
         assert r1["v"] == 1 and r1["result"] == "ok" and r2["result"] == "bad_request"
@@ -115,16 +115,18 @@ def test_drain_does_not_reply_when_emit_fails():
         srv.close(); cli.close()
 
 
-def _ctl():
+TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "tools")
+
+
+def _ctl(name="nav_ctl"):
     import importlib.util
-    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "tools", "tracer_ctl.py")
-    spec = importlib.util.spec_from_file_location("tracer_ctl", p)
+    spec = importlib.util.spec_from_file_location(name, os.path.join(TOOLS, name + ".py"))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
 
 
-def test_tracer_ctl_reports_no_reply():
+def test_nav_ctl_reports_no_reply():
     import socket
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.bind(("127.0.0.1", 0))
@@ -133,7 +135,7 @@ def test_tracer_ctl_reports_no_reply():
     assert _ctl().send_command({"cmd": "estop"}, port, timeout=0.3) is None
 
 
-def test_tracer_ctl_returns_the_reply():
+def test_nav_ctl_returns_the_reply():
     import threading
     srv = nc.make_socket(0)
     srv.setblocking(True)
@@ -226,3 +228,19 @@ def test_bad_requests_are_answered_not_raised():
         outs, r = nc.handle(raw, nc.APP, _cache(), 100.0)
         assert outs == [] and r["result"] == "bad_request" and not r["ok"]
     assert nc.parse_command(cmd(cmd="status")) == []          # a valid request that sends nothing
+
+
+def test_tracer_ctl_forwards_to_nav_ctl():
+    """tools/tracer_ctl.py (the old name, used on the robots) is the same tool: same send_command, same CLI."""
+    import socket
+    import subprocess
+    old = _ctl("tracer_ctl")
+    assert old.send_command.__module__ == "nav_ctl" and old.main.__module__ == "nav_ctl"
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()                                         # nothing listens there: NOT CONFIRMED, exit 2, as nav_ctl
+    p = subprocess.run([sys.executable, os.path.join(TOOLS, "tracer_ctl.py"), "status", "--port", str(port),
+                        "--timeout", "0.3"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    assert p.returncode == 2 and p.stdout.startswith("NOT CONFIRMED"), (p.returncode, p.stdout, p.stderr)
+    assert "nav_ctl.py" in p.stderr

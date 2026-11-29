@@ -26,7 +26,7 @@
 ## apps/common/viz_overlay.py appends the viz bridge node to it.
 # Plan 7 M5: the whole Dora navigation stack (lidar odometry, map localization, A* planning, Regulated Pure Pursuit,
 # the safety gate and the chassis). The base is NOT armed at start: the chassis node only listens and cmd_gate outputs
-# zero until a person arms both (tools/tracer_ctl.py arm).
+# zero until a person arms both (tools/nav_ctl.py arm).
 nodes:
 @LIDAR_NODE@
 @IMU_NODE@

@@ -1,5 +1,5 @@
 """L2 orchestration without Dora or Studio: the sim dataflow dict, the S2 step table, the refusals, and run_sim's flow
-with faked dviz_cmd / dviz_probe / tracer_ctl / dora (FakeStack answers the way the Studio bridge does). Nothing is
+with faked dviz_cmd / dviz_probe / nav_ctl / dora (FakeStack answers the way the Studio bridge does). Nothing is
 sent to TCP 7452 or UDP 19997; nothing is started."""
 import datetime
 import json
@@ -335,7 +335,7 @@ def iso(t):
 
 
 class FakeStack:
-    """The sim stack as dviz_cmd / dviz_probe / tracer_ctl see it, answering like the Studio bridge (command.rs
+    """The sim stack as dviz_cmd / dviz_probe / nav_ctl see it, answering like the Studio bridge (command.rs
     decide): knobs make it wrong. The bridge reads <work>/bridge_conf.json and the token at start, like the real one;
     it listens from listen_at (fake seconds; None: never) -- before that dviz_cmd cannot open Zenoh (exit 2)."""
 
@@ -447,7 +447,7 @@ class FakeStack:
     def run(self, argv, timeout):
         self.argvs.append(list(argv))
         self.clock += 0.2
-        if argv[0] == sys.executable and argv[1].endswith("tracer_ctl.py"):
+        if argv[0] == sys.executable and argv[1].endswith("nav_ctl.py"):
             cmd = argv[2]
             assert argv[argv.index("--port") + 1] == "19997"
             self.calls.append(("ctl", cmd))
@@ -700,7 +700,7 @@ def test_run_sim_writes_configs_and_raw_logs(faked):
     assert {n["id"] for n in d["nodes"]} == NODES | {"nav_api_zenoh"}      # N2's gateway (eclipse-zenoh here)
     with open(os.path.join(w, "sim_cmds.log")) as f:
         recs = [json.loads(line) for line in f]
-    tools = [r for r in recs if "argv" in r]                  # dviz_cmd / tracer_ctl calls
+    tools = [r for r in recs if "argv" in r]                  # dviz_cmd / nav_ctl calls
     n1 = [r for r in recs if "api" in r or "poll" in r]         # N1: application-port requests and status polls
     assert len(tools) >= 12 and all("rc" in r for r in tools)
     assert n1 and all(("reply" in r) if "api" in r else ("ok" in r["poll"]) for r in n1)

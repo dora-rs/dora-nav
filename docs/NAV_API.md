@@ -14,7 +14,7 @@
 
 | 端口 | 默认 | 给谁 | 规则 |
 |---|---|---|---|
-| 操作员端口 | `NAV_COMMAND_PORT`，9998 | 车旁的人和工具（`tools/tracer_ctl.py`、`run.py live`、Studio 桥的转发） | 所有命令都收，`arm`、`release` 也收 |
+| 操作员端口 | `NAV_COMMAND_PORT`，9998 | 车旁的人和工具（`tools/nav_ctl.py`、`run.py live`、Studio 桥的转发） | 所有命令都收，`arm`、`release` 也收 |
 | 应用端口 | `NAV_API_PORT`，9999 | 上层应用 | `arm`、`release` 拒绝（`not_allowed`）。武装和松开急停只留给车旁的人 |
 
 传输和 dora 版本无关：客户端不用 dora，也可以在另一个 dora 版本的数据流里运行。要远程访问，可以走 Studio 桥（Zenoh，有令牌），或者以后加一个外层传输，它们用的是同一份契约。
@@ -75,7 +75,7 @@ nav_api:
 ```
 
 - `result`：`ok`、`not_allowed`、`not_armed`、`estop_active`、`gate_unknown`、`not_active` 或 `bad_request`。
-- `ok` 等于 `result == "ok"`。操作员端口的应答还带 `outputs`（向数据流发出的消息），兼容以前的 `tools/tracer_ctl.py` 和 Studio 桥。
+- `ok` 等于 `result == "ok"`。操作员端口的应答还带 `outputs`（向数据流发出的消息），兼容以前的 `tools/nav_ctl.py` 和 Studio 桥。
 - `goal` 被接受时带上 `goal_id`。
 - `status` 的应答带上 `status`（见下节）。
 

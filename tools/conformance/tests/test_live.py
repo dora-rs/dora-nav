@@ -1,6 +1,6 @@
 """L4 live checklist (conflib/live.py, run.py live). Nothing here sends anything: a fake robot writes nav_logger-shaped
 rows ({"recv", "msg"} per line, one <input>.jsonl per input) on a fake wall clock, and records every command the step
-hands to send_command. The real tracer_ctl socket is replaced by one that fails the test if it is ever touched."""
+hands to send_command. The real nav_ctl socket is replaced by one that fails the test if it is ever touched."""
 import json
 import math
 import os
@@ -26,8 +26,8 @@ class _NoSocket:
 @pytest.fixture(autouse=True)
 def _never_send(monkeypatch):
     """Every test: the real send path is unusable, and live.send_command only records."""
-    import tracer_ctl
-    monkeypatch.setattr(tracer_ctl, "socket", _NoSocket())
+    import nav_ctl
+    monkeypatch.setattr(nav_ctl, "socket", _NoSocket())
     calls = []
     monkeypatch.setattr(live, "send_command", lambda msg, port, timeout=1.0: calls.append((msg, port)) or
                         {"ok": True, "outputs": []})

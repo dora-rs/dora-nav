@@ -1,6 +1,6 @@
 """L4 live checklist on the real robot: run.py live <step>, one step per invocation, each only after the user's go.
 
-It talks to the running navigation dataflow only through nav_command (tools/tracer_ctl.py send_command, UDP on
+It talks to the running navigation dataflow only through nav_command (tools/nav_ctl.py send_command, UDP on
 127.0.0.1:--port, default 9998) and reads only the dataflow's nav_logger run (the newest directory under $NAV_LOG_DIR,
 default the --robot's own ~/nvme/<robot_id>_nav/dora_logs as tools/profile renders it; one <input>.jsonl per input,
 each line {"recv": wall time, "msg": {...}}). --robot is required: no step guesses the robot.
@@ -50,7 +50,7 @@ import time
 from dataclasses import asdict
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))   # tools/
-from tracer_ctl import send_command  # noqa: E402  (reused, not copied; tests replace live.send_command)
+from nav_ctl import send_command  # noqa: E402  (reused, not copied; tests replace live.send_command)
 
 from conflib.kit import KitError, load_kit  # noqa: E402
 from conflib.report import (CheckResult, EnvError, _brief, apply_exceptions, level_reached,  # noqa: E402
@@ -59,7 +59,7 @@ from conflib.static_checks import check_work_dir  # noqa: E402
 
 DEFAULT_PORT = 9998
 REAL_PORT = 9998              # report merges only entries sent here: the real car's nav_command
-SEND_TIMEOUT_S = 1.0          # tracer_ctl's default: nav_command replies once the command is in the dataflow
+SEND_TIMEOUT_S = 1.0          # nav_ctl's default: nav_command replies once the command is in the dataflow
 TRUST_FRESH_S = 1.0
 REFINE_FRESH_S = 2.0
 CHASSIS_FRESH_S = 1.0
