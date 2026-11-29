@@ -120,7 +120,8 @@ def log_root(repo, robot):
     from profile_lib.render_dataflow import nav_log_dir
     from profile_lib.schema import ProfileError, load_robot
     try:
-        return os.path.expanduser(nav_log_dir(load_robot(os.path.join(repo, "robots", robot, "robot.yaml"))))
+        from profile_lib.layout import as_layout
+        return os.path.expanduser(nav_log_dir(load_robot(as_layout(repo).robot(robot)[0])))
     except ProfileError as e:
         raise EnvError("--robot %s: %s" % (robot, e))
 
@@ -771,7 +772,15 @@ def cmd_live(a):
 def _dispatch(a):
     if getattr(a, "port", None) is not None and not 1 <= a.port <= 65535:
         raise EnvError("--port %d: not a UDP port" % a.port)
-    a.work = os.path.abspath(a.work or os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance", a.robot))
+    from profile_lib.layout import Layout
+    from profile_lib.schema import ProfileError
+    try:
+        a.repo = Layout(os.path.abspath(str(a.repo)), getattr(a, "package", None), getattr(a, "workspace", None))
+    except ProfileError as e:
+        raise EnvError(str(e))
+    base = os.path.join(a.repo.workspace, "conformance") if a.repo.workspace else \
+        os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance")
+    a.work = os.path.abspath(a.work or os.path.join(base, a.robot))
     check_work_dir(a.repo, a.work)
     if a.step != "report":             # report reads live.json only, never the log
         _ROOT["root"] = log_root(a.repo, a.robot)
@@ -805,6 +814,8 @@ def add_parser(sub, repo):
                         "nav_logger directory")
     common.add_argument("--work", help="work directory holding live.json (default: $TMPDIR/conformance/<robot>)")
     common.add_argument("--repo", default=repo, help="repository root (default: %(default)s)")
+    common.add_argument("--package", help="robot package outside the tree holding --robot (docs/INTEGRATION.md)")
+    common.add_argument("--workspace", help="the package's workspace: work default <WORKSPACE>/conformance/<robot>")
     port = argparse.ArgumentParser(add_help=False)
     port.add_argument("--port", type=int, default=DEFAULT_PORT,
                       help="nav_command UDP port on 127.0.0.1 (default: %(default)s)")
@@ -838,5 +849,7 @@ def add_parser(sub, repo):
     r.add_argument("--work", help="work directory holding live.json (default: $TMPDIR/conformance/<robot>)")
     r.add_argument("--check-report", help="the check report (default: <work>/report.json)")
     r.add_argument("--repo", default=repo, help="repository root (default: %(default)s)")
+    r.add_argument("--package", help="robot package outside the tree holding --robot")
+    r.add_argument("--workspace", help="the package's workspace: work default <WORKSPACE>/conformance/<robot>")
     p.set_defaults(fn=cmd_live)
     return p

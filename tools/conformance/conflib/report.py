@@ -78,7 +78,7 @@ def _git(repo, *args):
     return r.stdout if r.returncode == 0 else None
 
 
-def provenance(repo):
+def provenance(repo, paths=None):
     """meta.provenance of a report: {"git_head": the checked-out commit, "dirty": the paths `git status --porcelain`
     lists under PROVENANCE_PATHS (uncommitted changes to the tool, the profiles, the sites, the chassis drivers and
     doubles)}. Best effort: None when git is unavailable or repo is no git work tree; "dirty" None when only the
@@ -86,7 +86,7 @@ def provenance(repo):
     head = _git(repo, "rev-parse", "HEAD")
     if not head or not head.strip():
         return None
-    st = _git(repo, "status", "--porcelain", "--", *PROVENANCE_PATHS)
+    st = _git(repo, "status", "--porcelain", "--", *(PROVENANCE_PATHS if paths is None else paths))
     dirty = None if st is None else [line[3:] for line in st.splitlines() if len(line) > 3]
     return {"git_head": head.strip(), "dirty": dirty}
 

@@ -58,9 +58,21 @@ LEVEL_CHOICES = (0, 1, 2, 4)
 INTERRUPTIBLE = ("check", "selftest")   # Ctrl-C / SIGTERM / SIGHUP end them through their finally blocks, exit 2
 
 
+def layout_of(args):
+    """The tree (--repo), and the robot package and workspace when given (tools/profile/profile_lib/layout.py)."""
+    from profile_lib.layout import Layout
+    from profile_lib.schema import ProfileError
+    try:
+        return Layout(os.path.abspath(args.repo), getattr(args, "package", None), getattr(args, "workspace", None))
+    except ProfileError as e:
+        raise EnvError(str(e))
+
+
 def cmd_check(args):
-    repo = os.path.abspath(args.repo)
-    work = args.work or os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance", args.robot)
+    repo = layout_of(args)
+    base = os.path.join(repo.workspace, "conformance") if repo.workspace else \
+        os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance")
+    work = args.work or os.path.join(base, args.robot)
     if not os.path.isdir(os.path.join(repo, "robots")):
         raise EnvError("--repo %s: no robots/ directory, not a DORA_NAV tree" % repo)
     check_work_dir(repo, work)
@@ -83,8 +95,11 @@ def cmd_check(args):
         exceptions = []                # static.kit already reports it
     results = apply_exceptions(results, exceptions)
     print(summary(results))
-    meta = {"robot": args.robot, "site": args.site, "requested_level": args.level, "repo": repo,
-            "exceptions": exceptions, "time": time.time(), "provenance": provenance(repo)}
+    meta = {"robot": args.robot, "site": args.site, "requested_level": args.level, "repo": repo.core,
+            "exceptions": exceptions, "time": time.time(), "provenance": provenance(repo.core)}
+    if repo.package:                   # the package's own version: its git head and every uncommitted path in it
+        meta.update(package=repo.package, workspace=repo.workspace,
+                    package_provenance=provenance(repo.package, paths=()))
     report = args.report or os.path.join(work, "report.json")
     try:
         os.makedirs(os.path.dirname(os.path.abspath(report)), exist_ok=True)
@@ -129,6 +144,10 @@ def main(argv=None):
     c.add_argument("--work", help="work directory (default: $TMPDIR/conformance/<robot>)")
     c.add_argument("--report", help="report file (default: <work>/report.json)")
     c.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
+    c.add_argument("--package", help="robot package outside the tree holding --robot / --site / its drivers "
+                   "(docs/INTEGRATION.md); needs --workspace")
+    c.add_argument("--workspace", help="where renders and the work directory go (default work: "
+                   "<WORKSPACE>/conformance/<robot>); the tree is only read")
     c.set_defaults(fn=cmd_check)
     s = sub.add_parser("selftest", help="the checks' own test: two guard cases, the Tracer reference driver and twelve "
                        "bad drivers, the Tracer with a 5 s timeout, the Ackermann reference driver (ref_ackermann) and "

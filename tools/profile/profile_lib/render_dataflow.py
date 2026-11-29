@@ -20,8 +20,9 @@ import shlex
 
 import yaml
 
+from .layout import as_layout
 from .render_configs import DRIVERS_DIR, _robot_file, check_abs_dir, check_imu_source, planner_for
-from .schema import ProfileError, load_driver
+from .schema import ProfileError, load_driver_file
 
 TEMPLATES = "tools/profile/templates"
 DATAFLOW_TEMPLATE = TEMPLATES + "/dataflow_common.yml"
@@ -118,8 +119,10 @@ def _driver(kind, robot, repo):
     name = robot
     for k in path:
         name = name[k]
-    dfile = _driver_file(name)
-    d = load_driver(name, os.path.join(str(repo), DRIVERS_DIR))
+    layout = as_layout(repo)
+    dpath, _ = layout.driver(name)
+    dfile = layout.display(dpath)        # robots/_drivers/<name>.yaml for the tree's (as before), absolute for a package's
+    d = load_driver_file(dpath)
     for key in d:
         if key not in DRIVER_KEYS:
             raise ProfileError("%s: %s: unknown field (known: %s)" % (dfile, key, ", ".join(DRIVER_KEYS)))
@@ -174,6 +177,37 @@ def _read_text(repo, rel):
 
 
 # --- driver node blocks ---
+
+# a template node's path relative to apps/<apps_dir>/ (the tree's binaries and scripts), rewritten absolute when the
+# dataflow is rendered into a workspace outside the tree
+_TEMPLATE_PATH_RE = re.compile(r"^(\s*(?:-\s+)?path:\s+)\.\./\.\./(\S+)\s*$")
+
+
+def node_path(layout, root, path, apps_dir):
+    """A driver's node.path as the rendered dataflow gets it (profile_lib.layout). Rendered into the tree: unchanged.
+    Into a workspace: absolute -- a package's relative to the package root, the tree's relative to
+    <tree>/apps/<apps_dir>/. Absolute paths and bare command names (no "/": dora finds them on PATH, e.g. a pip-installed
+    entry point) stay as they are."""
+    if os.path.isabs(path) or "/" not in path:
+        return path
+    if layout.in_package(root):
+        return os.path.normpath(os.path.join(root, path))
+    if layout.external:
+        return os.path.normpath(os.path.join(layout.core, "apps", apps_dir, path))
+    return path
+
+
+def _placed(layout, robot, d, block):
+    """A driver's node block with its path placed (node_path)."""
+    _, root = layout.driver(d["name"])
+    block["path"] = node_path(layout, root, block["path"], robot["apps_dir"])
+    return block
+
+
+def _absolute_template_line(core, line):
+    m = _TEMPLATE_PATH_RE.match(line)
+    return "%s%s" % (m.group(1), os.path.join(core, m.group(2))) if m else line
+
 
 def _fill(value, subst, where):
     """Placeholders in one string of a driver's node block."""
@@ -398,17 +432,22 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
         planner_config, planner_bin = planner_for(robot)
         subst.update({"@PLANNER_CONFIG@": planner_config, "@PLANNER_PATH@": "../../build/" + planner_bin,
                       "@CHASSIS@": chassis_id})
+    layout = as_layout(repo)
     blocks = {
-        "@IMU_NODE@": _emit_node(_node_block("imu", imu, ifile, imu_id, subst)) if ifile else "",
-        "@LIDAR_NODE@": _emit_node(_node_block("lidar", lidar, lfile, lidar_id, subst)),
+        "@IMU_NODE@": _emit_node(_placed(layout, robot, imu, _node_block("imu", imu, ifile, imu_id, subst)))
+        if ifile else "",
+        "@LIDAR_NODE@": _emit_node(_placed(layout, robot, lidar, _node_block("lidar", lidar, lfile, lidar_id, subst))),
     }
     if nav:
-        blocks["@CHASSIS_NODE@"] = _emit_node(_node_block("chassis", drivers["chassis"][0], drivers["chassis"][1],
-                                                          chassis_id, subst))
+        chassis_d, chassis_file = drivers["chassis"]
+        blocks["@CHASSIS_NODE@"] = _emit_node(_placed(layout, robot, chassis_d, _node_block(
+            "chassis", chassis_d, chassis_file, chassis_id, subst)))
     inline = dict(subst)
     # nav: the bare name for apps_dir tracer (its golden file), ../common/ otherwise; mapping / localization always
-    # ../common/
+    # ../common/; into a workspace: absolute
     inline["@NAV_LOGGER@"] = nav_logger_path(robot) if nav else NAV_LOGGER_PATH
+    if layout.external:
+        inline["@NAV_LOGGER@"] = os.path.join(layout.core, "apps", "common", "nav_logger.py")
     if flow == "mapping":
         inline["@LOG_DIR@"] = _scalar(os.path.join(map_dir, "log"))
     else:
@@ -418,6 +457,8 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
 
     template = FLOW_TEMPLATES[flow]
     lines = _expand(repo, template, blocks, inline)
+    if layout.external:                  # the tree's nodes, absolute: the dataflow sits outside the tree
+        lines = [_absolute_template_line(layout.core, ln) for ln in lines]
 
     name = robot["dataflow_name"] if nav else "%s-%s" % (robot["dataflow_name"], flow)
     srcs = "robots/%s/robot.yaml and sites/%s/site.yaml" % (robot["robot"], site["site"]) if site else \
@@ -462,7 +503,8 @@ def _model(robot, repo):
     stem, ext = os.path.splitext(os.path.basename(rel))
     if ext.lower() not in MODEL_TYPES:
         raise ProfileError("%s: %r: expected a model file (%s)" % (where, rel, ", ".join(MODEL_TYPES)))
-    path = os.path.normpath(os.path.join(os.path.abspath(str(repo)), "robots", robot["robot"], rel))
+    _, root = as_layout(repo).robot(robot["robot"])     # the robot's directory: in a package or the tree
+    path = os.path.normpath(os.path.join(root, "robots", robot["robot"], rel))
     h = hashlib.sha256()
     try:
         with open(path, "rb") as f:

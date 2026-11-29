@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""render.py --robot NAME --site NAME [--configs-only [--out DIR]] [--repo DIR] [--env-file FILE]
-render.py --robot NAME --flow mapping --map-dir DIR [--repo DIR]
-render.py --robot NAME --site NAME --flow localization [--log-dir DIR] [--repo DIR]
+"""render.py --robot NAME --site NAME [--configs-only [--out DIR]] [--repo DIR] [--package DIR --workspace DIR]
+          [--env-file FILE]
+render.py --robot NAME --flow mapping --map-dir DIR [--repo DIR] [--package DIR --workspace DIR]
+render.py --robot NAME --site NAME --flow localization [--log-dir DIR] [--repo DIR] [--package DIR --workspace DIR]
 
 Renders robots/<robot>/robot.yaml and sites/<site>/site.yaml (with robots/_drivers/, the module defaults and
 tools/profile/templates/) into apps/<apps_dir>/ of the repository:
@@ -25,6 +26,10 @@ All are generated files: git-ignored, never edited. The dataflow's banner ("# re
 --out DIR       with --configs-only only: write them into DIR instead of apps/<apps_dir>/gen/ (sims and tests,
                 which so never touch the gen/ the robot runs from).
 --repo DIR      the DORA_NAV tree to read from and write into (default: the one holding this script).
+--package DIR   a robot package outside the tree (profile_lib/layout.py, docs/INTEGRATION.md): its robots/, sites/ and
+                robots/_drivers/ are searched before the tree's; needs --workspace.
+--workspace DIR write the render into DIR/apps/<apps_dir>/ instead of the tree's apps/ (node paths then absolute):
+                the tree is only read.
 --env-file FILE a KEY=VALUE file such as ~/.config/dora-nav/env to take the declared variables from
                 (NAV_VIZ_CMD_GOAL_ENABLED); without it they come from the environment. Nothing else in the
                 environment changes the output.
@@ -50,6 +55,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from profile_lib.render_configs import dumps_config, render_configs, render_mapping_configs  # noqa: E402
 from profile_lib.render_dataflow import (DATAFLOW_SUFFIX, DECLARED_ENV, FLOWS, GEN_DIR, NAME_RE, check_names,  # noqa: E402
                                          load_drivers, render_bridge, render_bringup_env, render_dataflow)
+from profile_lib.layout import Layout, as_layout  # noqa: E402
 from profile_lib.schema import ProfileError, load_robot, load_site  # noqa: E402
 
 
@@ -96,14 +102,15 @@ def load_profiles(repo, robot_name, site_name):
     for flag, name, kind in (("--robot", robot_name, "robots"), ("--site", site_name, "sites")):
         if name is not None and not NAME_RE.fullmatch(name):
             raise ProfileError("%s: %r is not a profile name (a directory in %s/)" % (flag, name, kind))
-    robot_path = os.path.join(str(repo), "robots", robot_name, "robot.yaml")
+    layout = as_layout(repo)                     # robots/ and sites/ of a robot package first, then the tree's
+    robot_path, _ = layout.robot(robot_name)
     robot = load_robot(robot_path)
     if robot["robot"] != robot_name:
         raise ProfileError("%s: robot: %r does not match its directory robots/%s/"
                            % (robot_path, robot["robot"], robot_name))
     if site_name is None:
         return robot, None
-    site_path = os.path.join(str(repo), "sites", site_name, "site.yaml")
+    site_path, _ = layout.site(site_name)
     site = load_site(site_path)
     if site["site"] != site_name:
         raise ProfileError("%s: site: %r does not match its directory sites/%s/" % (site_path, site["site"], site_name))
@@ -129,7 +136,7 @@ def render_outputs(repo, robot_name, site_name, env, configs_only=False, out_dir
     check_names(robot)
     nav = flow == "nav"
     load_drivers(robot, repo, chassis=nav)
-    app = os.path.join(str(repo), "apps", robot["apps_dir"])
+    app = as_layout(repo).apps(robot["apps_dir"])     # the tree's apps/<apps_dir>/, or the workspace's
     gen = os.path.abspath(out_dir) if out_dir is not None else os.path.join(app, GEN_DIR)
     if flow == "mapping":
         raw = render_mapping_configs(robot, repo, map_dir)
@@ -245,6 +252,8 @@ def main(argv=None):
                         help="node configs and bridge.json only; unimplemented drivers are no error")
     parser.add_argument("--out", help="with --configs-only: write into OUT instead of apps/<apps_dir>/gen/")
     parser.add_argument("--repo", default=default_repo(), help="repository root (default: %(default)s)")
+    parser.add_argument("--package", help="robot package outside the tree (searched before it); needs --workspace")
+    parser.add_argument("--workspace", help="write into WORKSPACE/apps/<apps_dir>/ instead of the tree's apps/")
     parser.add_argument("--env-file", help="KEY=VALUE file for NAV_VIZ_CMD_GOAL_ENABLED (default: the environment)")
     args = parser.parse_args(argv)
     if args.flow != "nav" and args.configs_only:
@@ -264,8 +273,8 @@ def main(argv=None):
     if args.out is not None and (not args.configs_only or not args.out):
         parser.error("--out DIR needs --configs-only (a full render writes apps/<apps_dir>/gen/, which the dataflow "
                      "names)" if not args.configs_only else "--out: empty directory name")
-    repo = os.path.abspath(args.repo)
     try:
+        repo = Layout(os.path.abspath(args.repo), args.package, args.workspace)
         env = declared_env(args.env_file, os.environ)
         gen, files, rid = render_outputs(repo, args.robot, args.site, env, args.configs_only, args.out,
                                          args.flow, args.map_dir, args.log_dir)
@@ -279,9 +288,9 @@ def main(argv=None):
         return 1
     flow = [os.path.basename(p) for p, _ in files if p.endswith(DATAFLOW_SUFFIX)]
     in_gen = sum(1 for p, _ in files if os.path.dirname(p) == gen)
-    print("render.py: robots/%s%s -> %s%s (%d files), render id %s"
-          % (args.robot, " + sites/" + args.site if args.site else "", flow[0] + " + " if flow else "", gen, in_gen,
-             rid))
+    src = "%s (package %s)" % (args.robot, repo.package) if repo.package else "robots/%s" % args.robot
+    print("render.py: %s%s -> %s%s (%d files), render id %s"
+          % (src, " + sites/" + args.site if args.site else "", flow[0] + " + " if flow else "", gen, in_gen, rid))
     return 0
 
 

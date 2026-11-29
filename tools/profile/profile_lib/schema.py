@@ -436,5 +436,9 @@ def load_site(path):
 
 
 def load_driver(name, drivers_dir):
-    path = os.path.join(str(drivers_dir), name + ".yaml")
+    return load_driver_file(os.path.join(str(drivers_dir), name + ".yaml"))
+
+
+def load_driver_file(path):
+    """A driver description by its file (profile_lib.layout finds it in a robot package or the tree)."""
     return _load(path, DRIVER_SPEC, open_ended=True)[0]

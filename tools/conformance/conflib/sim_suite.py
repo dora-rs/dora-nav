@@ -821,7 +821,8 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
     config before bridge_conf.json is written. A broken profile is a sim.case FAIL (L0 says more)."""
     from profile_lib.schema import ProfileError
 
-    repo = os.path.abspath(str(repo))
+    from profile_lib.layout import as_layout
+    repo = as_layout(repo)                 # the tree (simulation, scripts), and a robot package when there is one
     work = os.path.abspath(str(work))
     check_work_dir(repo, work)
     bins = studio_bins(studio_dir)

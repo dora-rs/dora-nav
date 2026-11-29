@@ -59,8 +59,11 @@ def todo_paths(repo, robot):
         except (OSError, yaml.YAMLError):
             return None
 
-    base = os.path.join(str(repo), "robots", robot)
-    robot_d = load(os.path.join(base, "robot.yaml"))
+    from profile_lib.layout import as_layout
+    layout = as_layout(repo)
+    robot_file, _ = layout.robot(robot)
+    base = os.path.dirname(robot_file)          # robots/<robot>/ in a robot package or the tree
+    robot_d = load(robot_file)
     found = []
     _walk_todo(robot_d, "", found)
     kit = []
@@ -74,7 +77,11 @@ def todo_paths(repo, robot):
             pass
     for name in dict.fromkeys(n for n in names if isinstance(n, str) and "/" not in n and not n.startswith(".")):
         drv = []
-        _walk_todo(load(os.path.join(str(repo), "robots", "_drivers", name + ".yaml")), "", drv)
+        try:
+            dpath, _ = layout.driver(name)
+        except Exception:   # noqa: BLE001  (a package shadowing the tree: loading it reports that)
+            continue
+        _walk_todo(load(dpath), "", drv)
         found += ["%s:%s" % (name, p) for p in drv]
     return list(dict.fromkeys(found))
 
@@ -165,7 +172,8 @@ def run_static(repo, robot, site, work):
     from profile_lib.schema import ProfileError
     from render import declared_env, load_profiles, render_outputs, write_outputs
 
-    repo = os.path.abspath(str(repo))
+    from profile_lib.layout import as_layout
+    repo = as_layout(repo)         # the tree, and a robot package when there is one
     check_work_dir(repo, work)
     env = declared_env(None, {})   # clean: L0 never depends on the caller's shell
     results = []

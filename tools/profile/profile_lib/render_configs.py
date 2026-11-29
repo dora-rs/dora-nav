@@ -18,7 +18,7 @@ import os
 import yaml
 
 from .geometry import compose, inverse, quat, rot
-from .schema import ProfileError, load_driver
+from .schema import ProfileError, load_driver, load_driver_file
 
 STOP_ZONE_MARGIN = 0.10   # m: the collision stop zone is the footprint grown by this (Nav2 collision_monitor PolygonStop)
 PLAN_CLEARANCE = 0.05     # m: the planner keeps the controller's stop zone clear of obstacles with this much to spare
@@ -388,9 +388,17 @@ def _profile_get(robot, dotted, driver):
     return v
 
 
+def _load_driver(repo, name):
+    """(description, file as messages name it, the root holding it): in a robot package or the tree
+    (profile_lib.layout)."""
+    from .layout import as_layout
+    layout = as_layout(repo)
+    dpath, root = layout.driver(name)
+    return load_driver_file(dpath), layout.display(dpath), root
+
+
 def _render_driver(kind, name, field, robot, site, repo):
-    dfile = os.path.join(DRIVERS_DIR, name + ".yaml")
-    d = load_driver(name, os.path.join(str(repo), DRIVERS_DIR))
+    d, dfile, root = _load_driver(repo, name)
     if d["kind"] != kind:
         raise ProfileError("%s: %s: driver %s is a %s driver, not %s" % (_robot_file(robot), field, name, d["kind"], kind))
     cfg = d.get("config")
@@ -399,7 +407,8 @@ def _render_driver(kind, name, field, robot, site, repo):
             raise ProfileError("%s: config: missing (an implemented driver needs its config section)" % dfile)
         return None, None                 # a draft driver: no node config yet
     if not isinstance(cfg, dict) or not isinstance(cfg.get("default"), str):
-        raise ProfileError("%s: config.default: expected the default config file (relative to the repository)" % dfile)
+        raise ProfileError("%s: config.default: expected the default config file (relative to the root holding the "
+                           "description: the repository, or the robot package)" % dfile)
     for key in cfg:
         if key not in ("default", "from_profile", "required_params"):
             raise ProfileError("%s: config.%s: unknown field" % (dfile, key))
@@ -412,7 +421,7 @@ def _render_driver(kind, name, field, robot, site, repo):
         raise ProfileError("%s: config.required_params: expected a list of names" % dfile)
 
     rel = cfg["default"]
-    doc = _read(repo, rel, dfile)
+    doc = _read(root, rel, dfile)
     targets = [(_parse_cfg_path(k, "%s: config.from_profile.%s" % (dfile, k)), v) for k, v in sorted(from_profile.items())]
     if kind in ("chassis", "imu"):
         params, where = ((robot["chassis"]["params"], "chassis.params") if kind == "chassis"
@@ -477,7 +486,7 @@ def render_configs(robot, site, env, repo):
             raise ProfileError("%s: modules.%s: this robot's planner is %s (kinematics.type: %s); set modules.%s instead"
                                % (_robot_file(robot), name, mine, robot["kinematics"]["type"], mine))
     files = {}
-    ctx = {"lidar_driver": load_driver(robot["sensors"]["lidar"]["driver"], os.path.join(str(repo), DRIVERS_DIR))}
+    ctx = {"lidar_driver": _load_driver(repo, robot["sensors"]["lidar"]["driver"])[0]}
     check_imu_source(robot, ctx["lidar_driver"])
     other = {p for p, _ in _PLANNERS.values()} - {mine}
     for name in sorted(set(_MODULES) - other):
@@ -516,7 +525,7 @@ def render_mapping_configs(robot, repo, map_dir):
     graceful stop); lidar.json and, with a separate IMU, imu.json as the nav render writes them. No site is needed:
     none of these depends on one."""
     check_abs_dir(map_dir, "--map-dir")
-    ctx = {"lidar_driver": load_driver(robot["sensors"]["lidar"]["driver"], os.path.join(str(repo), DRIVERS_DIR))}
+    ctx = {"lidar_driver": _load_driver(repo, robot["sensors"]["lidar"]["driver"])[0]}
     check_imu_source(robot, ctx["lidar_driver"])
     _, doc = _render_module("super_lio", robot, None, repo, ctx)
     params = _ros_params(doc, _MODULES["super_lio"][1])

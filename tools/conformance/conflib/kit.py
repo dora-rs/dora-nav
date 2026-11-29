@@ -56,8 +56,14 @@ def _str_list(file, field, v, allowed=None):
     return list(v)
 
 
+def _layout_of(repo):
+    """repo as a profile_lib Layout (a plain path: the tree alone)."""
+    from profile_lib.layout import as_layout
+    return as_layout(repo)
+
+
 def load_kit(repo, robot):
-    path = os.path.join(str(repo), "robots", robot, "kit.yaml")
+    path = _layout_of(repo).kit(robot)        # next to the robot's robot.yaml: in a robot package or the tree
     try:
         with open(path) as f:
             text = f.read()

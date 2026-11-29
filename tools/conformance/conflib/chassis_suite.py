@@ -25,6 +25,7 @@ import dataclasses
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -237,11 +238,16 @@ def check_leftovers(case, probe_port=PROBE_PORT):
 
 # --- the case -------------------------------------------------------------------------------------------------------
 
-def _resolve_node_path(repo, apps_dir, path):
-    """A driver node path is relative to apps/<apps_dir>/: build/ binaries come from $DORA_NAV (default: this repo,
-    the checkout the tool runs from, with its build/), everything else (Python nodes in modules/) from this repo."""
-    if os.path.isabs(path):
+def _resolve_node_path(repo, apps_dir, path, root=None):
+    """A driver node path. The tree's are relative to apps/<apps_dir>/: build/ binaries come from $DORA_NAV (default:
+    this repo, the checkout the tool runs from, with its build/), everything else (Python nodes in modules/) from this
+    repo. A robot package's (root = the package) are relative to the package root. Absolute paths and bare command
+    names (no "/": found on PATH, e.g. a pip-installed entry point) stay."""
+    if os.path.isabs(path) or "/" not in path:
         return path
+    from profile_lib.layout import as_layout
+    if root is not None and as_layout(repo).in_package(root):
+        return os.path.normpath(os.path.join(root, path))
     rel = os.path.normpath(os.path.join("apps", apps_dir, path))
     if rel == "build" or rel.startswith("build" + os.sep):
         root = os.path.expanduser(os.environ.get("DORA_NAV") or repo)
@@ -256,11 +262,13 @@ def case_from_profile(repo, robot, site, work):
     from profile_lib.render_dataflow import GEN_DIR, _node_block, check_names, load_drivers
     from render import declared_env, load_profiles, render_outputs
 
-    repo = os.path.abspath(str(repo))
+    from profile_lib.layout import as_layout
+    repo = as_layout(repo)                 # the tree, and a robot package when there is one
     robot_d, _ = load_profiles(repo, robot, site)
     check_names(robot_d)
     drivers = load_drivers(robot_d, repo)
     d, dfile = drivers["chassis"]
+    _, droot = repo.driver(d["name"])     # the root holding the chassis driver's description: its paths are relative to it
     double = load_double(d, dfile)
     _, files, _ = render_outputs(repo, robot, site, declared_env(None, {}), configs_only=True,
                                  out_dir=os.path.join(str(work), "l1_gen"))
@@ -275,10 +283,10 @@ def case_from_profile(repo, robot, site, work):
     node_id = robot_d["chassis"]["node_id"]
     lidar_id = drivers["lidar"][0]["node"].get("id", "lidar")
     node = _node_block("chassis", d, dfile, node_id, {"@GEN@": GEN_DIR, "@LIDAR@": lidar_id, "@CHASSIS@": node_id})
-    node["path"] = _resolve_node_path(repo, robot_d["apps_dir"], node["path"])
+    node["path"] = _resolve_node_path(repo, robot_d["apps_dir"], node["path"], droot)
     node["args"] = cfg_path
     restart = {k: node.pop(k) for k in RESTART_KEYS if k in node}
-    double["program"] = os.path.join(repo, double["program"])
+    double["program"] = os.path.join(droot, double["program"])
     kin = robot_d["kinematics"]
     return ChassisCase(robot, node, cfg, double, dict(robot_d["chassis"]["params"]),
                        {"max_v": kin["max_linear"], "max_w": kin["max_angular"]},
@@ -860,7 +868,8 @@ def run_case(case, work, events=None):
         raise EnvError("%s exists: the L1 run directory must hold no generated configs (a relative gen/ would be the "
                        "robot's real render); remove it: rm -r %s" % (os.path.join(run_dir, "gen"),
                                                                        os.path.join(run_dir, "gen")))
-    if not os.path.isfile(case.node_block["path"]):
+    if not (os.path.isfile(case.node_block["path"]) if os.path.isabs(case.node_block["path"])
+            else shutil.which(case.node_block["path"])):
         raise EnvError("chassis node program missing: %s (build it, or set DORA_NAV to the built checkout)"
                        % case.node_block["path"])
     if not os.path.isfile(case.double["program"]):
