@@ -40,9 +40,9 @@ def _check_layout(name, e):
         if f["name"] in seen:
             _fail(name, "layout", "%s: duplicate field %s" % (where, f["name"]))
         if "count" in f and not (isinstance(f["count"], str)
-                                 and all(c in seen for c in f["count"].split("*"))):
-            _fail(name, "layout", "%s (%s): count must name an earlier field (or a product 'a*b' of earlier "
-                  "fields), got %r" % (where, f["name"], f["count"]))
+                                 and all(c in seen or c.isdigit() for c in f["count"].split("*"))):
+            _fail(name, "layout", "%s (%s): count must name an earlier field (or a product like 'a*b' or '4*n' of earlier "
+                  "fields and integers), got %r" % (where, f["name"], f["count"]))
         offsets[f["name"]] = (off, f["type"], "count" in f)
         off += FIELD_TYPES[f["type"]]
         seen.append(f["name"])

@@ -93,11 +93,11 @@ types:
     clock: none
     frame: sensor / body
     doc: modules/odometry/super_lio_dora/src/wire_format.h
-    summary: "XYZI cloud (super_lio cloud_body; read by cloud_to_scan): f64 stamp, u32 N, then N records of 4 x f32 (x, y, z, intensity); points counts records, not floats."
+    summary: "XYZI cloud (super_lio cloud_body; read by cloud_to_scan): f64 stamp, u32 N, then N records of 4 x f32 (x, y, z, intensity), i.e. 4*N floats (cloud_to_scan_node.cpp:4)."
     layout:
       - {name: stamp, type: f64}
       - {name: n, type: u32}
-      - {name: points, type: f32, count: n}
+      - {name: points, type: f32, count: "4*n"}
   - name: imu/v1
     encoding: json
     clock: none

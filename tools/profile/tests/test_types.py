@@ -102,3 +102,13 @@ def test_package_type_needs_the_package_prefix(tmp_path):
     pkg = write_root(tmp_path, [e], "pkg")
     with pytest.raises(ProfileError, match="prefix"):
         load_types([pkg, REPO])
+
+
+def test_xyzi_layout_is_n_records_of_four_floats():
+    lay = load_types([REPO])["cloud.XYZI/v1"]["layout"]      # [f64 stamp][u32 n][n x (x,y,z,i) f32]
+    assert [(f["name"], f["type"], f.get("count")) for f in lay] == [
+        ("stamp", "f64", None), ("n", "u32", None), ("points", "f32", "4*n")]
+    size = {"f64": 8, "f32": 4, "u32": 4, "i32": 4, "u8": 1}
+    n = 7
+    total = sum(size[f["type"]] * ((n * 4) if f.get("count") == "4*n" else 1) for f in lay)
+    assert total == 12 + 16 * n
