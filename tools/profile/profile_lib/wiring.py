@@ -3,7 +3,7 @@
 collect_ports      role ports and sensor slot ports -> Port(source, type, module); one producer per port (rule 4)
 resolve_inputs     a node's {port:} inputs -> "<node>/<output>" or {source, queue_size}; literal sources and timers
                    pass through untouched (they are not type-checked)
-check_safety       the structural rules 1 and 2 on the final nodes
+check_safety       the structural rules 1 and 2 on the final nodes (protected sources found by role)
 Errors read "<file>: <field path>: <reason>" (ProfileError)."""
 from collections import namedtuple
 
@@ -13,9 +13,9 @@ from .types import type_accepts
 Port = namedtuple("Port", "source type module")   # source = "<node>/<output>"
 
 DOC = "docs/NAV_MODULES.md"
-# the protected sources, by the chassis input they may feed (rule 1) -- also the ones nobody else may consume (rule 2)
-GATED = {"cmd_vel": "cmd_gate/cmd_vel", "arm": "navcmd/arm", "estop": "navcmd/estop"}
-PROTECTED = frozenset(GATED.values())
+ROLE_NAMESPACES = ("chassis", "localization", "obstacle", "path_source", "tracker", "world_model")
+SPINE_NAMESPACES = ("task", "gate", "navcmd")
+ARM_OUTPUTS = ("arm", "estop", "release")   # outputs of the spine.navcmd node nobody else may consume
 
 
 def _fail(file, field, reason):
@@ -37,6 +37,7 @@ def collect_ports(modules, instances, bindings):
 
     for m in modules:
         for name, e in (m.get("provides") or {}).items():
+            _check_namespace(m, name)
             add(name, e["from"], e["type"], m)
     for slot, inst in bindings.items():
         if inst not in instances:
@@ -47,6 +48,22 @@ def collect_ports(modules, instances, bindings):
                 continue
             add("sensor.%s.%s" % (slot, out), e["from"], e["type"], m)
     return ports
+
+
+def _check_namespace(m, port):
+    """Role-owned port namespaces: `<role>.*` only from a module of that role (or listing it in `also`);
+    task.* / gate.* / navcmd.* only from the spine; sensor.* only through slots."""
+    seg = port.split(".")[0]
+    role = m.get("role", "")
+    if seg == "sensor":
+        _fail(m["_file"], "provides.%s" % port, "sensor.* ports come only from sensor slots, a module cannot provide them")
+    elif seg in ROLE_NAMESPACES:
+        if role != seg and seg not in (m.get("also") or []):
+            _fail(m["_file"], "provides.%s" % port, "the %s.* ports belong to role %s; this module is role %s "
+                  "(list it in `also` if it fills that role too) -- safety rule 1 (%s)" % (seg, seg, role, DOC))
+    elif seg in SPINE_NAMESPACES and not role.startswith("spine."):
+        _fail(m["_file"], "provides.%s" % port, "the %s.* ports belong to the spine; this module is role %s "
+              "-- safety rule 2 (%s)" % (seg, role, DOC))
 
 
 def _file_of(port, modules, instances):
@@ -89,25 +106,45 @@ def _unsafe(node, name, v, rule, why):
 
 def check_safety(nodes, roles, chassis_id, ports):
     """Rule numbers are those of docs/NAV_MODULES.md: 1 cmd_vel path (tracker -> cmd_gate -> chassis),
-    2 arm / estop only from the spine."""
-    gates = [n for n in nodes if roles.get(n["id"]) == "spine.gate"]
+    2 arm / estop / release only from the spine. The protected sources are found by ROLE: the arm / estop / release
+    outputs of the spine.navcmd node and the cmd_vel output of the spine.gate node."""
+    seen = {}
+    for n in nodes:
+        if n["id"] in seen:
+            _fail(n.get("_file") or "dataflow", "nodes.%s" % n["id"],
+                  "node id used twice (also in %s) -- ids must be unique (safety rule 1, %s)"
+                  % (seen[n["id"]].get("_file") or "dataflow", DOC))
+        seen[n["id"]] = n
+        want = {"navcmd": "spine.navcmd", "cmd_gate": "spine.gate"}.get(n["id"])
+        if want and roles.get(n["id"]) != want:
+            _fail(n.get("_file") or "dataflow", "nodes.%s" % n["id"],
+                  "the node id %r is reserved for role %s, this node is role %s (safety rule 2, %s)"
+                  % (n["id"], want, roles.get(n["id"]), DOC))
+    navs = [i for i, r in roles.items() if r == "spine.navcmd"]
+    gates = [i for i, r in roles.items() if r == "spine.gate"]
+    nav = navs[0] if navs else None
+    gate = gates[0] if gates else None
+    allowed = {"cmd_vel": "%s/cmd_vel" % gate, "arm": "%s/arm" % nav, "estop": "%s/estop" % nav}
+    protected = {"%s/%s" % (i, o): o for i in navs for o in ARM_OUTPUTS}
+    protected.update({"%s/cmd_vel" % i: "cmd_vel" for i in gates})
     for n in nodes:
         role = str(roles.get(n["id"]))
         for name, v in (n.get("inputs") or {}).items():
             s = _src(v)
-            rule = 1 if s == GATED["cmd_vel"] else 2
+            rule = 1 if protected.get(s) == "cmd_vel" else 2
             if n["id"] == chassis_id:
-                if name in GATED and s != GATED[name]:
+                if name in allowed and s != allowed[name]:
                     _unsafe(n, name, v, 1 if name == "cmd_vel" else 2,
-                            "the chassis %s comes only from %s" % (name, GATED[name]))
-                if name not in GATED and s in PROTECTED:
-                    _unsafe(n, name, v, rule, "%s feeds only the chassis input %s"
-                            % (s, [k for k in GATED if GATED[k] == s][0]))
-            elif s in PROTECTED and not role.startswith("spine."):
-                _unsafe(n, name, v, rule, "only the spine and the chassis consume cmd_gate/cmd_vel, "
-                        "navcmd/arm, navcmd/estop (this node's role: %s)" % role)
+                            "the chassis %s comes only from %s" % (name, allowed[name]))
+                if name not in allowed and s in protected:
+                    _unsafe(n, name, v, rule, "%s feeds only the chassis input %s" % (s, protected[s]))
+            elif s in protected and not role.startswith("spine."):
+                _unsafe(n, name, v, rule, "only the spine and the chassis consume the spine's cmd_vel / arm / estop "
+                        "/ release (this node's role: %s)" % role)
     tracker = ports.get("tracker.cmd_vel")
-    for g in gates:
+    for g in nodes:
+        if roles.get(g["id"]) != "spine.gate":
+            continue
         v = (g.get("inputs") or {}).get("cmd_vel")
         if v is None:
             continue

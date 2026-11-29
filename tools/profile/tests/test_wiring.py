@@ -107,6 +107,8 @@ def _safety_nodes(case):
         gate["inputs"]["cmd_vel"] = "astar_planner/path"
     elif case == "chassis_arm_not_from_navcmd":
         chassis["inputs"]["arm"] = {"source": "astar_planner/arm"}
+    elif case == "module_reads_navcmd_release":
+        other["inputs"]["r"] = "navcmd/release"
     elif case == "module_reads_gate_cmd_vel":
         other["inputs"]["x"] = {"source": "cmd_gate/cmd_vel", "queue_size": 1}
     return [chassis, gate, nav, pp, other]
@@ -123,7 +125,7 @@ def test_safe_wiring_passes():
 
 @pytest.mark.parametrize("case", ["module_feeds_chassis_cmd_vel", "module_reads_navcmd_arm",
                                   "gate_cmd_vel_not_from_tracker", "chassis_arm_not_from_navcmd",
-                                  "module_reads_gate_cmd_vel"])
+                                  "module_reads_gate_cmd_vel", "module_reads_navcmd_release"])
 def test_safety_rules(case):
     with pytest.raises(ProfileError) as e:
         check_safety(_safety_nodes(case), ROLES, "drv", SAFE_PORTS)
@@ -131,4 +133,65 @@ def test_safety_rules(case):
 
 
 RULE = {"module_feeds_chassis_cmd_vel": 1, "module_reads_navcmd_arm": 2, "gate_cmd_vel_not_from_tracker": 1,
-        "chassis_arm_not_from_navcmd": 2, "module_reads_gate_cmd_vel": 1}
+        "chassis_arm_not_from_navcmd": 2, "module_reads_gate_cmd_vel": 1, "module_reads_navcmd_release": 2}
+
+
+def test_node_named_cmd_gate_without_the_gate_role_is_refused():
+    nodes = _safety_nodes("ok")
+    nodes[4]["id"] = "cmd_gate"
+    nodes.pop(1)
+    roles = dict(ROLES, cmd_gate="path_source")
+    with pytest.raises(ProfileError, match="reserved for role spine.gate"):
+        check_safety(nodes, roles, "drv", SAFE_PORTS)
+
+
+def test_duplicate_node_ids_are_refused():
+    nodes = _safety_nodes("ok") + [{"id": "astar_planner", "inputs": {}}]
+    with pytest.raises(ProfileError, match="used twice"):
+        check_safety(nodes, ROLES, "drv", SAFE_PORTS)
+
+
+def test_protection_follows_the_role_not_the_node_id():
+    # a spine gate under another id: its cmd_vel is protected, and a module reading it is refused
+    nodes = _safety_nodes("ok")
+    nodes[1]["id"] = "g2"
+    nodes[0]["inputs"]["cmd_vel"] = "g2/cmd_vel"
+    nodes[4]["inputs"]["x"] = "g2/cmd_vel"
+    roles = dict(ROLES, g2="spine.gate")
+    del roles["cmd_gate"]
+    with pytest.raises(ProfileError, match="safety rule 1"):
+        check_safety(nodes, roles, "drv", SAFE_PORTS)
+
+
+def test_path_source_cannot_provide_tracker_cmd_vel():
+    m = mod("p", "path_source", {"tracker.cmd_vel": prov("p/cmd_vel", "cmd_vel/v1")})
+    with pytest.raises(ProfileError, match=r"modules/p.yaml.*tracker.cmd_vel.*role tracker"):
+        collect_ports([m], {}, {})
+
+
+def test_tracker_can_provide_tracker_cmd_vel():
+    m = mod("t", "tracker", {"tracker.cmd_vel": prov("t/cmd_vel", "cmd_vel/v1")})
+    assert collect_ports([m], {}, {})["tracker.cmd_vel"].source == "t/cmd_vel"
+
+
+def test_non_spine_cannot_provide_gate_state():
+    m = mod("x", "tracker", {"gate.state": prov("x/state", "gate.state/v1")})
+    with pytest.raises(ProfileError, match="gate.state.*spine"):
+        collect_ports([m], {}, {})
+    ok = mod("g", "spine.gate", {"gate.state": prov("g/state", "gate.state/v1")})
+    assert "gate.state" in collect_ports([ok], {}, {})
+
+
+def test_mapper_provides_localization_only_via_also():
+    p = {"localization.pose": prov("m/pose", "pose.map_base/v1")}
+    with pytest.raises(ProfileError, match="localization"):
+        collect_ports([mod("m", "mapper", p)], {}, {})
+    m = mod("m", "mapper", p)
+    m["also"] = ["localization"]
+    assert "localization.pose" in collect_ports([m], {}, {})
+
+
+def test_module_cannot_provide_sensor_ports_and_free_namespaces_are_free():
+    with pytest.raises(ProfileError, match="slots"):
+        collect_ports([mod("x", "localization", {"sensor.lidar3d.cloud": prov("x/c", "cloud.XYZI/v1")})], {}, {})
+    assert "odom.lio" in collect_ports([mod("x", "mapper", {"odom.lio": prov("x/o", "odom.lio/v1")})], {}, {})
