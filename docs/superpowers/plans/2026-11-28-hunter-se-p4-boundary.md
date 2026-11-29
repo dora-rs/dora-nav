@@ -84,7 +84,9 @@
 | W6 差速车倒车 | **已改**（阶段 1）：差速车可以写 `kinematics.max_reverse`（默认 0）。差速车上只有 `cmd_gate` 用它（> 0 时生成 `min_vx`）；A* 和差速控制器本来就不规划倒车，配置不变；不写或 0 时生成结果和以前一样 |
 | W7 横向速度 | **已改**（阶段 1，`6477aaa`）：`cmd_gate` 加 `max_vy`（默认 0 = 输出的 vy 恒为 0）。核对时发现节点本来就把 `linear.y` 丢掉（`GateNodeCore::on_cmd` 传 0），只是 `GateLogic` 不限幅；现在节点读 `linear.y`，由 `max_vy` 限幅。生成器不写它（还没有全向运动学），golden 不变 |
 | W9 指令端口 | **已改**（阶段 1）：档案 `nav_api.operator_port` / `app_port`（默认 9998 / 9999）。同一个值进 `navcmd` 的 `NAV_COMMAND_PORT` / `NAV_API_PORT`（导航和定位数据流）、Zenoh 网关的 `NAV_API_PORT`、`bridge.json` 的 `cmd.forward`；模板里删掉写死的 `forward`；默认值不写进数据流，golden 不变 |
-| 其余 | 未做（W1、W11 和 2.3 在计划 4 收尾的阶段 2、3） |
+| W1 遥控接管显示成 UART | **已改**（2026-11-29，计划 4 收尾阶段 2，`deb42d4`；Studio 分支 `feat/p4-either-robot` 的 `ee24266`）：契约 v1 的 `state` 加可选的布尔 `rc`（有人用遥控器接管 = `true`；驱动说不清或还没收到底盘的模式时不带；版本仍是 1，`control_mode` 照旧是原始值）。Tracer 驱动（C++）`rc` = `control_mode` 3（ugv_sdk 的 `CONTROL_MODE_RC`，`src/state_message.h`，gtest 2 个）；Hunter `rc` = `control_mode` 2 或 3；两个参考驱动跟上（Tracer 3、`ref_ackermann` 2）。L1 新检查 `C2.rc_flag`（带了就必须是布尔，不带的驱动 PASS）；`C7.rc_override` 对报 `rc` 的驱动还要求接管期间报 `true`、松开后不再报 `true`，不报的驱动照旧判。selftest 加 `B19`（`rc` 报成数字）→ C2，共 25 个。Studio：`dviz-protocol` 加 `chassis_rc`，桥原样转发，面板只按 `rc` 显示 "RC"，否则显示原始码（"mode 2"），-1 仍是 "no feedback"；旧桥不带这个字段照常工作。`dviz_probe` 的摘要多一个 `last_status`。车上的厂商包 `pkgs/agilex-hunter-dora-node` 里的适配器还没跟上（另一个仓库） |
+| W11 安装和测试脚本只认 Tracer | **已改**（Studio `4865844`）：`install.sh --apps-dir <apps_dir>`（默认 `tracer`，和以前一样），提示里写 `apps/<apps_dir>/gen/bridge.json`，不是普通目录名的拒绝；`tests/replay/run_replay.sh` 和 `tests/sim/run_sim.sh` 在任何 `*-nav` 数据流运行时都拒绝（以前回放只认 `tracer-nav`，仿真没有这个守卫）。`install_sh` 测试加 2 个；守卫用假 `dora` 手工试过（`hunter-nav`、`tracer-nav` 拒绝，`nav-replay`、`conf-*` 放行） |
+| 其余 | 未做（2.3 在计划 4 收尾的阶段 3） |
 
 ## 4. 建议的处理顺序
 
