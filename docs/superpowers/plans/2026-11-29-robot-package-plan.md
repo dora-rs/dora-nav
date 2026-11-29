@@ -117,3 +117,37 @@ C++ 适配器：包里有自己的 `CMakeLists.txt`，只依赖 dora C API。Dor
 6. **验收。** 只读的 Dora Nav 加上这个包，完成生成、L0–L2、实车（用户 go）。
 
 M3（导航接口、`nav-base-dora-node`、dora 版本、控制权）另开计划。
+
+## 进度
+
+| 步骤 | 状态 |
+|---|---|
+| 1. 查找和路径的抽象 | **完成**（`f3cb083`）：`tools/profile/profile_lib/layout.py`；`test_layout.py` 11 项 |
+| 2. 渲染 | **完成**（`f3cb083`）：`render.py --package/--workspace`；树内渲染不变（golden 照过） |
+| 3. 一致性工具 | **完成**（`f3cb083`）：`run.py check / live --package/--workspace`，报告记下包和它的 git 版本；`test_package.py` 5 项 |
+| 4. 构建入口 | **部分**：Python 包按 D1 的结构做（`pyproject.toml`、入口脚本、`python -m`）；C++ 包的 CMake 模板和 `new_kit --package` 还没做 |
+| 5. Hunter SE 参考包 | **完成**：`agilex-hunter-dora-node`（Xavier 上 `/home/demo/dora_nav_x/pkgs/agilex-hunter-dora-node`，本地 git，`3b5bf78`）：`client/`（CAN V2 编解码、SocketCAN、转向几何）、底盘适配器、替身、档案 `agilex_hunter_se`、驱动描述 `agilex_hunter_v2`、场地 `agilex_hunter_lab_20261127`、台架工具、10 项测试。仓库里原来的 Hunter 文件还在，等用户决定 |
+| 6. 验收 | **通过**（2026-11-29） |
+
+**验收的做法：**
+- Dora Nav 用干净克隆 `aefa432`，`chmod -R a-w` 设成只读，在宿主机和容器里都确认写不进去；
+- 包固定在 `3b5bf78`；
+- 工作区 `/home/demo/dora_nav_x/ws/hunter_acc`。
+
+**结果：**
+1. **生成**：`render.py --package --workspace` 写进工作区。
+2. **L0–L2**：52 PASS，L2。仿真目标 A–D 都到；L1 新检查全过，其中适配器被杀后 2.2 s 重启回来，保持撤防。
+3. **受监督实车**（用户 go）：
+   - 从工作区用 `dora start` 起 `hunter-nav`，底盘节点是包里的适配器，雷达和 IMU 用 Dora Nav 的驱动；
+   - 在标记点发一次初始位姿；
+   - `live preflight`、`arm`、目标 A′ (0.813, 0.253, 2.9°)、`disarm` 全部 PASS。A′ 用 4.8 s 到达，误差约 6.7 cm、0.9°；
+   - L4 报告 `<工作区>/conformance/agilex_hunter_se/report_l4.json`。急停和松开这一对没有做（SKIP），不属于这次验收。
+4. **只读核对**：两次用 `find -newer` 检查（L0–L2 期间、实车期间），Dora Nav 里没有一个文件被改。报告里记的版本是 Dora Nav `aefa432`、包 `3b5bf78`，两边都没有未提交的改动。
+
+**还没做：**
+- C++ 适配器包的构建模板；
+- `new_kit.py --package`；
+- 从工作区开机自启；
+- 仓库里 Hunter 文件的去留（用户决定）；
+- 包的远程仓库（bobdingAI 下，私有，等用户 go）；
+- M3。
