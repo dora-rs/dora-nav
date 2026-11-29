@@ -263,10 +263,20 @@ DRIVER_SPEC = {
     "kind": Field(lambda v: _one_of(v, ("chassis", "lidar", "imu")), required=True),
     "implemented": Field(boolean, required=True),
     "node": Field(mapping, required=True),
-    # lidar drivers: the point cloud wire format of their pointcloud output (hdl's scan_matching.input_format)
+    # lidar drivers (required there, refused elsewhere): the point cloud wire format of their pointcloud output;
+    # rendered into hdl's scan_matching.input_format and super_lio's lio.dora.point_format
     "point_format": Field(lambda v: _one_of(v, POINT_FORMATS), default=_MISSING),
 }
+# The one list of point cloud wire formats a lidar driver may declare (DORA_NAV conventions):
+#   MID360  : Livox, 20-byte header + 24 B/point (x, y, z, intensity, u32 offset ns, tag, line)
+#   XYZITRR : FLIO v1 (rslidar_sdk), 40-byte header + 24 B/point (x, y, z, intensity, f32 time s, u16 ring)
+#   XYZI    : f64 stamp, u32 N, N x (x, y, z, intensity): no per-point time
+# hdl reads all of them (config_manager.cpp getScanInputFormat); the consumers' accepted sets are checked against
+# the C++ sources by tools/profile/tests/test_point_formats.py.
 POINT_FORMATS = ("MID360", "XYZITRR", "XYZI")
+# super_lio_dora (the odometry of every flow) deskews each scan with the per-point time, which XYZI does not carry:
+# a lidar declaring XYZI is refused when the profile is checked / rendered (render_configs.check_point_format)
+SUPER_LIO_POINT_FORMATS = ("MID360", "XYZITRR")                       # super_lio param_loader.cpp kPointFormats
 # Driver files may carry further free-form sections validated by later tasks (open_ended).
 
 
@@ -450,4 +460,10 @@ def load_driver(name, drivers_dir):
 
 def load_driver_file(path):
     """A driver description by its file (profile_lib.layout finds it in a robot package or the tree)."""
-    return _load(path, DRIVER_SPEC, open_ended=True)[0]
+    d, fail = _load(path, DRIVER_SPEC, open_ended=True)
+    if d["kind"] == "lidar" and "point_format" not in d:
+        fail("point_format", "missing required field (a lidar driver declares the wire format of its pointcloud "
+                             "output: one of %s, see docs/ROBOT_PROFILE.md)" % list(POINT_FORMATS))
+    if d["kind"] != "lidar" and "point_format" in d:
+        fail("point_format", "only lidar drivers have one (this is a %s driver)" % d["kind"])
+    return d

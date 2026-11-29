@@ -85,7 +85,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
 | `--lidar` | `livox_mid360`（默认，自带 IMU，点云格式 MID360）、`rslidar_helios16p`（没有 IMU，XYZITRR） | 档案的 `network` 字段按驱动要读的生成 |
 | `--imu` | `wit_hwt9073` | 雷达没有 IMU 时必须给；雷达有 IMU 时给了就代替雷达的 |
 
-新型号的雷达或 IMU 要先加传感器驱动（`robots/_drivers/<名字>.yaml`，`kind: lidar` / `imu`）。注意：里程计 super_lio 现在只认 MID360 和 XYZITRR 两种点云格式，输出别的格式（比如 XYZI）的雷达要先补这部分核心（`docs/superpowers/plans/2026-11-28-hunter-se-p4-boundary.md` B3），否则能通过档案检查，但里程计静默为空。
+新型号的雷达或 IMU 要先加传感器驱动（`robots/_drivers/<名字>.yaml`，`kind: lidar` / `imu`）。雷达驱动描述必须写 `point_format`（`MID360`、`XYZITRR`、`XYZI` 之一，和雷达节点真实输出的格式一致），生成器把它传给 hdl 和 super_lio。里程计 super_lio 要靠每个点的时间去畸变，只能用 `MID360` 和 `XYZITRR`；声明 `XYZI` 的雷达在档案检查（`static.profile` / `render.py`）时就报错，这种雷达要让节点输出 `MID360` 或 `XYZITRR`。
 
 ## 5. 场地
 

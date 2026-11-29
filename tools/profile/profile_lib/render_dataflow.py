@@ -21,7 +21,8 @@ import shlex
 import yaml
 
 from .layout import as_layout
-from .render_configs import DRIVERS_DIR, _robot_file, check_abs_dir, check_imu_source, planner_for
+from .render_configs import (DRIVERS_DIR, _robot_file, check_abs_dir, check_imu_source, check_point_format,
+                             planner_for)
 from .schema import ProfileError, load_driver_file
 
 TEMPLATES = "tools/profile/templates"
@@ -440,6 +441,7 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
 
     lidar, lfile = drivers["lidar"]
     check_imu_source(robot, lidar)
+    check_point_format(robot, lidar)
     lidar_id = lidar["node"].get("id")
     if not isinstance(lidar_id, str) or not ID_RE.fullmatch(lidar_id):
         raise ProfileError("%s: node.id: expected the lidar node's id (letters, digits, _ and -), got %r"

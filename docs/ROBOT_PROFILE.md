@@ -84,9 +84,10 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | | `initial_pose` | 场地 `start_pose` 和 `mount` 复合（雷达在地图下的位姿） |
 | | `map.pcd_file` | 场地 `map.pcd` |
 | | `imu.acceleration_unit` | `imu_accel_unit`（有 `sensors.imu` 时是它的 `accel_unit`） |
-| | `scan_matching.input_format` | 雷达驱动描述的 `point_format`；驱动没写就保持 hdl 的默认（`MID360`） |
+| | `scan_matching.input_format` | 雷达驱动描述的 `point_format`（雷达驱动必填） |
 | `super_lio.yaml` | `lio.extrinsic.lidar_imu` | `imu_in_lidar` 的逆：平移 + 3×3 旋转（按列写，Eigen 的读法）。有 `sensors.imu` 时，IMU 在雷达下的位姿由 `sensors.lidar.mount` 和 `sensors.imu.mount` 算（`mount` 的逆乘 `sensors.imu.mount`） |
 | | `lio.extrinsic.odom_robo` | `mount` 和 `imu_in_lidar` 复合，即 IMU 在 `base_footprint` 下的位姿：平移 + roll/pitch/yaw（**度**）。有 `sensors.imu` 时就是 `sensors.imu.mount` |
+| | `lio.dora.point_format` | 雷达驱动描述的 `point_format`；super_lio 只按它解点云，不再按数据猜。`MID360` 是节点没有这个键时的默认，这时不写（MID360 的车生成结果不变） |
 | `loc_refine.yaml` | （地图） | 数据流的环境变量 `MAP_PCD` = 场地 `map.pcd` |
 | `astar_planner.json` | `map_yaml`、`footprint` | 场地 `map.grid_yaml`、`base.footprint`（删掉默认配置的 `robot_radius`，否则规划器优先用圆） |
 | `hybrid_astar.json`（阿克曼） | `map_yaml`、`footprint`、`minimum_turning_radius`、`allow_reverse` | 场地 `map.grid_yaml`；`base.footprint` **外扩 0.15 m**（停车区的 0.10 m 加 0.05 m 余量，`render_configs.py` 的 `STOP_ZONE_MARGIN + PLAN_CLEARANCE`，让规划出的路径离障碍至少一个停车区，控制器不会一上路就在墙前停住）；`min_turning_radius`；`max_reverse > 0` |
@@ -165,7 +166,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 |---|---|
 | `name` | 驱动名，等于文件名 |
 | `kind` | `chassis`、`lidar` 或 `imu` |
-| `point_format` | 只有雷达驱动写：`pointcloud` 输出的点云格式，取 `MID360`、`XYZITRR`、`XYZI` 之一。生成器把它写进 `hdl.json` 的 `scan_matching.input_format`，让定位按这种格式解点云。没写就用 hdl 的默认（`MID360`，Livox Mid-360 的格式）。非 Livox 的雷达必须写，并且雷达节点自己输出的格式要和它一致（`node.env` 里按驱动的约定设，比如 `POINT_CLOUD_FORMAT`）。`XYZITRR` 是 x, y, z, 强度, 每个点相对帧时间戳的时间, 线号 |
+| `point_format` | **雷达驱动必填**（别的驱动写了报错）：`pointcloud` 输出的点云格式，取 `MID360`、`XYZITRR`、`XYZI` 之一（清单只有一份：`tools/profile/profile_lib/schema.py` 的 `POINT_FORMATS`；hdl 和 super_lio 接受的格式由 `tools/profile/tests/test_point_formats.py` 对着它们的源码检查）。生成器把它写进 `hdl.json` 的 `scan_matching.input_format` 和 `super_lio.yaml` 的 `lio.dora.point_format`，两个节点都只按声明的格式解点云。雷达节点自己输出的格式要和它一致（`node.env` 里按驱动的约定设，比如 `POINT_CLOUD_FORMAT`）。`MID360` 是 Livox 的格式（每点相对时间 ns、tag、线号）；`XYZITRR` 是 x, y, z, 强度, 每个点相对帧时间戳的时间, 线号；`XYZI` 只有 x, y, z, 强度，**没有每个点的时间**。super_lio（每个数据流里的里程计）要靠每点时间去畸变，所以声明 `XYZI` 的雷达在档案检查 / 生成时就报错（`SUPER_LIO_POINT_FORMATS` = `MID360`、`XYZITRR`）：这种雷达要让节点输出 `MID360` 或 `XYZITRR` |
 | `implemented` | `false` 时生成数据流会拒绝（"driver X is not implemented"），`--configs-only` 照常 |
 | `node` | 数据流里的节点块：`id`（雷达和 IMU 写；底盘的 id 是档案的 `chassis.node_id`；雷达、IMU、底盘的 id 互不相同）、`path`、`restart_policy`、`restart_delay`、`max_restart_delay`、`args`、`env`、`inputs`、`outputs`。占位符：`@GEN@`（`gen`）、`@LIDAR@`、`@CHASSIS@`（两个节点的 id）、`@IMU@`（IMU 节点的 id：有 `sensors.imu` 时是它，没有时是雷达的 id，因为 IMU 就是雷达的 `imu` 输出）。未知字段报错 |
 | `config` | 节点配置怎么生成：`default`（默认配置，相对仓库）、`from_profile`（`配置里的路径: 档案字段`，列表元素写 `[0]` 或 `[*]`）、`required_params`（底盘：`chassis.params` 必须有的键；IMU：`sensors.imu.params` 必须有的键）。没写 `config` 的驱动不生成配置文件；已实现的驱动必须有 |

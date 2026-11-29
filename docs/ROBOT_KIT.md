@@ -68,7 +68,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
    - **目标容差**：阿克曼车的 `modules.pure_pursuit` 要放宽到 `xy_goal_tolerance: 0.10`、`yaw_goal_tolerance: 0.20`（`robots/ref_ackermann/robot.yaml` 的值，那里写了为什么），不然掉头类目标会 `ABORTED`；`path_timeout_s` 保持 2.5（规划器每 1 s 重发一次路径）。`cusp_dwell_s`、`cusp_tolerance` 用代码默认值，档案不能调。
    - **已知限制**：`max_reverse` 为 0 的阿克曼车，规划器对需要倒车才能到的目标直接报 `no_path`（没有只前进的搜索），所以 `test_goals`（第 5 步）只能选不用倒车就能到的点。
    - **独立 IMU**：雷达没有内置 IMU（雷达驱动描述的 `node.outputs` 里没有 `imu`）时，必须写 `sensors.imu: {driver, mount, accel_unit, params}`（`mount` 在 `base_footprint` 下；`params` 是 IMU 驱动要的键，如串口），并**去掉** `sensors.lidar.imu_in_lidar`（同时写两个是错误）；没写时生成报错，指出缺 `sensors.imu`。雷达到 IMU 的外参、super_lio 和 hdl 的外参都由两个 `mount` 派生，不要手写。
-   - **非 Livox 的雷达**：`sensors.lidar.driver` 写它的驱动描述名；该驱动描述的 `point_format`（`MID360`、`XYZITRR`、`XYZI`）决定 hdl 按什么格式读点云，已有的驱动描述写好了。写新的雷达驱动描述时必须写 `point_format`，并且雷达节点输出的格式要和它一致。`sensors.lidar.network` 里要写哪些键（比如端口）看驱动描述的 `config.from_profile`。
+   - **非 Livox 的雷达**：`sensors.lidar.driver` 写它的驱动描述名；该驱动描述的 `point_format`（`MID360`、`XYZITRR`、`XYZI`）决定 hdl 和 super_lio 按什么格式读点云，已有的驱动描述写好了。写新的雷达驱动描述时必须写 `point_format`（必填，漏写档案加载报错），并且雷达节点输出的格式要和它一致；super_lio 只能用 `MID360` 和 `XYZITRR`（要每点时间去畸变），声明 `XYZI` 的雷达档案检查时就报错。`sensors.lidar.network` 里要写哪些键（比如端口）看驱动描述的 `config.from_profile`。
    - 脚手架里的 `imu_in_lidar` 是 Mid-360 手册的值，只适用于内置 IMU 的 Mid-360；别的雷达要去掉它。
 2. `chassis.driver` 写驱动描述的名字；`chassis.node_id` 是数据流里底盘节点的 id（字母或 `_` 开头）。
 3. `modules` 的安全项**一项不能少**（模板里已有）：`use_collision_detection: true`、`stop_zone_max_points`、`max_allowed_time_to_collision`、`path_timeout_s`、`scan_timeout_s`、`pose_timeout_s`。模块的中性默认值不做碰撞检查、不查路径和激光是否过期，只给仿真用。`static.rpp_safety` 会检查。

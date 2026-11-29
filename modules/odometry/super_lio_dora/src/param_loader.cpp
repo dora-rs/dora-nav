@@ -110,8 +110,19 @@ bool LoadParamFromYaml(const std::string& path, DoraParams* extra) {
   g_init_px = init_pose[0]; g_init_py = init_pose[1]; g_init_pz = init_pose[2];
   g_init_roll = init_pose[3]; g_init_pitch = init_pose[4]; g_init_yaw = init_pose[5];
 
+  // --- DORA_NAV: the declared point format (checked even without `extra`: a bad value is a config error) ---
+  const std::string point_format = get("lio.dora.point_format", std::string("MID360"));
+  bool known = false;
+  for (const char* f : kPointFormats) known = known || point_format == f;
+  if (!known) {
+    LOG(ERROR) << "super_lio_dora: " << path << ": lio.dora.point_format must be MID360 or XYZITRR, got \""
+               << point_format << "\"";
+    return false;
+  }
+
   // --- ROSWrapper constructor / setupParams values the node needs ---
   if (extra) {
+    extra->point_format = point_format;
     extra->global_frame = get("lio.ros.global_frame", std::string("world"));
     extra->robot_frame = get("lio.ros.robot_frame", std::string("base_link"));
   }

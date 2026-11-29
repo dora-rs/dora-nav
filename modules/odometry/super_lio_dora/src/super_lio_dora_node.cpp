@@ -1,5 +1,7 @@
 // super_lio_dora_node: Super-LIO (vendored core, GPLv3) as a dora node.
-//   inputs : pointcloud  DORA_NAV MID360 binary (livox_driver POINT_CLOUD_FORMAT=MID360)
+//   inputs : pointcloud  DORA_NAV point cloud in the declared format lio.dora.point_format (absent = MID360):
+//                        MID360 (livox_driver POINT_CLOUD_FORMAT=MID360) or XYZITRR (rslidar_sdk); only that one
+//                        is parsed, a frame in another format is counted and skipped
 //            imu         DORA_NAV IMU JSON (acceleration in g, as the Mid-360 reports it)
 //   outputs: odom        base frame (lio.ros.robot_frame) in lio.ros.global_frame at lidar rate, Odometry JSON
 //                        (twist.linear = body-frame velocity, as Super-LIO's ROS robot odometry)
@@ -48,7 +50,9 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::cout << "[super_lio_dora] parameters: " << config << " | frames " << frames.global_frame << " -> "
-            << frames.robot_frame << " | filter_rate " << LI2Sup::g_filter_rate << std::endl;
+            << frames.robot_frame << " | filter_rate " << LI2Sup::g_filter_rate << " | point_format "
+            << frames.point_format << std::endl;
+  const bool xyzitrr = frames.point_format == "XYZITRR";   // else MID360 (LoadParamFromYaml accepts only these)
 
   void* ctx = init_dora_context_from_env();
   if (ctx == nullptr) { std::cerr << "[super_lio_dora] failed to init dora context\n"; return 1; }
@@ -101,9 +105,9 @@ int main(int argc, char** argv) {
       const std::string id(id_ptr, id_len);
       if (id == "pointcloud") {
         double stamp = 0; LI2Sup::LidarData lidar;
-        if (super_lio_dora::isXyzitrr(data, len)) {        // RoboSense (rslidar_sdk POINT_CLOUD_FORMAT=XYZITRR)
+        if (xyzitrr) {                                     // RoboSense (rslidar_sdk POINT_CLOUD_FORMAT=XYZITRR)
           if (!super_lio_dora::parseXyzitrr(data, len, stamp, xpts)) {
-            if (bad_clouds++ % 100 == 0) std::cerr << "[super_lio_dora] malformed XYZITRR point cloud (" << len << " bytes), skipped\n";
+            if (bad_clouds++ % 100 == 0) std::cerr << "[super_lio_dora] not an XYZITRR point cloud (" << len << " bytes; lio.dora.point_format XYZITRR), skipped\n";
           } else if (super_lio_dora::xyzitrrToLidarData(stamp, xpts, LI2Sup::g_filter_rate, LI2Sup::g_blind2,
                                                         LI2Sup::g_maxrange2, lidar)) {
             wrapper->push_lidar(lidar);
@@ -111,7 +115,7 @@ int main(int argc, char** argv) {
             std::cerr << "[super_lio_dora] XYZITRR frame with no usable point (" << xpts.size() << " points), skipped\n";
           }
         } else if (!super_lio_dora::parseMid360(data, len, stamp, pts)) {
-          if (bad_clouds++ % 100 == 0) std::cerr << "[super_lio_dora] not a MID360 or XYZITRR point cloud (" << len << " bytes), skipped\n";
+          if (bad_clouds++ % 100 == 0) std::cerr << "[super_lio_dora] not a MID360 point cloud (" << len << " bytes; lio.dora.point_format MID360), skipped\n";
         } else if (super_lio_dora::toLidarData(stamp, pts, LI2Sup::g_filter_rate, LI2Sup::g_blind2,
                                                LI2Sup::g_maxrange2, lidar)) {
           wrapper->push_lidar(lidar);

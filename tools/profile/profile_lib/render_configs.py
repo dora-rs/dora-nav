@@ -18,7 +18,7 @@ import os
 import yaml
 
 from .geometry import compose, inverse, quat, rot
-from .schema import ProfileError, load_driver, load_driver_file
+from .schema import SUPER_LIO_POINT_FORMATS, ProfileError, load_driver, load_driver_file
 
 STOP_ZONE_MARGIN = 0.10   # m: the collision stop zone is the footprint grown by this (Nav2 collision_monitor PolygonStop)
 PLAN_CLEARANCE = 0.05     # m: the planner keeps the controller's stop zone clear of obstacles with this much to spare
@@ -139,6 +139,17 @@ def check_imu_source(robot, lidar_driver):
                               lidar_driver["node"].get("id")))
 
 
+def check_point_format(robot, lidar_driver):
+    """super_lio_dora, the odometry of every flow, parses only SUPER_LIO_POINT_FORMATS (it deskews each scan with the
+    per-point time; XYZI carries none): any other declared point_format is refused here, not at run time."""
+    f = lidar_driver["point_format"]
+    if f not in SUPER_LIO_POINT_FORMATS:
+        raise ProfileError("%s: sensors.lidar.driver: %s declares point_format %s, which super_lio_dora (the odometry "
+                           "of every flow) cannot use: it needs a per-point time to deskew each scan (%s carries "
+                           "none); make the lidar node output one of %s"
+                           % (_robot_file(robot), lidar_driver["name"], f, f, list(SUPER_LIO_POINT_FORMATS)))
+
+
 def _derive_hdl(robot, site, ctx=None):
     lidar = robot["sensors"]["lidar"]
     mount = _pose(lidar["mount"])
@@ -164,11 +175,21 @@ def _derive_hdl(robot, site, ctx=None):
 
 
 def _input_format(ctx):
-    """hdl's scan_matching.input_format from the lidar driver's point_format (none declared: the module default)."""
+    """hdl's scan_matching.input_format from the lidar driver's point_format (required in lidar drivers)."""
     d = (ctx or {}).get("lidar_driver")
-    if d is None or "point_format" not in d:
+    if d is None:
         return []
     return [(("scan_matching", "input_format"), d["point_format"], "the lidar driver's point_format (%s)" % d["name"])]
+
+
+def _super_lio_format(ctx):
+    """super_lio's lio.dora.point_format from the lidar driver's point_format. MID360 is the node's default when
+    the key is absent: then it is left out, so a MID360 robot's file stays as before (Tracer golden)."""
+    d = (ctx or {}).get("lidar_driver")
+    if d is None:
+        return []
+    value = _DELETE if d["point_format"] == "MID360" else d["point_format"]
+    return [(("lio.dora.point_format",), value, "the lidar driver's point_format (%s)" % d["name"])]
 
 
 def _derive_super_lio(robot, site, ctx=None):
@@ -183,7 +204,7 @@ def _derive_super_lio(robot, site, ctx=None):
         # IMU pose in base_footprint; angles in degrees, R = Rz(yaw) Ry(pitch) Rx(roll), as param_loader.cpp:82-86
         (("lio.extrinsic.odom_robo",), [_r(c) for c in list(imu_in_base[0]) + [math.degrees(a) for a in imu_in_base[1]]],
          "sensors.lidar.mount / " + imu_field.split(" / ")[-1]),
-    ]
+    ] + _super_lio_format(ctx)
 
 
 def _derive_loc_refine(robot, site, ctx=None):
@@ -488,6 +509,7 @@ def render_configs(robot, site, env, repo):
     files = {}
     ctx = {"lidar_driver": _load_driver(repo, robot["sensors"]["lidar"]["driver"])[0]}
     check_imu_source(robot, ctx["lidar_driver"])
+    check_point_format(robot, ctx["lidar_driver"])
     other = {p for p, _ in _PLANNERS.values()} - {mine}
     for name in sorted(set(_MODULES) - other):
         gen, doc = _render_module(name, robot, site, repo, ctx)
@@ -527,6 +549,7 @@ def render_mapping_configs(robot, repo, map_dir):
     check_abs_dir(map_dir, "--map-dir")
     ctx = {"lidar_driver": _load_driver(repo, robot["sensors"]["lidar"]["driver"])[0]}
     check_imu_source(robot, ctx["lidar_driver"])
+    check_point_format(robot, ctx["lidar_driver"])
     _, doc = _render_module("super_lio", robot, None, repo, ctx)
     params = _ros_params(doc, _MODULES["super_lio"][1])
     for key, value in MAPPING_LIO_MAP + (("lio.map.save_map_dir", map_dir),):
