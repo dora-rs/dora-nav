@@ -1,0 +1,262 @@
+"""Module descriptions: format, loader, legacy driver compatibility (profile_lib/modules.py; spec 8.3, 8.4)."""
+import copy
+import os
+
+import pytest
+import yaml
+
+from profile_lib.layout import PACKAGE_MANIFEST, Layout
+from profile_lib.modules import (CONTRACTS, ROLES, SPINE_ROLES, check_module, load_module, module_from_driver)
+from profile_lib.schema import ProfileError, load_driver_file
+from profile_lib.types import load_types
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+TYPES = load_types([REPO])
+
+
+def good():
+    return {
+        "module": "demo_loc", "role": "localization", "contract": {"localization": 1}, "flows": ["nav"],
+        "requires": {"slots": ["lidar3d", "imu"], "site": ["pcd"]},
+        "provides": {"localization.pose": {"from": "a/pose", "type": "pose.map_base/v1"}},
+        "observe": {"refine_state": "localization.pose", "raw": "a/pose"},
+        "nodes": [{"id": "a", "path": "bin/a", "args": "@GEN@/a.json", "outputs": ["pose"],
+                   "inputs": {"cloud": {"port": "sensor.lidar3d.cloud", "accepts": ["cloud.MID360/v1"], "queue_size": 4},
+                              "tick": "dora/timer/millis/100", "q": {"source": "x/y", "queue_size": 2}}}],
+        "config": {"a": {"node": "a", "gen": "a.json", "default": "d.json", "from_profile": {"k": "kinematics.max_linear"},
+                         "derive": ["footprint_stop_zone", {"sensor_mount": {"slot": "lidar3d"}}]}},
+    }
+
+
+def write(root, name, desc, sub="_catalog"):
+    d = os.path.join(str(root), "modules", sub)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, name + ".yaml"), "w") as f:
+        yaml.safe_dump(desc, f, sort_keys=False)
+
+
+def tree(tmp_path):
+    core = tmp_path / "core"
+    core.mkdir(exist_ok=True)
+    return core
+
+
+def test_constants():
+    assert "tracker" in ROLES and "spine.gate" in SPINE_ROLES and CONTRACTS["chassis"] == (1,)
+
+
+def test_good_description_loads(tmp_path):
+    core = tree(tmp_path)
+    write(core, "demo_loc", good())
+    m = load_module(Layout(core), "demo_loc", TYPES)
+    assert m["_file"] == os.path.join("modules", "_catalog", "demo_loc.yaml")
+    assert m["_root"] == str(core)
+    assert m["provides"]["localization.pose"]["type"] == "pose.map_base/v1"
+
+
+def test_good_spine_description_in_core_loads(tmp_path):
+    core = tree(tmp_path)
+    d = {"module": "cmd_gate", "role": "spine.gate", "fixed": True, "flows": ["nav"],
+         "nodes": [{"id": "cmd_gate", "path": "bin/g", "outputs": ["cmd_vel"]}],
+         "provides": {"gate.cmd_vel": {"from": "cmd_gate/cmd_vel", "type": "cmd_vel/v1"}}}
+    write(core, "cmd_gate", d, sub=os.path.join("_catalog", "spine"))
+    assert load_module(Layout(core), "cmd_gate", TYPES)["fixed"] is True
+
+
+def test_spine_in_a_package_is_an_error(tmp_path):
+    core = tree(tmp_path)
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / PACKAGE_MANIFEST).write_text("package: p\ndora_nav: any\n")
+    d = {"module": "mygate", "role": "spine.gate", "fixed": True, "flows": ["nav"],
+         "nodes": [{"id": "g", "path": "bin/g", "outputs": ["o"]}], "provides": {}}
+    write(pkg, "mygate", d)
+    with pytest.raises(ProfileError, match="core"):
+        load_module(Layout(core, pkg, tmp_path / "ws"), "mygate", TYPES)
+
+
+@pytest.mark.parametrize("patch,msg", [
+    ({"role": "planner"}, "role"),
+    ({"contract": {"localization": 9}}, "contract"),
+    ({"provides": {"localization.pose": {"from": "x/y", "type": "pose.map_base/v1"}}}, "provides.localization.pose.from"),
+    ({"nodes": [{"id": "a", "path": "p", "inputs": {"s": {"port": "sensor.lidar3d.cloud"}}}]}, "accepts"),
+    ({"nodes": [{"id": "a", "path": "p", "inputs": {"s": {"port": "x", "accepts": ["cloud.*"]}}}]}, "wildcard"),
+    ({"config": {"a": {"node": "a", "gen": "a.json", "default": "d.json",
+                       "from_profile": {"k": "sensors.lidar.mount"}}}}, "slot"),
+    ({"provides": {"tracker.arm": {"from": "a/arm", "type": "arm/v1"}}}, "arm"),
+    ({"role": "spine.gate"}, "fixed"),
+    ({"bogus": 1}, "unknown field"),
+    ({"kind": "lidar3d"}, "kind"),
+    ({"fixed": True}, "fixed"),
+    ({"flows": ["warp"]}, "flows"),
+    ({"provides": {"localization.pose": {"from": "a/pose", "type": "pose.nope/v1"}}}, "provides.localization.pose.type"),
+    ({"provides": {"localization.pose": {"from": "a/nothing", "type": "pose.map_base/v1"}}}, "provides.localization.pose.from"),
+    ({"nodes": [{"id": "a", "path": "p", "bogus": 1}]}, "nodes[0].bogus"),
+    ({"nodes": [{"id": "a", "path": "p", "outputs": ["pose"]}, {"id": "a", "path": "p"}]}, "duplicate"),
+    ({"nodes": [{"id": "a", "path": "p", "outputs": ["pose"], "inputs": {"s": 7}}]}, "nodes[0].inputs.s"),
+    ({"config": {"a": {"node": "zz", "gen": "a.json", "default": "d.json"}}}, "config.a.node"),
+    ({"config": {"a": {"node": "a", "gen": "a.json"}}}, "default"),
+    ({"config": {"a": {"node": "a", "gen": "a.json", "default": "d.json", "build": "b"}}}, "build"),
+    ({"config": {"a": {"node": "a", "gen": "a.json", "default": "d.json", "derive": [3]}}}, "derive"),
+    ({"config": {"a": {"node": "a", "gen": "a.json", "default": "d.json",
+                       "derive": [{"sensor_mount": {"slot": "sensors.lidar"}}]}}}, "slot"),
+    ({"config": {"a": {"node": "a", "gen": "a.json", "default": "d.json", "derive": [{"x": 1, "y": 2}]}}}, "derive"),
+    ({"observe": {"o": "nowhere"}}, "observe.o"),
+])
+def test_bad_description_names_file_and_field(tmp_path, patch, msg):
+    core = tree(tmp_path)
+    d = good()
+    d.update(copy.deepcopy(patch))
+    write(core, "demo_loc", d)
+    with pytest.raises(ProfileError) as e:
+        load_module(Layout(core), "demo_loc", TYPES)
+    text = str(e.value)
+    assert os.path.join("modules", "_catalog", "demo_loc.yaml") in text
+    assert msg in text
+
+
+def test_name_must_match_file(tmp_path):
+    core = tree(tmp_path)
+    d = good()
+    d["module"] = "other"
+    write(core, "demo_loc", d)
+    with pytest.raises(ProfileError, match="module"):
+        load_module(Layout(core), "demo_loc", TYPES)
+
+
+def test_missing_description_is_an_error(tmp_path):
+    with pytest.raises(ProfileError, match="nope"):
+        load_module(Layout(tree(tmp_path)), "nope", TYPES)
+
+
+def sensor():
+    return {"module": "rplidar_a1", "role": "sensor", "kind": "lidar2d", "contract": {"sensor": 1}, "flows": ["nav"],
+            "provides": {"scan": {"from": "@SELF@/scan", "type": "scan.sensor/v1"}},
+            "nodes": [{"id": "@SELF@", "path": "bin/rp", "args": "@GEN@/@SELF@.json", "outputs": ["scan"],
+                       "env": {"X": "@SELF@"}}],
+            "config": {"rplidar": {"node": "@SELF@", "gen": "@SELF@.json", "default": "d.json",
+                                   "from_profile": {"serial_port": "self.params.port"}}}}
+
+
+def test_new_sensor_description_may_use_self(tmp_path):
+    core = tree(tmp_path)
+    write(core, "rplidar_a1", sensor())
+    m = load_module(Layout(core), "rplidar_a1", TYPES)
+    assert m["nodes"][0]["id"] == "@SELF@"
+
+
+def test_self_outside_a_sensor_is_an_error(tmp_path):
+    core = tree(tmp_path)
+    d = good()
+    d["config"]["a"]["from_profile"] = {"port": "self.params.port"}
+    write(core, "demo_loc", d)
+    with pytest.raises(ProfileError, match="self"):
+        load_module(Layout(core), "demo_loc", TYPES)
+
+
+def test_self_placeholder_outside_a_sensor_is_an_error(tmp_path):
+    core = tree(tmp_path)
+    d = good()
+    d["nodes"][0]["env"] = {"X": "@SELF@"}
+    write(core, "demo_loc", d)
+    with pytest.raises(ProfileError, match="@SELF@"):
+        load_module(Layout(core), "demo_loc", TYPES)
+
+
+def test_sensor_needs_a_known_kind(tmp_path):
+    core = tree(tmp_path)
+    d = sensor()
+    d["kind"] = "radar"
+    write(core, "rplidar_a1", d)
+    with pytest.raises(ProfileError, match="kind"):
+        load_module(Layout(core), "rplidar_a1", TYPES)
+
+
+def legacy(name):
+    path = os.path.join(REPO, "robots", "_drivers", name + ".yaml")
+    return load_driver_file(path), "robots/_drivers/%s.yaml" % name
+
+
+def test_legacy_lidar_becomes_sensor_module():
+    d, f = legacy("livox_mid360")
+    m = module_from_driver(d, f, REPO, "lidar", "livox")
+    assert m["role"] == "sensor" and m["kind"] == "lidar3d"
+    assert m["provides"]["cloud"] == {"from": "livox/pointcloud", "type": "cloud.MID360/v1"}
+    assert m["provides"]["imu"] == {"from": "livox/imu", "type": "imu/v1"}
+    assert m["_file"] == f and m["_root"] == REPO
+    check_module(m, f, TYPES)   # a legacy description passes the format check too (sensors.* is allowed in it)
+    assert m["nodes"][0]["id"] == "livox"
+    assert "@GEN@/lidar.json" in m["nodes"][0]["env"]["LIVOX_CONFIG"]
+
+
+def test_legacy_lidar_without_imu_output():
+    d, f = legacy("rslidar_helios16p")
+    m = module_from_driver(d, f, REPO, "lidar", "rslidar")
+    assert list(m["provides"]) == ["cloud"] and m["provides"]["cloud"]["type"] == "cloud.XYZITRR/v1"
+
+
+def test_legacy_lidar_without_point_format_is_an_error():
+    d, f = legacy("livox_mid360")
+    del d["point_format"]
+    with pytest.raises(ProfileError) as e:
+        module_from_driver(d, f, REPO, "lidar", "livox")
+    assert str(e.value) == "%s: point_format: missing (the type of the pointcloud output)" % f
+
+
+def test_legacy_imu():
+    d, f = legacy("wit_hwt9073")
+    m = module_from_driver(d, f, REPO, "imu", "wit")
+    assert m["kind"] == "imu" and m["provides"] == {"imu": {"from": "wit/imu", "type": "imu/v1"}}
+    check_module(m, f, TYPES)
+
+
+def test_legacy_chassis_with_odom():
+    d, f = legacy("tracer_agilex")
+    m = module_from_driver(d, f, REPO, "chassis", "chassis")
+    assert m["role"] == "chassis"
+    assert m["provides"]["chassis.state"] == {"from": "chassis/state", "type": "chassis.state/v1"}
+    assert m["provides"]["chassis.odom"] == {"from": "chassis/odom", "type": "odom.wheel/v1"}
+    check_module(m, f, TYPES)
+
+
+def test_legacy_chassis_without_odom_provides_state_only():
+    d, f = legacy("hunter_v2")
+    m = module_from_driver(d, f, REPO, "chassis", "chassis")
+    assert list(m["provides"]) == ["chassis.state"]
+    assert m["nodes"][0]["id"] == "chassis" and m["nodes"][0]["args"] == "@GEN@/chassis.json"
+
+
+def test_legacy_node_errors_come_from_the_node_block_check():
+    d, f = legacy("hunter_v2")
+    d["node"]["bogus"] = 1
+    with pytest.raises(ProfileError, match="node.bogus"):
+        module_from_driver(d, f, REPO, "chassis", "chassis")
+
+
+def test_package_module_shadowing_core_is_an_error(tmp_path):
+    core = tree(tmp_path)
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / PACKAGE_MANIFEST).write_text("package: p\ndora_nav: any\n")
+    write(core, "demo_loc", good())
+    write(pkg, "demo_loc", good())
+    with pytest.raises(ProfileError, match="shadow"):
+        load_module(Layout(core, pkg, tmp_path / "ws"), "demo_loc", TYPES)
+
+
+def test_module_in_both_catalog_and_spine_is_an_error(tmp_path):
+    core = tree(tmp_path)
+    write(core, "demo_loc", good())
+    write(core, "demo_loc", good(), sub=os.path.join("_catalog", "spine"))
+    with pytest.raises(ProfileError, match="demo_loc"):
+        Layout(core).module("demo_loc")
+
+
+def test_package_module_is_found_with_its_root(tmp_path):
+    core = tree(tmp_path)
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / PACKAGE_MANIFEST).write_text("package: p\ndora_nav: any\n")
+    write(pkg, "demo_loc", good())
+    m = load_module(Layout(core, pkg, tmp_path / "ws"), "demo_loc", TYPES)
+    assert m["_root"] == str(pkg)

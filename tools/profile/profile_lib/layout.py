@@ -211,6 +211,23 @@ class Layout(str):
     def driver(self, name):
         return self._find("driver", os.path.join("robots", "_drivers", name + ".yaml"))
 
+    def module(self, name):
+        """(modules/_catalog/<name>.yaml or modules/_catalog/spine/<name>.yaml, the root holding it). Found twice
+        (two roots, or the catalog and its spine directory) is an error."""
+        if not isinstance(name, str) or not name or name != os.path.basename(name) or name.startswith("."):
+            raise ProfileError("module %r: not a module name" % (name,))
+        rels = [os.path.join("modules", "_catalog", name + ".yaml"),
+                os.path.join("modules", "_catalog", "spine", name + ".yaml")]
+        hits = [(r, rel) for r in self.roots() for rel in rels if os.path.exists(os.path.join(r, rel))]
+        if len({r for r, _ in hits}) > 1:
+            raise ProfileError("%s: both in the robot package %s and in Dora Nav %s; a package may not shadow a "
+                               "module of Dora Nav, give it another name" % (hits[0][1], self.package, self.core))
+        if len(hits) > 1:
+            raise ProfileError("module %s: found twice (%s); a module is in modules/_catalog or modules/_catalog/spine, "
+                               "not both" % (name, ", ".join(self.display(os.path.join(r, rel)) for r, rel in hits)))
+        root, rel = hits[0] if hits else (self.core, rels[0])   # not found: the tree's path, so the loader names it
+        return os.path.join(root, rel), root
+
     def kit(self, robot):
         """robots/<robot>/kit.yaml next to that robot's robot.yaml."""
         _, root = self.robot(robot)

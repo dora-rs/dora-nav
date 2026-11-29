@@ -1,0 +1,444 @@
+"""Module descriptions: format check, loader, and the legacy driver descriptions read as modules (spec 8.3, 8.4;
+docs/NAV_MODULES.md). Errors read "<file>: <dotted field>: <reason>" (ProfileError).
+
+The check is by field, like render_dataflow._node_block. Not done here: whether a `derive` name or its parameters
+exist (derive.DERIVES, a later step) -- only the shape of the entries is checked -- and the expansion of `self.*` /
+`@SELF@` (it needs the profile's sensors table); here only where they may be written."""
+import copy
+import json
+import re
+
+import yaml
+
+from .render_dataflow import ID_RE, NODE_KEYS, PLACEHOLDER_RE, RESTART_POLICIES, SOURCE_RE, _node_block
+from .schema import ProfileError
+
+ROLES = ("chassis", "sensor", "localization", "mapper", "obstacle", "world_model", "path_source", "tracker")
+SPINE_ROLES = ("spine.navcmd", "spine.resume", "spine.gate", "spine.logger")
+SENSOR_KINDS = ("lidar3d", "lidar2d", "imu", "camera")
+CONTRACTS = {"localization": (1,), "chassis": (1,), "sensor": (1,)}   # contract versions the core supports
+FLOWS = ("nav", "mapping", "localization")
+TOP_KEYS = ("module", "role", "also", "contract", "flows", "kind", "requires", "provides", "observe", "nodes",
+            "config", "writes_maps", "double", "replay", "sim", "fixed")
+CONFIG_KEYS = ("node", "gen", "default", "build", "derive", "from_profile", "required_params")
+INPUT_PORT_KEYS = ("port", "accepts", "queue_size", "optional", "flows")
+SAFETY_SUFFIXES = (".arm", ".estop", ".release")   # safety rule 2: only the spine (navcmd) makes or takes these
+_DRIVER_GEN = {"chassis": "chassis.json", "lidar": "lidar.json", "imu": "imu.json"}   # as render_configs._DRIVERS
+_PH = re.compile(r"__PH_([A-Z_]+)__")
+
+Module = dict   # a checked description plus "_file" (the path errors name) and "_root" (the root providing it)
+
+
+def _fail(mfile, field, reason):
+    raise ProfileError("%s: %s: %s" % (mfile, field, reason))
+
+
+def _str(mfile, field, v):
+    if not isinstance(v, str) or not v or "\n" in v:
+        _fail(mfile, field, "expected a non-empty one-line string, got %r" % (v,))
+    return v
+
+
+def _str_list(mfile, field, v, allowed=None):
+    if not isinstance(v, list) or not v or any(not isinstance(i, str) or not i for i in v):
+        _fail(mfile, field, "expected a non-empty list of names, got %r" % (v,))
+    for i in v:
+        if allowed is not None and i not in allowed:
+            _fail(mfile, field, "unknown %r (known: %s)" % (i, ", ".join(allowed)))
+    return v
+
+
+def _walk_strings(v):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield from _walk_strings(k)
+            yield from _walk_strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _walk_strings(x)
+
+
+# --- loading ---
+
+def load_module(layout, name, types):
+    """The checked description of module <name>, found in the package first, then in the tree."""
+    path, root = layout.module(name)
+    shown = layout.display(path)
+    try:
+        with open(path) as f:
+            m = yaml.safe_load(f)
+    except OSError:
+        raise ProfileError("%s: no such module description (modules/_catalog/%s.yaml)" % (shown, name))
+    except yaml.YAMLError as e:
+        raise ProfileError("%s: not valid YAML: %s" % (shown, e))
+    if not isinstance(m, dict):
+        raise ProfileError("%s: expected a mapping of module fields" % shown)
+    if m.get("module") != name:
+        _fail(shown, "module", "expected the file's name %r, got %r" % (name, m.get("module")))
+    m["_file"], m["_root"], m["_core"] = shown, root, root == layout.core
+    return check_module(m, shown, types)
+
+
+# --- the format check ---
+
+def check_module(m, mfile, types):
+    """Check a description; returns it (with _file set). `_core` (set by load_module) says the root is the tree;
+    `_legacy` (module_from_driver) lets sensors.<instance> paths stand, as in today's drivers."""
+    if not isinstance(m, dict):
+        _fail(mfile, "(file)", "expected a mapping of module fields")
+    legacy = bool(m.get("_legacy"))
+    for k in m:
+        if k not in TOP_KEYS and not str(k).startswith("_"):
+            _fail(mfile, k, "unknown field (known: %s)" % ", ".join(TOP_KEYS))
+    name = _str(mfile, "module", m.get("module"))
+    if not ID_RE.fullmatch(name):
+        _fail(mfile, "module", "not a module name: %r" % name)
+    role = m.get("role")
+    if role not in ROLES + SPINE_ROLES:
+        _fail(mfile, "role", "expected one of %s, got %r" % (", ".join(ROLES + SPINE_ROLES), role))
+    spine = role in SPINE_ROLES
+    sensor = role == "sensor"
+    if "also" in m:
+        _str_list(mfile, "also", m["also"], ROLES)
+    # spine: fixed, core only
+    if "fixed" in m and m["fixed"] not in (True, False):
+        _fail(mfile, "fixed", "expected true or false, got %r" % (m["fixed"],))
+    if spine and m.get("fixed") is not True:
+        _fail(mfile, "fixed", "a spine module (role %s) must say fixed: true" % role)
+    if m.get("fixed") and not spine:
+        _fail(mfile, "fixed", "only spine modules are fixed; role %s is not one" % role)
+    if spine and not m.get("_core", False):
+        _fail(mfile, "role", "a spine role (%s) is the core's, not a package's: the description must be in Dora Nav "
+                             "itself (modules/_catalog/spine/)" % role)
+    # kind
+    if sensor:
+        if m.get("kind") not in SENSOR_KINDS:
+            _fail(mfile, "kind", "a sensor needs a kind, one of %s; got %r" % (", ".join(SENSOR_KINDS), m.get("kind")))
+    elif "kind" in m:
+        _fail(mfile, "kind", "only for role sensor")
+    # contract
+    if "contract" not in m:
+        if not spine:
+            _fail(mfile, "contract", "missing required field (e.g. {%s: 1})" % (role if role in CONTRACTS else "<role>"))
+    else:
+        c = m["contract"]
+        if not isinstance(c, dict) or not c:
+            _fail(mfile, "contract", "expected a mapping {role: version}, got %r" % (c,))
+        for k, v in c.items():
+            if k not in CONTRACTS:
+                _fail(mfile, "contract.%s" % k, "no such contract (known: %s)" % ", ".join(sorted(CONTRACTS)))
+            if v not in CONTRACTS[k] or isinstance(v, bool):
+                _fail(mfile, "contract.%s" % k, "version %r is not supported (core supports %s)"
+                      % (v, ", ".join(str(i) for i in CONTRACTS[k])))
+    if "flows" not in m:
+        _fail(mfile, "flows", "missing required field")
+    _str_list(mfile, "flows", m["flows"], FLOWS)
+    if "requires" in m:
+        _check_requires(m["requires"], mfile)
+    nodes = _check_nodes(m, mfile, role, sensor, spine, legacy)
+    provides = _check_provides(m, mfile, nodes, types, spine)
+    if "observe" in m:
+        _check_observe(m["observe"], mfile, nodes, provides)
+    if "config" in m:
+        _check_config(m["config"], mfile, nodes, sensor, legacy)
+    if "writes_maps" in m:
+        _str_list(mfile, "writes_maps", m["writes_maps"])
+    for k in ("double", "replay", "sim"):
+        if k in m and not isinstance(m[k], dict):
+            _fail(mfile, k, "expected a mapping, got %r" % (m[k],))
+    m.setdefault("_file", mfile)
+    return m
+
+
+def _check_requires(r, mfile):
+    if not isinstance(r, dict):
+        _fail(mfile, "requires", "expected a mapping (slots, site), got %r" % (r,))
+    for k, v in r.items():
+        if k == "slots":
+            _str_list(mfile, "requires.slots", v, SENSOR_KINDS)
+        elif k == "site":
+            if isinstance(v, dict):   # by flow
+                for f, items in v.items():
+                    if f not in FLOWS:
+                        _fail(mfile, "requires.site.%s" % f, "not a flow (known: %s)" % ", ".join(FLOWS))
+                    _str_list(mfile, "requires.site.%s" % f, items)
+            else:
+                _str_list(mfile, "requires.site", v)
+        else:
+            _fail(mfile, "requires.%s" % k, "unknown field (known: slots, site)")
+
+
+def _check_nodes(m, mfile, role, sensor, spine, legacy):
+    nodes = m.get("nodes")
+    if not isinstance(nodes, list) or not nodes:
+        _fail(mfile, "nodes", "expected a non-empty list of node blocks")
+    ids = {}
+    for i, n in enumerate(nodes):
+        at = "nodes[%d]" % i
+        if not isinstance(n, dict):
+            _fail(mfile, at, "expected a node block (mapping)")
+        for k in n:
+            if k not in NODE_KEYS:
+                _fail(mfile, "%s.%s" % (at, k), "unknown field (known: %s)" % ", ".join(NODE_KEYS))
+        for k in ("id", "path"):
+            if k not in n:
+                _fail(mfile, "%s.%s" % (at, k), "missing required field")
+        _self_check(mfile, "%s.id" % at, n["id"], sensor)
+        nid = _str(mfile, "%s.id" % at, n["id"])
+        if not ID_RE.fullmatch(nid.replace("@SELF@", "x")):
+            _fail(mfile, "%s.id" % at, "not a node id: %r" % nid)
+        if nid in ids:
+            _fail(mfile, "%s.id" % at, "duplicate node id %r" % nid)
+        _str(mfile, "%s.path" % at, n["path"])
+        if "args" in n:
+            _str(mfile, "%s.args" % at, n["args"])
+            _self_check(mfile, "%s.args" % at, n["args"], sensor)
+        if "restart_policy" in n and n["restart_policy"] not in RESTART_POLICIES:
+            _fail(mfile, "%s.restart_policy" % at, "expected one of %s, got %r" % (list(RESTART_POLICIES), n["restart_policy"]))
+        for k in ("restart_delay", "max_restart_delay"):
+            if k in n and (isinstance(n[k], bool) or not isinstance(n[k], (int, float)) or n[k] < 0):
+                _fail(mfile, "%s.%s" % (at, k), "expected a number >= 0, got %r" % (n[k],))
+        outs = n.get("outputs", [])
+        if (not isinstance(outs, list) or any(not isinstance(o, str) or not ID_RE.fullmatch(o) for o in outs)
+                or len(set(outs)) != len(outs)):
+            _fail(mfile, "%s.outputs" % at, "expected a list of distinct output names, got %r" % (outs,))
+        if "env" in n:
+            if not isinstance(n["env"], dict):
+                _fail(mfile, "%s.env" % at, "expected a mapping of variables, got %r" % (n["env"],))
+            for k, v in n["env"].items():
+                _self_check(mfile, "%s.env.%s" % (at, k), v, sensor)
+        ids[nid] = list(outs)
+        if "inputs" in n:
+            _check_inputs(n["inputs"], mfile, at, spine, sensor)
+    return ids
+
+
+def _self_check(mfile, field, value, sensor):
+    if not sensor and isinstance(value, str) and "@SELF@" in value:
+        _fail(mfile, field, "@SELF@ (the instance's name) is only for role sensor")
+
+
+def _check_inputs(inputs, mfile, at, spine, sensor):
+    if not isinstance(inputs, dict) or not inputs:
+        _fail(mfile, "%s.inputs" % at, "expected a mapping of inputs, got %r" % (inputs,))
+    for k, v in inputs.items():
+        w = "%s.inputs.%s" % (at, k)
+        if not isinstance(k, str) or not ID_RE.fullmatch(k):
+            _fail(mfile, w, "not an input name")
+        if isinstance(v, str):
+            if not SOURCE_RE.fullmatch(v):
+                _fail(mfile, w, "expected <node>/<output> or dora/timer/millis/<n>, got %r" % v)
+        elif isinstance(v, dict) and "source" in v:
+            for kk in v:
+                if kk not in ("source", "queue_size"):
+                    _fail(mfile, "%s.%s" % (w, kk), "unknown field (known: source, queue_size)")
+            if not isinstance(v["source"], str) or not SOURCE_RE.fullmatch(v["source"]):
+                _fail(mfile, "%s.source" % w, "expected <node>/<output> or dora/timer/millis/<n>, got %r" % (v["source"],))
+            _queue(mfile, w, v)
+        elif isinstance(v, dict) and "port" in v:
+            for kk in v:
+                if kk not in INPUT_PORT_KEYS:
+                    _fail(mfile, "%s.%s" % (w, kk), "unknown field (known: %s)" % ", ".join(INPUT_PORT_KEYS))
+            port = _str(mfile, "%s.port" % w, v["port"])
+            if not spine and port.endswith(SAFETY_SUFFIXES):
+                _fail(mfile, "%s.port" % w, "%s: only the spine (navcmd) takes arm / estop / release (safety rule 2)" % port)
+            _queue(mfile, w, v)
+            if "optional" in v and not isinstance(v["optional"], bool):
+                _fail(mfile, "%s.optional" % w, "expected true or false, got %r" % (v["optional"],))
+            if "flows" in v:
+                _str_list(mfile, "%s.flows" % w, v["flows"], FLOWS)
+            acc = v.get("accepts")
+            if not isinstance(acc, list) or not acc:
+                _fail(mfile, "%s.accepts" % w, "a port input needs accepts: a non-empty list of concrete types")
+            v["accepts"] = _concrete(mfile, "%s.accepts" % w, acc)
+        else:
+            _fail(mfile, w, "expected <node>/<output>, {source, queue_size} or {port, accepts, ...}, got %r" % (v,))
+
+
+def _queue(mfile, w, v):
+    if "queue_size" in v:
+        q = v["queue_size"]
+        if isinstance(q, bool) or not isinstance(q, int) or q < 1:
+            _fail(mfile, "%s.queue_size" % w, "expected a whole number >= 1, got %r" % (q,))
+
+
+def _concrete(mfile, field, names):
+    for i, a in enumerate(names):
+        if not isinstance(a, str) or "*" in a:
+            _fail(mfile, "%s[%d]" % (field, i), "wildcard types are not allowed, list the concrete types: %r" % (a,))
+    return names
+
+
+def _check_provides(m, mfile, nodes, types, spine):
+    p = m.get("provides")
+    if p is None:
+        if spine:
+            return {}
+        _fail(mfile, "provides", "missing required field")
+    if not isinstance(p, dict):
+        _fail(mfile, "provides", "expected a mapping {port: {from, type}}, got %r" % (p,))
+    for port, e in p.items():
+        at = "provides.%s" % port
+        if not isinstance(port, str) or not port:
+            _fail(mfile, "provides", "port names are strings, got %r" % (port,))
+        if not spine and port.endswith(SAFETY_SUFFIXES):
+            _fail(mfile, at, "only the spine (navcmd) produces arm / estop / release (safety rule 2)")
+        if not isinstance(e, dict) or set(e) - {"from", "type"} or set(("from", "type")) - set(e):
+            _fail(mfile, at, "expected {from: <node>/<output>, type: <type>}, got %r" % (e,))
+        src = _str(mfile, at + ".from", e["from"])
+        node, _, out = src.partition("/")
+        if node not in nodes or out not in nodes[node]:
+            _fail(mfile, at + ".from", "%r: no such node output in this description (nodes: %s)"
+                  % (src, ", ".join("%s/%s" % (n, o) for n, os_ in nodes.items() for o in os_) or "none declared"))
+        t = _str(mfile, at + ".type", e["type"])
+        if "*" in t:
+            _fail(mfile, at + ".type", "wildcard types are not allowed, give the concrete type: %r" % t)
+        if t not in types:
+            _fail(mfile, at + ".type", "%r is not in the type registry" % t)
+    for i, n in enumerate(m["nodes"]):
+        for k, v in (n.get("inputs") or {}).items():
+            if isinstance(v, dict) and "accepts" in v:
+                for j, a in enumerate(v["accepts"]):
+                    if a not in types:
+                        _fail(mfile, "nodes[%d].inputs.%s.accepts[%d]" % (i, k, j), "%r is not in the type registry" % a)
+    return p
+
+
+def _check_observe(o, mfile, nodes, provides):
+    if not isinstance(o, dict) or not o:
+        _fail(mfile, "observe", "expected a mapping {name: <node>/<output> or a provided port}, got %r" % (o,))
+    for k, v in o.items():
+        at = "observe.%s" % k
+        if not isinstance(k, str) or not ID_RE.fullmatch(k):
+            _fail(mfile, at, "not an input name for the black box")
+        _str(mfile, at, v)
+        node, _, out = v.partition("/")
+        if v in provides or (node in nodes and out in nodes[node]):
+            continue
+        _fail(mfile, at, "%r is neither a node output of this description nor one of its provided ports" % v)
+
+
+def _check_config(c, mfile, nodes, sensor, legacy):
+    if not isinstance(c, dict) or not c:
+        _fail(mfile, "config", "expected a mapping {tuning name: {node, gen, ...}}, got %r" % (c,))
+    for name, e in c.items():
+        at = "config.%s" % name
+        if not isinstance(e, dict):
+            _fail(mfile, at, "expected {node, gen, default | build, ...}, got %r" % (e,))
+        for k in e:
+            if k not in CONFIG_KEYS:
+                _fail(mfile, "%s.%s" % (at, k), "unknown field (known: %s)" % ", ".join(CONFIG_KEYS))
+        for k in ("node", "gen"):
+            if k not in e:
+                _fail(mfile, "%s.%s" % (at, k), "missing required field")
+        if _str(mfile, at + ".node", e["node"]) not in nodes:
+            _fail(mfile, at + ".node", "%r is not a node of this description (nodes: %s)" % (e["node"], ", ".join(nodes)))
+        _str(mfile, at + ".gen", e["gen"])
+        _self_check(mfile, at + ".gen", e["gen"], sensor)
+        if ("default" in e) == ("build" in e):
+            _fail(mfile, at, "exactly one of default and build is needed")
+        if "default" in e:
+            _str(mfile, at + ".default", e["default"])
+        elif not (isinstance(e["build"], (str, dict)) and e["build"]):
+            _fail(mfile, at + ".build", "expected a name or a mapping, got %r" % (e["build"],))
+        if "required_params" in e:
+            _str_list(mfile, at + ".required_params", e["required_params"])
+        if "from_profile" in e:
+            fp = e["from_profile"]
+            if not isinstance(fp, dict) or not fp:
+                _fail(mfile, at + ".from_profile", "expected a mapping {config key: profile field}, got %r" % (fp,))
+            for k, v in fp.items():
+                w = "%s.from_profile.%s" % (at, k)
+                _str(mfile, w, v)
+                _profile_ref(mfile, w, v, sensor, legacy)
+        if "derive" in e:
+            _check_derive(e["derive"], mfile, at + ".derive", sensor, legacy)
+
+
+def _profile_ref(mfile, w, v, sensor, legacy):
+    if v.startswith("sensors.") and not legacy:
+        _fail(mfile, w, "%s: a description may not name a sensor instance; take the value by slot "
+                        "(sensor_mount(slot), sensor_params(slot), imu_extrinsics(slot=imu))" % v)
+    if v.startswith("self.") and not sensor:
+        _fail(mfile, w, "%s: self.* (the instance's own fields) is only for role sensor" % v)
+
+
+def _check_derive(d, mfile, at, sensor, legacy):
+    """Shape only (the names and parameters are checked against derive.DERIVES in a later step)."""
+    if not isinstance(d, list) or not d:
+        _fail(mfile, at, "expected a non-empty list of names or {name: {params}}, got %r" % (d,))
+    for i, e in enumerate(d):
+        w = "%s[%d]" % (at, i)
+        if isinstance(e, str) and e:
+            continue
+        if not (isinstance(e, dict) and len(e) == 1):
+            _fail(mfile, w, "expected a name or a one-key mapping {name: {params}}, got %r" % (e,))
+        (nm, params), = e.items()
+        if not isinstance(nm, str) or not nm or not isinstance(params, dict):
+            _fail(mfile, w, "expected {name: {params}}, got %r" % (e,))
+        for s in _walk_strings(params):
+            _profile_ref(mfile, "%s.%s" % (w, nm), s, sensor, legacy)
+
+
+# --- legacy driver descriptions (spec 8.4) ---
+
+def module_from_driver(d, dfile, root, instance, node_id):
+    """A robots/_drivers/<name>.yaml as a module. The node block is the driver's `node`, checked by
+    render_dataflow._node_block; its placeholders stay (@GEN@ ...) for the assembler to fill."""
+    kind = d.get("kind")
+    if kind not in _DRIVER_GEN:
+        _fail(dfile, "kind", "expected one of %s, got %r" % (", ".join(_DRIVER_GEN), kind))
+    if not isinstance(d.get("node"), dict):
+        _fail(dfile, "node", "missing required field")
+    ph = {p: "__PH_%s__" % p.strip("@") for p in PLACEHOLDER_RE.findall(json.dumps(d["node"]))}
+    block = _node_block(kind, d, dfile, node_id, ph)
+    node = _restore(block)
+    outs = node.get("outputs", [])
+
+    def need(out):
+        if out not in outs:
+            _fail(dfile, "node.outputs", "a %s driver outputs %s, got %r" % (kind, out, outs))
+
+    if kind == "chassis":
+        need("state")
+        provides = {"chassis.state": {"from": "%s/state" % node_id, "type": "chassis.state/v1"}}
+        if "odom" in outs:
+            provides["chassis.odom"] = {"from": "%s/odom" % node_id, "type": "odom.wheel/v1"}
+        head = {"role": "chassis", "contract": {"chassis": int(d.get("chassis_contract_version", 1))}}
+    elif kind == "lidar":
+        need("pointcloud")
+        pf = d.get("point_format")
+        if not isinstance(pf, str) or not pf:
+            _fail(dfile, "point_format", "missing (the type of the pointcloud output)")
+        provides = {"cloud": {"from": "%s/pointcloud" % node_id, "type": "cloud.%s/v1" % pf}}
+        if "imu" in outs:
+            provides["imu"] = {"from": "%s/imu" % node_id, "type": "imu/v1"}
+        head = {"role": "sensor", "kind": "lidar3d", "contract": {"sensor": 1}}
+    else:
+        need("imu")
+        provides = {"imu": {"from": "%s/imu" % node_id, "type": "imu/v1"}}
+        head = {"role": "sensor", "kind": "imu", "contract": {"sensor": 1}}
+    m = {"module": d.get("name", instance), **head, "flows": list(FLOWS), "provides": provides, "nodes": [node]}
+    cfg = d.get("config")
+    if isinstance(cfg, dict):
+        e = {"node": node_id, "gen": _DRIVER_GEN[kind]}
+        for k in ("default", "from_profile", "required_params"):
+            if k in cfg:
+                e[k] = copy.deepcopy(cfg[k])
+        m["config"] = {kind: e}
+    if "double" in d:
+        m["double"] = copy.deepcopy(d["double"])
+    m.update(_file=dfile, _root=root, _legacy=True, _instance=instance)
+    return m
+
+
+def _restore(v):
+    if isinstance(v, str):
+        return _PH.sub(lambda g: "@%s@" % g.group(1), v)
+    if isinstance(v, dict):
+        return {k: _restore(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_restore(x) for x in v]
+    return v
