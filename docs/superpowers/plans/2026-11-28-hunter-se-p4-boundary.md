@@ -72,7 +72,9 @@
 | B1 开机脚本只服务 `apps/tracer` | **已改**（2026-11-28）：`autostart.sh`、`autostop.sh`、`install_autostart.sh`、单元模板、`viz_overlay.py`、`viz_bridge.yml.in`、`nav_logger.py` 挪到 `apps/common/`；按 `ROBOT`、`SITE`、`NAV_APPS_DIR` 运行（必须给）；`apps/tracer/` 留包装（Tracer 默认值不变，Orin 上已装的单元照用），`nav_logger.py` 是链接（golden 不变）。测试：`go2_mid360` 从 `apps/go2/` 起停，`NAV_APPS_DIR` 指错时拒绝 |
 | B2 容器里卡在等时钟 | **已改**：`timedatectl` 答不上（没有 systemd）时只看年份（`wait_clock.sh`，有测试）。容器里没有用户级 systemd：单元换成宿主机的服务 + `docker exec`（写在文档里，Xavier 上的宿主机单元等用户 go 再装） |
 | W3 停止退回 `tracer-nav`、单元写死 | **已改**：停止先退到 `gen/bringup.env` 的 `DATAFLOW_NAME`；单元由 `install_autostart.sh <apps_dir>` 按生成结果写（描述、`NAV_APPS_DIR`、`Conflicts=`、`--enable` 检查） |
-| W4 Orin 目录布局 | **部分**：`env.sh` 路径可设（`NAV_ENV_SH`，默认不变）；`chassis_suite`、`sim_suite` 的 `~/nvme` 默认值还没改 |
+| W4 Orin 目录布局 | **大部分已改**：`env.sh` 路径可设（`NAV_ENV_SH`，默认不变）；一致性工具取 `build/` 默认用运行它的检出（`DORA_NAV` 只在二进制在别处时设）；`STUDIO_BRIDGE_DIR` 默认仍是 Orin 的路径（Studio 是另一个仓库，别的机器要设，`docs/INTEGRATION.md` 写了） |
+| 场地地图只能写本机绝对路径（第 3 步走查发现） | **已改**：可以写相对场地目录的路径（加载时换成绝对路径）；`sim_box_3p2x4p6` 的地图放进仓库，例子在任何检出上都能直接跑 |
+| 依赖说明（第 3 步走查发现） | **记下**：`docs/INSTALL_*.md` 还写 dora 1.0（这个分支用 1.1.0，`INTEGRATION.md` 写了）；开发容器和第三方库的构建脚本在 Xavier 上（`docker/Dockerfile`、`scripts/build_deps.sh`），不在仓库里 |
 | W8 `new_kit` 只会差速加 Livox | **已改**：`--kinematics differential|ackermann` 和 `--lidar <驱动>`；阿克曼模板照 `hunter_se`（无 `astar_planner`、驱动输出 `[state]`、`from_profile` 带轴距和转角）；雷达的 `network` 字段按驱动读的生成，雷达不带 IMU 时生成 `sensors.imu`；不认识的雷达退出码 2 并列出已有的。过时注释（"唯一的类型 / 唯一的雷达"）删掉。测试：三种组合填上真车的值后 `static.profile`、`static.render`、`static.chassis_contract` 都通过 |
 | W10 CMake 手写底盘列表 | **已改**：按 `modules/chassis/*/CMakeLists.txt` 自动发现（排序），`CHASSIS_EXCLUDE` 默认排除 `dora_mickrobot`（原来就注释掉）；`ranger_dora_node` 也加了 `if(NOT TARGET ugv_sdk)`，和 Tracer 谁先谁加。重新配置后 ctest 463 全过 |
 | W2 L4 默认 Tracer | **已改**：`live` 每一步 `--robot` 必填；日志目录 = `$NAV_LOG_DIR`，没设时用这台车的 `~/nvme/<robot_id>_nav/dora_logs`。渲染器给 nav 和 localization 数据流的 `nav_logger` 写同一个目录；Tracer（`robot_id: tracer`）正好是 `nav_logger` 的原默认值，不写 `env`，golden 不变。Hunter 以后的日志在 `~/nvme/hunter_nav/dora_logs`（2026-11-28 之前的实车日志仍在 `tracer_nav` 下） |
