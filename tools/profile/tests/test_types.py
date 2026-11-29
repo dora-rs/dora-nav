@@ -48,8 +48,7 @@ def test_registry_loads_and_has_the_spec_types():
 def test_every_registered_entry_is_consistent():
     for name, e in load_types([REPO]).items():
         assert TYPE_NAME_RE.match(name) and e["name"] == name and e["clock"] in CLOCKS
-        if not e["doc"].startswith("docs/"):     # docs/*_CONTRACT.md arrive in a later task
-            assert os.path.exists(os.path.join(REPO, e["doc"])), (name, e["doc"])
+        assert os.path.exists(os.path.join(REPO, e["doc"])), (name, e["doc"])
         if e["clock"] == "mono":
             assert "stamp" in e, name
 
