@@ -21,7 +21,7 @@ def r(cid, result="PASS", level=1):
 
 def all_pass():
     """One PASS per check id a full L1 run of the Tracer produces."""
-    ids = ["C1.boot_disarmed", "C2.state_rate", "C10.no_feedback", "C10.low_battery", "C3.cmd_match",
+    ids = ["C1.boot_disarmed", "C2.state_rate", "C2.rc_flag", "C10.no_feedback", "C10.low_battery", "C3.cmd_match",
            "C3.cmd_capped", "C3.cmd_capped_neg", "C4.timeout_zero", "C5.disarm_stop", "C11.after_disarm", "C6.estop_stop",
            "C6.estop_blocks_arm", "C11.after_estop", "C6.rearm", "C7.base_silent", "C11.after_base_silent",
            "C7.rc_override", "C11.after_rc_override", "C7.base_fault", "C11.after_base_fault", "C8.upstream_lost",
@@ -39,13 +39,14 @@ def with_result(results, cid, result):
 def test_selftest_table_is_the_plans():
     assert st.SELFTEST == {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"}, "B5": {"C8"},
                            "B6": {"C2"}, "B7": {"C9"}, "B8": {"C3"}, "B9": {"C7"}, "B10": {"C10"}, "B11": {"C11"},
-                           "B12": {"C3"}, "B16": {"C1"}, "B17": {"C6"}, "B18": {"C2"}, "tracer_timeout_5s": {"C4"},
+                           "B12": {"C3"}, "B16": {"C1"}, "B17": {"C6"}, "B18": {"C2"}, "B19": {"C2"},
+                           "tracer_timeout_5s": {"C4"},
                            "good_ackermann": set(), "B13": {"C3"}, "B14": {"C3"}, "B15": {"C3"}}
 
 
 def test_every_bad_driver_targets_one_group_of_c1_to_c11():
     bads = [k for k in st.SELFTEST if k.startswith("B")]
-    assert sorted(bads, key=lambda k: int(k[1:])) == ["B%d" % n for n in range(1, 19)]
+    assert sorted(bads, key=lambda k: int(k[1:])) == ["B%d" % n for n in range(1, 20)]
     for k in bads:
         assert len(st.SELFTEST[k]) == 1, k
         (g,) = st.SELFTEST[k]
@@ -57,8 +58,8 @@ def test_every_bad_driver_targets_one_group_of_c1_to_c11():
 
 def test_order_is_guard_good_bad_timeout_ackermann_sim():
     assert st.ORDER == ("guard", "guard_double_args", "good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8",
-                        "B9", "B10", "B11", "B12", "B16", "B17", "B18", "tracer_timeout_5s", "good_ackermann", "B13",
-                        "B14", "B15", "sim_robot_id")
+                        "B9", "B10", "B11", "B12", "B16", "B17", "B18", "B19", "tracer_timeout_5s", "good_ackermann",
+                        "B13", "B14", "B15", "sim_robot_id")
     assert set(st.L1_CASES) == set(st.SELFTEST)
 
 
@@ -73,23 +74,23 @@ def _load(path, name):
 def test_the_driver_exists_and_shares_the_log_name():
     assert st.DRIVER_PATH == DRIVER and os.path.isfile(DRIVER)
     m = _load(DRIVER, "minimal_tracer_driver_t")
-    assert m.LOG_NAME == st.DRIVER_LOG and m.BADS == tuple("B%d" % n for n in list(range(1, 13)) + [16, 17, 18])
+    assert m.LOG_NAME == st.DRIVER_LOG and m.BADS == tuple("B%d" % n for n in list(range(1, 13)) + [16, 17, 18, 19])
     assert st.ACK_DRIVER_PATH == ACK_DRIVER and os.path.isfile(ACK_DRIVER)
     a = _load(ACK_DRIVER, "minimal_ackermann_driver_t")
     assert a.LOG_NAME == st.DRIVER_LOG and a.BADS == ("B13", "B14", "B15")
 
 
-def test_selftest_table_24():
-    """24 cases; B13-B15 target C3; good_ackermann, B13-B15 run robots/ref_ackermann with the Ackermann reference
-    driver; the Tracer's 20 (B16-B18 added 2026-11-28)."""
-    assert len(st.ORDER) == 24 and len(set(st.ORDER)) == 24
+def test_selftest_table_25():
+    """25 cases; B13-B15 target C3; good_ackermann, B13-B15 run robots/ref_ackermann with the Ackermann reference
+    driver; the Tracer's 21 (B16-B18 added 2026-11-28, B19 2026-11-29)."""
+    assert len(st.ORDER) == 25 and len(set(st.ORDER)) == 25
     assert {k: st.SELFTEST[k] for k in ("B13", "B14", "B15")} == {"B13": {"C3"}, "B14": {"C3"}, "B15": {"C3"}}
     assert st.ACK_CASES == ("good_ackermann", "B13", "B14", "B15")
     for name in st.L1_CASES:
         want = (st.ACK_ROBOT, ACK_DRIVER) if name in st.ACK_CASES else (st.ROBOT, DRIVER)
         assert st.case_kit(name) == want, name
     assert st.ACK_ROBOT == "ref_ackermann" and st.ROBOT == "tracer_mini"
-    tracer = ["guard", "guard_double_args", "good"] + ["B%d" % n for n in list(range(1, 13)) + [16, 17, 18]] + \
+    tracer = ["guard", "guard_double_args", "good"] + ["B%d" % n for n in list(range(1, 13)) + [16, 17, 18, 19]] + \
         ["tracer_timeout_5s"]
     assert [n for n in st.ORDER if n not in st.ACK_CASES] == tracer + ["sim_robot_id"]
     with pytest.raises(ValueError):

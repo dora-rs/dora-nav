@@ -319,7 +319,8 @@ against `double/fake_{name}.py`. In short:
 4. Disarm when the sources of `cmd_vel` / `arm` / `estop` go away (InputClosed / NodeFailed), within 1.0 s.
 5. Stop before exiting on Stop, SIGTERM or SIGINT.
 6. Re-arm only on a new `arm`. Refuse `arm` when the hardware is not ready (`arm_refused:<why>` in `state`).
-7. `state` on every change and at least every 0.2 s: `{{"armed": bool, "reason": str, ...}}`.
+7. `state` on every change and at least every 0.2 s: `{{"armed": bool, "reason": str, ...}}`; if the hardware tells
+   that a person has taken over with the remote control, also `"rc": bool` (optional; leave it out otherwise).
 8. {clamp}
    No test-only behaviour (for example a different path when the link name starts with `vcan`).
 

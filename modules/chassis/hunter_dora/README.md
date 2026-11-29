@@ -26,7 +26,10 @@ Driver description: `robots/_drivers/hunter_v2.yaml`; robot profile: `robots/hun
   `max_inner_steer` 0.30; the profile's `max_steering_angle` is the centre angle for that cap (0.2636, R 2.04 m).
   Wheelbase L 0.55 m, front track T 0.52 m (user).
 - 0x211 `control_mode`: 0 standby, 1 CAN command, **2 while the remote control has taken over** (ugv_sdk names 2
-  UART and 3 RC; the node treats 2 and 3 as remote control: arm refused `rc_mode`, armed -> `rc_override`).
+  UART and 3 RC; the node treats 2 and 3 as remote control: arm refused `rc_mode`, armed -> `rc_override`). The
+  `state` output carries the raw `control_mode` and the vehicle-neutral `rc` (docs/CHASSIS_CONTRACT.md, output
+  `state`): true for 2 or 3, false otherwise, left out before the base's first 0x211 (`control_mode` -1). Studio shows
+  "RC" from `rc`, not from the code.
   `vehicle_state` 1 = e-stop pressed.
 - After 0x421#01 the base reports control_mode 1 within 20 ms. Without fresh 0x111 the node sends zeros after
   `cmd_timeout_s` 0.5 s; the wheels stop ~0.3 s later.

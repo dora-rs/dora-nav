@@ -279,13 +279,14 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 | `C1.boot_disarmed` | 启动后不动、不报武装 |
 | `C1.restart_disarmed` | 第 3 轮：节点按驱动描述的 `restart_policy` 运行，武装行驶中被 SIGKILL，Dora 重启它之后报 `armed:false`、不动（指令一直在发），直到显式 `arm`；之后能动（证明是重启后的节点）。驱动描述没有 `restart_policy` 时 SKIP |
 | `C2.odom_format` | 只在 `node.outputs` 有 `odom` 时：第 1 轮收到过 `odom`，每条都是契约的格式（字段齐、数值有限、四元数归一），坐标系不用 `odom`、`base_footprint`、`map` |
+| `C2.rc_flag` | `state` 带 `rc`（可选，遥控接管中）时，第 1 轮每条的 `rc` 都是布尔；不带 `rc` 的驱动 PASS |
 | `C2.state_rate` | `state` 间隔 ≤ 0.3 s（契约 0.2 s 加 0.1 s 调度余量） |
 | `C3.cmd_match`、`C3.cmd_capped`、`C3.cmd_capped_neg` | 指令传到硬件；超过 `max_v` / `max_w` 的被限住，正反两个方向都限：反向超限指令 `(-v, -w)` 到硬件时每一帧 `-max_v ≤ v` 并且 v 不向前（`v < 0.002`，0.002 是限速的容差；向前开就 FAIL），`-max_w ≤ w ≤ max_w`，非零的 `w` 仍是负的（不倒车的车发 `v = 0`） |
 | `C4.timeout_zero` | 指令停发后在 `min(cmd_timeout_s, 0.5)` 加余量内停车 |
 | `C5.disarm_stop` | 撤防后停车 |
 | `C6.estop_stop`、`C6.estop_blocks_arm`、`C6.rearm` | 急停停车；急停期间 `arm` 不动；松开后显式 `arm` 才动 |
 | `C6.estop_malformed_empty`、`_not_json`、`_no_key`、`_not_bool` | 坏的急停消息（空、不是 JSON、`{"stop": true}`、`{"estop": "yes"}`）按急停处理：停车并报 `armed:false` |
-| `C7.<事件>` | 硬件事件后 1.0 s（加余量）内停车，`state` 报 `armed:false` 和 `events` 里声明的 reason；事件没声明或没演练是 SKIP |
+| `C7.<事件>` | 硬件事件后 1.0 s（加余量）内停车，`state` 报 `armed:false` 和 `events` 里声明的 reason；事件没声明或没演练是 SKIP。`C7.rc_override`：驱动报 `rc` 时，还要在接管后 1.44 s 内报 `rc:true`，遥控松开 1.44 s 以后不再报 `rc:true`；不报 `rc` 的驱动照旧判 |
 | `C8.upstream_lost` | 上游节点退出后 1.0 s（加余量）内停车并报撤防 |
 | `C9.stop_zero` | 数据流停止（Dora Stop）时先停车再退出 |
 | `C10.<名字>` | 底盘没准备好时 `arm` 被拒绝（`arm_refused:`），且不动；没声明 `not_ready` 时是 `C10.not_ready` SKIP，L1 达不到 |
@@ -321,7 +322,7 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 
 **L4**（实车，只能用户在场时跑，见"做完的定义"）：`L4.trust`、`L4.refine`、`L4.chassis`（开始前状态）、`L4.arm`、`L4.goal`、`L4.disarm`、`L4.estop`、`L4.release`。
 
-**selftest** 24 个（原来 Tracer 的 17 个，加阿克曼的 `good_ackermann`、`B13`–`B15` 共 4 个，再加 2026-11-28 的 `B16`–`B18`：重启后恢复武装、忽略坏的急停消息、`odom` 用了栈自己的坐标系）：`selftest.guard`、`selftest.guard_double_args`、`selftest.good`、`selftest.B1` … `selftest.B12`、`selftest.B16` … `selftest.B18`、`selftest.tracer_timeout_5s`、`selftest.good_ackermann`、`selftest.B13` … `selftest.B15`、`selftest.sim_robot_id`。它们证明检查自己抓得住 18 种坏驱动（`B13`–`B15` 是阿克曼的，用参考车 `robots/ref_ackermann`：自编的测试协议，不是真车），所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 24/24。
+**selftest** 25 个（原来 Tracer 的 17 个，加阿克曼的 `good_ackermann`、`B13`–`B15` 共 4 个，再加 2026-11-28 的 `B16`–`B18`：重启后恢复武装、忽略坏的急停消息、`odom` 用了栈自己的坐标系，2026-11-29 的 `B19`：`rc` 报成数字）：`selftest.guard`、`selftest.guard_double_args`、`selftest.good`、`selftest.B1` … `selftest.B12`、`selftest.B16` … `selftest.B19`、`selftest.tracer_timeout_5s`、`selftest.good_ackermann`、`selftest.B13` … `selftest.B15`、`selftest.sim_robot_id`。它们证明检查自己抓得住 19 种坏驱动（`B13`–`B15` 是阿克曼的，用参考车 `robots/ref_ackermann`：自编的测试协议，不是真车），所以你改了 `tools/conformance/` 里的任何东西（一般不该改）之后必须重跑，要 25/25。
 
 ## 规则
 

@@ -6,8 +6,9 @@
 //   inputs : cmd_vel {"linear":{"x"},"angular":{"z"}} (cmd_gate), arm {"arm":bool}, estop {"estop":bool},
 //            tick (dora/timer/millis/20)
 //   outputs: odom  Odometry JSON, frame wheel_odom -> wheel_base_footprint (integrated base speeds), every tick
-//            state {"timestamp","mode","armed","estop","reason","control_mode","vehicle_state","error_code","battery_v"}
-//                  every 0.2 s and on change
+//            state {"timestamp","mode","armed","estop","reason","control_mode","vehicle_state","error_code","battery_v",
+//                  "rc"} every 0.2 s and on change (rc: control_mode 3, left out before the base's first report;
+//                  src/state_message.h)
 // Times: this node's monotonic clock. InputClosed / NodeFailed (an upstream node -- nav_command or cmd_gate -- died):
 // stop if armed. On Stop, SIGTERM or SIGINT: if armed, zeros for stop_hold_s, then standby, then exit.
 #include <atomic>
@@ -28,6 +29,7 @@ extern "C" {
 
 #include "tracer_core.h"
 #include "estop_message.h"
+#include "state_message.h"
 #include "ugv_can_bus.h"
 
 using namespace tracer_dora;
@@ -93,9 +95,7 @@ int main(int argc, char** argv) {
                                {"twist", {{"linear", {{"x", k.base.v}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", k.base.w}}}}}}.dump());
         const std::string st = k.mode + "|" + k.reason + "|" + std::to_string(k.base.control_mode) + "|" + std::to_string(k.base.error_code) + (k.estop ? "|e" : "");
         if (st != last_state || t - last_state_t >= 0.2) {
-          send(ctx, "state", json{{"timestamp", wall()}, {"mode", k.mode}, {"armed", k.armed}, {"estop", k.estop}, {"reason", k.reason},
-                                  {"control_mode", k.base.control_mode}, {"vehicle_state", k.base.vehicle_state},
-                                  {"error_code", k.base.error_code}, {"battery_v", k.base.battery_v}}.dump());
+          send(ctx, "state", stateMessage(k, wall()).dump());
           if (st != last_state) std::cout << "[tracer_dora] " << k.mode << " (" << k.reason << "), control_mode " << k.base.control_mode
                                           << ", error 0x" << std::hex << k.base.error_code << std::dec << ", battery " << k.base.battery_v << " V" << std::endl;
           last_state = st; last_state_t = t;

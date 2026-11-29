@@ -18,7 +18,7 @@ inputs   cmd_vel {"linear":{"x"},"angular":{"z"}} (missing fields 0; a value tha
          is ignored), arm {"arm":bool}, estop {"estop":bool} (a malformed estop message is an e-stop: contract; so
          is a value that cannot be read as a uint8 JSON array, value_json),
          tick (dora/timer/millis/20): the CAN socket is read (0x6B1, 0x6B2, non-blocking), 0x6A1 sent, state published
-outputs  state   {"mode","armed","estop","reason","control_mode","error_code","battery_v","timestamp"} on every change
+outputs  state   {"mode","armed","estop","reason","control_mode","error_code","battery_v","timestamp","rc"} on every change
                  and otherwise every 0.2 s; error_code is the base's fault byte (0 = no fault)
 log      <dir of argv[1]>/minimal_driver.jsonl, appended: {"t","kind":"start","bad"}, {"kind":"exit","why",
          "send_failed"}, {"kind":"error","error"} (as minimal_tracer_driver: the selftest checks that the intended
@@ -153,6 +153,7 @@ class MinimalAckermann:
         self.armed_since = self.stop_since = None
         self.cmd_t, self.cmd_v, self.cmd_w = None, 0.0, 0.0
         self.base_t = None             # time of the last 0x6B1 / 0x6B2 (any feedback frame counts as fresh)
+        self.mode_seen = False         # a 0x6B2 came: control_mode (and so rc) is known
         self.base = {"control_mode": ac.CONTROL_STANDBY, "fault": 0, "battery_v": 0.0, "v": 0.0, "steer": 0.0}
         self._last_key = self._last_state_t = None
 
@@ -183,6 +184,7 @@ class MinimalAckermann:
                 for k in ("control_mode", "fault", "battery_v"):
                     self.base[k] = s[k]
                 self.base_t = t
+                self.mode_seen = True
             elif can_id == ac.MOTION_STATE_ID:
                 self.base["v"], self.base["steer"] = ac.decode_motion_state(data)
                 self.base_t = t
@@ -300,8 +302,11 @@ class MinimalAckermann:
         if not due:
             return None
         self._last_key, self._last_state_t = key, t
-        return {"mode": self.mode, "armed": self.mode == "armed", "estop": self.estop, "reason": self.reason,
-                "control_mode": b["control_mode"], "error_code": b["fault"], "battery_v": b["battery_v"]}
+        out = {"mode": self.mode, "armed": self.mode == "armed", "estop": self.estop, "reason": self.reason,
+               "control_mode": b["control_mode"], "error_code": b["fault"], "battery_v": b["battery_v"]}
+        if self.mode_seen:             # rc (contract v1, optional): control_mode 2 (remote: someone else drives)
+            out["rc"] = b["control_mode"] == ac.CONTROL_REMOTE
+        return out
 
 
 def run_stop_sequence(core, now, sleep, poll, send):

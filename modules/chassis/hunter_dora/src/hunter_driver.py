@@ -235,9 +235,12 @@ class HunterCore:
         if not due:
             return None
         self._last_key, self._last_state_t = key, t
-        return {"mode": self.mode, "armed": self.mode == "armed", "estop": self.estop, "reason": self.reason,
-                "control_mode": b["control_mode"], "vehicle_state": b["vehicle_state"],
-                "error_code": b["error_code"], "battery_v": b["battery_v"]}
+        out = {"mode": self.mode, "armed": self.mode == "armed", "estop": self.estop, "reason": self.reason,
+               "control_mode": b["control_mode"], "vehicle_state": b["vehicle_state"],
+               "error_code": b["error_code"], "battery_v": b["battery_v"]}
+        if b["control_mode"] >= 0:      # rc (contract v1, optional): unknown before the base's first 0x211
+            out["rc"] = b["control_mode"] in ag.RC_MODES
+        return out
 
 
 def run_stop_sequence(core, now, sleep, poll, send):

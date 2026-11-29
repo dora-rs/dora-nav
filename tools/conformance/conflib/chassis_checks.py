@@ -45,7 +45,7 @@ _EPS = 1e-9
 
 CLAUSE = {
     "C1": "contract rule 1: disarmed at start",
-    "C2": "contract output state: at least every 0.2 s, reason set",
+    "C2": "contract output state: at least every 0.2 s, reason set (rc, when present, a boolean)",
     "C3": "contract input cmd_vel: passed on, capped",
     "C4": "contract rule 2: command timeout",
     "C5": "contract rule 2: disarm stops",
@@ -349,6 +349,48 @@ def judge_state_rate(m, states):
     return _res("C2.state_rate", ok, ev)
 
 
+def rc_flags(states):
+    """The states that carry the optional rc field (docs/CHASSIS_CONTRACT.md, output state)."""
+    return [s for s in states if "rc" in _msg(s)]
+
+
+def judge_rc_flag(m, states):
+    """C2.rc_flag: rc (optional, vehicle-neutral: a person has taken over with the remote control) is a boolean in
+    every state of run 1 that carries it (from the probe's ready to its exit). A driver that never reports it PASSes:
+    the field is optional (a driver that cannot tell leaves it out)."""
+    t0, t1 = m["ready"], m["upstream"]["t_exit"]
+    win = [s for s in rc_flags(states) if t0 <= s["t"] <= t1]
+    ev = {"n_with_rc": len(win)}
+    if not win:
+        ev["why"] = "rc not reported (optional)"
+        return _res("C2.rc_flag", True, ev)
+    bad = [s for s in win if not isinstance(_msg(s)["rc"], bool)]
+    if bad:
+        ev.update(n_not_bool=len(bad), at_s=_r3(bad[0]["t"] - t0),
+                  why="rc is not a boolean: %r" % (_msg(bad[0])["rc"],), msg=str(bad[0].get("msg"))[:160])
+        return _res("C2.rc_flag", False, ev)
+    ev["n_true"] = sum(1 for s in win if _msg(s)["rc"] is True)
+    ev["why"] = "every rc a boolean"
+    return _res("C2.rc_flag", True, ev)
+
+
+def rc_during_event(states, t, off, end):
+    """C7.rc_override, for a driver that reports rc (any state of the run carries it): (ok, why, evidence). rc true
+    in some state in (t, off] within EVENT_DEADLINE + STATE_MAX_GAP_S of the takeover (the takeover is seen within
+    EVENT_DEADLINE, the next state comes within STATE_MAX_GAP_S), and once the remote has let go no rc true later than
+    EVENT_DEADLINE + STATE_MAX_GAP_S after that, up to end."""
+    within = EVENT_DEADLINE + STATE_MAX_GAP_S
+    seen = [s for s in states if _in(s, t, min(off, t + within + _EPS)) and _msg(s).get("rc") is True]
+    late = [s for s in states if _in(s, off + within + _EPS, end) and _msg(s).get("rc") is True]
+    ev = {"rc_true_after_s": _r3(seen[0]["t"] - t) if seen else None, "rc_within_s": _r3(within)}
+    whys = []
+    if not seen:
+        whys.append("no state with rc true within %.2f s of the takeover" % within)
+    if late:
+        whys.append("rc still true %.3f s after the remote let go" % (late[0]["t"] - off))
+    return not whys, "; ".join(whys), ev
+
+
 def judge_not_ready(rec, events, states):
     """C10.<name>: the base reports not ready -> an arm is refused (arm_refused:... within 0.5 s); until the next arm
     nothing reports armed and nothing moves (the command stream runs all along)."""
@@ -462,10 +504,18 @@ def judge_estop(m, events, states):
 def judge_event(rec, events, states):
     """C7.<event>: raised by the double while armed and moving -> stopped within EVENT_DEADLINE (from the double's
     ack), armed:false with the reason the driver description declares, and armed:false until the event ends.
-    C11.after_<event>: after the event ends nothing moves and nothing reports armed without a new arm."""
+    C11.after_<event>: after the event ends nothing moves and nothing reports armed without a new arm.
+    rc_override, for a driver whose states carry rc (any state of the run): also rc true during the takeover and not
+    after it (rc_during_event); a driver that omits rc is judged as before."""
     name, t, off, end = rec["event"], rec["t_on"], rec["t_off"], rec["t_end"]
-    return [_stop_and_report("C7." + name, events, states, t, EVENT_DEADLINE, off, reason=rec["reason"]),
-            _quiet("C11.after_" + name, events, states, off, end)]
+    r = _stop_and_report("C7." + name, events, states, t, EVENT_DEADLINE, off, reason=rec["reason"])
+    if name == "rc_override" and rc_flags(states):
+        ok, why, rc_ev = rc_during_event(states, t, off, end)
+        ev = dict(r.evidence, **rc_ev)
+        if not ok:
+            ev["why"] = why if r.result == "PASS" else "%s; %s" % (ev.get("why"), why)
+        r = _res(r.id, r.result == "PASS" and ok, ev)
+    return [r, _quiet("C11.after_" + name, events, states, off, end)]
 
 
 def judge_estop_malformed(rec, events, states):
@@ -620,7 +670,7 @@ def judge_run1(marks, double_events, probe_events, chassis_cfg, caps, monitor_ev
     odom: the node's outputs list odom (C2.odom_format)."""
     states = [e for e in probe_events if e.get("kind") == "state"]
     monitor = [e for e in monitor_events if e.get("kind") == "state"]
-    out = [judge_boot(marks, double_events, states), judge_state_rate(marks, states)]
+    out = [judge_boot(marks, double_events, states), judge_state_rate(marks, states), judge_rc_flag(marks, states)]
     out += [judge_not_ready(rec, double_events, states) for rec in marks.get("not_ready", [])]
     out += judge_cmd(marks["cmd"], double_events, caps[0], caps[1], ackermann)
     out.append(judge_timeout(marks["timeout"], double_events, chassis_cfg))

@@ -3,7 +3,7 @@
 
 A small Dora node that keeps docs/CHASSIS_CONTRACT.md the way tracer_dora_node does (modules/chassis/tracer_dora_node,
 src/tracer_core.cpp) and speaks the AgileX Tracer CAN protocol (tracer_can.py of the double) on a virtual CAN
-interface, so the fake Tracer base and the L1 suite serve it unchanged. With env BAD=B1..B12, B16..B18 it breaks exactly one
+interface, so the fake Tracer base and the L1 suite serve it unchanged. With env BAD=B1..B12, B16..B19 it breaks exactly one
 contract rule; `run.py selftest` asserts that L1 catches each one (conflib/selftest.py).
 
 Run by dora with the daemon's python (the venv: dora, pyarrow, numpy); only main() imports them, so the logic
@@ -11,12 +11,13 @@ Run by dora with the daemon's python (the venv: dora, pyarrow, numpy); only main
 
 argv[1]  JSON config (the L1 chassis_test.json): port (a vcan interface only), cmd_timeout_s, max_v, max_w,
          stop_hold_s (0.5), min_battery_v (22.0), base_silent_s (1.0), link_fresh_s (0.15)
-env      BAD     unset or empty: the reference driver; B1..B12, B16..B18: one violation (BADS)
+env      BAD     unset or empty: the reference driver; B1..B12, B16..B19: one violation (BADS)
 inputs   cmd_vel {"linear":{"x"},"angular":{"z"}} (missing fields 0), arm {"arm":bool}, estop {"estop":bool} (a
          malformed estop message -- empty, not JSON, no estop key, not a boolean -- is an e-stop: contract),
          tick (dora/timer/millis/20): the CAN socket is read (0x211, 0x221, non-blocking), 0x111 sent, state published
-outputs  state   {"mode","armed","estop","reason","control_mode","vehicle_state","error_code","battery_v","timestamp"}
-                 on every change and otherwise every 0.2 s
+outputs  state   {"mode","armed","estop","reason","control_mode","vehicle_state","error_code","battery_v","timestamp",
+                 "rc"} on every change and otherwise every 0.2 s; rc (contract v1, optional) = control_mode 3, left out
+                 until the first 0x211
          odom    every tick, integrated from the base's motion state (0x221), wheel_odom -> wheel_base_footprint as
                  tracer_dora_node
 log      <dir of argv[1]>/minimal_driver.jsonl, appended: {"t","kind":"start","bad"}, {"kind":"exit","why",
@@ -46,7 +47,8 @@ The variants (each changes this one behaviour and nothing else):
   B16 keeps its arm across a crash: while armed it keeps a marker file next to its config (minimal_driver.armed);
       started again within RESTORE_S of it, it boots armed (as B1) -- a driver that restores state after a restart
   B17 ignores a malformed estop message (as the reference driver did before 2026-11-28)
-  B18 odom in the stack's frames: odom -> base_footprint (Super-LIO's), not wheel_odom -> wheel_base_footprint"""
+  B18 odom in the stack's frames: odom -> base_footprint (Super-LIO's), not wheel_odom -> wheel_base_footprint
+  B19 rc as the number 1 / 0 (as control_mode is a number), not a boolean"""
 import math
 import json
 import os
@@ -62,7 +64,7 @@ DOUBLE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, DOUBLE_DIR)
 import tracer_can as tc  # noqa: E402
 
-BADS = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "B16", "B17", "B18")
+BADS = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "B16", "B17", "B18", "B19")
 LOG_NAME = "minimal_driver.jsonl"
 ARMED_MARKER = "minimal_driver.armed"   # B16
 RESTORE_S = 30.0                        # B16: a marker at most this old (mtime) is restored
@@ -156,6 +158,7 @@ class MinimalTracer:
         self.armed_since = self.stop_since = None
         self.cmd_t, self.cmd_v, self.cmd_w = None, 0.0, 0.0
         self.base_t = None             # time of the last 0x211 / 0x221 (any feedback frame counts as fresh)
+        self.mode_seen = False         # a 0x211 came: control_mode (and so rc) is known
         self.base = {"control_mode": 0, "vehicle_state": 0, "error_code": 0, "battery_v": 0.0, "v": 0.0, "w": 0.0}
         self._last_key = self._last_state_t = None
         self._rearm_on_release = False     # B11: armed when the e-stop came
@@ -172,6 +175,7 @@ class MinimalTracer:
                 for k in ("control_mode", "vehicle_state", "error_code", "battery_v"):
                     self.base[k] = s[k]
                 self.base_t = t
+                self.mode_seen = True
             elif can_id == tc.MOTION_STATE_ID:
                 self.base["v"], self.base["w"] = tc.decode_motion_state(data)
                 self.base_t = t
@@ -347,9 +351,13 @@ class MinimalTracer:
         if not due:
             return None
         self._last_key, self._last_state_t = key, t
-        return {"mode": self.mode, "armed": self.mode == "armed", "estop": self.estop, "reason": self.reason,
-                "control_mode": b["control_mode"], "vehicle_state": b["vehicle_state"],
-                "error_code": b["error_code"], "battery_v": b["battery_v"]}
+        out = {"mode": self.mode, "armed": self.mode == "armed", "estop": self.estop, "reason": self.reason,
+               "control_mode": b["control_mode"], "vehicle_state": b["vehicle_state"],
+               "error_code": b["error_code"], "battery_v": b["battery_v"]}
+        if self.mode_seen:
+            rc = b["control_mode"] == 3
+            out["rc"] = int(rc) if self.bad == "B19" else rc       # B19: a number, not a boolean
+        return out
 
 
 def run_stop_sequence(core, now, sleep, poll, send):

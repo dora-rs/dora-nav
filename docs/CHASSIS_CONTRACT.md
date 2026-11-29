@@ -26,7 +26,9 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 | 输出 | 内容 |
 |---|---|
 | `odom`（可选） | 里程计 JSON：`{"header":{"timestamp","seq","frame_id","child_frame_id"},"pose":{"position":{x,y,z},"orientation":{x,y,z,w}},"twist":{"linear":{...},"angular":{...}}}`。坐标系名不要和 Super-LIO 的 `odom` → `base_footprint` 重名（Tracer 用 `wheel_odom` → `wheel_base_footprint`）。现在的数据流不用它，只是留给以后 |
-| `state` | `{"armed":bool,"reason":str, ...}`，状态变化时立即发，平时至少每 0.2 s 一次。安全门（`cmd_gate` 的 `chassis` 输入）和黑匣子（`nav_logger`）读它。可以多带字段，比如 Tracer 的 `timestamp`、`mode`、`estop`、`control_mode`、`vehicle_state`、`error_code`、`battery_v`。带 `error_code` 时 0 = 没故障（`run.py live preflight` 这样读）；硬件自己的状态码不是这个含义时（比如 Go2 的 100 表示能走），放在别的字段（Go2：`go2_error_code`） |
+| `state` | `{"armed":bool,"reason":str, ...}`，状态变化时立即发，平时至少每 0.2 s 一次。安全门（`cmd_gate` 的 `chassis` 输入）和黑匣子（`nav_logger`）读它。可以多带字段，比如 Tracer 的 `timestamp`、`mode`、`estop`、`control_mode`、`vehicle_state`、`error_code`、`battery_v`。可选的 `rc`（布尔，和车型无关）见下面。带 `error_code` 时 0 = 没故障（`run.py live preflight` 这样读）；硬件自己的状态码不是这个含义时（比如 Go2 的 100 表示能走），放在别的字段（Go2：`go2_error_code`） |
+
+**`rc`（可选，2026-11-29 加入，契约仍是 v1）**：`true` = 有人用遥控器接管了底盘（车由遥控器开，导航不能动它），`false` = 没有。驱动按自己硬件的码表换算：Tracer（`tracer_agilex`）是 `control_mode` 3（ugv_sdk 的 `CONTROL_MODE_RC`），Hunter SE（`hunter_v2`）是 `control_mode` 2（实车测得；3 也按遥控），参考车 `ref_ackermann` 是 2。硬件说不清（没有遥控器、没有模式反馈）或还没收到底盘的模式时**不带**这个字段，不要猜。`control_mode` 等原始字段照旧带，它们的含义因车而异；Studio 等上层只认 `rc`，不按某一台车的码表解释 `control_mode`。带了 `rc` 就必须是布尔（L1 `C2.rc_flag`），并且遥控接管时要报 `true`、松开后报回 `false`（L1 `C7.rc_override`）。
 
 `reason` 是一个短词，说明为什么是现在这个状态，比如 `disarm`、`estop`、`rc_override`、`base_fault`、`base_silent`、`upstream_lost`、`arm_refused:<原因>`。安全门在底盘撤防时发取消，理由写成 `chassis:<reason>`，目标续行节点不会再重发这个目标。
 
@@ -97,13 +99,13 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 | 6 | 限速 | v ∈ [−`max_reverse`（不倒车为 0）, `max_v`]，\|w\| ≤ `max_w`；后退指令绝不向前开；负 w 不被镜像 | m/s、rad/s | 档案 `kinematics` → 驱动配置 | L1 `C3.cmd_capped`、`C3.cmd_capped_neg` |
 | 7 | 阿克曼换算 | δ = atan(L·w / v)，\|δ\| ≤ `max_steering_angle`（中心角）；\|v\| ≈ 0 时不动；硬件量（内轮角等）由驱动换算 | rad | 档案 `kinematics.wheelbase`、`max_steering_angle` | L1 `C3.steer_capped`、`C3.no_turn_in_place` |
 | 8 | 启动撤防 | 启动后只听，直到显式 `arm` | — | — | L1 `C1.boot_disarmed`；崩溃重启后撤防：L1 `C1.restart_disarmed`（第 3 轮：保留驱动描述的 `restart_policy`，武装行驶中 SIGKILL，Dora 重启后必须报 `armed:false`、不动，直到显式 `arm`；驱动描述没有 `restart_policy` 时 SKIP） |
-| 9 | `state` | 变化时立即发，平时 ≤ 0.2 s 一次；每条都有布尔 `armed` 和非空 `reason`；带 `error_code` 时 0 = 无故障 | ≤ 0.3 s 间隔（含调度余量） | — | L1 `C2.state_rate`；`error_code`：L4 `preflight` |
+| 9 | `state` | 变化时立即发，平时 ≤ 0.2 s 一次；每条都有布尔 `armed` 和非空 `reason`；带 `error_code` 时 0 = 无故障；可选的 `rc` 带了就是布尔 | ≤ 0.3 s 间隔（含调度余量） | — | L1 `C2.state_rate`、`C2.rc_flag`；`error_code`：L4 `preflight` |
 | 10 | 武装前检查 | 底盘没准备好（无反馈、低电量、故障、遥控、急停）时拒绝，`reason` 报 `arm_refused:<原因>` | 0.5 s 内报出 | 底盘反馈 | L1 `C10.not_ready`（替身的 `not_ready` 列表） |
 | 11 | 命令超时 | 武装中最新 `cmd_vel` 超过 `cmd_timeout_s`（≤ 0.5 s）就每个 tick 发零速 | 按 min(`cmd_timeout_s`, 0.5) + 2 tick + 0.1 s 判 | 驱动配置 `cmd_timeout_s` | L1 `C4.timeout_zero` |
 | 12 | 撤防停车 | `arm:false` 后停住，之后不动、`armed:false` | 2 tick + 0.1 s | `navcmd/arm` | L1 `C5.disarm_stop`、`C11.after_disarm` |
 | 13 | 急停 | `estop:true` 停住并撤防；急停中拒绝武装；松开后要显式 `arm` 才动，`arm` 后 0.3 s 内能动 | 2 tick + 0.1 s | `navcmd/estop` | L1 `C6.estop_stop`、`C6.estop_blocks_arm`、`C11.after_estop`、`C6.rearm` |
 | 14 | 坏的急停消息 | 空、不是 JSON、没有 `estop` 键、不是布尔：按 `true` | — | — | L1 `C6.estop_malformed_empty`、`_not_json`、`_no_key`、`_not_bool`（武装行驶中各发一次，按 `C6.estop_stop` 判） |
-| 15 | 底盘侧事件 | 失联、遥控接管、底盘故障：自己撤防，`reason` 写替身声明的理由 | 1.0 s 内发现 + 2 tick + 0.1 s | 底盘反馈 | L1 `C7.base_silent`、`C7.rc_override`、`C7.base_fault`、`C11.after_<事件>`（替身的 `events`） |
+| 15 | 底盘侧事件 | 失联、遥控接管、底盘故障：自己撤防，`reason` 写替身声明的理由；报 `rc` 的驱动在遥控接管期间报 `rc:true`，松开后不再报 `true` | 1.0 s 内发现 + 2 tick + 0.1 s；`rc` 再加 0.3 s | 底盘反馈 | L1 `C7.base_silent`、`C7.rc_override`、`C7.base_fault`、`C11.after_<事件>`（替身的 `events`） |
 | 16 | 上游没了 | `cmd_vel`/`arm`/`estop` 的来源退出：按撤防停车，`state` 报 `armed:false` | 1.0 s（含 Dora 送达 InputClosed）+ 2 tick + 0.1 s | Dora InputClosed / NodeFailed | L1 `C8.upstream_lost` |
 | 17 | 退出前停车 | Stop、SIGTERM、SIGINT：先按撤防停车再退出，硬件最后收到零速或待机 | — | Dora Stop / 信号 | L1 `C9.stop_zero` |
 | 18 | 链路补发 | 链路断了又接回、积压的帧一起补发时，硬件最后收到零速 | 例：反馈超过 `link_fresh_s` 就发零速 | 底盘反馈 | —（审查；L4）。L1 在 vcan 上做不到：断开再接回链路要 root（`ip link set down`），而且积压帧是内核和适配器的行为，替身看不到。相关的 `C7.base_silent` / `C11.after_base_silent` 只覆盖"反馈断了就停、接回后不自己动" |

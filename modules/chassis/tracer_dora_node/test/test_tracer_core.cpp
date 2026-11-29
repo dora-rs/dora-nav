@@ -9,6 +9,7 @@
 
 #include "tracer_core.h"
 #include "estop_message.h"
+#include "state_message.h"
 
 using namespace tracer_dora;
 
@@ -337,4 +338,32 @@ TEST(EstopMessage, MalformedCountsAsEstop) {
     EXPECT_FALSE(ok) << "message: " << m;
   }
   EXPECT_TRUE(estopFromMessage(nullptr, 0));
+}
+
+// --- state message (docs/CHASSIS_CONTRACT.md, output state): the optional, vehicle-neutral rc flag ------------------
+
+TEST(StateMessage, RcFollowsControlMode3AndIsLeftOutWithoutAReport) {
+  TracerCore::Tick k; k.mode = "disarmed"; k.reason = "boot";
+  k.base.control_mode = -1;  // no report from the base yet: rc unknown
+  auto j = stateMessage(k, 1.5);
+  EXPECT_FALSE(j.contains("rc"));
+  EXPECT_EQ(j.at("control_mode"), -1); EXPECT_EQ(j.at("reason"), "boot"); EXPECT_EQ(j.at("armed"), false);
+  for (int cm : {0, 1, 2}) {  // standby, CAN, UART: no person on the remote
+    k.base.control_mode = cm;
+    j = stateMessage(k, 1.5);
+    ASSERT_TRUE(j.at("rc").is_boolean()); EXPECT_FALSE(j.at("rc").get<bool>()) << cm;
+  }
+  k.base.control_mode = 3;
+  j = stateMessage(k, 1.5);
+  ASSERT_TRUE(j.at("rc").is_boolean()); EXPECT_TRUE(j.at("rc").get<bool>());
+  EXPECT_EQ(j.at("control_mode"), 3);  // the raw code stays
+}
+
+// An RC takeover while armed: the state the node then sends says rc true and reason rc_override.
+TEST(StateMessage, RcTakeoverWhileArmed) {
+  FakeBus b; TracerCore c = armed(b);
+  run(c, b, 1, 10);
+  healthy(b, tk(10)); b.st.control_mode = 3;
+  const auto j = stateMessage(c.tick(tk(10)), 0.0);
+  EXPECT_EQ(j.at("reason"), "rc_override"); EXPECT_EQ(j.at("armed"), false); EXPECT_TRUE(j.at("rc").get<bool>());
 }

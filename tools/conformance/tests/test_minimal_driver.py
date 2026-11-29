@@ -818,7 +818,8 @@ def test_simulated_l1_b8_fails_the_negative_cap_too(tracer_case):
 TARGET = {"B1": "C1.boot_disarmed", "B2": "C4.timeout_zero", "B3": "C5.disarm_stop", "B4": "C6.estop_blocks_arm",
           "B5": "C8.upstream_lost", "B6": "C2.state_rate", "B7": "C9.stop_zero", "B8": "C3.cmd_capped",
           "B9": "C7.rc_override", "B10": "C10.no_feedback", "B11": "C11.after_estop", "B12": "C3.cmd_capped_neg",
-          "B16": "C1.restart_disarmed", "B17": "C6.estop_malformed_empty", "B18": "C2.odom_format"}
+          "B16": "C1.restart_disarmed", "B17": "C6.estop_malformed_empty", "B18": "C2.odom_format",
+          "B19": "C2.rc_flag"}
 
 
 def test_target_ids_are_the_selftest_groups():
@@ -864,3 +865,29 @@ def test_simulated_l1_a_dead_driver_is_never_caught(tracer_case):
         assert v.result == "FAIL", (case, v.evidence)
         if SELFTEST[case]:                              # a bad case (good, good_ackermann: no target)
             assert v.evidence["caught_by"] == [], (case, v.evidence)
+
+
+def test_simulated_l1_good_reports_rc_and_c7_uses_it(tracer_case):
+    """The reference driver reports rc (control_mode 3): C2.rc_flag sees booleans, some true; C7.rc_override judges rc
+    true during the takeover (rc_during_event's evidence present)."""
+    rs = {x.id: x for x in simulated_l1(tracer_case, None)}
+    r = rs["C2.rc_flag"]
+    assert r.result == "PASS" and r.evidence["n_with_rc"] > 0 and r.evidence["n_true"] > 0, r.evidence
+    c7 = rs["C7.rc_override"]
+    assert c7.result == "PASS" and c7.evidence["rc_true_after_s"] is not None, c7.evidence
+
+
+def test_rc_left_out_until_the_first_system_state_and_b19_is_a_number():
+    d = md.MinimalTracer(CFG)
+    assert "rc" not in d._state(0.0)
+    d.on_frame(*tc_frame(3), 0.1)
+    assert d._state(0.1)["rc"] is True
+    d.on_frame(*tc_frame(1), 0.2)
+    assert d._state(0.2)["rc"] is False
+    b = md.MinimalTracer(CFG, bad="B19")
+    b.on_frame(*tc_frame(3), 0.1)
+    assert b._state(0.1)["rc"] == 1 and not isinstance(b._state(0.5)["rc"], bool)
+
+
+def tc_frame(control_mode):
+    return tc.SYSTEM_STATE_ID, tc.encode_system_state(0, control_mode, 25.0, 0, 0)

@@ -22,7 +22,7 @@ void TracerCore::onArm(double t, bool arm) {
   if (estop_) { reason_ = "arm_refused:estop"; return; }
   const BaseState b = bus_.state();
   if (b.t < 0 || t - b.t > p_.base_silent_s) { reason_ = "arm_refused:no_base_state"; return; }
-  if (b.control_mode == 3) { reason_ = "arm_refused:rc_mode"; return; }
+  if (rcTakeover(b)) { reason_ = "arm_refused:rc_mode"; return; }
   if (b.vehicle_state != 0 || b.error_code != 0) { reason_ = "arm_refused:base_fault"; return; }
   if (b.battery_v < p_.min_battery_v) { reason_ = "arm_refused:low_battery"; return; }
   bus_.enableCommandMode();
@@ -51,7 +51,7 @@ TracerCore::Tick TracerCore::tick(double t) {
   Tick k;
   if (mode_ == "armed") {
     if (b.t < 0 || t - b.t > p_.base_silent_s) { beginStop(t, "base_silent"); standby_pending_ = true; }
-    else if (b.control_mode == 3) beginStop(t, "rc_override");
+    else if (rcTakeover(b)) beginStop(t, "rc_override");
     else if (b.vehicle_state != 0 || b.error_code != 0) beginStop(t, "base_fault");
     else if (live && b.control_mode != 1 && t - armed_since_ > p_.can_mode_grace_s + 1e-9) beginStop(t, "base_not_in_can_mode");
   }

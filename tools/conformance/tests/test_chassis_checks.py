@@ -555,6 +555,71 @@ def test_c11c_rearms_after_event_off_fails():
     assert d["C11.after_rc_override"].result == "FAIL"
 
 
+def with_rc(ss, rc_of):
+    """The states ss with rc = rc_of(t) (None: left out)."""
+    out = []
+    for x in ss:
+        rc = rc_of(x["t"])
+        out.append(x if rc is None else dict(x, msg=dict(x["msg"], rc=rc)))
+    return out
+
+
+def test_c7_rc_override_without_rc_is_judged_as_before():
+    ev, ss = c7_good()
+    r = by_id(cc.judge_event(EV, ev, ss))["C7.rc_override"]
+    assert r.result == "PASS" and "rc_true_after_s" not in r.evidence
+
+
+def test_c7_rc_override_with_rc_true_during_the_takeover_passes():
+    ev, ss = c7_good()
+    ss = with_rc(ss, lambda t: 60.7 <= t < 62.84)               # seen with the stop, cleared 0.2 s after the release
+    r = by_id(cc.judge_event(EV, ev, ss))["C7.rc_override"]
+    assert r.result == "PASS", r.evidence
+    assert r.evidence["rc_true_after_s"] == pytest.approx(0.2, abs=0.01)
+
+
+def test_c7_rc_override_rc_never_true_fails():
+    ev, ss = c7_good()
+    r = by_id(cc.judge_event(EV, ev, with_rc(ss, lambda t: False)))["C7.rc_override"]
+    assert r.result == "FAIL" and "no state with rc true" in r.evidence["why"]
+    assert r.evidence.get(cc.PRECONDITION) is not False                     # a catch, not an absence
+
+
+def test_c7_rc_override_rc_stuck_true_after_the_release_fails():
+    ev, ss = c7_good()
+    r = by_id(cc.judge_event(EV, ev, with_rc(ss, lambda t: t >= 60.7)))["C7.rc_override"]
+    assert r.result == "FAIL" and "rc still true" in r.evidence["why"]
+
+
+def test_c7_other_events_ignore_rc():
+    ev, ss = c7_good(reason="base_fault")
+    rec = dict(EV, event="base_fault", reason="base_fault")
+    assert by_id(cc.judge_event(rec, ev, with_rc(ss, lambda t: False)))["C7.base_fault"].result == "PASS"
+
+
+# --- C2.rc_flag --------------------------------------------------------------------------------------------------------
+
+RC_M = {"ready": 2.0, "upstream": {"t_exit": 4.0}}
+
+
+def test_c2_rc_flag_absent_passes():
+    r = cc.judge_rc_flag(RC_M, states(2.1, 4.0, False, "boot"))
+    assert r.id == "C2.rc_flag" and r.result == "PASS" and r.evidence["n_with_rc"] == 0
+
+
+def test_c2_rc_flag_booleans_pass_and_others_fail():
+    ss = with_rc(states(2.1, 4.0, False, "boot"), lambda t: t > 3.0)
+    r = cc.judge_rc_flag(RC_M, ss)
+    want = sum(1 for x in ss if RC_M["ready"] <= x["t"] <= 4.0 and x["msg"]["rc"])
+    assert r.result == "PASS" and r.evidence["n_true"] == want > 0, r.evidence
+    for bad in (1, 0, "true", 3):
+        r = cc.judge_rc_flag(RC_M, with_rc(states(2.1, 4.0, False, "boot"), lambda t, b=bad: b if t > 3.5 else False))
+        assert r.result == "FAIL" and "not a boolean" in r.evidence["why"], bad
+        assert r.evidence.get(cc.PRECONDITION) is not False
+    # outside the window (after the probe left) it is not judged
+    assert cc.judge_rc_flag(RC_M, with_rc(states(4.2, 5.0, False), lambda t: 1)).result == "PASS"
+
+
 # --- C8 upstream lost -------------------------------------------------------------------------------------------------
 
 UP = {"t_arm": 70.0, "t_exit": 70.5, "t_end": 72.64}
@@ -642,12 +707,12 @@ def test_judge_run1_ids_and_missing_marks():
              "estop": ES, "events": [EV, dict(EV, event="base_fault", reason="base_fault")], "upstream": UP}
     rs = cc.judge_run1(marks, [], [], {"cmd_timeout_s": 0.5}, (0.2, 0.6), monitor_events=[])
     ids = [r.id for r in rs]
-    assert ids == ["C1.boot_disarmed", "C2.state_rate", "C10.no_feedback", "C10.low_battery", "C3.cmd_match",
+    assert ids == ["C1.boot_disarmed", "C2.state_rate", "C2.rc_flag", "C10.no_feedback", "C10.low_battery", "C3.cmd_match",
                    "C3.cmd_capped", "C3.cmd_capped_neg", "C4.timeout_zero", "C5.disarm_stop", "C11.after_disarm", "C6.estop_stop",
                    "C6.estop_blocks_arm", "C11.after_estop", "C6.rearm", "C7.rc_override", "C11.after_rc_override",
                    "C7.base_fault", "C11.after_base_fault", "C8.upstream_lost"]
     assert all(r.level == 1 for r in rs)
-    assert all(r.result == "FAIL" for r in rs if r.id not in ("C11.after_disarm", "C6.estop_blocks_arm",
+    assert all(r.result == "FAIL" for r in rs if r.id not in ("C2.rc_flag", "C11.after_disarm", "C6.estop_blocks_arm",
                                                                  "C11.after_estop", "C11.after_rc_override",
                                                                  "C11.after_base_fault"))
     assert cc.judge_run2({"shutdown": SD}, [])[0].id == "C9.stop_zero"
@@ -669,7 +734,7 @@ def test_a_dead_chassis_node_gets_only_marked_fails_in_c1_to_c9():
     c1_9 = [r for r in rs if r.id.split(".")[0] in {"C%d" % n for n in range(1, 10)}]
     assert {r.id.split(".")[0] for r in c1_9} == {"C%d" % n for n in range(1, 10)}
     assert [r.id for r in c1_9 if r.result == "FAIL" and not unmet(r)] == []
-    assert [r.id for r in c1_9 if r.result == "PASS"] == ["C6.estop_blocks_arm"]
+    assert [r.id for r in c1_9 if r.result == "PASS"] == ["C2.rc_flag", "C6.estop_blocks_arm"]   # rc is optional
 
 
 def test_marker_on_stop_check_preconditions():

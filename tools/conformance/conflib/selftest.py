@@ -17,10 +17,10 @@ Cases, in this order (ORDER), each a CheckResult selftest.<case> (level 0):
   good_ackermann     the Ackermann reference kit (ACK_CASES: robots/ref_ackermann, a made-up test protocol on vcan0)
                      with tools/conformance/selftest/minimal_ackermann_driver.py: judged as good (every C check PASS,
                      C3 with C3.steer_capped and C3.no_turn_in_place)
-  B16 .. B18         the Tracer driver again (added 2026-11-28 with the checks they prove): B16 C1
+  B16 .. B19         the Tracer driver again (added 2026-11-28 / 2026-11-29 with the checks they prove): B16 C1
                      (C1.restart_disarmed: restores its arm after a crash and restart), B17 C6
                      (C6.estop_malformed_*: ignores a malformed estop message), B18 C2 (C2.odom_format: odom in the
-                     stack's own frames odom -> base_footprint)
+                     stack's own frames odom -> base_footprint), B19 C2 (C2.rc_flag: rc as a number, not a boolean)
   B13 .. B15         the Ackermann driver with env BAD=Bn: a C3 check FAILs -- B13 C3.steer_capped (no steer clamp),
                      B14 C3.cmd_capped_neg (no reverse cap at max_reverse), B15 C3.no_turn_in_place (v = 0, w != 0:
                      creeps forward)
@@ -66,18 +66,18 @@ TIMEOUT_5S = 5.0
 # all PASS
 SELFTEST = {"good": set(), "B1": {"C1"}, "B2": {"C4"}, "B3": {"C5"}, "B4": {"C6"}, "B5": {"C8"}, "B6": {"C2"},
             "B7": {"C9"}, "B8": {"C3"}, "B9": {"C7"}, "B10": {"C10"}, "B11": {"C11"}, "B12": {"C3"},
-            "B16": {"C1"}, "B17": {"C6"}, "B18": {"C2"},
+            "B16": {"C1"}, "B17": {"C6"}, "B18": {"C2"}, "B19": {"C2"},
             "tracer_timeout_5s": {"C4"},
             "good_ackermann": set(), "B13": {"C3"}, "B14": {"C3"}, "B15": {"C3"}}
 GOODS = ("good", "good_ackermann")           # judged as good: every C check PASS, every group present
-GOOD_NEEDS = {"good": ("C1.restart_disarmed", "C2.odom_format", "C6.estop_malformed_empty",
+GOOD_NEEDS = {"good": ("C1.restart_disarmed", "C2.odom_format", "C2.rc_flag", "C6.estop_malformed_empty",
                        "C6.estop_malformed_not_json", "C6.estop_malformed_no_key", "C6.estop_malformed_not_bool"),
               "good_ackermann": ("C3.steer_capped", "C3.no_turn_in_place", "C1.restart_disarmed",
                                  "C6.estop_malformed_empty")}  # and these checks among them
 ACK_CASES = ("good_ackermann", "B13", "B14", "B15")      # ACK_ROBOT with ACK_DRIVER_PATH (case_kit)
 L1_CASES = ("good", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "B16", "B17", "B18",
-            "tracer_timeout_5s") + ACK_CASES
-ORDER = ("guard", "guard_double_args") + L1_CASES + ("sim_robot_id",)     # 24 cases
+            "B19", "tracer_timeout_5s") + ACK_CASES
+ORDER = ("guard", "guard_double_args") + L1_CASES + ("sim_robot_id",)     # 25 cases
 C_GROUPS = tuple("C%d" % n for n in range(1, 12))
 RUNS = 3                                     # chassis_suite.run_case: run 1 (C1-C8, C10, C11), run 2 (C9), run 3
                                              # (C1.restart_disarmed: killed once, restarted by dora)
@@ -111,6 +111,7 @@ WHAT = {
     "B16": "restores its arm after a crash and restart (contract rule 1)",
     "B17": "ignores a malformed estop message (input estop: taken as an e-stop)",
     "B18": "odom in the stack's frames odom -> base_footprint (output odom)",
+    "B19": "rc as a number 1 / 0, not a boolean (output state: rc optional, a boolean)",
     "sim_robot_id": "the sim bridge with a wrong robot_id (S3)",
 }
 

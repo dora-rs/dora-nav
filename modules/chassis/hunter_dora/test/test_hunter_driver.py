@@ -117,3 +117,15 @@ def test_inner_wheel_on_the_wire():
     c.on_frame(*sysf(cm=1), 0.04)
     (v, wire), = sent(c.tick(0.04)[0])
     assert v == -0.2 and wire == -0.3                   # reversing: curvature sign kept, inner wheel the other way
+
+
+def test_state_rc_flag():
+    """rc (contract v1, optional): true for control_mode 2 (the Hunter SE's remote) or 3, false otherwise, left out
+    before the first 0x211; control_mode stays raw."""
+    c = hd.HunterCore(CFG)
+    _, st = c.tick(0.0)
+    assert st["control_mode"] == -1 and "rc" not in st
+    for t, cm, rc in ((0.1, 0, False), (0.4, 1, False), (0.7, 2, True), (1.0, 3, True), (1.3, 0, False)):
+        c.on_frame(*sysf(cm=cm), t)
+        _, st = c.tick(t)
+        assert st["control_mode"] == cm and st["rc"] is rc, (cm, st)
