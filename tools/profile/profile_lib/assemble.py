@@ -13,8 +13,12 @@ Nodes go in ORDER, by role; inside a role in the description's order. {port: ...
 (wiring), the black box (spine.logger) gets the chosen modules' `observe` inputs before its own (decision 3), then the
 graph (render_dataflow._check_graph) and the safety rules (wiring.check_safety) are checked.
 
+assemble_configs does the same for the gen/ config files (render_configs / render_mapping_configs): each module's
+`config` entries (tuning name -> node, gen, default | build, derive, from_profile), the legacy drivers' configs and sim2d.
+
 P1a: not called by render.py yet (P1b switches it); no pipeline: / sensors: table in the profile yet, so `pipeline`
 is an argument. Nothing here writes a file or reads os.environ; equal inputs give equal text."""
+import copy
 import json
 import os
 from collections import namedtuple
@@ -23,7 +27,10 @@ import yaml
 
 from .layout import as_layout
 from .modules import load_module, module_from_driver
-from .render_configs import _PLANNERS, _load_driver, _robot_file, check_abs_dir, check_imu_source, planner_for
+from .derive import BUILDS, run_derive
+from .render_configs import (_PLANNERS, _apply, _comment, _load_driver, _merge, _parse_cfg_path, _profile_get, _read,
+                             _render_driver, _render_sim2d, _robot_file, _ros_params, _set_cfg, _dotted,
+                             check_abs_dir, check_imu_source, planner_for)
 from .render_dataflow import (DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN_DIR, ID_RE, NAV_LOGGER_PATH, NODE_KEYS,
                               _absolute_template_line, _check_graph, _emit_node, _fill, _node_block, _placed, _scalar,
                               _site_file, check_names, load_drivers, nav_api_node, nav_log_dir, nav_logger_env,
@@ -461,3 +468,85 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
     nodes = [dict(e.node, _file=e.driver or e.file) for e in entries]
     check_safety(nodes, {e.node["id"]: e.role for e in entries}, chassis_id if nav else None, ports)
     return text
+
+
+# --- the node configs ---
+
+def _entry_config(m, key, e, ctx, robot, site, where):
+    """(gen file, document) of one config entry of a module: the default file read, the profile's modules.<key> merged
+    in with the derived keys protected (merge order default <- modules.<key> <- derive / from_profile), the derivations
+    applied in order; `build:` entries (whole files) call derive.BUILDS."""
+    if "build" in e:
+        b = e["build"]
+        name, params = (b, {}) if isinstance(b, str) else next(iter(b.items()))
+        if name not in BUILDS or params:
+            raise ProfileError("%s: config.%s.build: unknown build %r (known: %s)"
+                               % (m["_file"], key, name, ", ".join(BUILDS)))
+        return e["gen"], BUILDS[name](robot, site)
+    rel = e["default"]
+    doc = _read(m["_root"], rel, "module %s" % key)
+    params = _ros_params(doc, rel) if e["gen"].endswith(".yaml") else doc
+    derived = []
+    for i, d in enumerate(e.get("derive") or []):
+        derived += run_derive(d, ctx, "%s: config.%s.derive[%d]" % (m["_file"], key, i))
+    targets = [(_parse_cfg_path(k, "%s: config.%s.from_profile.%s" % (m["_file"], key, k)), f)
+               for k, f in sorted((e.get("from_profile") or {}).items())]
+    for path, f in targets:
+        derived.append((path, _profile_get(robot, f, key), f, True))
+    owned = [(path, field) for path, _, field, o in derived if o]
+    _merge(params, robot["modules"].get(key, {}), owned, robot, "modules." + key, rel)
+    _apply(params, [(path, v, f) for path, v, f, _ in derived])
+    if "_comment" in doc:
+        doc["_comment"] = _comment(robot, site, rel)
+    return e["gen"], doc
+
+
+def _check_tuning_names(robot, chosen):
+    """modules.<name> must be the tuning name of a config entry (one with a default file) of a chosen module: today's
+    errors -- the other planner's name gets the planner message."""
+    known = {k for _, m in chosen for k, e in (m.get("config") or {}).items() if "default" in e}
+    mine = _PLANNERS[robot["kinematics"]["type"]][0]
+    for name in sorted(robot["modules"]):
+        if name in known:
+            continue
+        if name in {p for p, _ in _PLANNERS.values()} and name != mine and mine in known:
+            raise ProfileError("%s: modules.%s: this robot's planner is %s (kinematics.type: %s); set modules.%s instead"
+                               % (_robot_file(robot), name, mine, robot["kinematics"]["type"], mine))
+        raise ProfileError("%s: modules.%s: unknown module (known: %s)"
+                           % (_robot_file(robot), name, ", ".join(sorted(known))))
+
+
+def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=None):
+    """The node configs {file name in gen/: dict} of render_configs(robot, site, env, repo) (nav and localization: the
+    nav flow's modules, as today) or render_mapping_configs(robot, repo, map_dir) (mapping: the mapper's configs and the
+    sensors'), built from the module descriptions; pipeline {role: module} as assemble_dataflow. Equal to today's render,
+    and a ProfileError where today's gives one. The profile is not changed."""
+    if flow not in FLOWS:
+        raise ProfileError("--flow: expected one of %s, got %r" % (", ".join(FLOWS), flow))
+    robot = copy.deepcopy(robot)
+    mapping = flow == "mapping"
+    if mapping:
+        check_abs_dir(map_dir, "--map-dir")
+        site = None
+    layout = as_layout(repo)
+    ctx = legacy_ctx(robot, site, layout, flow, map_dir)           # also check_imu_source
+    chosen = _select(layout, robot, "mapping" if mapping else "nav", pipeline, ctx["bindings"],
+                     load_types(layout.roots()))
+    if not mapping:          # the mapping render reads only the mapper's tuning, as today
+        _check_tuning_names(robot, chosen)
+    files = {}
+    for _, m in chosen:
+        for key, e in (m.get("config") or {}).items():
+            gen, doc = _entry_config(m, key, e, ctx, robot, site, "%s: config.%s" % (m["_file"], key))
+            files[gen] = doc
+    drivers = [] if mapping else [("chassis", robot["chassis"]["driver"], "chassis.driver")]
+    drivers.append(("lidar", robot["sensors"]["lidar"]["driver"], "sensors.lidar.driver"))
+    if robot["sensors"]["imu"] is not None:
+        drivers.append(("imu", robot["sensors"]["imu"]["driver"], "sensors.imu.driver"))
+    for kind, name, field in drivers:
+        gen, doc = _render_driver(kind, name, field, robot, site, layout)
+        if gen:
+            files[gen] = doc
+    if not mapping:
+        files["sim2d.json"] = _render_sim2d(robot, site, files.get("chassis.json"), layout)
+    return files
