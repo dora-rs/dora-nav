@@ -33,4 +33,9 @@ def test_package_renders_are_snapshotted(tmp_path):
     if not d:
         pytest.skip("NAV_TEST_PACKAGES_DIR not set: the two robot packages are not on this machine's path")
     snapshot(REPO, package_cases(d), str(tmp_path / "snap"), d, str(tmp_path / "ws"))
-    assert len(os.listdir(tmp_path / "snap")) == 6
+    snap = tmp_path / "snap"
+    assert len(os.listdir(snap)) == 6
+    # a failed case still leaves a directory, holding only an ERROR file: that is not a snapshot of a render
+    assert [str(p) for p in snap.rglob("ERROR")] == []
+    for d in snap.iterdir():
+        assert list(d.glob("*.gen.yml")), "%s: no dataflow (*.gen.yml)" % d.name
