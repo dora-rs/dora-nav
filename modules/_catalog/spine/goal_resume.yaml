@@ -1,0 +1,24 @@
+# Spine: resumes the goal after a relocalization (nav flow). Fixed by the core.
+module: goal_resume
+role: spine.resume
+fixed: true
+flows: [nav]
+provides:
+  task.goal: {from: goal_resume/goal, type: goal/v1}
+nodes:
+  - id: goal_resume
+    path: ../../build/modules/interface/goal_resume_dora/goal_resume_dora_node
+    args: "@GEN@/goal_resume.json"
+    inputs:
+      goal: navcmd/goal
+      goal_status: {port: tracker.goal_status, accepts: [goal_status/v1]}
+      trust: {port: localization.trust, accepts: [loc.trust/v1]}
+      refine_state: {port: localization.state, accepts: [loc.state/v1]}
+      gate_cancel: cmd_gate/cancel      # M5b: disarm / estop / chassis cancel forgets the goal
+      tick: dora/timer/millis/100
+    outputs: [goal]
+config:
+  goal_resume:
+    node: goal_resume
+    gen: goal_resume.json
+    default: modules/interface/goal_resume_dora/config/goal_resume_default.json

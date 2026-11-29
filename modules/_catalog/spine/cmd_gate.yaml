@@ -1,0 +1,31 @@
+# Spine: the safety gate; only the tracker's cmd_vel goes in, only its output reaches the chassis. Fixed by the core.
+module: cmd_gate
+role: spine.gate
+fixed: true
+flows: [nav]
+provides:
+  gate.cmd_vel: {from: cmd_gate/cmd_vel, type: cmd_vel/v1}
+  gate.state: {from: cmd_gate/state, type: gate.state/v1}
+  gate.cancel: {from: cmd_gate/cancel, type: gate.cancel/v1}
+nodes:
+  - id: cmd_gate
+    path: ../../build/modules/safety/cmd_gate_dora/cmd_gate_dora_node
+    args: "@GEN@/cmd_gate.json"
+    inputs:
+      cmd_vel: {port: tracker.cmd_vel, accepts: [cmd_vel/v1]}
+      status: {port: localization.trust, accepts: [loc.trust/v1]}
+      estop: navcmd/estop
+      arm: navcmd/arm
+      chassis: {port: chassis.state, accepts: [chassis.state/v1]}   # M5b: the chassis disarmed (RC takeover, fault ...) -> the gate disarms too
+      cancel_request: navcmd/cancel_request   # docs/NAV_API.md: a user's cancel (reason "user")
+      tick: dora/timer/millis/50
+    outputs: [cmd_vel, state, cancel]
+config:
+  cmd_gate:
+    node: cmd_gate
+    gen: cmd_gate.json
+    default: modules/safety/cmd_gate_dora/config/cmd_gate_default.json
+    derive:
+      - kinematics: {key: [max_vx], from: max_linear}
+      - kinematics: {key: [max_wz], from: max_angular}
+      - reverse_cap: {key: [min_vx]}

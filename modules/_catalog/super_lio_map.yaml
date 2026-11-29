@@ -1,0 +1,36 @@
+# The mapper of the mapping flow: super_lio alone saves the point-cloud map on a graceful stop (no restart_policy:
+# a restart would drop the map being built). Block of tools/profile/templates/dataflow_mapping.yml.
+module: super_lio_map
+role: mapper
+contract: {localization: 1}
+flows: [mapping]
+requires:
+  slots: [lidar3d, imu]
+provides:
+  odom.lio: {from: super_lio/odom, type: odom.lio/v1}
+observe:
+  lio_odom: super_lio/odom
+nodes:
+  - id: super_lio
+    path: ../../build/modules/odometry/super_lio_dora/super_lio_dora_node
+    args: "@GEN@/super_lio_mapping.yaml"
+    env:
+      CLOUD_BODY: "1"
+    inputs:
+      # accepts: super_lio_dora_node.cpp:104-114 parses XYZITRR (isXyzitrr) and MID360 (parseMid360), nothing else
+      pointcloud: {port: sensor.lidar3d.cloud, accepts: [cloud.MID360/v1, cloud.XYZITRR/v1], queue_size: 4}
+      # accepts: super_lio_dora_node.cpp:119-121 parseImuJson (imu/v1 JSON)
+      imu: {port: sensor.imu.imu, accepts: [imu/v1], queue_size: 400}
+    outputs: [odom, odom_imu, cloud_world, cloud_body]
+config:
+  super_lio:
+    node: super_lio
+    gen: super_lio_mapping.yaml
+    default: modules/odometry/super_lio_dora/config/super_lio_default.yaml
+    derive:
+      - lio_imu_extrinsics:
+          lidar_imu_key: [lio.extrinsic.lidar_imu]
+          odom_robo_key: [lio.extrinsic.odom_robo]
+          lidar_slot: lidar3d
+          imu_slot: imu
+      - mapping_save: {dir_key: [lio.map.save_map_dir]}

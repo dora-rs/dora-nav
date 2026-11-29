@@ -1,0 +1,35 @@
+# Local tracker: Regulated Pure Pursuit (tools/profile/templates/dataflow_common.yml).
+module: pure_pursuit
+role: tracker
+flows: [nav]
+provides:
+  tracker.cmd_vel: {from: pure_pursuit/cmd_vel, type: cmd_vel/v1}
+  tracker.goal_status: {from: pure_pursuit/goal_status, type: goal_status/v1}
+nodes:
+  - id: pure_pursuit
+    path: ../../build/modules/planner/local_planner/pure_pursuit_dora/pure_pursuit_dora_node
+    args: "@GEN@/pure_pursuit.json"
+    inputs:
+      goal: {port: task.goal, accepts: [goal/v1]}
+      path: {port: path_source.path, accepts: [path/v1]}
+      pose: {port: localization.pose, accepts: [pose.map_base/v1]}
+      cancel: {port: gate.cancel, accepts: [gate.cancel/v1]}
+      scan: {port: obstacle.scan, accepts: [scan.base/v1]}
+      tick: dora/timer/millis/50
+    outputs: [cmd_vel, goal_status]
+config:
+  pure_pursuit:
+    node: pure_pursuit
+    gen: pure_pursuit.json
+    default: modules/planner/local_planner/pure_pursuit_dora/config/pure_pursuit_default.json
+    derive:
+      - ackermann_rpp
+      - footprint: {key: [footprint]}
+      - footprint_stop_zone: {key: [stop_zone]}
+      - kinematics: {key: [desired_linear_vel], from: max_linear}
+      - kinematics: {key: [max_angular_vel], from: max_angular}
+      - kinematics: {key: [min_linear_vel], from: min_linear}
+      - kinematics: {key: [rotate_to_heading_min_angle], from: rotate_to_heading.min_angle}
+      - kinematics: {key: [rotate_to_heading_angular_vel], from: rotate_to_heading.angular_vel}
+      - kinematics: {key: [final_heading_min_angular_vel], from: final_heading.min_angular_vel}
+      - kinematics: {key: [final_heading_gain], from: final_heading.gain}

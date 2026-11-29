@@ -1,0 +1,17 @@
+# Obstacle scan: the robot-frame point cloud cut into a 2D scan (tools/profile/templates/dataflow_common.yml).
+module: cloud_to_scan
+role: obstacle
+contract: {sensor: 1}
+flows: [nav]
+provides:
+  obstacle.scan: {from: cloud_to_scan/scan, type: scan.base/v1}
+nodes:
+  - id: cloud_to_scan
+    path: ../../build/modules/planner/nav_costmap/cloud_to_scan_dora_node
+    args: "@GEN@/cloud_to_scan.json"   # obstacle height band and range from the profile's obstacles
+    inputs:
+      # accepts: cloud_to_scan_node.cpp:4 and :50-52 reads only XYZI [f64 stamp][u32 n][n x 4 f32]
+      cloud: {port: cloud.body, accepts: [cloud.XYZI/v1], queue_size: 4}
+    outputs: [scan]
+config:
+  cloud_to_scan: {node: cloud_to_scan, gen: cloud_to_scan.json, build: cloud_to_scan}

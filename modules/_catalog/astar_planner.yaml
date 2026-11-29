@@ -1,0 +1,29 @@
+# Global planner for differential robots (grid A*). Block of tools/profile/templates/dataflow_common.yml (the node id stays astar_planner; the binary is
+# render_configs._PLANNERS['differential']).
+module: astar_planner
+role: path_source
+flows: [nav]
+provides:
+  path_source.path: {from: astar_planner/path, type: path/v1}
+  viz.costmap: {from: astar_planner/costmap, type: grid.costmap/v1}
+nodes:
+  - id: astar_planner
+    path: ../../build/modules/planner/global_planner/astar_planner_dora/astar_planner_dora_node
+    args: "@GEN@/astar_planner.json"
+    inputs:
+      pose: {port: localization.pose, accepts: [pose.map_base/v1]}
+      goal: {port: task.goal, accepts: [goal/v1]}
+      cancel: {port: gate.cancel, accepts: [gate.cancel/v1]}
+      goal_status: {port: tracker.goal_status, accepts: [goal_status/v1]}
+      scan: {port: obstacle.scan, accepts: [scan.base/v1]}
+      tick: dora/timer/millis/100
+    outputs: [path, costmap]
+config:
+  astar_planner:
+    node: astar_planner
+    gen: astar_planner.json
+    default: modules/planner/global_planner/astar_planner_dora/config/astar_planner_config.json
+    derive:
+      - grid_yaml: {key: [map_yaml]}
+      - footprint: {key: [footprint]}
+      - remove: {key: [robot_radius], field: base.footprint}

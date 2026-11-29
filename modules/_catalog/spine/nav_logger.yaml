@@ -1,0 +1,20 @@
+# Spine: the black box. The assembler computes its path (@NAV_LOGGER@) and env (NAV_LOG_DIR) as today and puts the
+# localization / mapping module's `observe` inputs before these (decision 3). Fixed by the core.
+module: nav_logger
+role: spine.logger
+fixed: true
+flows: [nav, mapping, localization]
+nodes:
+  - id: nav_logger
+    path: "@NAV_LOGGER@"
+    inputs:
+      gate_state: {port: gate.state, accepts: [gate.state/v1], flows: [nav]}
+      gate_cmd: {port: gate.cmd_vel, accepts: [cmd_vel/v1], flows: [nav]}
+      cancel: {port: gate.cancel, accepts: [gate.cancel/v1], flows: [nav]}
+      chassis_state: {port: chassis.state, accepts: [chassis.state/v1], flows: [nav]}
+      goal: {port: task.goal, accepts: [goal/v1], flows: [nav]}
+      goal_status: {port: tracker.goal_status, accepts: [goal_status/v1], flows: [nav]}
+      cmd_goal: {port: navcmd.goal, accepts: [goal/v1], flows: [nav]}
+      cmd_arm: {port: navcmd.arm, accepts: [arm/v1], flows: [nav]}
+      cmd_estop: {port: navcmd.estop, accepts: [estop/v1], flows: [nav]}
+      cmd_initialpose: {port: task.initialpose, accepts: [initialpose/v1], flows: [nav, localization]}
