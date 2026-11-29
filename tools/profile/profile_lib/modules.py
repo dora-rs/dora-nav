@@ -1,15 +1,16 @@
 """Module descriptions: format check, loader, and the legacy driver descriptions read as modules (spec 8.3, 8.4;
 docs/NAV_MODULES.md). Errors read "<file>: <dotted field>: <reason>" (ProfileError).
 
-The check is by field, like render_dataflow._node_block. Not done here: whether a `derive` name or its parameters
-exist (derive.DERIVES, a later step) -- only the shape of the entries is checked -- and the expansion of `self.*` /
-`@SELF@` (it needs the profile's sensors table); here only where they may be written."""
+The check is by field, like render_dataflow._node_block. A `derive` name and its parameters must exist in
+derive.DERIVES. Not done here: the expansion of `self.*` / `@SELF@` (it needs the profile's sensors table); here only
+where they may be written."""
 import copy
 import json
 import re
 
 import yaml
 
+from .derive import check_entry
 from .render_dataflow import ID_RE, NODE_KEYS, PLACEHOLDER_RE, RESTART_POLICIES, SOURCE_RE, _node_block
 from .schema import ProfileError
 
@@ -380,7 +381,7 @@ def _profile_ref(mfile, w, v, sensor, legacy):
 
 
 def _check_derive(d, mfile, at, sensor, legacy):
-    """Shape only (the names and parameters are checked against derive.DERIVES in a later step)."""
+    """The shape of the entries, then their names and parameters against derive.DERIVES."""
     if not isinstance(d, list) or not d:
         _fail(mfile, at, "expected a non-empty list of names or {name: {params}}, got %r" % (d,))
     for i, e in enumerate(d):
@@ -394,6 +395,8 @@ def _check_derive(d, mfile, at, sensor, legacy):
             _fail(mfile, w, "expected {name: {params}}, got %r" % (e,))
         for s in _walk_strings(params):
             _profile_ref(mfile, "%s.%s" % (w, nm), s, sensor, legacy)
+    for i, e in enumerate(d):
+        check_entry(e, "%s: %s[%d]" % (mfile, at, i))
 
 
 # --- legacy driver descriptions (spec 8.4) ---

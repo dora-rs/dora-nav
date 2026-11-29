@@ -1,0 +1,160 @@
+"""Named derivations (profile_lib/derive.py): they reproduce the per-module _DERIVE of render_configs exactly."""
+import os
+
+import pytest
+
+from profile_lib import render_configs as rc
+from profile_lib.derive import BUILDS, DERIVES, run_derive
+from profile_lib.modules import check_module
+from profile_lib.schema import ProfileError
+from profile_lib.types import load_types
+from render import load_profiles
+from test_modules import good
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+TYPES = load_types([REPO])
+PROFILES = [("tracer_mini", "garage_20261121"), ("hunter_se", "area_3p2x4p6_20261127"),
+            ("ref_ackermann", "sim_box_3p2x4p6")]
+
+L = {"slot": "lidar3d"}
+I = {"slot": "imu"}
+KIN = lambda key, src: {"kinematics": {"key": [key], "from": src}}
+
+# the derivation list of each legacy module: what Task 7 copies into the module descriptions
+ENTRIES = {
+    "hdl": [{"map_pcd": {"key": ["map", "pcd_file"]}},
+            {"lidar_initial_pose": dict(key=["initial_pose"], **L)},
+            {"lidar_to_base": dict(key=["transform", "lidar_to_base_link"], **L)},
+            {"imu_accel_unit": dict(key=["imu", "acceleration_unit"], slot="imu")},
+            {"point_format": dict(key=["scan_matching", "input_format"], **L)}],
+    "super_lio": [{"lio_imu_extrinsics": {"lidar_imu_key": ["lio.extrinsic.lidar_imu"],
+                                          "odom_robo_key": ["lio.extrinsic.odom_robo"],
+                                          "lidar_slot": "lidar3d", "imu_slot": "imu"}}],
+    "loc_refine": [{"owned": {"key": ["map_pcd"],
+                              "field": "the site's map.pcd (the dataflow passes it in env MAP_PCD)"}}],
+    "loc_trust": [],
+    "goal_resume": [],
+    "astar_planner": [{"grid_yaml": {"key": ["map_yaml"]}}, {"footprint": {"key": ["footprint"]}},
+                      {"remove": {"key": ["robot_radius"], "field": "base.footprint"}}],
+    "hybrid_astar": [{"grid_yaml": {"key": ["map_yaml"]}}, {"footprint_plan_zone": {"key": ["footprint"]}},
+                     {"min_turning_radius": {"key": ["minimum_turning_radius"]}},
+                     {"allow_reverse": {"key": ["allow_reverse"]}}],
+    "pure_pursuit": ["ackermann_rpp", {"footprint": {"key": ["footprint"]}},
+                     {"footprint_stop_zone": {"key": ["stop_zone"]}},
+                     KIN("desired_linear_vel", "max_linear"), KIN("max_angular_vel", "max_angular"),
+                     KIN("min_linear_vel", "min_linear"),
+                     KIN("rotate_to_heading_min_angle", "rotate_to_heading.min_angle"),
+                     KIN("rotate_to_heading_angular_vel", "rotate_to_heading.angular_vel"),
+                     KIN("final_heading_min_angular_vel", "final_heading.min_angular_vel"),
+                     KIN("final_heading_gain", "final_heading.gain")],
+    "cmd_gate": [KIN("max_vx", "max_linear"), KIN("max_wz", "max_angular"), {"reverse_cap": {"key": ["min_vx"]}}],
+}
+
+
+def legacy_ctx(robot, site, repo, map_dir="/nav-baseline/map"):
+    drv = rc._load_driver(repo, robot["sensors"]["lidar"]["driver"])[0]
+    imu = "imu" if robot["sensors"]["imu"] is not None else "lidar"
+    return {"robot": robot, "site": site, "flow": "nav", "bindings": {"lidar3d": "lidar", "imu": imu},
+            "drivers": {"lidar": drv}, "map_dir": map_dir}
+
+
+@pytest.mark.parametrize("robot,site", PROFILES)
+def test_named_derivations_reproduce_todays_lists(robot, site):
+    r, s = load_profiles(REPO, robot, site)
+    ctx = legacy_ctx(r, s, REPO)
+    want = {name: fn(r, s, {"lidar_driver": ctx["drivers"]["lidar"]}) for name, fn in rc._DERIVE.items()}
+    assert set(ENTRIES) == set(want)
+    got = {name: [(p, v, f) for p, v, f, _ in sum((run_derive(e, ctx, name) for e in ENTRIES[name]), [])]
+           for name in want}
+    assert got == want
+    assert all(o for name in want for e in ENTRIES[name] for *_, o in run_derive(e, ctx, name))
+
+
+def ctx0(robot="hunter_se", site="area_3p2x4p6_20261127"):
+    r, s = load_profiles(REPO, robot, site)
+    return legacy_ctx(r, s, REPO)
+
+
+def test_kinematics_field_names_the_top_level_field():
+    ctx = ctx0("tracer_mini", "garage_20261121")
+    (path, value, field, owned), = run_derive(KIN("a", "rotate_to_heading.min_angle"), ctx, "w")
+    assert (path, field) == (("a",), "kinematics.rotate_to_heading")
+    assert value == ctx["robot"]["kinematics"]["rotate_to_heading"]["min_angle"]
+    (_, _, field, _), = run_derive(KIN("a", "max_linear"), ctx, "w")
+    assert field == "kinematics.max_linear"
+
+
+def test_mapping_save_is_not_owned():
+    ctx = ctx0()
+    out = run_derive({"mapping_save": {"dir_key": ["lio.map.save_map_dir"]}}, ctx, "w")
+    assert [(p, v) for p, v, _, _ in out] == [((k,), v) for k, v in rc.MAPPING_LIO_MAP] + \
+        [(("lio.map.save_map_dir",), "/nav-baseline/map")]
+    assert not any(o for *_, o in out)
+
+
+def test_ackermann_only_derivations_are_empty_for_differential():
+    ctx = ctx0("tracer_mini", "garage_20261121")
+    assert run_derive("ackermann_rpp", ctx, "w") == []
+    assert run_derive({"reverse_cap": {"key": ["min_vx"]}}, ctx, "w") == []
+
+
+def test_sensor_mount_follows_the_binding():
+    ctx = ctx0()
+    (path, v, field, owned), = run_derive({"sensor_mount": {"slot": "lidar3d", "key": ["ext", "lidar"]}}, ctx, "w")
+    m = ctx["robot"]["sensors"]["lidar"]["mount"]
+    assert (path, v, field, owned) == (("ext", "lidar"), {"xyz": list(m["xyz"]), "rpy": list(m["rpy"])},
+                                       "sensors.lidar.mount", True)
+    ctx["bindings"]["lidar3d"] = "imu"
+    (_, v, field, _), = run_derive({"sensor_mount": {"slot": "lidar3d", "key": ["k"]}}, ctx, "w")
+    assert field == "sensors.imu.mount"
+    with pytest.raises(ProfileError, match="slot 'camera' is not bound"):
+        run_derive({"sensor_mount": {"slot": "camera", "key": ["k"]}}, ctx, "w")
+
+
+def test_sensor_params():
+    ctx = ctx0()
+    ctx["robot"]["sensors"]["imu"]["params"] = {"baud": 230400}
+    (path, v, field, _), = run_derive({"sensor_params": {"slot": "imu", "key": ["p"]}}, ctx, "w")
+    assert (path, v, field) == (("p",), {"baud": 230400}, "sensors.imu.params")
+
+
+def test_bad_accel_unit_is_the_profile_error():
+    ctx = ctx0()
+    ctx["robot"]["sensors"]["imu"]["accel_unit"] = "furlongs"
+    with pytest.raises(ProfileError, match=r"sensors.imu.accel_unit: expected one of \['g', 'mps2'\]"):
+        run_derive({"imu_accel_unit": {"key": ["u"], "slot": "imu"}}, ctx, "w")
+
+
+def test_unknown_derive_or_param_is_an_error():
+    ctx = ctx0()
+    with pytest.raises(ProfileError, match=r"w: unknown derivation nope \(known: map_pcd, "):
+        run_derive("nope", ctx, "w")
+    with pytest.raises(ProfileError, match=r"unknown parameter bogus for footprint \(allowed: key\)"):
+        run_derive({"footprint": {"key": ["f"], "bogus": 1}}, ctx, "w")
+    with pytest.raises(ProfileError, match="missing parameter key"):
+        run_derive({"footprint": {}}, ctx, "w")
+
+
+@pytest.mark.parametrize("derive,msg", [
+    (["nope"], "demo_loc.yaml: config.a.derive[0]: unknown derivation nope (known: map_pcd, "),
+    (["footprint_stop_zone", {"footprint": {"key": ["f"], "bogus": 1}}],
+     "config.a.derive[1]: unknown parameter bogus for footprint (allowed: key)"),
+])
+def test_check_module_checks_derive_names_and_params(derive, msg):
+    m = good()
+    m["config"] = {"a": {"node": "a", "gen": "a.json", "default": "d.json", "derive": derive}}
+    with pytest.raises(ProfileError) as e:
+        check_module(m, os.path.join("modules", "_catalog", "demo_loc.yaml"), TYPES)
+    assert msg in str(e.value)
+
+
+def test_check_module_accepts_every_entry_of_the_legacy_lists():
+    m = good()
+    m["config"] = {"a": {"node": "a", "gen": "a.json", "default": "d.json",
+                         "derive": [e for es in ENTRIES.values() for e in es]}}
+    check_module(m, "x.yaml", TYPES)
+
+
+def test_builds():
+    assert BUILDS["cloud_to_scan"] is rc._render_cloud_to_scan
+    assert len(DERIVES) == 20

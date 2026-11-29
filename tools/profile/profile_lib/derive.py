@@ -1,0 +1,226 @@
+"""Named derivations: the per-module _DERIVE functions of render_configs split into entries a module description
+references (config.<key>.derive: [name | {name: {params}}]; docs/NAV_MODULES.md). Each entry gives
+(path in the node's parameters, value, the profile field that is its source -- used in errors, owned); values and source
+fields are exactly what render_configs._derive_* give today. P1a: legacy profiles (sensors.lidar / sensors.imu), the slot
+-> instance binding is ctx["bindings"].
+
+Ctx = {"robot", "site", "flow", "bindings": {slot: instance}, "drivers": {instance: driver dict}, "map_dir"}.
+`owned` False: the key is overwritten at render time, not protected from modules.* (mapping_save)."""
+import copy
+
+from . import render_configs as rc
+from .geometry import compose, inverse, quat
+from .schema import ProfileError
+
+FROM = "from"
+
+
+def _path(v, where, name):
+    if isinstance(v, str) and v:
+        return (v,)
+    if isinstance(v, (list, tuple)) and v and all(isinstance(s, str) and s for s in v):
+        return tuple(v)
+    raise ProfileError("%s: %s: expected a key path (a list of names), got %r" % (where, name, v))
+
+
+def _instance(ctx, slot, where):
+    inst = ctx.get("bindings", {}).get(slot)
+    if inst is None:
+        raise ProfileError("%s: slot %r is not bound to a sensor instance" % (where, slot))
+    return inst
+
+
+def _sensor(ctx, slot, where):
+    inst = _instance(ctx, slot, where)
+    return inst, ctx["robot"]["sensors"][inst]
+
+
+def _map_pcd(ctx, p, where):
+    return [(_path(p["key"], where, "key"), ctx["site"]["map"]["pcd"], "the site's map.pcd", True)]
+
+
+def _lidar_initial_pose(ctx, p, where):
+    inst, s = _sensor(ctx, p["slot"], where)
+    mount = rc._pose(s["mount"])
+    lidar_in_map = compose(rc._site_pose(ctx["site"]), mount)      # hdl's initial pose is the lidar's pose
+    q = quat(lidar_in_map[1])
+    return [(_path(p["key"], where, "key"), {
+        "position": dict(zip("xyz", (rc._r(c) for c in lidar_in_map[0]))),
+        "orientation": dict(zip("xyzw", (rc._r(c) for c in q))),
+    }, "the site's start_pose (and sensors.%s.mount)" % inst, True)]
+
+
+def _lidar_to_base(ctx, p, where):
+    inst, s = _sensor(ctx, p["slot"], where)
+    l2b = inverse(rc._pose(s["mount"]))
+    return [(_path(p["key"], where, "key"), dict(
+        zip(("x", "y", "z", "roll", "pitch", "yaw"), (rc._r(c) for c in l2b[0] + l2b[1]))),
+        "sensors.%s.mount" % inst, True)]
+
+
+def _imu_accel_unit(ctx, p, where):
+    inst, s = _sensor(ctx, p["slot"], where)
+    key = "accel_unit" if inst == "imu" else "imu_accel_unit"      # a separate IMU, or the lidar's built-in one
+    unit, field = s[key], "sensors.%s.%s" % (inst, key)
+    if unit not in rc.IMU_ACCEL_UNITS:
+        raise ProfileError("%s: %s: expected one of %s, got %r"
+                           % (rc._robot_file(ctx["robot"]), field, list(rc.IMU_ACCEL_UNITS), unit))
+    return [(_path(p["key"], where, "key"), unit, field, True)]
+
+
+def _point_format(ctx, p, where):
+    d = ctx.get("drivers", {}).get(_instance(ctx, p["slot"], where))
+    if d is None or "point_format" not in d:
+        return []
+    return [(_path(p["key"], where, "key"), d["point_format"],
+             "the lidar driver's point_format (%s)" % d["name"], True)]
+
+
+def _lio_imu_extrinsics(ctx, p, where):
+    _instance(ctx, p["lidar_slot"], where)
+    _instance(ctx, p["imu_slot"], where)
+    (_, lidar_imu, f1), (_, odom_robo, f2) = rc._derive_super_lio(ctx["robot"], ctx["site"])
+    return [(_path(p["lidar_imu_key"], where, "lidar_imu_key"), lidar_imu, f1, True),
+            (_path(p["odom_robo_key"], where, "odom_robo_key"), odom_robo, f2, True)]
+
+
+def _owned(ctx, p, where):
+    if not isinstance(p["field"], str) or not p["field"]:
+        raise ProfileError("%s: field: expected the source field text, got %r" % (where, p["field"]))
+    return [(_path(p["key"], where, "key"), rc._ELSEWHERE, p["field"], True)]
+
+
+def _grid_yaml(ctx, p, where):
+    return [(_path(p["key"], where, "key"), ctx["site"]["map"]["grid_yaml"], "the site's map.grid_yaml", True)]
+
+
+def _footprint(ctx, p, where):
+    return [(_path(p["key"], where, "key"), copy.deepcopy(ctx["robot"]["base"]["footprint"]), "base.footprint", True)]
+
+
+def _remove(ctx, p, where):
+    if not isinstance(p["field"], str) or not p["field"]:
+        raise ProfileError("%s: field: expected the source field text, got %r" % (where, p["field"]))
+    return [(_path(p["key"], where, "key"), rc._DELETE, p["field"], True)]
+
+
+def _footprint_stop_zone(ctx, p, where):
+    fp = ctx["robot"]["base"]["footprint"]
+    return [(_path(p["key"], where, "key"), rc._grow(fp, rc.STOP_ZONE_MARGIN), "base.footprint", True)]
+
+
+def _footprint_plan_zone(ctx, p, where):
+    fp = ctx["robot"]["base"]["footprint"]
+    return [(_path(p["key"], where, "key"), rc._grow(fp, rc.STOP_ZONE_MARGIN + rc.PLAN_CLEARANCE),
+             "base.footprint", True)]
+
+
+def _min_turning_radius(ctx, p, where):
+    return [(_path(p["key"], where, "key"), ctx["robot"]["kinematics"]["min_turning_radius"],
+             "kinematics.wheelbase / kinematics.max_steering_angle", True)]
+
+
+def _allow_reverse(ctx, p, where):
+    return [(_path(p["key"], where, "key"), ctx["robot"]["kinematics"]["max_reverse"] > 0,
+             "kinematics.max_reverse", True)]
+
+
+def _ackermann_rpp(ctx, p, where):
+    k = ctx["robot"]["kinematics"]
+    if k["type"] != "ackermann":
+        return []
+    return [(path, v, f, True) for path, v, f in rc._derive_pure_pursuit(ctx["robot"], ctx["site"])[:5]]
+
+
+def _kinematics(ctx, p, where):
+    src = p[FROM]
+    if not isinstance(src, str) or not src:
+        raise ProfileError("%s: from: expected a kinematics field (e.g. max_linear, rotate_to_heading.min_angle), got %r"
+                           % (where, src))
+    v = ctx["robot"]["kinematics"]
+    for seg in src.split("."):
+        if not isinstance(v, dict) or seg not in v:
+            raise ProfileError("%s: from: kinematics has no field %s" % (where, src))
+        v = v[seg]
+    return [(_path(p["key"], where, "key"), v, "kinematics." + src.split(".")[0], True)]
+
+
+def _reverse_cap(ctx, p, where):
+    k = ctx["robot"]["kinematics"]
+    if k["type"] != "ackermann":
+        return []
+    return [(_path(p["key"], where, "key"), -k["max_reverse"] + 0.0, "kinematics.max_reverse", True)]
+
+
+def _mapping_save(ctx, p, where):
+    out = [((key,), value, "the mapping flow", False) for key, value in rc.MAPPING_LIO_MAP]
+    out.append((_path(p["dir_key"], where, "dir_key"), ctx["map_dir"], "the mapping flow (--map-dir)", False))
+    return out
+
+
+def _sensor_mount(ctx, p, where):
+    inst, s = _sensor(ctx, p["slot"], where)
+    m = s["mount"]
+    return [(_path(p["key"], where, "key"), {"xyz": list(m["xyz"]), "rpy": list(m["rpy"])},
+             "sensors.%s.mount" % inst, True)]
+
+
+def _sensor_params(ctx, p, where):
+    inst, s = _sensor(ctx, p["slot"], where)
+    return [(_path(p["key"], where, "key"), copy.deepcopy(s.get("params") or {}), "sensors.%s.params" % inst, True)]
+
+
+def _entry(fn, *params):
+    return (fn, frozenset(params))
+
+
+DERIVES = {
+    "map_pcd": _entry(_map_pcd, "key"),
+    "lidar_initial_pose": _entry(_lidar_initial_pose, "key", "slot"),
+    "lidar_to_base": _entry(_lidar_to_base, "key", "slot"),
+    "imu_accel_unit": _entry(_imu_accel_unit, "key", "slot"),
+    "point_format": _entry(_point_format, "key", "slot"),
+    "lio_imu_extrinsics": _entry(_lio_imu_extrinsics, "lidar_imu_key", "odom_robo_key", "lidar_slot", "imu_slot"),
+    "owned": _entry(_owned, "key", "field"),
+    "grid_yaml": _entry(_grid_yaml, "key"),
+    "footprint": _entry(_footprint, "key"),
+    "remove": _entry(_remove, "key", "field"),
+    "footprint_stop_zone": _entry(_footprint_stop_zone, "key"),
+    "footprint_plan_zone": _entry(_footprint_plan_zone, "key"),
+    "min_turning_radius": _entry(_min_turning_radius, "key"),
+    "allow_reverse": _entry(_allow_reverse, "key"),
+    "ackermann_rpp": _entry(_ackermann_rpp),
+    "kinematics": _entry(_kinematics, "key", FROM),
+    "reverse_cap": _entry(_reverse_cap, "key"),
+    "mapping_save": _entry(_mapping_save, "dir_key"),
+    "sensor_mount": _entry(_sensor_mount, "slot", "key"),
+    "sensor_params": _entry(_sensor_params, "slot", "key"),
+}
+
+# whole generated files (config.<key>.build): name -> function(robot, site)
+BUILDS = {"cloud_to_scan": rc._render_cloud_to_scan}
+
+
+def check_entry(entry, where):
+    """(name, params) of a derive entry; errors name the derivation and what is allowed. `where` = "<file>: <field>"."""
+    if isinstance(entry, str):
+        name, params = entry, {}
+    else:
+        (name, params), = entry.items()
+    if name not in DERIVES:
+        raise ProfileError("%s: unknown derivation %s (known: %s)" % (where, name, ", ".join(DERIVES)))
+    allowed = DERIVES[name][1]
+    for k in params:
+        if k not in allowed:
+            raise ProfileError("%s: unknown parameter %s for %s (allowed: %s)"
+                               % (where, k, name, ", ".join(sorted(allowed)) or "none"))
+    return name, params
+
+
+def run_derive(entry, ctx, where):
+    """[(path tuple, value, source field, owned)] of one derive entry (a name or {name: {params}})."""
+    name, params = check_entry(entry, where)
+    missing = sorted(DERIVES[name][1] - set(params))
+    if missing:
+        raise ProfileError("%s: derivation %s: missing parameter %s" % (where, name, ", ".join(missing)))
+    return DERIVES[name][0](ctx, params, where)
