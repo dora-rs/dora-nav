@@ -325,13 +325,13 @@ contract: {localization: 1}
 flows: [nav, localization, mapping]
 requires:
   slots: [lidar2d]
-  site: {nav: [pbstream, grid_yaml], localization: [pbstream], mapping: []}
+  site: {nav: [carto2d_map], localization: [carto2d_map], mapping: []}
 provides:
   localization.pose: {from: carto/map_base, type: pose.map_base/v1}
   localization.trust: {from: carto/trust, type: loc.trust/v1}
   localization.state: {from: carto/state, type: loc.state/v1}
   viz.grid: {from: carto/grid, type: grid.costmap/v1}
-writes_maps: [pbstream, grid_yaml]    # 建图时写出的文件
+writes_maps: [carto2d_map]            # 建图时写出的地图包（12.1 节）
 nodes:
   - id: carto
     path: build/carto2d_dora_node     # 包里的相对路径（照 M2 的规则）
@@ -344,7 +344,7 @@ nodes:
       tick: dora/timer/millis/100
     outputs: [map_base, trust, state, grid]
 config:
-  carto: {default: config/carto2d_default.json, from_profile: {lidar_mount: sensors.lidar2d.mount}, required_params: []}
+  carto: {default: config/carto2d_default.json, derive: [{sensor_mount: {slot: lidar2d, key: lidar_mount}}], required_params: []}
 ```
 
 ### 8.3 字段
@@ -366,6 +366,11 @@ config:
 **占位符：** `@GEN@`、`@ROBOT_ID@`、`@MAP_<资源>@`、`@FLOW_MODE@`、`@MAP_OUT@`、`@MAP_ORIGIN@`，以及今天已有的那些。由渲染器填写。
 
 **派生（`derive`）：** 今天 `_DERIVE` 里的函数改成有名字的、可以引用的条目，比如 `footprint_stop_zone`、`lidar_extrinsics`、`map_pcd`、`grid_yaml`、`start_pose`、`sensor_mount`。
+
+**和传感器有关的值一律按槽位取**（第三轮审阅后加）：
+- 模块描述里不许直接写 `sensors.<实例名>.…` 这种路径。要外参、参数时，用按槽位的派生：`sensor_mount(slot)`、`sensor_params(slot)`、`imu_extrinsics(slot=imu)`。它们取的是**这个槽位实际绑定的那个实例**（8.5 节）的值。
+- 所以槽位通过 `pipeline.bindings` 换绑到 `rear_scan` 时，扫描和外参一起换过去。
+- 驱动描述（新格式）引用自己实例的字段，写 `self.mount`、`self.params.port`。旧格式的驱动描述照今天写死 `sensors.lidar.…`，因为旧档案里那个实例就叫 `lidar`，仍然对。
 
 - 包不能往核心里加 Python 派生代码，但可以引用核心提供的这些，也可以用 `from_profile` 直接取档案字段。
 - 档案里的 `modules.<模块名或节点名>.*` 不再是一张封闭的表，但**保留今天的保护规则**（审阅后改）：
@@ -511,7 +516,7 @@ pipeline: {localization: carto2d, mapper: carto2d, obstacle: scan_to_base}
 
 - **sim2d 多出两个输出：**
   - `scan_sensor`：`scan.sensor/v1`，按档案里 2D 雷达的安装位置；
-  - `odom`：`odom.wheel/v1`，带可以配置的噪声。
+  - `odom`：`odom.wheel/v2`（带 `stamp_mono`），带可以配置的噪声。录下来的回放夹具也一律用 v2。
 
   原来的 `map_base` 和 `scan` 照留，作为真值。
 - **描述里有 `sim:` 的定位模块，** 在 L2 里真的跑。没有的（比如 lio3d：仿真不出 3D 点云），就用核心的 `sim_truth` 模块。它把 sim2d 的真值转成契约的三个端口，取代今天在 `sim_mission` 里伪造 trust 和 state 的做法，行为不变。
@@ -541,7 +546,7 @@ Tracer 现有的 L2 检查项和结果不变：它的 lio3d 在 L2 里用的是 
 **节点 `carto2d_dora_node`：**
 - **输入：**
   - `scan`：`scan.sensor/v1`，按安装位置转换到 tracking 坐标系（base_footprint）；
-  - `odom`：`odom.wheel/v1`，可选；
+  - `odom`：`odom.wheel/v2`，可选（`optional` 只表示"没有生产者时不接"；有生产者但类型不在 `accepts` 里，照样报错）；
   - `initialpose`；
   - `tick`。
 - **SLAM 模式**（mapping 流程）：用 `MapBuilder`，一条轨迹。保存（收到 Stop，或者以后的 `save_map` 命令）**严格按这个顺序**（审阅后改）：
@@ -551,7 +556,11 @@ Tracer 现有的 L2 检查项和结果不变：它的 lio3d 在 L2 里用的是 
      - `SerializeStateToFile` 写 pbstream；
      - 按同一组子图位姿，用 `io/submap_painter` 画占据栅格，写 pgm 和 yaml；
      - 写坐标系偏移文件 `map.carto.yaml`。
-  4. 全部写好、落盘（fsync）以后，再一起改名成正式文件名。任何一步失败：旧文件不动，不留半套产物，`state` 报 FAILED 并写明原因，节点以非零码退出。
+  4. **按版本目录写，最后只切换一个指针**（第三轮审阅后改：几个文件分别改名，做不到整套原子替换，rename(2) 只对单个路径是原子的）：
+     - 所有产物写进一个新的版本目录 `<地图目录>/versions/<UTC 时间>/`，最后写清单 `manifest.yaml`（每个文件的名字和 sha256）。逐个文件 fsync，再 fsync 这个目录。
+     - 然后只做一次原子切换：在旁边新建符号链接 `current.tmp` 指向这个版本目录，再 `rename("current.tmp", "current")`。
+     - 切换之前任何一步失败：`current` 还指向旧版本，没有清单的版本目录算不完整、一律忽略；`state` 报 FAILED 并写明原因，节点以非零码退出。
+     - 旧版本留着，由地图工具按需清理（默认保留最近 5 个）。
   5. 最终优化可能要几秒到几十秒。停 mapping 流程的工具要给足等待时间（`dora stop --grace-duration`，默认 120 s），并且在日志里等到"已保存"再结束。
 - **定位模式**（nav 和 localization 流程）：
   - 加载 pbstream，把它冻结（`LoadState(frozen=true)`），再开一条带 `pure_localization_trimmer` 的轨迹。
@@ -559,10 +568,23 @@ Tracer 现有的 L2 检查项和结果不变：它的 lio3d 在 L2 里用的是 
   - **重定位，严格按这个顺序**（收到初始位姿时，审阅后改）：
     1. 立即发 trust = 2、state = RELOCALIZING；
     2. 对旧轨迹 `FinishTrajectory`。共享排序器会把它的队列标记为结束，不再等它的数据（`ordered_multi_queue.cc`）；
-    3. 用 `initial_trajectory_pose` 开新轨迹，位姿是把初始位姿换到 carto 坐标系里的结果（见下面的坐标系对齐）；
+    3. 用 `initial_trajectory_pose` 开新轨迹。这个接口要的是**相对于一条参考轨迹、在某个时刻的位姿**：新轨迹的全局位姿 = 参考轨迹在该时刻的全局位姿 × `relative_pose`（`pose_graph_2d.cc:1117-1119`）。所以要明确给出参考和时刻（第三轮审阅后改）：
+       - 参考轨迹：冻结地图那条轨迹（`LoadState` 返回的 id 映射里取）；
+       - 时刻：这条轨迹**最后一个节点**的时间；它的全局位姿 `ref` 从 `pose_graph()->GetTrajectoryNodePoses()` 取。这样插值是确定的，不会落到轨迹时间范围之外被钳住；
+       - `relative_pose = ref⁻¹ × T⁻¹ × 请求的场地位姿`（T 见下面的坐标系对齐），`to_trajectory_id` 填参考轨迹的 id，`timestamp` 填上面那个时刻；
+       - 单元测试：参考位姿不是单位变换（比如 (3, −2, 30°)）时，新轨迹的第一个全局位姿和 T⁻¹ × 请求的位姿相差不超过 1 cm、0.5°。
     4. 把"当前轨迹 id"切到新轨迹，之后的扫描和里程计只喂给它；
     5. 旧轨迹 id 的回调（局部 SLAM 结果）一律丢掉。
   - 验收（L1-loc 和 P4）：连续给至少三次初始位姿，包括一次在附近、一次远处（"绑架"），每次都要在规定时间内**重新收敛到真值的误差限度以内**；只看到 state 变成 RELOCALIZING 不算。
+- **地图包 `carto2d_map`**（第三轮审阅后加）：定位需要的不只是 pbstream，所以三样东西定义成一个完整的地图包，作为一种场地资源：
+  - `map.pbstream`；
+  - 栅格 `map.pgm` 加 `map.yaml`：trust 的扫描贴合度要用它，规划器也用它；
+  - `map.carto.yaml`：保存坐标系变换 T。
+
+  再加一份 `manifest.yaml`（文件名和 sha256）。
+  - 场地里写 `map: {carto2d_map: <地图目录>/current}`。规划器要的 `grid_yaml` 不单独写，由渲染器从这个包里取。
+  - **渲染时只解析一次 `current`**，把版本目录的绝对路径写进所有 gen 配置（carto2d、规划器、Studio）。所以一次运行里所有读取者都固定用同一个版本；建图中途切换了版本，也不影响正在跑的导航。
+  - L0 检查地图包：清单在、文件齐、sha256 对得上。
 - **地图坐标系对齐（审阅后改成完整的平面刚体变换）：**
   - Cartographer 的 map 原点是建图开始的地方。建图时 `--map-origin` 给出 T = (x, y, yaw)，也就是 carto 坐标系在地图（场地）坐标系里的位姿，完整写进 `map.carto.yaml`；不给就是单位变换。
   - **输出位姿：** pose_site = T ∘ pose_carto，朝向一起转。
@@ -681,6 +703,13 @@ Tracer 现有的 L2 检查项和结果不变：它的 lio3d 在 L2 里用的是 
 6. 具体类型加 `accepts`，不用通配（第 7 节）；
 7. 时间基准：CLOCK_MONOTONIC、扫描的开始时刻和时长、`odom.wheel/v2`（6.3 节、第 7 节）；
 8. 保存地图前必须等最终优化做完，产物原子落盘（12.1 节）。
+
+第三轮审阅（2026-11-29，用户转来，5 条 P2，都成立；第 1 条在上游源码里核过），已经改进上面各节：
+1. 初始位姿相对参考轨迹：`relative_pose = ref⁻¹ × T⁻¹ × 请求的场地位姿`，参考轨迹和时刻都明确（12.1 节）；
+2. 仿真轮速和回放夹具统一用 `odom.wheel/v2`（11.3、12.1 节）；
+3. 和传感器有关的配置按槽位取：`sensor_mount(slot)` 等（8.3 节）；
+4. 地图包 `carto2d_map`：pbstream、栅格、变换文件加清单，整体声明、整体检查（8.2、12.1 节）；
+5. 地图按版本目录写，最后原子切换一个 `current` 指针；渲染时固定版本（12.1 节）。
 
 **用户决定（2026-11-29）：和 Xavier 的计划 4 怎么排，选了 A。**
 - 现在就开始，先做不碰 `render_dataflow.py`、`render_configs.py`、`schema.py` 的部分（P1a），以及 P3 里能单独做的部分。
