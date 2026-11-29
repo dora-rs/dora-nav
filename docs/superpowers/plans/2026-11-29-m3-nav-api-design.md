@@ -1,0 +1,90 @@
+# M3 设计比较：上层应用怎么用 Dora Nav（导航接口）
+
+2026-11-29。接在 M2（`2026-11-29-robot-package-plan.md`）之后。用户要求先比较几种设计，`nav-base-dora-node` 只是其中一种。
+
+## 目标
+
+1. **导航接口**：上层应用（Octos、Studio、巡检之类）通过一个统一的接口使用 Dora Nav：目标、取消、导航状态、位姿。
+2. **一个导航 Skill 复用到所有车**：每个厂商底盘包只实现底盘适配器，不各写一套导航 Skill。
+3. **运动控制权明确**：厂商直控入口（像 D1 的 Vendor Spec 节点）和 Dora Nav 不能同时给底盘发命令。
+4. **能部署**：现在 Octos 桥用 dora 1.0.1，`nav-base-dora-node` 用 0.2.6，Dora Nav 用 1.1.0。一个数据流里的节点必须用同一个版本。
+
+## 现状（调研结果）
+
+| 部分 | 现在怎样 |
+|---|---|
+| **Dora Nav 内层命令**（`nav_command`） | 回环 UDP `127.0.0.1:9998`，没有认证，命令全集：`arm/disarm`、`estop/release`、`goal(x, y, yaw, id)`、`initialpose`，给车旁的人和工具用。**没有取消命令**，取消只能靠撤防、急停或下一个目标顶掉。**没有状态流**：`live` 工具读 `nav_logger` 的文件 |
+| **Dora Nav 内部的目标状态** | 控制器的 `goal_status`：每个目标 id 有 `ACTIVE / SUCCEEDED / ABORTED / CANCELED` 加 reason，和 Nav2 一样。位姿是 `pose_fuser/map_base`，定位可信度是 `loc_trust`，安全门和底盘各有自己的 state |
+| **Studio nav-bridge**（Studio 仓库） | Zenoh `dviz/<robot_id>/cmd`：`estop / disarm` 永远收；`goal / initialpose` 要令牌、开关、限速、安全门状态；`arm / release` 拒绝。`nav/status` 带 `goal_id / goal_state / goal_reason`、速度、定位、安全门、底盘、陈旧标记。L2 的 S2 检查覆盖了这条命令通道。它随可视化叠加层启动，可以远程访问 |
+| **`nav-base-dora-node`** | SPEC-VENDOR-NODE-V1 vendor node，设计成和 dora-nav 在同一个数据流里按话题接线。现在只接了假的定位和规划，用 dora 0.2.6。问题见下面方案 A |
+| **Octos 侧**（`octos-robot-skills`） | 桥是 dora 1.0.1 的节点，带 HTTP `:8769` 和 MCP。每台车是"一个 vendor node + 桥"的小数据流，Skill 只描述怎么启动、检查、调用 |
+| **TB3 + Nav2 的现成做法**（`tb3-nav-bridge.yaml`） | vendor node（`ros2_tb3_nav_node`）是 Nav2 action 接口的**客户端**，和桥在自己的小数据流里；Nav2 单独运行 |
+
+## 候选方案
+
+- **A：`nav-base` 和 Dora Nav 同一个数据流**（现在 nav-base 的设计）。生成器把 nav-base 和 Octos 桥拼进车的导航数据流，按话题接线。
+- **B：`nav-base` 做客户端，走 Studio 桥的 Zenoh 接口**（`dviz/<robot_id>/cmd` 加 `nav/status`）。Dora Nav 不加新服务。
+- **C：Dora Nav 核心提供"导航接口 v1"**：一份契约文档（像底盘契约）、一个服务端、一组一致性检查，传输和 dora 无关。`nav-base`、Studio、命令行工具都是它的客户端。这是 Nav2 action server 的做法，也是 TB3 的接法。
+- **D：Dora Nav 直接实现 Octos 的 SPEC / MCP 端点**，不要 nav-base。
+
+## 比较
+
+| 要求 | A 同一数据流 | B 走 Studio 桥 | C 导航接口 v1 | D 直接对 Octos |
+|---|---|---|---|---|
+| 一个 Skill 复用所有车 | 是，但每台车的数据流都要拼进 nav-base 和桥 | 是 | 是 | 是 |
+| dora 版本解耦 | **否**：三方必须同一版本 | 是 | 是 | 走 HTTP / MCP 就是；走 dora 话题就不是 |
+| 生命周期解耦（Octos 重启不影响导航，反之亦然） | 否 | 是 | 是 | 视实现 |
+| 急停和武装的语义 | **差**：nav-base 的急停只是自己锁存再发零速，不触发 Dora Nav 的急停；`set_velocity` 直接发速度，要么绕过安全门，要么核心加速度合流 | 好：规则在服务端，已实现、已测 | 好：契约规定，服务端实现，L2 检查 | 好，但规则写在只服务 Octos 的端点里 |
+| 取消 | 核心要加目标合流和取消 | Dora Nav 核心加取消，**Studio 桥也要加**（和"不改 Studio 仓库"冲突） | Dora Nav 核心加取消，契约规定 | 同 C |
+| 核心改动 | **大**：生成器加扩展节点、目标合流、速度合流 | 小（只加取消） | 中：服务端 + 取消 + 契约 + 检查 | 中，而且核心依赖 Octos 的 SPEC |
+| 依赖 Studio 仓库 | 否 | **是**，Studio 桥成了导航的必需部件 | 否（Studio 桥以后可以改成它的客户端） | 否 |
+| 其他应用（Studio、巡检、命令行）共用 | 否 | 是 | 是 | 否，只有 Octos |
+| 一致性检查 | 弱 | 已有 S2 | 强：像底盘 L1 那样逐条检查 | 中 |
+| 工作量 | 大 | 小（但卡在 Studio 仓库） | 中 | 中 |
+
+**结论：nav-base 现在的接法（A）不是最好的。** 问题集中在三处：
+- 版本必须锁在一起；
+- 急停是"假急停"；
+- 直接发速度会碰到安全门。
+
+nav-base 这个角色本身有用：它把 Octos 的 SPEC 动词翻译成导航动作，所有车共用一个 Skill。但它应该像 TB3 那样，做 Dora Nav 导航接口的**客户端**。
+
+## 推荐：C，导航接口 v1，分三步
+
+1. **契约**（`docs/NAV_API.md`，v1）。
+   - **命令**：
+     - `goal(id, x, y, yaw?)`：返回接受或拒绝的理由；
+     - `cancel(id?)`：新增；
+     - `estop`、`disarm`：永远可用；
+     - `arm`、`release`：默认只给车旁的操作员，应用端口拒绝。
+   - **状态**：
+     - 每个目标 id 的生命周期（`ACTIVE / SUCCEEDED / ABORTED / CANCELED` + reason）；
+     - 位姿、定位可信度、安全门和底盘的武装状态；
+     - 当前运动控制权在谁手里；
+     - 陈旧标记。
+   - **时限和错误码**写清楚。
+2. **Dora Nav 核心**：
+   - 加取消：命令进安全门，再用现有的取消扇出到规划器、控制器、`goal_resume`；
+   - 加服务端：在现有 `nav_command` 上加一个"应用"端口，规则在服务端执行；`9998` 仍是车旁操作员用的特权口；
+   - 加状态：用请求/应答的方式查询，从数据流里的各个 state 汇总；
+   - 加 L2 检查（`N1`…）：急停任何时候都收；应用端口不能 arm；取消在时限内生效；状态和真实状态一致。
+3. **客户端**：
+   - `nav-base-dora-node` 改成导航接口的客户端（这部分在 dorarobotics 仓库，另做）：
+     - `go_to_pose` 返回目标 id，状态跟着目标走；
+     - `stop` 对应取消，`robot.estop` 对应真正的急停；
+     - `set_velocity` 默认不支持，以后要的话做成"手动模式"，并且要先拿到控制权。
+   - Studio 桥以后也可以转发到这里，规则就只有一份。
+
+**传输：先用回环 UDP 的请求/应答**（扩展 `nav_command`）。
+- 好处：没有新依赖，和 dora 版本无关；Octos 桥本来就在车上（`127.0.0.1:8769`）。
+- 要远程访问时，有两条路：
+  - 走 Studio 桥（已经有令牌和规则）；
+  - 再加一个 Zenoh 或 HTTP 的外层，它用的是同一份契约。现在的环境里没有 Zenoh 的 Python 包，也没有 HTTP 框架。
+
+**运动控制权**：底盘契约加一条可选规则。厂商直控入口拿着底盘时，适配器拒绝 `arm`（`arm_refused:vendor_control`）；适配器武装时，厂商入口拒绝运动类命令。两者在厂商包里共用一个控制权锁（D1 的 `controller_guard.py` 就是这个角色）。导航接口的状态里报当前持有者。
+
+## 需要用户决定
+
+1. 选哪个方案（推荐 C）。
+2. 传输：先回环 UDP（推荐），还是一开始就上 Zenoh 或 HTTP。
+3. `nav-base-dora-node` 在 dorarobotics 仓库：由我们改成客户端，还是只交契约，由维护它的人改。
