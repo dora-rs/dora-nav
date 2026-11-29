@@ -140,7 +140,48 @@ python3 tools/conformance/run.py check --robot ref_ackermann --site sim_box_3p2x
 | 场地 | `sites/area_3p2x4p6_20261127`（地图在车上那台机器） | `sites/garage_20261121`（同上） |
 | L1 / L2 | `run.py check --robot hunter_se --site <场地> --level 2` | `run.py check --robot tracer_mini --site <场地> --level 2` |
 
-## 9. 自查：核心有没有被改
+## 9. 在仓库外接入：机器人包
+
+前面几节都把这台车的文件放进 Dora Nav 的源码树。也可以完全放在仓库外：做一个**机器人包**，Dora Nav 固定在某个版本、只读，所有生成物和报告写进你自己的**工作区**（计划 `docs/superpowers/plans/2026-11-29-robot-package-plan.md`）。
+
+包的布局和 Dora Nav 同构，根目录有 `dora_nav_package.yaml` 作为标记：
+
+```
+<包>/
+  dora_nav_package.yaml           # 包名、依赖的 Dora Nav 版本、底盘契约版本
+  robots/<车>/robot.yaml, kit.yaml
+  robots/_drivers/<驱动>.yaml
+  sites/<场地>/site.yaml
+  <python 包>/                    # 厂商 SDK 封装（client）、底盘适配器节点、替身
+  nodes/                          # dora 和一致性工具启动用的入口脚本
+```
+
+规则：
+- **查找**：档案、场地、驱动描述先在包里找，再在 Dora Nav 里找，所以 Dora Nav 自带的雷达、IMU 驱动可以直接复用。包里和 Dora Nav 有同名的，直接报错，包不能覆盖 Dora Nav 的东西。
+- **路径**：包里驱动描述的相对路径（`node.path`、`config.default`、`double.program`）都相对包根。`node.path` 写一个不带 `/` 的名字时，按 PATH 查找，比如 pip 装出来的入口。
+- **输出**：渲染写到 `<工作区>/apps/<apps_dir>/`，数据流里的节点路径都是绝对路径；检查默认写到 `<工作区>/conformance/<车>/`。报告除了 Dora Nav 的版本，也记下包的路径和它自己的 git 版本（`meta.package_provenance`）。
+
+命令（在 Dora Nav 检出里运行）：
+
+```bash
+python3 tools/profile/render.py --robot <车> --site <场地> --package <包> --workspace <工作区>
+python3 tools/conformance/run.py check --robot <车> --site <场地> --level 2 --package <包> --workspace <工作区>
+cd <工作区>/apps/<apps_dir> && dora start <dataflow_name>.gen.yml --name <dataflow_name> --detach
+python3 tools/conformance/run.py live preflight --robot <车> --package <包> --workspace <工作区>
+```
+
+例子：`agilex-hunter-dora-node`（Hunter SE），按 `agibot-d1-dora-node` 的结构组织：
+- `agilex_hunter_node/client/`：CAN V2 编解码、SocketCAN 收发、转向几何；
+- `chassis_node.py`：底盘适配器；
+- `double/`：替身；
+- 档案、驱动描述 `agilex_hunter_v2`、场地。
+
+还没做：
+- `new_kit.py --package`；
+- C++ 适配器包的构建模板；
+- 用 `apps/common/` 的开机自启脚本从工作区启动。
+
+## 10. 自查：核心有没有被改
 
 接入完成后在仓库根目录看 `git status`。改动只应该在第一节表里的那几处（`apps/<apps_dir>/` 里生成的文件不进 git）。要是不得不改别的地方，说明核心少了一种通用能力：把具体卡在哪里记下来，单独给核心提修改（带测试，Tracer 的 golden、L2 和 selftest 照过），不要混在这台车的改动里。
 
