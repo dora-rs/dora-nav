@@ -1,4 +1,5 @@
 """Named derivations (profile_lib/derive.py): they reproduce the per-module _DERIVE of render_configs exactly."""
+import copy
 import os
 
 import pytest
@@ -153,6 +154,43 @@ def test_check_module_accepts_every_entry_of_the_legacy_lists():
     m["config"] = {"a": {"node": "a", "gen": "a.json", "default": "d.json",
                          "derive": [e for es in ENTRIES.values() for e in es]}}
     check_module(m, "x.yaml", TYPES)
+
+
+LIO = {"lio_imu_extrinsics": {"lidar_imu_key": ["a"], "odom_robo_key": ["b"],
+                              "lidar_slot": "lidar3d", "imu_slot": "imu"}}
+
+
+def test_lio_extrinsics_follow_the_imu_binding():
+    ctx = ctx0()
+    base = run_derive(LIO, ctx, "w")
+    imu2 = copy.deepcopy(ctx["robot"]["sensors"]["imu"])
+    imu2["mount"]["xyz"] = [c + 0.123 for c in imu2["mount"]["xyz"]]
+    ctx["robot"]["sensors"]["imu2"] = imu2
+    ctx["bindings"]["imu"] = "imu2"
+    moved = run_derive(LIO, ctx, "w")
+    assert [f for *_, f, _ in moved] == ["sensors.lidar.mount / sensors.imu2.mount"] * 2
+    assert moved[0][1] != base[0][1] and moved[1][1] != base[1][1]
+    # odom_robo is the IMU pose in base_footprint: exactly imu2's mount
+    want = [rc._r(c) for c in imu2["mount"]["xyz"]]
+    assert moved[1][1][:3] == want
+
+
+def test_lio_extrinsics_builtin_imu_fields():
+    ctx = ctx0("tracer_mini", "garage_20261121")
+    assert ctx["bindings"]["imu"] == "lidar"
+    assert [f for *_, f, _ in run_derive(LIO, ctx, "w")] == \
+        ["sensors.lidar.imu_in_lidar", "sensors.lidar.mount / sensors.lidar.imu_in_lidar"]
+
+
+def test_imu_accel_unit_by_structure_not_by_name():
+    ctx = ctx0()
+    ctx["robot"]["sensors"]["imu2"] = dict(ctx["robot"]["sensors"]["imu"], accel_unit="mps2")
+    ctx["bindings"]["imu"] = "imu2"
+    (_, unit, field, _), = run_derive({"imu_accel_unit": {"key": ["u"], "slot": "imu"}}, ctx, "w")
+    assert (unit, field) == ("mps2", "sensors.imu2.accel_unit")
+    ctx["robot"]["sensors"]["imu2"]["accel_unit"] = "furlongs"
+    with pytest.raises(ProfileError, match=r"sensors.imu2.accel_unit: expected one of \['g', 'mps2'\], got 'furlongs'"):
+        run_derive({"imu_accel_unit": {"key": ["u"], "slot": "imu"}}, ctx, "w")
 
 
 def test_builds():

@@ -7,9 +7,10 @@ fields are exactly what render_configs._derive_* give today. P1a: legacy profile
 Ctx = {"robot", "site", "flow", "bindings": {slot: instance}, "drivers": {instance: driver dict}, "map_dir"}.
 `owned` False: the key is overwritten at render time, not protected from modules.* (mapping_save)."""
 import copy
+import math
 
 from . import render_configs as rc
-from .geometry import compose, inverse, quat
+from .geometry import compose, inverse, quat, rot
 from .schema import ProfileError
 
 FROM = "from"
@@ -60,7 +61,7 @@ def _lidar_to_base(ctx, p, where):
 
 def _imu_accel_unit(ctx, p, where):
     inst, s = _sensor(ctx, p["slot"], where)
-    key = "accel_unit" if inst == "imu" else "imu_accel_unit"      # a separate IMU, or the lidar's built-in one
+    key = "accel_unit" if "accel_unit" in s else "imu_accel_unit"   # a separate IMU, or the lidar's built-in one
     unit, field = s[key], "sensors.%s.%s" % (inst, key)
     if unit not in rc.IMU_ACCEL_UNITS:
         raise ProfileError("%s: %s: expected one of %s, got %r"
@@ -77,11 +78,24 @@ def _point_format(ctx, p, where):
 
 
 def _lio_imu_extrinsics(ctx, p, where):
-    _instance(ctx, p["lidar_slot"], where)
-    _instance(ctx, p["imu_slot"], where)
-    (_, lidar_imu, f1), (_, odom_robo, f2) = rc._derive_super_lio(ctx["robot"], ctx["site"])
-    return [(_path(p["lidar_imu_key"], where, "lidar_imu_key"), lidar_imu, f1, True),
-            (_path(p["odom_robo_key"], where, "odom_robo_key"), odom_robo, f2, True)]
+    robot = ctx["robot"]
+    li_name, lidar = _sensor(ctx, p["lidar_slot"], where)
+    im_name, imu_s = _sensor(ctx, p["imu_slot"], where)
+    if im_name == li_name:        # the lidar's built-in IMU
+        imu, imu_field = rc._pose(lidar["imu_in_lidar"]), "sensors.%s.imu_in_lidar" % li_name
+    else:                         # a separate IMU (pose in base_footprint) seen from the lidar
+        imu = compose(inverse(rc._pose(lidar["mount"])), rc._pose(imu_s["mount"]))
+        imu_field = "sensors.%s.mount / sensors.%s.mount" % (li_name, im_name)
+    li = inverse(imu)                 # the lidar in the IMU frame: maps lidar points into the IMU frame
+    R = rot(li[1])
+    col_major = [R[i][j] for j in range(3) for i in range(3)]   # Eigen M3(ptr) reads column-major (param_loader.cpp)
+    imu_in_base = compose(rc._pose(lidar["mount"]), imu)
+    return [(_path(p["lidar_imu_key"], where, "lidar_imu_key"),
+             [rc._r(c) for c in list(li[0]) + col_major], imu_field, True),
+            # IMU pose in base_footprint; angles in degrees, R = Rz(yaw) Ry(pitch) Rx(roll), as param_loader.cpp:82-86
+            (_path(p["odom_robo_key"], where, "odom_robo_key"),
+             [rc._r(c) for c in list(imu_in_base[0]) + [math.degrees(a) for a in imu_in_base[1]]],
+             "sensors.%s.mount / %s" % (li_name, imu_field.split(" / ")[-1]), True)]
 
 
 def _owned(ctx, p, where):
