@@ -291,11 +291,12 @@ def test_two_lidar3d_need_bindings(tmp_path):
             fn()
         msg = str(e.value)
         assert "pipeline.bindings" in msg and "lio3d_hdl.lidar3d" in msg and "lidar, rear" in msg, msg
-    # bound: the other lidar feeds super_lio and hdl; the separate IMU stays the imu slot
+    # bound for lio3d_hdl only: the other lidar feeds super_lio and hdl; the separate IMU stays the imu slot. The
+    # pipeline-wide bindings keep lidar3d unbound (two of the kind): the entry is lio3d_hdl's, nobody else's
     layout = _rig_with_rear(tmp_path / "b", {"bindings": {"lio3d_hdl.lidar3d": "rear"}})
     robot, site = load_profiles(layout, "rig3", SITE)
     inst, bind = instances_and_bindings(robot, layout, load_types(layout.roots()), robot["pipeline"])
-    assert list(inst) == ["lidar", "imu", "rear"] and bind == {"lidar3d": "rear", "imu": "imu"}
+    assert list(inst) == ["lidar", "imu", "rear"] and bind == {"imu": "imu"}
     n = nodes(assemble_dataflow(robot, site, layout))
     assert n["super_lio"]["inputs"]["pointcloud"] == {"source": "rear/pointcloud", "queue_size": 4}
     assert n["hdl"]["inputs"]["imu"] == {"source": "imu/imu", "queue_size": 400}
@@ -303,7 +304,72 @@ def test_two_lidar3d_need_bindings(tmp_path):
     cfg = assemble_configs(robot, site, {}, layout)
     assert cfg["hdl.json"]["transform"]["lidar_to_base_link"]["x"] == 0.4          # rear's mount, inverted
     assert cfg["hdl.json"]["scan_matching"]["input_format"] == "XYZITRR"           # from rear's cloud type
-    assert cfg["sim2d.json"]["sensor_xy"] == [-0.4, 0.0]
+    assert cfg["sim2d.json"]["sensor_xy"] == [-0.4, 0.0]       # the localization module's lidar
+    # the mapping flow's mapper takes lidar3d too, and has no entry of its own
+    robot, _ = load_profiles(layout, "rig3", None)
+    with pytest.raises(ProfileError) as e:
+        assemble_dataflow(robot, None, layout, flow="mapping", map_dir=MAP_DIR)
+    assert "super_lio_map.lidar3d" in str(e.value) and "lidar, rear" in str(e.value), str(e.value)
+    layout = _rig_with_rear(tmp_path / "c", {"bindings": {"lio3d_hdl.lidar3d": "rear",
+                                                           "super_lio_map.lidar3d": "lidar"}})
+    robot, _ = load_profiles(layout, "rig3", None)
+    n = nodes(assemble_dataflow(robot, None, layout, flow="mapping", map_dir=MAP_DIR))
+    assert n["super_lio"]["inputs"]["pointcloud"] == {"source": "rslidar/pointcloud", "queue_size": 4}
+
+
+# an obstacle module of the test package reading a 2D scan
+SCAN_OBST = {
+    "module": "scan_obst", "role": "obstacle", "contract": {"sensor": 1}, "flows": ["nav"],
+    "provides": {"obstacle.scan": {"from": "scan_obst/scan", "type": "scan.base/v1"}},
+    "nodes": [{"id": "scan_obst", "path": "build/scan_obst",
+               "inputs": {"scan": {"port": "sensor.lidar2d.scan", "accepts": ["scan.sensor/v1"], "queue_size": 2}},
+               "outputs": ["scan"]}],
+}
+
+
+def test_a_binding_is_the_modules_own(tmp_path):
+    # two lidar2d, an entry for test_loc only: scan_obst, which takes lidar2d too, must say which -- the entry of one
+    # module never wires another
+    sensors = {"front": FRONT, "rear": REAR}
+    layout = make_pkg(tmp_path / "a", sensors, {"localization": "test_loc", "obstacle": "scan_obst",
+                                                "bindings": {"test_loc.lidar2d": "front"}},
+                      modules=[("scan_obst", SCAN_OBST)])
+    robot, site = profiles(layout)
+    for fn in (lambda: assemble_dataflow(robot, site, layout), lambda: assemble_configs(robot, site, {}, layout)):
+        with pytest.raises(ProfileError) as e:
+            fn()
+        msg = str(e.value)
+        assert "pipeline.bindings" in msg and "scan_obst.lidar2d" in msg and "front, rear" in msg, msg
+    # each with its own entry: each its own scan
+    layout = make_pkg(tmp_path / "b", sensors, {"localization": "test_loc", "obstacle": "scan_obst",
+                                                "bindings": {"test_loc.lidar2d": "front", "scan_obst.lidar2d": "rear"}},
+                      modules=[("scan_obst", SCAN_OBST)])
+    robot, site = profiles(layout)
+    n = nodes(assemble_dataflow(robot, site, layout))
+    assert n["test_loc"]["inputs"]["scan"] == {"source": "front/scan", "queue_size": 4}
+    assert n["scan_obst"]["inputs"]["scan"] == {"source": "rear/scan", "queue_size": 2}
+    cfg = assemble_configs(robot, site, {}, layout)
+    assert cfg["test_loc.json"]["lidar_mount"]["xyz"] == FRONT["mount"]["xyz"]
+    assert cfg["sim2d.json"]["sensor_xy"] == FRONT["mount"]["xyz"][:2]      # the localization module's lidar
+
+
+def test_built_in_imu_is_refused_next_to_a_separate_imu(tmp_path):
+    # spec 8.5: with a separate IMU the imu slot takes it; the lidar's built-in IMU has no pose then (load_robot refuses
+    # sensors.lidar.imu_in_lidar next to sensors.imu), so binding it would give identity extrinsics
+    def wit(doc):
+        del doc["sensors"]["lidar"]["imu_in_lidar"]
+        doc["sensors"]["imu"] = {"driver": "wit_hwt9073", "mount": {"xyz": [0.0, 0.0, 0.3]},
+                                 "params": {"port": "/dev/null"}}
+    layout = make_pkg(tmp_path, None, {"bindings": {"lio3d_hdl.imu": "lidar"}}, robot="tracer_wit", patch=wit)
+    for flow in ("nav", "localization", "mapping"):
+        robot, site = profiles(layout, "tracer_wit", flow)
+        kw = dict(flow=flow, map_dir=MAP_DIR if flow == "mapping" else None)
+        for fn in (lambda: assemble_dataflow(robot, site, layout, **kw),
+                   lambda: assemble_configs(robot, site, {}, layout, **kw)):
+            with pytest.raises(ProfileError) as e:
+                fn()
+            msg = str(e.value)
+            assert "pipeline.bindings.lio3d_hdl.imu" in msg and "separate IMU" in msg and "imu" in msg, (flow, msg)
 
 
 def test_bindings_move_extrinsics_with_the_scan(tmp_path):

@@ -186,31 +186,33 @@ def _binding_entries(robot, pipeline, instances):
         if slot == "imu" and kind != "imu" and not (kind == "lidar3d" and _has_imu(instances[inst])):
             raise ProfileError("%s: sensor %s is a %s without an imu output; the imu slot takes a sensor of kind imu "
                                "or a 3D lidar's built-in IMU" % (field, inst, kind))
+        separate = [i for i, x in instances.items() if x["kind"] == "imu"]
+        if slot == "imu" and kind != "imu" and separate:
+            # spec 8.5: with a separate IMU the imu slot takes it; the built-in IMU's pose (sensors.lidar.imu_in_lidar)
+            # cannot be given next to one (load_robot), so its extrinsics would silently be the identity
+            raise ProfileError("%s: %s is a 3D lidar's built-in IMU, but the robot has a separate IMU (%s): the imu "
+                               "slot takes the separate one (bind %s, or drop the entry)"
+                               % (field, inst, ", ".join(separate), " / ".join(separate)))
         if slot != "imu" and kind != slot:
             raise ProfileError("%s: sensor %s is a %s, not a %s" % (field, inst, kind, slot))
         out.append(_Binding(key, module, slot, inst))
     return out
 
 
-def _bind(instances, entries):
-    """slot -> instance for the whole pipeline (spec 8.5): a kind with one instance binds it; a slot every
-    pipeline.bindings entry binds to the same sensor binds that one; the imu slot is the one sensor of kind imu, else
-    the lidar3d slot's sensor when it outputs imu. A kind with several instances and no agreeing entry stays unbound
-    (a module that takes it must say which: _module_bindings, _check_slots)."""
+def _bind(instances):
+    """slot -> instance for the whole pipeline (spec 8.5): a kind with one instance binds it; the imu slot is the one
+    sensor of kind imu, else the lidar3d slot's sensor when it outputs imu. A kind with several instances stays
+    unbound here: each module that takes it names its own in pipeline.bindings (_module_bindings, _check_slots); an
+    entry of one module never binds another's slot."""
     by_kind = {}
     for inst, m in instances.items():
         by_kind.setdefault(m["kind"], []).append(inst)
     out = {kind: insts[0] for kind, insts in by_kind.items() if len(insts) == 1 and kind != "imu"}
-    for slot in dict.fromkeys(e.slot for e in entries):
-        named = {e.inst for e in entries if e.slot == slot}
-        if len(named) == 1:
-            out[slot] = named.pop()
-    if "imu" not in out:
-        imus = by_kind.get("imu", [])
-        if len(imus) == 1:
-            out["imu"] = imus[0]
-        elif not imus and out.get("lidar3d") is not None and _has_imu(instances[out["lidar3d"]]):
-            out["imu"] = out["lidar3d"]
+    imus = by_kind.get("imu", [])
+    if len(imus) == 1:
+        out["imu"] = imus[0]
+    elif not imus and out.get("lidar3d") is not None and _has_imu(instances[out["lidar3d"]]):
+        out["imu"] = out["lidar3d"]
     return out
 
 
@@ -220,7 +222,8 @@ def instances_and_bindings(robot, layout, types, pipeline):
     Instances: sensors.lidar, sensors.imu, then the other entries in the profile's order. An old-format driver (only
     sensors.lidar: kind lidar3d, sensors.imu: kind imu) becomes a module as today (module_from_driver; a driver not
     implemented yet: only its kind and outputs); a new-format description is checked (check_module) and expanded for
-    the instance (expand_self). Bindings: _bind, after pipeline.bindings is checked (_binding_entries).
+    the instance (expand_self). Bindings: the pipeline-wide ones (_bind), after pipeline.bindings is checked
+    (_binding_entries); a module's own entries apply to that module only (_select / _module_bindings).
     The old-format lidar bound to lidar3d keeps today's rules and messages: it needs an IMU source when the robot has
     no sensor of kind imu (check_imu_source) and a point format super_lio parses (check_point_format); then the node
     ids are checked as render_dataflow does, the IMU's block built before the lidar's."""
@@ -230,7 +233,7 @@ def instances_and_bindings(robot, layout, types, pipeline):
               for inst, s in robot["sensors"].items() if s is not None}
     kinds = {inst: (v if how == "module" else _stub(*v, inst)) for inst, (how, v) in loaded.items()}
     entries = _binding_entries(robot, pipeline, kinds)
-    bindings = _bind(kinds, entries)
+    bindings = _bind(kinds)
 
     old = {inst: v for inst, (how, v) in loaded.items() if how == "old"}
     lidar_id = None
@@ -366,8 +369,9 @@ def _check_pipeline(layout, robot, pipeline, types, entries):
 
 
 def _module_bindings(m, bindings, entries, instances, rfile):
-    """The slot bindings module m runs with: the pipeline's, with m's own pipeline.bindings entries over them. When m
-    binds lidar3d itself and the robot has no sensor of kind imu, its imu slot follows that lidar's built-in IMU."""
+    """The slot bindings module m runs with: the pipeline-wide ones (_bind), with m's own pipeline.bindings entries
+    over them. When m binds lidar3d itself and the robot has no sensor of kind imu, its imu slot follows that lidar's
+    built-in IMU."""
     own = [e for e in entries if e.module == m["module"]]
     if not own:
         return bindings
@@ -868,5 +872,17 @@ def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=
         if gen:
             add(gen, doc, "%s: %s (%s)" % (_robot_file(robot), field, name))
     if not mapping:
-        add("sim2d.json", _render_sim2d(robot, site, files.get("chassis.json"), layout, bindings), "sim2d")
+        sim = _render_sim2d(robot, site, files.get("chassis.json"), layout, _sim_bindings(bindings, chosen))
+        add("sim2d.json", sim, "sim2d")
     return files
+
+
+def _sim_bindings(bindings, chosen):
+    """The lidar slots sim2d's sensor_xy reads: the pipeline-wide binding, else the first chosen module's own (ORDER:
+    the localization module first) -- a kind with several instances is bound per module only."""
+    out = dict(bindings)
+    for _, m in chosen:
+        for slot in ("lidar3d", "lidar2d"):
+            if slot not in out and slot in m.get("_bindings", {}):
+                out[slot] = m["_bindings"][slot]
+    return out
