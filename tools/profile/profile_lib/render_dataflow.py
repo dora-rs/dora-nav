@@ -435,7 +435,7 @@ def _expand(repo, template, blocks, inline):
     return lines
 
 
-def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None, log_dir=None):
+def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None, log_dir=None, map_origin=None):
     """The dataflow apps/<apps_dir>/<dataflow_name>.gen.yml as text. ProfileError when a driver is not implemented.
     render_id (render.py): written into the banner as "# render id: <id>", as RENDER_ID into bringup.env.
 
@@ -449,7 +449,7 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
         raise ProfileError("--flow: expected one of %s, got %r" % (", ".join(FLOWS), flow))
     from .assemble import assemble_dataflow, is_legacy_profile     # assemble imports this module
     if not is_legacy_profile(robot, repo):
-        text = assemble_dataflow(robot, site, repo, flow=flow, map_dir=map_dir, log_dir=log_dir)
+        text = assemble_dataflow(robot, site, repo, flow=flow, map_dir=map_dir, log_dir=log_dir, map_origin=map_origin)
         if render_id is None:
             return text
         head, sep, rest = text.partition("\nnodes:\n")     # the render id closes the banner, as below

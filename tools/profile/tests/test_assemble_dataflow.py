@@ -344,7 +344,8 @@ def test_legacy_ctx():
     rig = load_robot(os.path.join(REPO, "robots", "sensor_rig_helios_wit", "robot.yaml"))
     site = load_site(os.path.join(REPO, "sites", "garage_20261121", "site.yaml"))
     ctx = legacy_ctx(rig, site, Layout(REPO))
-    assert set(ctx) == {"robot", "site", "flow", "bindings", "drivers", "map_dir", "resources", "grid_yaml"}
+    assert set(ctx) == {"robot", "site", "flow", "bindings", "drivers", "map_dir", "resources", "grid_yaml",
+                       "ports"}
     assert ctx["flow"] == "nav" and ctx["map_dir"] is None and ctx["bindings"] == {"lidar3d": "lidar", "imu": "imu"}
     assert ctx["drivers"]["lidar"]["name"] == "rslidar_helios16p" and ctx["drivers"]["imu"]["name"] == "wit_hwt9073"
     m = legacy_ctx(rig, None, Layout(REPO), flow="mapping", map_dir=MAP_DIR)

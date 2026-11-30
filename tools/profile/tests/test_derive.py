@@ -196,7 +196,7 @@ def test_imu_accel_unit_by_structure_not_by_name():
 
 def test_builds():
     assert BUILDS["cloud_to_scan"] is rc._render_cloud_to_scan
-    assert len(DERIVES) == 21
+    assert len(DERIVES) == 22          # port_wired joined (P1b Task 4)
 
 
 def test_super_lio_point_format_leaves_the_default_out():

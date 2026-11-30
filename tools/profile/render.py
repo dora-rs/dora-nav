@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """render.py --robot NAME --site NAME [--configs-only [--out DIR]] [--repo DIR] [--package DIR --workspace DIR]
           [--env-file FILE]
-render.py --robot NAME --flow mapping --map-dir DIR [--repo DIR] [--package DIR --workspace DIR]
+render.py --robot NAME --flow mapping --map-dir DIR [--map-origin X,Y,YAW_DEG] [--repo DIR] [--package DIR --workspace DIR]
 render.py --robot NAME --site NAME --flow localization [--log-dir DIR] [--repo DIR] [--package DIR --workspace DIR]
 
 Renders robots/<robot>/robot.yaml and sites/<site>/site.yaml (with robots/_drivers/, the module defaults and
@@ -21,6 +21,8 @@ All are generated files: git-ignored, never edited. The dataflow's banner ("# re
   localization  needs --site; --log-dir DIR (absolute) is nav_logger's NAV_LOG_DIR (default: nav_logger's own).
                 Writes <dataflow_name>-localization.gen.yml and the node configs and bridge.json of the nav render.
                 Not with --configs-only.
+--map-origin    --flow mapping only: X,Y,YAW_DEG (metres, degrees), the pose the mapping starts at in the map frame being made
+                (default 0,0,0); modules take it as @MAP_ORIGIN@ in their node environment.
 --configs-only  the node configs and bridge.json only (no dataflow, no bringup.env); a driver that is not
                 implemented yet is no error then.
 --out DIR       with --configs-only only: write them into DIR instead of apps/<apps_dir>/gen/ (sims and tests,
@@ -45,6 +47,7 @@ write (one line on stderr).
 import argparse
 import errno
 import hashlib
+import math
 import os
 import secrets
 import shutil
@@ -55,7 +58,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from profile_lib.render_configs import dumps_config, render_configs, render_mapping_configs  # noqa: E402
 from profile_lib.render_dataflow import (DATAFLOW_SUFFIX, DECLARED_ENV, FLOWS, GEN_DIR, NAME_RE, check_names,  # noqa: E402
                                          load_drivers, render_bridge, render_bringup_env, render_dataflow)
-from profile_lib.assemble import pin_site_for  # noqa: E402
+from profile_lib.assemble import assemble_configs, is_legacy_profile, pin_site_for  # noqa: E402
 from profile_lib.layout import Layout, as_layout  # noqa: E402
 from profile_lib.schema import ProfileError, load_robot, load_site  # noqa: E402
 
@@ -127,8 +130,20 @@ def compute_render_id(files):
     return h.hexdigest()[:16]
 
 
+def parse_map_origin(text):
+    """(x, y, yaw_deg) of "x,y,yaw_deg"; ValueError (with the reason) when it is not three finite numbers."""
+    parts = text.split(",")
+    try:
+        vals = tuple(float(p) for p in parts)
+    except ValueError:
+        vals = ()
+    if len(vals) != 3 or not all(math.isfinite(v) for v in vals):
+        raise ValueError("expected X,Y,YAW_DEG (three finite numbers, degrees for the yaw), got %r" % text)
+    return vals
+
+
 def render_outputs(repo, robot_name, site_name, env, configs_only=False, out_dir=None, flow="nav", map_dir=None,
-                   log_dir=None):
+                   log_dir=None, map_origin=None):
     """One render, nothing written yet: (directory of the configs, [(path, text)] in the order write_outputs renames
     them, render id). ProfileError on any profile error. out_dir: configs-only output somewhere else than gen/.
     flow "mapping" / "localization": see render_dataflow; no bringup.env, and mapping has no site (site_name None)
@@ -142,14 +157,17 @@ def render_outputs(repo, robot_name, site_name, env, configs_only=False, out_dir
     app = as_layout(repo).apps(robot["apps_dir"])     # the tree's apps/<apps_dir>/, or the workspace's
     gen = os.path.abspath(out_dir) if out_dir is not None else os.path.join(app, GEN_DIR)
     if flow == "mapping":
-        raw = render_mapping_configs(robot, repo, map_dir)
+        if is_legacy_profile(robot, repo):
+            raw = render_mapping_configs(robot, repo, map_dir)
+        else:                                    # the assembler also takes the mapping origin
+            raw = assemble_configs(robot, None, {}, repo, flow="mapping", map_dir=map_dir, map_origin=map_origin)
     else:
         raw = render_configs(robot, site, env, repo)
     configs = {name: dumps_config(name, value) for name, value in raw.items()}
     if flow != "mapping":
         configs["bridge.json"] = dumps_config("bridge.json", render_bridge(robot, site, env, repo))
     dataflow = robot["dataflow_name"] + ("" if nav else "-" + flow) + DATAFLOW_SUFFIX
-    kw = dict(flow=flow, map_dir=map_dir, log_dir=log_dir)
+    kw = dict(flow=flow, map_dir=map_dir, log_dir=log_dir, map_origin=map_origin)
     named = {GEN_DIR + "/" + name: text for name, text in configs.items()}   # names relative to apps/<apps_dir>/
     if not configs_only:
         named[dataflow] = render_dataflow(robot, site, repo, **kw)
@@ -250,6 +268,8 @@ def main(argv=None):
                         help="nav (default), or mapping / localization: no chassis, planner or controller")
     parser.add_argument("--map-dir", help="--flow mapping: absolute directory super_lio saves map.pcd into "
                                           "(nav_logger writes MAP_DIR/log)")
+    parser.add_argument("--map-origin", help="--flow mapping: X,Y,YAW_DEG, the mapping start pose in the map frame "
+                                             "being made (default 0,0,0)")
     parser.add_argument("--log-dir", help="--flow localization: absolute directory for nav_logger (NAV_LOG_DIR)")
     parser.add_argument("--configs-only", action="store_true",
                         help="node configs and bridge.json only; unimplemented drivers are no error")
@@ -271,6 +291,14 @@ def main(argv=None):
         parser.error("the following arguments are required: --site")
     if args.map_dir is not None and args.flow != "mapping":
         parser.error("--map-dir goes with --flow mapping only")
+    map_origin = None
+    if args.map_origin is not None:
+        if args.flow != "mapping":
+            parser.error("--map-origin goes with --flow mapping only")
+        try:
+            map_origin = parse_map_origin(args.map_origin)
+        except ValueError as e:
+            parser.error("--map-origin: %s" % e)
     if args.log_dir is not None and args.flow != "localization":
         parser.error("--log-dir goes with --flow localization only")
     if args.out is not None and (not args.configs_only or not args.out):
@@ -282,7 +310,7 @@ def main(argv=None):
             print("render.py: warning: %s" % w.replace("\n", " "), file=sys.stderr)
         env = declared_env(args.env_file, os.environ)
         gen, files, rid = render_outputs(repo, args.robot, args.site, env, args.configs_only, args.out,
-                                         args.flow, args.map_dir, args.log_dir)
+                                         args.flow, args.map_dir, args.log_dir, map_origin)
     except ProfileError as e:
         print("render.py: %s" % str(e).replace("\n", " "), file=sys.stderr)
         return 2

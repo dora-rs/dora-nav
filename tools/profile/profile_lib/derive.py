@@ -6,7 +6,8 @@ module's own, assemble.instances_and_bindings / pipeline.bindings); a slot bound
 lacks or a field its entry does not have is a ProfileError naming the field, never a KeyError.
 
 Ctx = {"robot", "site", "flow", "bindings": {slot: instance}, "drivers": {instance: driver dict}, "map_dir",
-"resources": {resource type: pinned map bundle dir}, "grid_yaml": the site's or its map bundle's}.
+"resources": {resource type: pinned map bundle dir}, "grid_yaml": the site's or its map bundle's, "ports": the role and
+slot ports with a producer in the flow being rendered (a set, or anything `in` works on; port_wired)}.
 `owned` False: the key is overwritten at render time, not protected from modules.* (mapping_save)."""
 import copy
 import math
@@ -218,6 +219,16 @@ def _sensor_params(ctx, p, where):
     return [(_path(p["key"], where, "key"), copy.deepcopy(s.get("params") or {}), "sensors.%s.params" % inst, True)]
 
 
+def _port_wired(ctx, p, where):
+    """Whether the role port has a producer in the flow being rendered (ctx["ports"]): the module's switch for an
+    optional input, e.g. use_odom for chassis.odom."""
+    port = p["port"]
+    if not isinstance(port, str) or not port:
+        raise ProfileError("%s: port: expected a role port name, got %r" % (where, port))
+    return [(_path(p["key"], where, "key"), port in ctx.get("ports", ()), "whether %s is wired in the %s flow"
+             % (port, ctx.get("flow")), True)]
+
+
 def _entry(fn, *params):
     return (fn, frozenset(params))
 
@@ -244,6 +255,7 @@ DERIVES = {
     "mapping_save": _entry(_mapping_save, "dir_key"),
     "sensor_mount": _entry(_sensor_mount, "slot", "key"),
     "sensor_params": _entry(_sensor_params, "slot", "key"),
+    "port_wired": _entry(_port_wired, "port", "key"),
 }
 
 # whole generated files (config.<key>.build): name -> function(robot, site)
