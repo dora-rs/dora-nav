@@ -462,3 +462,24 @@ def test_logger_names_l4_reads(): ...                     # 装配出的 nav 和
 - `tracer-nav` 全程 Running，没碰。
 
 与计划的差别：基底 fac091d→db066e4（插入 Task 5U）；L2 期望值各 +5（计划写的是 +4，漏了 `C2.rc_flag`，它在 db066e4 里才有）；selftest 25 而不是 24；脚本里 `matrix_cmp` 那一步退出码是 1（"only in"），因为它拿完整快照（21 个树内用例加 6 个包用例）去比只含包的基准；包的 "same" 来自只比较 `agilex_*` 用例（见 SUMMARY 说明 1）。
+
+## 追平 1bdb95d（任务 C1、C2）
+
+基底移动：`private/feature/hunter-se` 从 db066e4 前进到 1bdb95d（9 个提交：`obstacles.self_filter_margin`、hybrid_astar 起点脱困、sim2d `self_points`、Hunter 雷达安装 z、场景开关）。用户决定"先推，后追平"，所以 `feature/nav-modules` 变基到 1bdb95d（变基前的标签 `p1b-pre-rebase-1bdb95d` = 2bdea8b），变基后头 0e4a393。
+
+控制器在变基中解决的冲突：
+
+- T2 `21d4017`，`render_configs`：保留 Xavier 的 `_self_filter`，加上 T2 的 `_sensor_xy` 和 bindings。
+- T6 `e0d134c`，`render_configs`：取"切换"一侧，`_derive_*` 被删，所以 Xavier 的 `start_escape_footprint` 和 pure_pursuit `self_filter` 推导暂时丢失，等 C1 补回；保留 `_self_filter` 和带 `SIM2D_TUNING` 的 sim2d `scan.self_filter`。
+- T6，`schema.py`：Xavier 的 `self_filter_margin` 检查加 T6 的 `NOT_MODULE_TUNINGS` 循环；`ROBOT_PROFILE.md`：T6 的 `extra_defaults` 段加 Xavier 的 `self_points` 段。`run.py` 自动合并。
+
+任务 C1（`bf19a5d`、`bfdc841`）：`bf19a5d` 用 1bdb95d 自己的渲染器重做渲染基准 `tests/render_baseline/1bdb95d`（替换 db066e4）；`bfdc841` 补回 `footprint_self_filter` 推导（`start_escape_footprint` 复用 `footprint_stop_zone`）、sim2d `self_points`、文档。
+
+验证（任务 C2，头 bfdc841，详见 `~/nvme/dora-lab/tmp/validate_c2/SUMMARY.md`）：
+
+- 编译重新编了 nav_costmap（`cloud_to_scan.cpp`）、sim2d_dora、hybrid_astar_dora 及其测试，不是空操作。ctest 516/516（比 504 多 12 个，全是 Xavier 的新 `TEST`：StartEscape 8、Ackermann.SelfFilterIgnoresBodyPoints、Scan.SelfFilterDropsBodyPoints、Sim2DSelfPoints、SimConfig.LoadsSelfPointsAndSelfFilter）；pytest 2021 passed；apps/common 95 passed。
+- `render_matrix compare`：树内对 `tests/render_baseline/1bdb95d` same；包（只比 agilex_* 用例，修了脚本里拿完整快照比包基准的问题）对 `1bdb95d-packages` same。
+- Tracer L2 70 PASS、ref L2 72 PASS、Tracer 包 L2 69 PASS，都是 0 FAIL / 0 SKIP，第一次就过；PASS 检查项 id 与任务 10 完全一致。selftest 25/25，id 与任务 10 重跑那次一致，第一次就过（任务 10 的 B11 卡顿没有复现）。
+- Hunter 包 L2：未跑（用户本轮豁免）。
+- `git grep -il cartographer -- ':!docs/superpowers' ':!tools/profile/tests/test_contract_docs.py'` 为空。`tracer-nav` 全程 Running，没碰。
+
