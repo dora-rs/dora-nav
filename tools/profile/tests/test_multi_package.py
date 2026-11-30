@@ -162,3 +162,25 @@ def test_single_package_cli_unchanged(tmp_path):
                         "--workspace", ws, "--configs-only", "--out", str(tmp_path / "out")],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     assert p.returncode == 0, p.stdout + p.stderr
+
+
+def test_provides_modules_must_exist_in_that_package(tmp_path):
+    a, b, ws = split(tmp_path, manifest_b="package: loc-pkg\nprovides: {modules: [test_loc]}\n")
+    assert Layout(REPO, [a, b], ws).warnings == []
+    with open(os.path.join(b, PACKAGE_MANIFEST), "w") as f:
+        f.write("package: loc-pkg\nprovides: {modules: [test_loc, ghost]}\n")
+    with pytest.raises(ProfileError) as e:
+        Layout(REPO, [a, b], ws)
+    assert "ghost" in str(e.value) and PACKAGE_MANIFEST in str(e.value)
+    with open(os.path.join(a, PACKAGE_MANIFEST), "w") as f:       # listed, but only in the other package
+        f.write("package: test-pkg\nprovides: {modules: [test_loc]}\n")
+    with open(os.path.join(b, PACKAGE_MANIFEST), "w") as f:
+        f.write("package: loc-pkg\n")
+    with pytest.raises(ProfileError, match="test_loc"):
+        Layout(REPO, [a, b], ws)
+
+
+def test_unlisted_module_is_a_warning(tmp_path):
+    a, b, ws = split(tmp_path, manifest_b="package: loc-pkg\nprovides: {modules: []}\n")
+    w = Layout(REPO, [a, b], ws).warnings
+    assert len(w) == 1 and "test_loc" in w[0] and "not listed" in w[0]

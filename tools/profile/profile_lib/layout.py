@@ -202,6 +202,7 @@ class Layout(str):
         if self.workspace is not None and _inside(self.workspace, self.core):
             raise ProfileError("--workspace %s: inside the Dora Nav tree %s; a workspace is outside it"
                                % (self.workspace, self.core))
+        self._check_provides_modules()
         self._check_depends()
         return self
 
@@ -223,6 +224,28 @@ class Layout(str):
         """The package's name (`package:` of its manifest, else its directory name); "-" stays as written."""
         name = self.raw_manifest(root).get("package")
         return str(name) if name else os.path.basename(os.path.abspath(root))
+
+    def _check_provides_modules(self):
+        """provides.modules of each manifest (when present): every listed module is modules/_catalog/<name>.yaml of
+        that package (an error otherwise); a module file of the package that is not listed is a warning."""
+        for p in self.packages:
+            mf = os.path.join(p, PACKAGE_MANIFEST)
+            prov = self.manifest(p).get("provides")
+            if not isinstance(prov, dict) or "modules" not in prov:
+                continue
+            listed = prov["modules"] if prov["modules"] is not None else []
+            if not isinstance(listed, list) or not all(isinstance(n, str) and n for n in listed):
+                raise ProfileError("%s: provides.modules: must be a list of module names" % mf)
+            for n in listed:
+                if n != os.path.basename(n) or not os.path.isfile(os.path.join(p, "modules", "_catalog", n + ".yaml")):
+                    raise ProfileError("%s: provides.modules: module %s is not in this package "
+                                       "(modules/_catalog/%s.yaml)" % (mf, n, n))
+            cat = os.path.join(p, "modules", "_catalog")
+            files = sorted(f[:-5] for f in os.listdir(cat) if f.endswith(".yaml")) if os.path.isdir(cat) else []
+            for n in files:
+                if n not in listed:
+                    self.warnings.append("package %s: module %s is in modules/_catalog but not listed in "
+                                         "provides.modules of %s" % (self.package_name(p), n, mf))
 
     def _check_depends(self):
         names = {}
