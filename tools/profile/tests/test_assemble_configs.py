@@ -1,6 +1,6 @@
 """Node configs assembled from module descriptions (profile_lib/assemble.py assemble_configs, nav modules P1a
 Task 9, P1b Task 6): for every robot, site and flow of the render matrix they equal the render baseline
-tests/render_baseline/<BASELINE>/ (made by the template renderer's render_configs / render_mapping_configs at db066e4),
+tests/render_baseline/<BASELINE>/ (made by the template renderer's render_configs / render_mapping_configs at 1bdb95d),
 a profile variant changes them exactly as it did then, a refused case gets the message it got then (pre_switch.py),
 and every derived key stays protected from modules.<tuning name>. With NAV_TEST_PACKAGES_DIR the package cases are held
 to their committed oracle (package_oracle.py), or skipped with the reason."""

@@ -1,11 +1,12 @@
 """The oracle of the render matrix's package cases (nav modules P1b, Task 6).
 
 tests/render_baseline/<BASELINE>-packages/ holds the two robot packages' cases as matrix.snapshot writes them
-(normalised: @CORE@ / @PKG@ / @WS@, no render id), rendered by the template renderer at c8a3328 before render.py
-switched to the assembler; tests/render_baseline/<BASELINE>-packages.json records the commit of each package they
-were rendered from. The packages live outside the tree (NAV_TEST_PACKAGES_DIR), so a case is compared with its oracle
-only when that package is at the recorded commit with no uncommitted change; otherwise the test is skipped with the
-reason (skip_reason), never silently left out."""
+(normalised: @CORE@ / @PKG@ / @WS@, no render id), rendered by the template renderer of feature/hunter-se <BASELINE>
+itself (as the tree's baseline, matrix.py), plus the gen/ports.json of each nav case, which only the assembler writes;
+tests/render_baseline/<BASELINE>-packages.json records the commit of each package they were rendered from. The
+packages live outside the tree (NAV_TEST_PACKAGES_DIR), so a case is compared with its oracle only when that package
+is at the recorded commit with no uncommitted change; otherwise the test is skipped with the reason (skip_reason),
+never silently left out."""
 import json
 import os
 import subprocess

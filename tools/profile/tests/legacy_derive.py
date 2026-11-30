@@ -1,7 +1,12 @@
 """The per-module derivations of the template renderer's render_configs (before nav modules P1b, Task 6), kept
 verbatim as the oracle the module descriptions' derive entries are tested against (test_derive, test_assemble_configs,
 test_separate_imu): each gives [(path in the node's parameters, value, the profile field that is its source)].
-No renderer calls them; the assembler derives through profile_lib/derive.py."""
+No renderer calls them; the assembler derives through profile_lib/derive.py.
+
+Copied from render_configs at c8a3328 (base db066e4); brought to feature/hunter-se 1bdb95d (nav modules C1) by copying
+verbatim what 1bdb95d's render_configs changed in them: _derive_hybrid's start_escape_footprint, _derive_pure_pursuit's
+self_filter and the _self_filter helper they use. (The other lines differ from 1bdb95d's text only where the branch
+had changed them before the switch: site_map for the site's map files, P1b Task 3.)"""
 import copy
 import math
 
@@ -99,6 +104,10 @@ def _derive_hybrid(robot, site, ctx=None):
         (("footprint",), _grow(robot["base"]["footprint"], robot["base"]["stop_zone_margin"]
                                + robot["base"]["plan_clearance"]),
          "base.footprint / base.stop_zone_margin / base.plan_clearance"),
+        # the start escape: a start (a cusp replan) whose planning footprint is in that margin but whose stop zone is
+        # clear is still planned from, leaving the margin within start_escape_m (src/hybrid_planner.h)
+        (("start_escape_footprint",), _grow(robot["base"]["footprint"], robot["base"]["stop_zone_margin"]),
+         "base.footprint / base.stop_zone_margin"),
         (("minimum_turning_radius",), k["min_turning_radius"], "kinematics.wheelbase / kinematics.max_steering_angle"),
         (("allow_reverse",), k["max_reverse"] > 0, "kinematics.max_reverse"),
     ]
@@ -116,9 +125,14 @@ def _derive_pure_pursuit(robot, site, ctx=None):
             (("use_rotate_to_heading",), False, "kinematics.type"),
             (("final_heading_in_place",), False, "kinematics.type"),
         ]
+    # obstacles.self_filter_margin: the scan points of the robot's own body count for neither the stop zone nor the
+    # collision sweep (cloud_to_scan already drops them; this covers a scan that did not come through it)
+    own = ([(("self_filter",), _self_filter(robot), "base.footprint / obstacles.self_filter_margin")]
+           if _self_filter(robot) is not None else [])
     return ackermann + [
         (("footprint",), copy.deepcopy(fp), "base.footprint"),
         (("stop_zone",), _grow(fp, robot["base"]["stop_zone_margin"]), "base.footprint / base.stop_zone_margin"),
+    ] + own + [
         (("desired_linear_vel",), k["max_linear"], "kinematics.max_linear"),
         (("max_angular_vel",), k["max_angular"], "kinematics.max_angular"),
         (("min_linear_vel",), k["min_linear"], "kinematics.min_linear"),
@@ -127,6 +141,13 @@ def _derive_pure_pursuit(robot, site, ctx=None):
         (("final_heading_min_angular_vel",), k["final_heading"]["min_angular_vel"], "kinematics.final_heading"),
         (("final_heading_gain",), k["final_heading"]["gain"], "kinematics.final_heading"),
     ]
+
+
+def _self_filter(robot):
+    """obstacles.self_filter_margin given: the footprint grown by it (cloud_to_scan's, sim2d's scan's and the
+    controller's self_filter polygon); else None."""
+    m = robot["obstacles"].get("self_filter_margin")
+    return None if m is None else _grow(robot["base"]["footprint"], m)
 
 
 def _derive_cmd_gate(robot, site, ctx=None):

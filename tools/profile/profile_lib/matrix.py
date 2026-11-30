@@ -3,8 +3,10 @@ robot packages outside the tree. A snapshot is one directory per case holding th
 that two snapshots of the same renderer are byte-identical on any machine (render id, absolute roots); compare_dirs
 tells which files differ, a dataflow (*.gen.yml) compared without its comments (decision 2: render.py assembles from the
 module descriptions since P1b Task 6, and the banner names those). tests/render_baseline/<BASELINE>/ is the snapshot of
-the tree's cases by the template renderer (db066e4: after the U-turn commits, which wire the replan / phase / plan_info
-ports and the Ackermann-only pure_pursuit keys)."""
+the tree's cases by the template renderer of feature/hunter-se 1bdb95d itself (its own worktree, driven by this
+render_matrix.py; after the U-turn commits and the self filter / start escape commits, which add cloud_to_scan's,
+pure_pursuit's and sim2d's self_filter polygons and hybrid_astar's start_escape_footprint), plus the gen/ports.json of
+each nav case, which only the assembler writes (P1b Task 7: a baseline may only gain those files)."""
 import os
 import re
 import shutil
@@ -16,7 +18,7 @@ from .schema import ProfileError
 
 Case = namedtuple("Case", "robot site flow package")   # package: None (a robot of the tree) or the package dir name
 
-BASELINE = "db066e4"        # tests/render_baseline/<BASELINE>/: the tree's cases rendered by the pre-assembler renderer
+BASELINE = "1bdb95d"        # tests/render_baseline/<BASELINE>/: the tree's cases rendered by the pre-assembler renderer
 FLOWS = ("nav", "localization", "mapping")
 MAP_DIR = "/nav-baseline/map"      # mapping's map_dir: only a string in the render, never created
 NO_SITE = "-ms"                    # the site part of a mapping case's directory name: mapping has no site

@@ -1,9 +1,9 @@
 """The dataflow assembled from module descriptions (profile_lib/assemble.py, nav modules P1a Task 8, P1b Task 6): for
 every robot, site and flow of the render matrix it equals the render baseline tests/render_baseline/<BASELINE>/ (made by
-the template renderer at db066e4) once comments are stripped (decision 2); a profile variant outside the baseline
-differs from its baseline case exactly as the template renderer's did, and a refused case gets the template
-renderer's message (pre_switch.py). With NAV_TEST_PACKAGES_DIR the package cases are held to their committed oracle
-(package_oracle.py), or skipped with the reason."""
+the template renderer of feature/hunter-se 1bdb95d) once comments are stripped (decision 2); a profile variant outside
+the baseline differs from its baseline case exactly as the template renderer's did, and a refused case gets the
+template renderer's message (pre_switch.py). With NAV_TEST_PACKAGES_DIR the package cases are held to their committed
+oracle (package_oracle.py), or skipped with the reason."""
 import builtins
 import copy
 import difflib
