@@ -1,4 +1,4 @@
-# R1 接口版本化（计划，待用户审）
+# R1 接口版本化（计划，用户 2026-11-30 同意：版本方案、`contracts/` 目录、Hunter 包改用新仓库名、本机克隆 Tracer 包）
 
 日期：2026-11-30。总纲：`docs/superpowers/specs/2026-11-30-hardware-decoupling-goal.md`（第 2 节接口表，第 5 节 R1，验收标准 G4）。
 
