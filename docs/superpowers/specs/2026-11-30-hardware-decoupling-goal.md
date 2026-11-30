@@ -90,7 +90,7 @@
 | G1 | **部分** | 接入结构上成立（演示车、Hunter 包）。但 Hunter 上实车后核心改了 4 处（控制器、规划器、扫描自过滤、仿真），都是阿克曼类的通用能力，只对阿克曼车打开 |
 | G2 | **部分** | Tracer：**包 `tracer-mini-dora-node` 已在 Orin 上过完整实车 L4**（2026-11-29，核心 `fd24411`，71 PASS，`claims: 4`，Orin 会话做的），但 Orin 的部署还是树内的。Hunter：实车 D → C → B 用的是树内 `hunter_se`，L4 还差急停 / 解除急停；包本身只在旧核心 `aefa432` 上跑过 A′ |
 | G3 | **未做** | `modules/chassis/` 有 tracer、hunter、ranger、mickrobot、go2 的驱动；`robots/` 有 `tracer_mini`、`hunter_se`、`go2_mid360`、`sensor_rig_helios_wit`；Hunter 在树内和包里各一份 |
-| G4 | **部分** | 只有底盘约定和导航接口有版本。档案没有版本：Hunter 包加了 `self_filter_margin` 后，旧核心 `aefa432` 直接报 unknown field，包只能锁死一个核心提交 |
+| G4 | **部分**（R1 后：核心这边完成） | R1（2026-11-30）：第 2 节每个接口都有版本和负责方（`contracts/versions.yaml`），包声明兼容范围、另记验收提交，版本不合在解析字段之前报错。R1 以前的核心（`aefa432`、`fd24411`）改不了，碰到新包仍只报 unknown field |
 | G5 | **未验证** | 顶层 CMake 已有 `BUILD_DRIVER`、`BUILD_CHASSIS` 开关（底盘驱动按目录发现，另有 `CHASSIS_EXCLUDE`）；没证明过的是在没有厂商 SDK、没有构建缓存的环境里关掉两项后核心能构建、参考车 L2 能过 |
 | G6 | **部分** | nav-base 只走接口（完成）；Studio nav 桥默认 `robot_id`、外廓、模型还是 Tracer 的；C10 `vendor_control` 没定 |
 | G7 | **部分** | 差速：Tracer 真车完整 L4（2026-11-25，含急停和解除，树内档案，`claims: 4`）；阿克曼：场景测试和 Hunter 实车都有了，但下一台阿克曼车零改动还没验证 |
@@ -128,7 +128,7 @@ G1–G8 证明的是"同一套导航栈接不同底盘"。接 Cartographer 2D、
 | 车型包（M2） | 大部分完成（C++ 模板、`new_kit --package`、工作区自启未做） | `plans/2026-11-29-robot-package-plan.md` |
 | 导航接口（M3） | 完成（C10 未定） | `plans/2026-11-29-m3-nav-api-design.md` |
 | 阿克曼实车能力（计划 5） | 完成到实车 D → C → B ×2；L4 差急停 / 解除急停（暂停） | `plans/2026-11-29-uturn.md`、`plans/2026-11-30-hunter-se-l4-report.md` |
-| R1 接口版本化 | 进行中（2026-11-30 起） | `plans/2026-11-30-r1-interface-versioning.md` |
+| R1 接口版本化 | **完成**（2026-11-30）：`contracts/versions.yaml`（档案 1.0、驱动描述 1.0、底盘约定 1.1、传感器格式 1.0、导航接口 1.0、包清单 1.0、`bridge.json` 1.0、dviz 协议 1.0），包清单 1.0 在读档案之前比版本，字段指纹测试；两个包的清单改成 1.0（本地提交）；Studio 分支 `feat/r1-versions` | `plans/2026-11-30-r1-interface-versioning.md`（"进度"） |
 | R2 包的工具链 | 部分（M2：Python 包结构已有；C++ 模板、`new_kit --package`、工作区自启未做） | — |
 | R3 导出车型包 | 大部分（Tracer 包 `tracer-mini-dora-node` 已有并过实车 L4，核心 `fd24411`；Hunter 包 `hunter-se-dora-node` 配套 `1df5cae`）；两个包都还没在同一个新核心上一起验 | — |
 | R4 外部包验收 | 未开始（Hunter 包只在旧核心 `aefa432` 上验收到 A′） | — |

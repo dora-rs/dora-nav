@@ -93,3 +93,49 @@ provides:
 2. 用 `contracts/` 目录（对上目标布局），还是先放在 `docs/`。
 3. Hunter 包的本地 `origin` 改成新仓库名（远程已改名，旧地址目前会自动跳转）。
 4. Tracer 包在本机克隆一份，用来改清单和跑 L0（Orin 那边的 Claude 也在用这个仓库，改动只在本地，推送前要协调）。
+
+## 进度
+
+**2026-11-30：完成**（Xavier）。任务 1–8 都做了；和计划不同的地方见下面"偏差"。
+
+**提交：**
+- DORA_NAV `5364ffe`：`contracts/`（`versions.yaml`、`README.md`、`CHANGELOG.md`、`sensor_formats.md`），`tools/profile/profile_lib/versions.py`，车型包清单 1.0（`layout.read_manifest`），`bridge.json` 的 `format`，报告的 `provenance`，接口文档开头的版本，测试 `test_versions.py`（40）、`test_package_manifest.py`（34）。本提交：进度和总纲第 6 节。
+- Hunter 包（`pkgs/agilex-hunter-dora-node`，本地目录名没改）：`origin` 换成 `https://github.com/bobdingAI/hunter-se-dora-node.git`；`7834976` 清单 1.0、包名 `hunter-se-dora-node`（清单、`pyproject.toml`、README、注释；Python 包名 `agilex_hunter_node` 不变）。
+- Tracer 包（新克隆到 `pkgs/tracer-mini-dora-node`）：`0879516` 清单 1.0、README 一节"Dora Nav versions"、`tests/test_package_files.py` 改读新键（不改它会失败）。
+- Studio（`src/dorobot-studio-git`，新分支 `feat/r1-versions`，从 `feat/p4-either-robot` 的 `4865844`）：`8256371` dviz 协议 `PROTOCOL_VERSION` "1.0"、`NavStatus.protocol`，nav 桥读 `bridge.json` 时先查 `format` 的大版本（只认 1，没有 `format` 按 1.0 读），README。桥重新构建到 `build/nav-bridge-git-target/release`。
+- 都只在本地，没推送。
+
+**`contracts/versions.yaml`：** `robot_profile` 1.0、`driver_description` 1.0、`chassis_contract` 1.1、`sensor_formats` 1.0（MID360、XYZITRR、XYZI、IMU_JSON 各 1.0）、`nav_api` 1.0、`package_manifest` 1.0、`bridge_json` 1.0、`dviz_protocol` 1.0（dorobot-studio 负责）。有字段表的五个接口记指纹，底盘约定、导航接口、dviz 协议写 `null`（以文档为准）。
+
+**版本不合时的报错（`render.py`，退出码 2；`run.py check` / `live` 同样的文字，退出码 2）：**
+
+```
+render.py: <包>/dora_nav_package.yaml: hunter-se-dora-node requires robot_profile >=1.1,<2; this Dora Nav provides robot_profile 1.0 (contracts/versions.yaml). Use a newer Dora Nav or an older package.
+```
+
+用 Hunter 包的拷贝（`requires.robot_profile` 改成 `>=1.1,<2`）在本核心上实际跑出来的就是这一行；测试里另有一个带未来字段（`obstacles.future_field`）的包，证明版本错误先出来、`robot.yaml` 根本没被打开。
+
+**测试（全部用重新构建的 Studio 桥，`STUDIO_BRIDGE_DIR=build/nav-bridge-git-target/release`）：**
+- pytest（README 那一组 + `modules/interface/nav_command`）：1502 过；
+- ctest -j6：521/521（`loc_refine_provenance` 照旧跳过）；
+- selftest：25/25；
+- Tracer L2（`tracer_mini` + `garage_20261121`）：rc 0，65 PASS，一次过（`static.golden` 107 过）；
+- Hunter L2（`hunter_se` + `area_3p2x4p6_20261127`）：rc 0，67 PASS；
+- ref_ackermann L2（`sim_box_3p2x4p6`）：rc 0，67 PASS；
+- L2 里桥的 `nav/status` 带 `"protocol": "1.0"`，`bridge.json` 带 `"format": "1.0"`；
+- 生成结果：`tracer_mini`（两个车库）、`go2_mid360`、`ref_ackermann`、`hunter_se` 的完整生成（数据流、`gen/`、`bringup.env`）和 `78dc6f8` 相比，除了 `bridge.json` 多一个 `"format": "1.0"` 以外逐字节相同（render id 跟着变）；
+- 包的 L0（本核心 `5364ffe`，包已提交）：Hunter（`--robot agilex_hunter_se --site agilex_hunter_lab_20261127 --workspace ws/hunter`）10 PASS；Tracer（`--robot agilex_tracer_mini --site tracer_garage_20261121 --workspace ws/tracer`）10 PASS，没有 SKIP：Tracer 场地的地图路径是 Orin 的，但 `dnx` 容器把本机 `maps/garage_20261121` 挂在那个路径上。两份报告的 `package_provenance` 都是干净的包提交，`requires` 照清单记下，没有警告；
+- 包自己的测试：Hunter 11 过；Tracer 83 过、4 跳过（`test_main_vcan.py` 要 `TRACER_VCAN_TESTS=1`，按约定不默认跑）；
+- Studio：nav-bridge lib 111、dora_node 6、install_sh 7、zenoh_loop 15、dviz_cmd 5、dviz_probe 6；dviz-protocol 25；dorobot-plugin-dviz 134 + 20 + 18（用 `work/p4s2/pcshim`，只用于测试）。
+- `apps/hunter` 重新生成（render id `edc3f75a06eb67ee`）。
+
+**偏差：**
+1. **Tracer golden：** `tests/golden/tracer_mini/bridge_installed.json` 是车上装的文件的原样拷贝，没改它；`test_golden_dataflow.py` 把 `format` 列为明确允许的差别（`FORMAT_ADDED`，并检查值等于 `versions.yaml`），和以前 `NAV_API_ADDED` 的做法一样。
+2. **场地档案**算在 `robot_profile` 里（同一份文档，同一个指纹），没有单独的接口。
+3. **Hunter 包的 `requires.sensor_formats`** 写 `[XYZITRR, IMU_JSON]`（它也用 WIT IMU），Tracer 包写 `[MID360, IMU_JSON]`。计划例子只写了 XYZITRR。
+4. **清单 1.0 的 `requires` 必填**（老格式才只警告）；不写上限的范围给警告。`requires` 里不能写 `dviz_protocol`（Studio 的）和 `package_manifest`（用 `manifest_version`）。
+5. **dviz 协议的版本字段** 叫 `protocol`（`NavStatus`）。桥只查 `bridge.json` 的大版本；面板还不比较 `protocol`（以后真有 2.0 时再加）。
+6. 测试的临时核心树（`test_golden_dataflow`、`test_static`、`test_chassis_contract`、`test_go2_draft` 的 fixture）多拷一个 `contracts/`：生成 `bridge.json` 要读 `versions.yaml`。
+7. Hunter 包的 `verified` 记了两条：`aefa432` + `3b5bf78`（L0–L2 52 PASS、实车 A′）和 `1df5cae` + `404b86a`（L0；实车 D、C、B 两轮是树内 `hunter_se` 跑的，数值相同）。Tracer 包两条，都是 `fd24411`：`de983c3` L0–L2 63 PASS，`718f3fb` 实车 L4 71 PASS。本核心上的 L0 没有写进 `verified`（还不是验收）。
+
+**还剩：** 推送（DORA_NAV、两个包、Studio 分支）等用户说；Tracer 包和 Orin 那边的会话协调（本地提交 `0879516`）；R1 以前的核心没有版本检查（已知限制，包的 README 写明了）。
