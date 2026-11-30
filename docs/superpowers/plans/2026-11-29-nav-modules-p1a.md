@@ -890,3 +890,33 @@ cat ~/nvme/dora-lab/tmp/validate_p1a/summary.txt
   - 包里的类型要带前缀（任务 2 的 xfail）；
   - 旧的底盘驱动描述要能声明 `odom` 是 v2：Tracer 2D 变体要用。
 - **P2：** sim2d 的 `scan_sensor` 和 v2 `odom`、`sim_truth`、L2 按描述装配、L1-loc 套件、`scan_to_base`、`fake_rplidar`；树内 C++ Tracer 节点加 `stamp_mono`。
+
+---
+
+## 执行记录
+
+2026-11-29 在 Orin 上执行，分支 `feature/nav-modules`，`fd24411..07ee977`（计划提交 `90a0c5f` 之后）。
+
+| 任务 | 提交 |
+|---|---|
+| 1 测试矩阵和基准渲染 | `644b99d`、`6bf8637` |
+| 2 端口类型注册表 | `c66726f`、`34dadef` |
+| 3 契约文档 | `33dc8d3` |
+| 4 模块描述的加载和检查 | `8fbb745`、`5b225e1` |
+| 5 有名字的派生 | `e890512`、`2ce4e03` |
+| 6 接线和安全检查 | `660c4b9`、`cb17e2d` |
+| 7 核心模块和骨干的描述 | `fd58c12` |
+| 8 按描述装配数据流 | `5981bab` |
+| 9 按描述装配配置、派生键保护 | `91dd187` |
+| 10 录制节点和回放工具 | `9d7e8a4` |
+| 11 L0 `static.no_ros` | `193cb93`、`07ee977` |
+| 12 整体验证 | 本提交 |
+
+验证（任务 12，详见 `~/nvme/dora-lab/tmp/validate_p1a/SUMMARY.md`）：
+
+- ctest 466/466；pytest 1617 passed、1 xfailed；apps/common 85 passed。
+- `render_matrix compare`：树内对 `tests/render_baseline/fd24411` 和两个包对 fd24411 实跑快照，都是 same。
+- Tracer L2 65 PASS、ref L2 67 PASS、Tracer 包 L2 64 PASS，都是 0 FAIL / 0 SKIP，比 fd24411（64、66、63）各多 `static.no_ros` 一项。
+- selftest 24/24。
+- Hunter 包 L2 在 Orin 上跑不了（站点的 map.pcd 路径不在这台机器上），fd24411 上同样，不是回归。
+- `git grep -il cartographer -- ':!docs/superpowers'` 只命中断言文档里没有该名字的那个测试。
