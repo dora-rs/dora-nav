@@ -307,8 +307,10 @@ def test_overlay_sources_are_outputs_of_the_rendered_dataflow():
     """The bridge's 11 inputs exist in the generated tracer-nav.gen.yml: a rename there breaks this test, not the car."""
     base = (RENDERED["src"] / FLOW).read_text()
     overlay = (HERE / "viz_bridge.yml.in").read_text()
-    assert '"@CHASSIS@/state"' in overlay and "tracer" not in overlay   # the chassis node comes from bringup.env
-    filled = overlay.replace("@CHASSIS@", "tracer")
+    assert '"@PORT:chassis.state@"' in overlay and "tracer" not in overlay   # every source is a role port
+    import json
+    ports = json.loads((RENDERED["src"] / "gen" / "ports.json").read_text())["ports"]
+    filled = re.sub(r"@PORT\??:([A-Za-z0-9_.]+)@", lambda m: ports[m.group(1)], overlay)
     assert viz_overlay.bridge_sources(filled) == INPUTS
     assert viz_overlay.missing_sources(base, filled) == []
     assert set(INPUTS.values()) <= viz_overlay.outputs(base)
@@ -316,8 +318,8 @@ def test_overlay_sources_are_outputs_of_the_rendered_dataflow():
 
 def test_template_has_costmap_input():
     overlay = (HERE / "viz_bridge.yml.in").read_text()
-    assert viz_overlay.bridge_sources(overlay)["costmap"] == "astar_planner/costmap"
-    assert "costmap: {source: astar_planner/costmap, queue_size: 2}" in overlay
+    assert "costmap: {source: @PORT?:viz.costmap@, queue_size: 2}" in overlay       # optional: no producer, no line
+    assert "cloud: {source: @PORT?:viz.cloud@, queue_size: 2}" in overlay
 
 
 def test_gitignore_covers_the_overlay_old_and_new():
@@ -392,6 +394,8 @@ def test_names_waits_and_units_come_from_bringup_env(app, tmp_path):
         flow = src / FLOW
         replace_once(flow, "  - id: tracer\n", "  - id: base\n")
         flow.write_text(flow.read_text().replace("tracer/state", "base/state"))
+        ports = src / "gen" / "ports.json"
+        ports.write_text(ports.read_text().replace('"tracer/', '"base/').replace('"chassis": "tracer"', '"chassis": "base"'))
         flow.rename(src / "other-nav.gen.yml")
 
     d, bridge, _ = app
@@ -835,16 +839,18 @@ def test_overlay_default_config_is_gen_bridge_json(app):
         viz_overlay.render(str(d / FLOW), str(d.parent / "common" / "viz_bridge.yml.in"), str(d / VIZ_FLOW), overlay_env(bridge))
 
 
-@pytest.mark.parametrize("chassis,match", [(None, "CHASSIS_NODE is not set"), ("", "CHASSIS_NODE is not set"),
-                                           ("a b", "CHASSIS_NODE .* not a node id"),
-                                           ("base", "chassis: base/state")])
-def test_overlay_chassis_node(app, chassis, match):
-    """@CHASSIS@ is CHASSIS_NODE (gen/bringup.env): required, a node id, and its state must be an output of the base."""
+def test_overlay_chassis_node_is_the_port_tables(app):
+    """The chassis input is the producer gen/ports.json names for chassis.state, whatever CHASSIS_NODE says."""
+    import json
     d, bridge, _ = app
     populate(d)
-    with pytest.raises(viz_overlay.Refused, match=match):
+    pj = d / "gen" / "ports.json"
+    doc = json.loads(pj.read_text())
+    doc["ports"]["chassis.state"] = "base/state"
+    pj.write_text(json.dumps(doc))
+    with pytest.raises(viz_overlay.Refused, match="chassis: base/state"):      # not an output of the base
         viz_overlay.render(str(d / FLOW), str(d.parent / "common" / "viz_bridge.yml.in"), str(d / VIZ_FLOW),
-                           overlay_env(bridge, CHASSIS_NODE=chassis))
+                           overlay_env(bridge, CHASSIS_NODE=None))
 
 
 # --- any robot: apps/common/ run directly (2026-11-28, plan 4: deployment decoupled from apps/tracer) ---
@@ -1143,3 +1149,141 @@ def test_bad_unit_options_write_nothing(app, tmp_path, args, words):
     r, unit = install_unit_args(d, "tracer", *args)
     assert r.returncode == 2 and words in r.stderr, r.stderr
     assert unit is None
+
+
+# --- the bridge binds role ports through gen/ports.json (nav modules P1b, Task 7) ---
+
+TEST_DATA = HERE / "test_data"
+OPTIONAL = {"cloud": "viz.cloud", "costmap": "viz.costmap"}
+
+
+def comment_free(text):
+    return "".join(l + "\n" for l in text.splitlines() if not l.lstrip().startswith("#"))
+
+
+def render_overlay_of(robot, site, tmp_path):
+    """The overlay part of the .viz.yml (paths as @BRIDGE@ / @BRIDGE_CONFIG@ / @DATAFLOW@) of a render of robot/site
+    made in memory by render_outputs and written under tmp_path, through viz_overlay.render."""
+    sys.path[:0] = [str(REPO / "tools" / "profile")]
+    try:
+        import render
+        from profile_lib.layout import Layout
+        gen, files, _ = render.render_outputs(Layout(str(REPO), None, None), robot, site, render.declared_env(None, {}))
+    finally:
+        sys.path.pop(0)
+    appd = tmp_path / "apps" / "x"
+    for p, t in files:
+        q = appd / os.path.relpath(p, os.path.dirname(gen)) if p.startswith(gen) else appd / os.path.basename(p)
+        q.parent.mkdir(parents=True, exist_ok=True)
+        q.write_text(t)
+    base = appd / next(os.path.basename(p) for p, _ in files if p.endswith(".gen.yml"))
+    chassis = re.search(r"^CHASSIS_NODE=(.*)$", (appd / "gen" / "bringup.env").read_text(), re.M).group(1).strip("'\"")
+    bridge = write_exe(tmp_path / "bridge", f"#!/bin/sh\necho '{USAGE}'\n")
+    out = appd / "x.viz.yml"
+    text, _ = viz_overlay.render(str(base), str(HERE / "viz_bridge.yml.in"), str(out),
+                                 {"NAV_VIZ_BRIDGE": str(bridge), "CHASSIS_NODE": chassis})
+    b = base.read_text()
+    ov = text[len(b if b.endswith("\n") else b + "\n"):]
+    return (ov.replace(str(bridge), "@BRIDGE@").replace(str(appd / "gen" / "bridge.json"), "@BRIDGE_CONFIG@")
+            .replace(str(out), "@DATAFLOW@")), appd
+
+
+@pytest.mark.parametrize("robot,site,snap", [("tracer_mini", "garage_20261121", "tracer_overlay_db066e4.yml"),
+                                             ("hunter_se", "area_3p2x4p6_20261127", "hunter_se_overlay_db066e4.yml")])
+def test_overlay_unchanged(robot, site, snap, tmp_path):
+    """The overlay the bound ports give is the snapshot of the pre-ports.json overlay, word for word (comments aside)."""
+    got, _ = render_overlay_of(robot, site, tmp_path)
+    assert comment_free(got) == comment_free((TEST_DATA / snap).read_text())
+
+
+def test_tracer_overlay_unchanged(tmp_path):
+    got, _ = render_overlay_of(ROBOT, SITE, tmp_path)
+    assert comment_free(got) == comment_free((TEST_DATA / "tracer_overlay_db066e4.yml").read_text())
+
+
+def test_ports_json_format():
+    import json
+    doc = json.loads((RENDERED["src"] / "gen" / "ports.json").read_text())
+    assert set(doc) == {"ports", "chassis"} and doc["chassis"] == "tracer"
+    assert doc["ports"]["localization.pose"] == "pose_fuser/map_base"
+    assert doc["ports"]["chassis.state"] == "tracer/state"
+    assert all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*/[A-Za-z0-9_]+", v) for v in doc["ports"].values())
+
+
+def test_ports_json_is_part_of_the_render_id():
+    """render_outputs hashes gen/ports.json with the other gen files: the same render with another port table gets
+    another id."""
+    sys.path[:0] = [str(REPO / "tools" / "profile")]
+    try:
+        import render
+        from profile_lib import assemble
+        from profile_lib.layout import Layout
+        repo, env = Layout(str(REPO), None, None), render.declared_env(None, {})
+        _, files, rid = render.render_outputs(repo, ROBOT, SITE, env)
+        assert any(p.endswith("/gen/ports.json") for p, _ in files)
+        orig = assemble.assemble_ports
+        try:
+            render.assemble_ports = lambda *a, **k: dict(orig(*a, **k), chassis="other")
+            _, files2, rid2 = render.render_outputs(repo, ROBOT, SITE, env)
+        finally:
+            render.assemble_ports = orig
+    finally:
+        sys.path.pop(0)
+    assert rid2 != rid
+    assert dict((os.path.basename(p), t) for p, t in files2)["ports.json"] != dict((os.path.basename(p), t) for p, t in files)["ports.json"]
+
+
+def test_optional_viz_port_without_producer_is_dropped(app):
+    import json
+    d, bridge, _ = app
+    populate(d)
+    pj = d / "gen" / "ports.json"
+    doc = json.loads(pj.read_text())
+    for port in OPTIONAL.values():
+        del doc["ports"][port]
+    pj.write_text(json.dumps(doc))
+    text, count = viz_overlay.render(str(d / FLOW), str(d.parent / "common" / "viz_bridge.yml.in"), str(d / VIZ_FLOW),
+                                     overlay_env(bridge))
+    assert count == BASE_NODES + 1
+    assert set(INPUTS) - set(OPTIONAL) == set(yaml.safe_load(text)["nodes"][-1]["inputs"])
+    assert "cloud:" not in text.split("id: viz_bridge")[1] and "costmap:" not in text.split("id: viz_bridge")[1]
+    assert "@" not in text
+
+
+def test_missing_ports_json_asks_for_a_render(app):
+    d, bridge, _ = app
+    populate(d)
+    (d / "gen" / "ports.json").unlink()
+    with pytest.raises(viz_overlay.Refused, match=r"ports\.json.*render"):
+        viz_overlay.render(str(d / FLOW), str(d.parent / "common" / "viz_bridge.yml.in"), str(d / VIZ_FLOW),
+                           overlay_env(bridge))
+
+
+def test_required_port_without_producer_is_refused(app):
+    import json
+    d, bridge, _ = app
+    populate(d)
+    pj = d / "gen" / "ports.json"
+    doc = json.loads(pj.read_text())
+    del doc["ports"]["localization.pose"]
+    pj.write_text(json.dumps(doc))
+    with pytest.raises(viz_overlay.Refused, match="localization.pose"):
+        viz_overlay.render(str(d / FLOW), str(d.parent / "common" / "viz_bridge.yml.in"), str(d / VIZ_FLOW),
+                           overlay_env(bridge))
+
+
+@pytest.mark.parametrize("flow", ["nav", "localization"])
+def test_logger_names_l4_reads(flow):
+    """The black box's input names L4 reads (trust, refine_state, map_base) in the assembled nav and localization flows."""
+    sys.path[:0] = [str(REPO / "tools" / "profile")]
+    try:
+        import render
+        from profile_lib.assemble import assemble_dataflow
+        from profile_lib.layout import Layout
+        repo = Layout(str(REPO), None, None)
+        robot, site = render.load_profiles(repo, ROBOT, SITE)
+        text = assemble_dataflow(robot, site, repo, flow=flow)
+    finally:
+        sys.path.pop(0)
+    logger = next(n for n in yaml.safe_load(text)["nodes"] if n["id"] == "nav_logger")
+    assert {"trust", "refine_state", "map_base"} <= set(logger["inputs"])

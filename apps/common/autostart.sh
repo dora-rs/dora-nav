@@ -208,7 +208,7 @@ fi
 # from coming up, and Dora 1.1 fails the start of every node when one node stops before it subscribes (or when an
 # input names a missing output), so each step falls back to the plain dataflow, saying why on stderr:
 #   1. viz_overlay.py renders $VIZ_FILE (<dataflow name>.viz.yml next to the generated dataflow, git-ignored) with the
-#      bridge node appended (its chassis input from $CHASSIS_NODE, its config gen/bridge.json unless
+#      bridge node appended (its sources from gen/ports.json, its config gen/bridge.json unless
 #      NAV_VIZ_BRIDGE_CONFIG is set); it checks the bridge's input sources, its paths and that `<bridge> --help` runs,
 #      and prints the node count;
 #   2. dora start $VIZ_FILE, without exec;

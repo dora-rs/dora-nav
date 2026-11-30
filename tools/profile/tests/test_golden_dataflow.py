@@ -250,9 +250,10 @@ def test_viz_bridge_inputs_find_their_sources():
     viz = load_viz_overlay()
     with open(os.path.join(REPO, "apps", "common", "viz_bridge.yml.in")) as f:
         overlay = f.read()
-    # autostart.sh fills @CHASSIS@ with CHASSIS_NODE from bringup.env, which is chassis.node_id
-    assert "@CHASSIS@" in overlay
-    overlay = overlay.replace("@CHASSIS@", tracer()["chassis"]["node_id"])
+    # every source is a role port, bound through gen/ports.json (the renderer's assemble_ports)
+    from profile_lib.assemble import assemble_ports
+    assert "@PORT:chassis.state@" in overlay
+    overlay = viz.bind_ports(overlay, assemble_ports(tracer(), REPO)["ports"])
     assert viz.missing_sources(render_dataflow(tracer(), site(), REPO), overlay) == []
 
 
@@ -482,7 +483,7 @@ def test_bringup_env_refuses_unsafe_values(patch, field):
 
 # --- render.py ---
 
-GEN_FILES = NODE_CONFIGS | SIM_CONFIGS | {"bridge.json", "bringup.env"}
+GEN_FILES = NODE_CONFIGS | SIM_CONFIGS | {"bridge.json", "bringup.env", "ports.json"}
 
 
 def test_cli_default_repo_is_the_scripts_repo():

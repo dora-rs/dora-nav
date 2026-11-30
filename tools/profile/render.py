@@ -10,6 +10,7 @@ repository, assembled from the descriptions (profile_lib/assemble.py):
   <dataflow_name>.gen.yml   the Dora dataflow; run it from apps/<apps_dir>/ with --name <dataflow_name>
   gen/<config>              every node's config (hdl.json, super_lio.yaml, ..., chassis.json, lidar.json)
   gen/bridge.json           the viz bridge config
+  gen/ports.json            the nav flow's role ports, {port: node/output} (the viz bridge's sources; nav, not --configs-only)
   gen/bringup.env           what autostart.sh sources: the dataflow's name and file, what to wait for, units to refuse
 All are generated files: git-ignored, never edited. The dataflow's banner ("# render id: <id>") and bringup.env
 (RENDER_ID=<id>) carry the same render id: 16 hex digits of a sha256 over every file of the render (without the id).
@@ -61,7 +62,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from profile_lib.render_configs import dumps_config  # noqa: E402
 from profile_lib.render_dataflow import (DATAFLOW_SUFFIX, DECLARED_ENV, FLOWS, GEN_DIR, NAME_RE, check_names,  # noqa: E402
                                          load_drivers, render_bridge, render_bringup_env, with_render_id)
-from profile_lib.assemble import assemble_configs, assemble_dataflow, pin_site_for  # noqa: E402
+from profile_lib.assemble import assemble_configs, assemble_dataflow, assemble_ports, pin_site_for  # noqa: E402
 from profile_lib.layout import Layout, as_layout  # noqa: E402
 from profile_lib.schema import ProfileError, load_robot, load_site  # noqa: E402
 
@@ -170,6 +171,8 @@ def render_outputs(repo, robot_name, site_name, env, configs_only=False, out_dir
     if not configs_only:
         named[dataflow] = assemble_dataflow(robot, site, repo, **kw)
         if nav:
+            configs["ports.json"] = dumps_config("ports.json", assemble_ports(robot, repo))
+            named[GEN_DIR + "/ports.json"] = configs["ports.json"]
             named[GEN_DIR + "/bringup.env"] = render_bringup_env(robot, repo)
     rid = compute_render_id(named)
     files = []

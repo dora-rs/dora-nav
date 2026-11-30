@@ -26,7 +26,7 @@ from render import load_profiles
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 TREE = sorted({(c.robot, c.site) for c in tree_cases() if c.flow == "nav"})
 BASELINE_DIR = os.path.join(REPO, "tests", "render_baseline", BASELINE)
-NOT_CONFIGS = {"bridge.json", "bringup.env"}      # gen/ files of a render that render_bridge / render_bringup_env write
+NOT_CONFIGS = {"bridge.json", "bringup.env", "ports.json"}      # gen/ files of a render that render_bridge / render_bringup_env write
 
 
 def _cases():

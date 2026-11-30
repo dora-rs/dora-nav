@@ -873,6 +873,15 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
     return text
 
 
+def assemble_ports(robot, repo, pipeline=None):
+    """gen/ports.json of a nav render, as a dict (the Studio bridge's port table, apps/common/viz_overlay.py):
+    {"ports": {port: "<node>/<output>"}, "chassis": <chassis node id>}. The ports are Plan.ports() of the nav flow, the
+    ones assemble_dataflow wires; the sensors' slot ports (sensor.<slot>.<output>) are in it too."""
+    p = plan(robot, as_layout(repo), "nav", pipeline)
+    return {"ports": {name: port.source for name, port in sorted(p.ports().items())},
+            "chassis": robot["chassis"]["node_id"]}
+
+
 # --- the node configs ---
 
 def _from_profile(robot, dotted, need):
