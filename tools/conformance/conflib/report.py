@@ -120,6 +120,18 @@ def package_provenance(layout):
     return p
 
 
+def packages_provenance(layout):
+    """meta.packages_provenance: one entry per package, in search order, even for one:
+    {"package": name, "path": dir, "git_head": commit or None, "dirty": [uncommitted paths] or None}. Git best effort
+    as in provenance(); the package's own state is every uncommitted path in it."""
+    out = []
+    for p in layout.packages:
+        pv = provenance(p, paths=()) or {}
+        out.append({"package": layout.package_name(p), "path": p,
+                    "git_head": pv.get("git_head"), "dirty": pv.get("dirty")})
+    return out
+
+
 def _brief(ev, n=100):
     s = ev if isinstance(ev, str) else json.dumps(ev, ensure_ascii=False, default=str)
     s = " ".join(s.split())

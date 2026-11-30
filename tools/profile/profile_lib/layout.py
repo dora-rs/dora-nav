@@ -164,25 +164,45 @@ def _old_manifest(data, path, fail, versions):
 
 
 class Layout(str):
-    """The Dora Nav tree root (the str value), a robot package root (or None) and a workspace (or None)."""
+    """The Dora Nav tree root (the str value), robot packages outside it (none, one or several) and a workspace.
+
+    `package` may be a path, a list of paths or None. `.packages` is the tuple of their absolute paths, in the order
+    given -- the order they are searched in, the tree last; `.package` is the first one or None. A name (robot, site,
+    driver, module) found in two roots is an error naming them all. A package's dora_nav_package.yaml may list
+    `depends: [{package: <name>, commit: <sha>}]`: a dependency not among the packages is an error, a package at
+    another commit is a warning (`.warnings`; nothing is downloaded)."""
 
     def __new__(cls, core, package=None, workspace=None):
         self = super().__new__(cls, os.path.abspath(str(core)))
         self.core = str.__str__(self)
-        self.package = os.path.abspath(str(package)) if package else None
+        if package is None or package == "":
+            pkgs = []
+        elif isinstance(package, (list, tuple)):
+            pkgs = [str(p) for p in package if p]
+        else:
+            pkgs = [str(package)]
+        self.packages = tuple(os.path.abspath(p) for p in pkgs)
+        self.package = self.packages[0] if self.packages else None
         self.workspace = os.path.abspath(str(workspace)) if workspace else None
-        if self.package is not None and self.workspace is None:
+        self.warnings = []
+        if self.packages and self.workspace is None:
             raise ProfileError("--package %s: needs --workspace: a package's renders and reports never go into the "
                                "Dora Nav tree" % self.package)
-        if self.package is not None and not os.path.isfile(os.path.join(self.package, PACKAGE_MANIFEST)):
-            raise ProfileError("--package %s: no %s, not a robot package (docs/INTEGRATION.md)"
-                               % (self.package, PACKAGE_MANIFEST))
-        # first: the package's manifest against the core's interface versions, before any of its files is parsed
-        self.manifest = read_manifest(self.package, self.core) if self.package is not None else None
-        self.warnings = list(self.manifest["warnings"]) if self.manifest else []
+        for p in self.packages:
+            if not os.path.isfile(os.path.join(p, PACKAGE_MANIFEST)):
+                raise ProfileError("--package %s: no %s, not a robot package (docs/INTEGRATION.md)"
+                                   % (p, PACKAGE_MANIFEST))
+        if len(set(self.packages)) != len(self.packages):
+            raise ProfileError("--package: the same package given twice (%s)" % ", ".join(self.packages))
+        # first: each package's manifest against the core's interface versions, before any of its files is parsed
+        self.manifests = tuple(read_manifest(p, self.core) for p in self.packages)
+        self.manifest = self.manifests[0] if self.manifests else None
+        for m in self.manifests:
+            self.warnings.extend(m["warnings"])
         if self.workspace is not None and _inside(self.workspace, self.core):
             raise ProfileError("--workspace %s: inside the Dora Nav tree %s; a workspace is outside it"
                                % (self.workspace, self.core))
+        self._check_depends()
         return self
 
     @property
@@ -191,13 +211,52 @@ class Layout(str):
         return self.workspace is not None
 
     def roots(self):
-        return ([self.package] if self.package else []) + [self.core]
+        """The packages in the order given, then the tree."""
+        return list(self.packages) + [self.core]
+
+    def raw_manifest(self, root):
+        """The parsed dora_nav_package.yaml of a package root ({} when it is not a mapping)."""
+        data = _read_manifest(root)
+        return data if isinstance(data, dict) else {}
+
+    def package_name(self, root):
+        """The package's name (`package:` of its manifest, else its directory name); "-" stays as written."""
+        name = self.raw_manifest(root).get("package")
+        return str(name) if name else os.path.basename(os.path.abspath(root))
+
+    def _check_depends(self):
+        names = {}
+        for p in self.packages:
+            names.setdefault(self.package_name(p), p)
+        for p in self.packages:
+            deps = self.raw_manifest(p).get("depends") or []
+            if not isinstance(deps, list):
+                raise ProfileError("%s: depends: must be a list of {package, commit}" % os.path.join(p, PACKAGE_MANIFEST))
+            for d in deps:
+                if not isinstance(d, dict) or not d.get("package"):
+                    raise ProfileError("%s: depends: each entry needs a package name (and optionally a commit)"
+                                       % os.path.join(p, PACKAGE_MANIFEST))
+                dep = str(d["package"])
+                if dep not in names:
+                    raise ProfileError("package %s depends on package %s, which is not given: add --package <the %s "
+                                       "checkout> (packages are never downloaded)"
+                                       % (self.package_name(p), dep, dep))
+                want = d.get("commit")
+                if want:
+                    have = _git_head(names[dep])
+                    want = str(want)
+                    if have is None:
+                        self.warnings.append("package %s depends on %s at commit %s; %s is no git work tree, so its "
+                                             "commit cannot be checked" % (self.package_name(p), dep, want, names[dep]))
+                    elif not (have.startswith(want) or want.startswith(have)):
+                        self.warnings.append("package %s depends on %s at commit %s; %s is at %s"
+                                             % (self.package_name(p), dep, want, names[dep], have))
 
     def _find(self, kind, rel):
         hits = [r for r in self.roots() if os.path.exists(os.path.join(r, rel))]
         if len(hits) > 1:
-            raise ProfileError("%s: both in the robot package %s and in Dora Nav %s; a package may not shadow a %s "
-                               "of Dora Nav, give it another name" % (rel, self.package, self.core, kind))
+            raise ProfileError("%s: found in %s; a package may not shadow a %s of Dora Nav or of another package, "
+                               "give it another name" % (rel, " and ".join(hits), kind))
         root = hits[0] if hits else self.core   # not found: the tree's path, so the loader's error names it
         return os.path.join(root, rel), root
 
@@ -220,8 +279,9 @@ class Layout(str):
                 os.path.join("modules", "_catalog", "spine", name + ".yaml")]
         hits = [(r, rel) for r in self.roots() for rel in rels if os.path.exists(os.path.join(r, rel))]
         if len({r for r, _ in hits}) > 1:
-            raise ProfileError("%s: both in the robot package %s and in Dora Nav %s; a package may not shadow a "
-                               "module of Dora Nav, give it another name" % (hits[0][1], self.package, self.core))
+            raise ProfileError("%s: found in %s; a package may not shadow a module of Dora Nav or of another "
+                               "package, give it another name"
+                               % (hits[0][1], " and ".join(sorted({r for r, _ in hits}, key=self.roots().index))))
         if len(hits) > 1:
             raise ProfileError("module %s: found twice (%s); a module is in modules/_catalog or modules/_catalog/spine, "
                                "not both" % (name, ", ".join(self.display(os.path.join(r, rel)) for r, rel in hits)))
@@ -238,13 +298,13 @@ class Layout(str):
         return os.path.join(self.workspace or self.core, "apps", apps_dir)
 
     def in_package(self, root):
-        return self.package is not None and os.path.abspath(root) == self.package
+        return os.path.abspath(root) in self.packages
 
     def display(self, path):
         """A path as messages name it: relative to the tree for the tree's files (as before packages existed),
         absolute for a package's."""
         path = os.path.abspath(path)
-        if self.package is not None and _inside(path, self.package):
+        if any(_inside(path, p) for p in self.packages):
             return path
         if _inside(path, self.core):
             return os.path.relpath(path, self.core)
@@ -254,6 +314,24 @@ class Layout(str):
 def as_layout(repo):
     """repo as a Layout (a plain path: the tree alone, as before packages existed)."""
     return repo if isinstance(repo, Layout) else Layout(repo)
+
+
+def _read_manifest(root):
+    import yaml
+    try:
+        with open(os.path.join(root, PACKAGE_MANIFEST)) as f:
+            return yaml.safe_load(f)
+    except (OSError, yaml.YAMLError):
+        return None
+
+
+def _git_head(path):
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
 def _inside(path, root):

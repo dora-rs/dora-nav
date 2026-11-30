@@ -83,9 +83,11 @@ def test_good_entry_loads(tmp_path):
 
 
 def test_duplicate_type_across_roots_is_an_error(tmp_path):
-    a = write_root(tmp_path, [good_entry()], "pkg")
-    b = write_root(tmp_path, [good_entry()], "core")
-    with pytest.raises(ProfileError, match="demo.x/v1.*both"):
+    e = good_entry()
+    e["name"] = "pkg.x/v1"
+    a = _with(write_root(tmp_path, [e], "pkg"), "pkg")
+    b = write_root(tmp_path, [e], "core")
+    with pytest.raises(ProfileError, match="pkg.x/v1.*both"):
         load_types([a, b])
 
 
@@ -94,13 +96,25 @@ def test_root_without_registry_is_skipped(tmp_path):
     assert "goal/v1" in load_types([str(tmp_path / "empty"), REPO])
 
 
-@pytest.mark.xfail(strict=True, reason="P1b: package types need the package prefix")
+def write_manifest(root, name):
+    with open(os.path.join(root, "dora_nav_package.yaml"), "w") as f:
+        f.write("package: %s\n" % name)
+
+
 def test_package_type_needs_the_package_prefix(tmp_path):
     e = good_entry()
     e["name"] = "esdf/v1"                    # no "<package>." prefix
     pkg = write_root(tmp_path, [e], "pkg")
-    with pytest.raises(ProfileError, match="prefix"):
+    write_manifest(pkg, "my-pkg")
+    with pytest.raises(ProfileError, match="must start with 'my_pkg.'"):
         load_types([pkg, REPO])
+    e["name"] = "my_pkg.esdf/v1"             # "-" of the package name is "_" in the prefix
+    assert "my_pkg.esdf/v1" in load_types([_with(write_root(tmp_path, [e], "pkg2"), "my-pkg"), REPO])
+
+
+def _with(root, name):
+    write_manifest(root, name)
+    return root
 
 
 def test_xyzi_layout_is_n_records_of_four_floats():

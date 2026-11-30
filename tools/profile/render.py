@@ -28,7 +28,7 @@ All are generated files: git-ignored, never edited. The dataflow's banner ("# re
 --out DIR       with --configs-only only: write them into DIR instead of apps/<apps_dir>/gen/ (sims and tests,
                 which so never touch the gen/ the robot runs from).
 --repo DIR      the DORA_NAV tree to read from and write into (default: the one holding this script).
---package DIR   a robot package outside the tree (profile_lib/layout.py, docs/INTEGRATION.md): its robots/, sites/ and
+--package DIR   (repeatable) a robot package outside the tree (profile_lib/layout.py, docs/INTEGRATION.md): its robots/, sites/ and
                 robots/_drivers/ are searched before the tree's; needs --workspace.
 --workspace DIR write the render into DIR/apps/<apps_dir>/ instead of the tree's apps/ (node paths then absolute):
                 the tree is only read.
@@ -275,7 +275,8 @@ def main(argv=None):
                         help="node configs and bridge.json only; unimplemented drivers are no error")
     parser.add_argument("--out", help="with --configs-only: write into OUT instead of apps/<apps_dir>/gen/")
     parser.add_argument("--repo", default=default_repo(), help="repository root (default: %(default)s)")
-    parser.add_argument("--package", help="robot package outside the tree (searched before it); needs --workspace")
+    parser.add_argument("--package", action="append", help="robot package outside the tree (searched before it); needs "
+                        "--workspace; repeat it to use several, searched in the order given, the tree last")
     parser.add_argument("--workspace", help="write into WORKSPACE/apps/<apps_dir>/ instead of the tree's apps/")
     parser.add_argument("--env-file", help="KEY=VALUE file for NAV_VIZ_CMD_GOAL_ENABLED (default: the environment)")
     args = parser.parse_args(argv)
@@ -321,7 +322,9 @@ def main(argv=None):
         return 1
     flow = [os.path.basename(p) for p, _ in files if p.endswith(DATAFLOW_SUFFIX)]
     in_gen = sum(1 for p, _ in files if os.path.dirname(p) == gen)
-    src = "%s (package %s)" % (args.robot, repo.package) if repo.package else "robots/%s" % args.robot
+    for w in repo.warnings:
+        print("render.py: warning: %s" % w, file=sys.stderr)
+    src = "%s (package %s)" % (args.robot, ", ".join(repo.packages)) if repo.package else "robots/%s" % args.robot
     print("render.py: %s%s -> %s%s (%d files), render id %s"
           % (src, " + sites/" + args.site if args.site else "", flow[0] + " + " if flow else "", gen, in_gen, rid))
     return 0

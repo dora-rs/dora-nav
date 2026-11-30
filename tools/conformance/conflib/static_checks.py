@@ -201,9 +201,9 @@ def run_static(repo, robot, site, work):
         files = render_outputs(repo, robot, site, env, configs_only=False)[1]
         dataflow = yaml.safe_load(files[0][1])          # the dataflow is the first file of a full render
         caches = []
-        if repo.package:                                # the core's own cache legitimately names /opt/ros (Go2)
+        for pkg in repo.packages:                       # the core's own cache legitimately names /opt/ros (Go2)
             for pat in ("build*", os.path.join("*", "build*")):       # top two levels
-                caches += glob.glob(os.path.join(repo.package, pat, "CMakeCache.txt"))
+                caches += glob.glob(os.path.join(pkg, pat, "CMakeCache.txt"))
         bad, missing, nbin, nscr = scan_no_ros(dataflow, os.path.dirname(files[0][0]), sorted(caches))
         if bad:
             return _r("static.no_ros", "FAIL", "; ".join(bad))

@@ -100,7 +100,8 @@ def _check_entry(e):
 def load_types(roots):
     """Read <root>/types/types.yaml of every root (a root without one is skipped); {name: entry}."""
     out, where = {}, {}
-    for root in roots:
+    roots = list(roots)
+    for i, root in enumerate(roots):
         path = os.path.join(root, REGISTRY)
         if not os.path.exists(path):
             continue
@@ -116,10 +117,22 @@ def load_types(roots):
             if name in out:
                 raise ProfileError("%s: %s.name: defined in both %s and %s; a type name is defined once"
                                    % (REGISTRY, name, where[name], root))
+            if i < len(roots) - 1:          # a package's (every root but the last, the core): <package>.<name>/vN
+                prefix = package_prefix(root)
+                if not name.startswith(prefix):
+                    raise ProfileError("%s: %s.name: a type of the package %s must start with %r (the package name "
+                                       "with - as _, then a dot); Dora Nav's own types are the core's"
+                                       % (os.path.join(root, REGISTRY), name, root, prefix))
             out[name], where[name] = e, root
-    # TODO(P1b): a type defined by a package root (every root but the last, the core) must carry the package
-    # prefix ("<package>.<name>/vN"); not enforced in P1a.
     return out
+
+
+def package_prefix(root):
+    """"<package>." for a package root: `package:` of its dora_nav_package.yaml (else the directory name), - as _."""
+    from .layout import _read_manifest
+    m = _read_manifest(root)
+    name = m.get("package") if isinstance(m, dict) else None
+    return "%s." % str(name or os.path.basename(os.path.abspath(root))).replace("-", "_")
 
 
 def type_accepts(produced, accepts):

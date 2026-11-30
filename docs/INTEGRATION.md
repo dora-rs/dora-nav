@@ -223,6 +223,8 @@ render.py: <包>/dora_nav_package.yaml: hunter-se-dora-node requires robot_profi
 - **路径**：包里驱动描述的相对路径（`node.path`、`config.default`、`double.program`）都相对包根。`node.path` 写一个不带 `/` 的名字时，按 PATH 查找，比如 pip 装出来的入口。
 - **输出**：渲染写到 `<工作区>/apps/<apps_dir>/`，数据流里的节点路径都是绝对路径；检查默认写到 `<工作区>/conformance/<车>/`。报告除了 Dora Nav 的版本，也记下包的路径和它自己的 git 版本（`meta.package_provenance`）。
 
+几个包一起用：`--package` 可以写多次（`render.py`、`run.py`），按给出的顺序查找，最后才查 Dora Nav；所有包和 Dora Nav 之间都不许重名（报错会列出全部命中的位置）。每个节点的路径相对于提供它的那个包。`dora_nav_package.yaml` 可以写 `depends: [{package: <名>, commit: <sha>}]`：依赖的包没给就报错，提交号不同只是警告（不会自动下载）。包自己的类型名要以 `<包名>.` 开头（包名里的 `-` 换成 `_`，如 `tracer_mini_dora_node.esdf/v1`）。报告里的 `meta.package_provenance` 是列表，每个包一项（包名、路径、git 版本、未提交的改动）。
+
 命令（在 Dora Nav 检出里运行）：
 
 ```bash

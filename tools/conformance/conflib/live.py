@@ -850,7 +850,7 @@ def add_parser(sub, repo):
                         "nav_logger directory")
     common.add_argument("--work", help="work directory holding live.json (default: $TMPDIR/conformance/<robot>)")
     common.add_argument("--repo", default=repo, help="repository root (default: %(default)s)")
-    common.add_argument("--package", help="robot package outside the tree holding --robot (docs/INTEGRATION.md)")
+    common.add_argument("--package", action="append", help="robot package outside the tree holding --robot (docs/INTEGRATION.md)")
     common.add_argument("--workspace", help="the package's workspace: work default <WORKSPACE>/conformance/<robot>")
     port = argparse.ArgumentParser(add_help=False)
     port.add_argument("--port", type=int, default=DEFAULT_PORT,
@@ -885,7 +885,7 @@ def add_parser(sub, repo):
     r.add_argument("--work", help="work directory holding live.json (default: $TMPDIR/conformance/<robot>)")
     r.add_argument("--check-report", help="the check report (default: <work>/report.json)")
     r.add_argument("--repo", default=repo, help="repository root (default: %(default)s)")
-    r.add_argument("--package", help="robot package outside the tree holding --robot")
+    r.add_argument("--package", action="append", help="robot package outside the tree holding --robot")
     r.add_argument("--workspace", help="the package's workspace: work default <WORKSPACE>/conformance/<robot>")
     p.set_defaults(fn=cmd_live)
     return p
