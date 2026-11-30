@@ -14,13 +14,23 @@ from render import load_profiles, main as render_main, render_outputs
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 
+MANIFEST = """manifest_version: 1
+package: test-pkg
+requires:
+  robot_profile: ">=1.0,<2"
+  driver_description: ">=1.0,<2"
+  chassis_contract: ">=1.0,<2"
+  sensor_formats: [XYZITRR]
+"""
+
+
 def make_package(tmp_path, driver="pkg_base", robot="pkgbot", node_path="pkgbot_node/chassis_node.py"):
     """A small robot package: the Hunter's profile and driver under new names, every path relative to the package."""
     pkg = tmp_path / "pkg"
     (pkg / "robots" / robot).mkdir(parents=True)
     (pkg / "robots" / "_drivers").mkdir(parents=True)
     (pkg / "sites" / "pkgsite").mkdir(parents=True)
-    (pkg / PACKAGE_MANIFEST).write_text("package: test-pkg\ndora_nav: any\n")
+    (pkg / PACKAGE_MANIFEST).write_text(MANIFEST)
     r = yaml.safe_load(open(os.path.join(REPO, "robots", "hunter_se", "robot.yaml")))
     r.update(robot=robot, robot_id=robot, apps_dir=robot, dataflow_name=robot + "-nav")
     r["chassis"]["driver"] = driver

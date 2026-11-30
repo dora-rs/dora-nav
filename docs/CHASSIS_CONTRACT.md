@@ -10,7 +10,7 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 
 ## 版本
 
-本文是约定的 **v1**。底盘驱动在驱动描述里声明它守的版本：`chassis_contract_version: 1`（`robots/_drivers/<驱动>.yaml`，只有底盘驱动有这个字段）。没写的按 v1 读（这个字段出现以前写的驱动描述），L0 的 `static.chassis_contract` 会提示补上；写了不认识的版本，档案加载就报错（L0 `static.profile` FAIL）。运动学和限值仍然只来自机器人档案（`kinematics`），里程计能力看驱动描述的 `node.outputs` 有没有 `odom`。约定改到不兼容时才升版本，生成器和一致性工具同时认新版本。
+**接口版本：`chassis_contract` 1.1**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。1.0 是原来的 v1；1.1 加了 `state` 里可选的 `rc`（2026-11-29）。小版本只加可选项，所以底盘驱动在驱动描述里只声明它守的**大版本**：`chassis_contract_version: 1`（`robots/_drivers/<驱动>.yaml`，只有底盘驱动有这个字段）。没写的按 v1 读（这个字段出现以前写的驱动描述），L0 的 `static.chassis_contract` 会提示补上；写了不认识的版本，档案加载就报错（L0 `static.profile` FAIL）。运动学和限值仍然只来自机器人档案（`kinematics`），里程计能力看驱动描述的 `node.outputs` 有没有 `odom`。约定改到不兼容时才升大版本，生成器和一致性工具同时认新版本；车型包在清单里写它需要的范围（例如用了 `rc` 的包写 `chassis_contract: ">=1.1,<2"`，`docs/INTEGRATION.md` 第 9 节）。
 
 ## 输入
 
@@ -28,7 +28,7 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 | `odom`（可选） | 里程计 JSON：`{"header":{"timestamp","seq","frame_id","child_frame_id"},"pose":{"position":{x,y,z},"orientation":{x,y,z,w}},"twist":{"linear":{...},"angular":{...}}}`。坐标系名不要和 Super-LIO 的 `odom` → `base_footprint` 重名（Tracer 用 `wheel_odom` → `wheel_base_footprint`）。现在的数据流不用它，只是留给以后 |
 | `state` | `{"armed":bool,"reason":str, ...}`，状态变化时立即发，平时至少每 0.2 s 一次。安全门（`cmd_gate` 的 `chassis` 输入）和黑匣子（`nav_logger`）读它。可以多带字段，比如 Tracer 的 `timestamp`、`mode`、`estop`、`control_mode`、`vehicle_state`、`error_code`、`battery_v`。可选的 `rc`（布尔，和车型无关）见下面。带 `error_code` 时 0 = 没故障（`run.py live preflight` 这样读）；硬件自己的状态码不是这个含义时（比如 Go2 的 100 表示能走），放在别的字段（Go2：`go2_error_code`） |
 
-**`rc`（可选，2026-11-29 加入，契约仍是 v1）**：`true` = 有人用遥控器接管了底盘（车由遥控器开，导航不能动它），`false` = 没有。驱动按自己硬件的码表换算：Tracer（`tracer_agilex`）是 `control_mode` 3（ugv_sdk 的 `CONTROL_MODE_RC`），Hunter SE（`hunter_v2`）是 `control_mode` 2（实车测得；3 也按遥控），参考车 `ref_ackermann` 是 2。硬件说不清（没有遥控器、没有模式反馈）或还没收到底盘的模式时**不带**这个字段，不要猜。`control_mode` 等原始字段照旧带，它们的含义因车而异；Studio 等上层只认 `rc`，不按某一台车的码表解释 `control_mode`。带了 `rc` 就必须是布尔（L1 `C2.rc_flag`），并且遥控接管时要报 `true`、松开后报回 `false`（L1 `C7.rc_override`）。
+**`rc`（可选，2026-11-29 加入，约定 1.1）**：`true` = 有人用遥控器接管了底盘（车由遥控器开，导航不能动它），`false` = 没有。驱动按自己硬件的码表换算：Tracer（`tracer_agilex`）是 `control_mode` 3（ugv_sdk 的 `CONTROL_MODE_RC`），Hunter SE（`hunter_v2`）是 `control_mode` 2（实车测得；3 也按遥控），参考车 `ref_ackermann` 是 2。硬件说不清（没有遥控器、没有模式反馈）或还没收到底盘的模式时**不带**这个字段，不要猜。`control_mode` 等原始字段照旧带，它们的含义因车而异；Studio 等上层只认 `rc`，不按某一台车的码表解释 `control_mode`。带了 `rc` 就必须是布尔（L1 `C2.rc_flag`），并且遥控接管时要报 `true`、松开后报回 `false`（L1 `C7.rc_override`）。
 
 `reason` 是一个短词，说明为什么是现在这个状态，比如 `disarm`、`estop`、`rc_override`、`base_fault`、`base_silent`、`upstream_lost`、`arm_refused:<原因>`。安全门在底盘撤防时发取消，理由写成 `chassis:<reason>`，目标续行节点不会再重发这个目标。
 

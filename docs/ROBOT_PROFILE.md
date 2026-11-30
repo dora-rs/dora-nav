@@ -2,6 +2,8 @@
 
 DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写一处，一个场地的地图只写一处，生成器 `tools/profile/render.py` 由它们生成数据流、每个节点的配置、可视化桥的配置和开机参数。节点照旧读自己的配置文件；共用的导航模块、开机脚本和 Studio 都不按车改。
 
+**接口版本：`robot_profile` 1.0（档案和场地）、`driver_description` 1.0（驱动描述）、`bridge_json` 1.0（生成的 `bridge.json`）**（`contracts/versions.yaml`；什么时候升小版本、大版本，见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。车型包在清单里声明它需要的范围（`docs/INTEGRATION.md` 第 9 节）。
+
 接入一台新车的完整步骤和两个真车例子：`docs/INTEGRATION.md`。底盘节点要守的接口：`docs/CHASSIS_CONTRACT.md`。（设计过程的记录在 `docs/superpowers/specs/2026-11-24-robot-profile-design.md`，字段和行为以本文为准。）
 
 ## 文件
@@ -111,6 +113,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `sim2d.json` | `map_yaml`、`start`、`footprint`、`sensor_xy`、`cmd_timeout_s`，阿克曼车还有 `kinematics: {type, wheelbase, max_steering_angle}`（仿真按单车模型积分，δ = atan(L·w / v) 限幅到最大转向角，v ≈ 0 时不动） | 场地 `map.grid_yaml`；场地 `start_pose`（`[x, y, yaw_deg]`，仿真从冷启动位姿出发，不是手写文件的 P5 原点）；`base.footprint`；`sensors.lidar.mount` 的 xy；`chassis.json` 的 `cmd_timeout_s`（没有就用默认 0.5）。可选的 `modules.sim2d`（`actuator`、`pose_error`、`self_points` 三组，见下）原样写进 `sim2d.json`；写了 `obstacles.self_filter_margin` 时另有 `scan: {self_filter}`（和 `cloud_to_scan.json` 同一个多边形）；都不写时文件和以前逐字节相同 |
 | `bridge.json` | `robot_id`、`map_yaml`、`map_pcd`、`footprint`、`robot_model*` | 档案和场地；模型的 sha256 由生成器算 |
 | | `cmd.goal_enabled` | 只有环境里 `NAV_VIZ_CMD_GOAL_ENABLED=1` 时为 true |
+| | `format` | 这个文件的格式版本，`contracts/versions.yaml` 的 `bridge_json`（现在 `"1.0"`）。Studio 的 nav 桥读到它不认识的大版本就拒绝启动；没有 `format`（R1 以前生成的）照读 |
 
 ## 场地档案 `site.yaml`
 
@@ -178,7 +181,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `implemented` | `false` 时生成数据流会拒绝（"driver X is not implemented"），`--configs-only` 照常 |
 | `node` | 数据流里的节点块：`id`（雷达和 IMU 写；底盘的 id 是档案的 `chassis.node_id`；雷达、IMU、底盘的 id 互不相同）、`path`、`restart_policy`、`restart_delay`、`max_restart_delay`、`args`、`env`、`inputs`、`outputs`。占位符：`@GEN@`（`gen`）、`@LIDAR@`、`@CHASSIS@`（两个节点的 id）、`@IMU@`（IMU 节点的 id：有 `sensors.imu` 时是它，没有时是雷达的 id，因为 IMU 就是雷达的 `imu` 输出）。未知字段报错 |
 | `config` | 节点配置怎么生成：`default`（默认配置，相对仓库）、`from_profile`（`配置里的路径: 档案字段`，列表元素写 `[0]` 或 `[*]`）、`required_params`（底盘：`chassis.params` 必须有的键；IMU：`sensors.imu.params` 必须有的键）。没写 `config` 的驱动不生成配置文件；已实现的驱动必须有 |
-| `chassis_contract_version` | 只有底盘驱动写：它守的 `docs/CHASSIS_CONTRACT.md` 版本，现在只有 `1`。没写按 1 读（L0 `static.chassis_contract` 提示补上），写了别的值档案加载报错 |
+| `chassis_contract_version` | 只有底盘驱动写：它守的 `docs/CHASSIS_CONTRACT.md` 的**大版本**，现在只有 `1`（约定现在是 1.1，小版本只加可选项，所以驱动只写大版本）。没写按 1 读（L0 `static.chassis_contract` 提示补上），写了别的值档案加载报错 |
 | `bringup_link_param` | 底盘：`chassis.params` 里哪个参数是开机要等 UP 的网口（Tracer：`port`） |
 | `double` | 底盘：一致性测试（`tools/conformance`）用的硬件替身。`program`（相对仓库）、`args`、`bind.params`（测试时覆盖 `chassis.params` 的每个键，不许等于真实值）、`requires`（现在只认 `vcan0`）、`events`（`{事件: 驱动对它报的 reason}`，reason 互不相同）、`not_ready`（至少 `no_feedback`）。只是测试用，不进生成结果。详见 `docs/ROBOT_KIT.md` 的 3b |
 
@@ -272,7 +275,7 @@ ctest --test-dir <构建目录>                                  # 节点单元�
 - `test_golden_configs.py`：`tracer_mini` + `garage_20261121` 生成的每个节点配置和 `tests/golden/tracer_mini/` 里档案化以前的手写文件**语义相等**：解析后比较，忽略以 `_` 开头的键，数值差 ≤ 1e-6。允许的差别只有两项，测试里单独列出：
   - `super_lio` 的 `odom_robo` 平移：以前的 (0.041, 0.023, 0.370) 是从 URDF 四舍五入来的，派生值是 (0.041, 0.02329, 0.36988)，按 1 mm 比较；
   - 任务 1 新加的键（`pure_pursuit` 的 `min_linear_vel`、`final_heading_*`，hdl 的 `imu.acceleration_unit`）只能出现在生成结果里，而且必须是代码默认值。
-- `test_golden_dataflow.py`：生成的数据流和以前的 `tracer_nav.yml` 逐个节点比较（id、可执行路径、环境变量、输入来源和队列、输出、重启策略），只允许配置路径改成 `gen/…`，以及 `super_lio`、`loc_refine`、`loc_trust`、`cloud_to_scan` 多了 `args`；`bridge.json` 在 `NAV_VIZ_CMD_GOAL_ENABLED=1` 下等于车上装的桥配置（模型字段除外）；`bringup.env` 的值；命令行、一组写入、render id。
+- `test_golden_dataflow.py`：生成的数据流和以前的 `tracer_nav.yml` 逐个节点比较（id、可执行路径、环境变量、输入来源和队列、输出、重启策略），只允许配置路径改成 `gen/…`，以及 `super_lio`、`loc_refine`、`loc_trust`、`cloud_to_scan` 多了 `args`；`bridge.json` 在 `NAV_VIZ_CMD_GOAL_ENABLED=1` 下等于车上装的桥配置（模型字段和 R1 加的 `format` 除外）；`bringup.env` 的值；命令行、一组写入、render id。
 - `test_schema.py`、`test_geometry.py`：字段校验；位姿复合、求逆和带转角的安装（Go2 的 15° 俯仰按 4×4 矩阵手算比对）。
 - `test_go2_draft.py`：Go2 档案（第一期是草稿，第二期起是 Go2 套件的档案）能通过校验，`--configs-only` 生成全部节点配置，包括 `chassis.json`（链路参数来自档案，`max_v`、`max_w` 来自 `kinematics`），斜装雷达一路带到 hdl 和 super_lio（hdl 的 `lidar_to_base_link` 俯仰是 −0.2618）；生成的 `pure_pursuit.json` 打开碰撞检查、有停车区，安全项和 Tracer 相同（`go2_draft_has_collision_stop`）。完整生成拒绝未实现的驱动由 `test_golden_dataflow.py`（`tracer_agilex`）测。
 - `test_switch.py`：以前的手写配置只在 `tests/golden/tracer_mini/`；节点不带参数时读模块的中性默认文件；gtest 读基准文件；仿真读 `apps/sim_gen/`。

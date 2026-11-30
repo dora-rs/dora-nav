@@ -139,9 +139,13 @@ def module_map(v):
     return v
 
 
+KINEMATICS_TYPES = ("differential", "ackermann")
+DRIVER_KINDS = ("chassis", "lidar", "imu")
+
+
 def kinematics_type(v):
     string(v)
-    if v not in ("differential", "ackermann"):
+    if v not in KINEMATICS_TYPES:
         raise _Fail("kinematics type %r is not implemented (expected 'differential' or 'ackermann')" % v)
     return v
 
@@ -353,7 +357,7 @@ SITE_SPEC = {
 
 DRIVER_SPEC = {
     "name": Field(string, required=True),
-    "kind": Field(lambda v: _one_of(v, ("chassis", "lidar", "imu")), required=True),
+    "kind": Field(lambda v: _one_of(v, DRIVER_KINDS), required=True),
     "implemented": Field(boolean, required=True),
     "node": Field(mapping, required=True),
     # lidar drivers (required there, refused elsewhere): the point cloud wire format of their pointcloud output;

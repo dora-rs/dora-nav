@@ -12,7 +12,9 @@ queue_size, outputs, restart policy: every key of every node). Allowed differenc
     status inputs (goal_status, pose, trust, gate, chassis) and the cancel_request output; cmd_gate gets the
     cancel_request input. Nothing else of the Tracer's dataflow changes.
 bridge.json equals the installed config with NAV_VIZ_CMD_GOAL_ENABLED=1, except the robot_model_* keys (new; the
-bridge of today ignores them) and keys starting with "_".
+bridge of today ignores them), keys starting with "_" and FORMAT_ADDED: "format" (R1, 2026-11-30), the file's format
+version from contracts/versions.yaml bridge_json; Studio's bridge ignores it before R1 and checks its major after.
+bridge_installed.json stays the byte copy of the car's file (which has no "format").
 """
 import copy
 import hashlib
@@ -32,6 +34,7 @@ import render as render_cli
 from profile_lib.render_configs import render_configs
 from profile_lib.render_dataflow import render_bridge, render_bringup_env, render_dataflow
 from profile_lib.schema import ProfileError, load_robot, load_site
+from profile_lib import versions as versions_mod
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 GOLDEN = os.path.join(REPO, "tests", "golden", "tracer_mini")
@@ -124,7 +127,7 @@ def bringup(text):
 @pytest.fixture
 def repo(tmp_path):
     root = tmp_path / "repo"
-    for rel in ("robots", "sites", os.path.join("tools", "profile", "templates")):
+    for rel in ("robots", "sites", "contracts", os.path.join("tools", "profile", "templates")):
         shutil.copytree(os.path.join(REPO, rel), str(root / rel))
     for dirpath, dirnames, _ in os.walk(os.path.join(REPO, "modules")):
         if os.path.basename(dirpath) == "config":
@@ -337,7 +340,17 @@ def test_bad_driver_node_block_names_file_and_field(repo, name, path, value, fie
 # --- bridge.json ---
 
 def comparable(bridge):
-    return {k: v for k, v in bridge.items() if not k.startswith("_") and not k.startswith("robot_model_")}
+    """bridge.json without the allowed differences; FORMAT_ADDED: "format" must be the bridge_json version."""
+    if "format" in bridge:
+        assert bridge["format"] == versions_mod.load_versions(REPO)["interfaces"]["bridge_json"]["version"].__str__()
+    return {k: v for k, v in bridge.items()
+            if not k.startswith("_") and not k.startswith("robot_model_") and k != "format"}
+
+
+def test_bridge_has_its_format_version():                  # FORMAT_ADDED (R1)
+    got = render_bridge(tracer(), site(), {}, REPO)
+    assert got["format"] == "1.0"
+    assert "format" not in parse_file(os.path.join(GOLDEN, "bridge_installed.json"))
 
 
 def test_bridge_matches_installed_when_enabled():

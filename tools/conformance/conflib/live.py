@@ -812,6 +812,8 @@ def _dispatch(a):
         a.repo = Layout(os.path.abspath(str(a.repo)), getattr(a, "package", None), getattr(a, "workspace", None))
     except ProfileError as e:
         raise EnvError(str(e))
+    for w in a.repo.warnings:          # the package manifest's (no compatibility range declared...)
+        print("run.py: warning: %s" % w, file=sys.stderr)
     base = os.path.join(a.repo.workspace, "conformance") if a.repo.workspace else \
         os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance")
     a.work = os.path.abspath(a.work or os.path.join(base, a.robot))

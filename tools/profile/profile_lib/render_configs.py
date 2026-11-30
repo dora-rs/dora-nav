@@ -56,6 +56,7 @@ ACKERMANN_DEFAULTS = {
 _SIM2D_DEFAULT = "modules/simulation/sim2d_dora/config/sim2d_default.json"
 _DRIVERS = {"chassis": "chassis.json", "lidar": "lidar.json", "imu": "imu.json"}   # driver kind -> file in gen/
 DRIVERS_DIR = os.path.join("robots", "_drivers")
+DRIVER_CONFIG_KEYS = ("default", "from_profile", "required_params")   # a driver description's config: section
 
 
 _PLANNERS = {   # kinematics type -> (module name, node binary relative to the build directory)
@@ -463,7 +464,7 @@ def _render_driver(kind, name, field, robot, site, repo):
         raise ProfileError("%s: config.default: expected the default config file (relative to the root holding the "
                            "description: the repository, or the robot package)" % dfile)
     for key in cfg:
-        if key not in ("default", "from_profile", "required_params"):
+        if key not in DRIVER_CONFIG_KEYS:
             raise ProfileError("%s: config.%s: unknown field" % (dfile, key))
     from_profile = cfg.get("from_profile") or {}
     required = cfg.get("required_params") or []

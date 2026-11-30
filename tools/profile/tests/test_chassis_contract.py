@@ -18,7 +18,7 @@ CHASSIS = ("tracer_agilex", "go2_twist", "ref_ackermann", "hunter_v2")
 def copy_repo(tmp_path):
     root = tmp_path / "repo"
     ignore = shutil.ignore_patterns("__pycache__", ".pytest_cache")
-    for rel in ("robots", "sites", os.path.join("tools", "profile")):
+    for rel in ("robots", "sites", "contracts", os.path.join("tools", "profile")):
         shutil.copytree(os.path.join(REPO, rel), root / rel, ignore=ignore)
     for dirpath, dirnames, _ in os.walk(os.path.join(REPO, "modules")):
         if os.path.basename(dirpath) == "config":

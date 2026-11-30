@@ -41,8 +41,8 @@ from conflib.chassis_suite import run_chassis  # noqa: E402
 from conflib.kit import KitError, load_kit  # noqa: E402
 from conflib.live import _STOP_SIGNALS, _quiet, _set_handler, _stop_handler  # noqa: E402
 from conflib.live import add_parser as add_live_parser  # noqa: E402
-from conflib.report import (EnvError, apply_exceptions, level_reached, provenance, summary,  # noqa: E402
-                            write_report)
+from conflib.report import (EnvError, apply_exceptions, level_reached, package_provenance, provenance,  # noqa: E402
+                            summary, write_report)
 from conflib.selftest import SITE as SELFTEST_SITE  # noqa: E402
 from conflib.selftest import print_progress, run_selftest  # noqa: E402
 from conflib.sim_suite import run_sim  # noqa: E402
@@ -69,9 +69,12 @@ def layout_of(args):
     from profile_lib.layout import Layout
     from profile_lib.schema import ProfileError
     try:
-        return Layout(os.path.abspath(args.repo), getattr(args, "package", None), getattr(args, "workspace", None))
+        layout = Layout(os.path.abspath(args.repo), getattr(args, "package", None), getattr(args, "workspace", None))
     except ProfileError as e:
         raise EnvError(str(e))
+    for w in layout.warnings:          # the package manifest's (no compatibility range declared...)
+        print("run.py: warning: %s" % w, file=sys.stderr)
+    return layout
 
 
 def cmd_check(args):
@@ -103,9 +106,8 @@ def cmd_check(args):
     print(summary(results))
     meta = {"robot": args.robot, "site": args.site, "requested_level": args.level, "repo": repo.core,
             "exceptions": exceptions, "time": time.time(), "provenance": provenance(repo.core)}
-    if repo.package:                   # the package's own version: its git head and every uncommitted path in it
-        meta.update(package=repo.package, workspace=repo.workspace,
-                    package_provenance=provenance(repo.package, paths=()))
+    if repo.package:                   # the package's own version (git head, uncommitted paths) and what it requires
+        meta.update(package=repo.package, workspace=repo.workspace, package_provenance=package_provenance(repo))
     report = args.report or os.path.join(work, "report.json")
     try:
         os.makedirs(os.path.dirname(os.path.abspath(report)), exist_ok=True)

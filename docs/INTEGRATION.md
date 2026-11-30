@@ -157,23 +157,65 @@ python3 tools/conformance/run.py check --robot ref_ackermann --site sim_box_3p2x
 | 场地 | `sites/area_3p2x4p6_20261127`（地图在车上那台机器） | `sites/garage_20261121`（同上） |
 | L1 / L2 | `run.py check --robot hunter_se --site <场地> --level 2` | `run.py check --robot tracer_mini --site <场地> --level 2` |
 | 实车 | L4 的 A′、B、C 到过，掉头 D 还没到 | L4 通过（`kit.yaml` 的 `claims: 4`） |
-| 仓库外的版本 | 机器人包 `agilex-hunter-dora-node`（第 9 节） | — |
+| 仓库外的版本 | 机器人包 `hunter-se-dora-node`（原名 `agilex-hunter-dora-node`，第 9 节） | — |
 
 ## 9. 在仓库外接入：机器人包
 
 前面几节都把这台车的文件放进 Dora Nav 的源码树。也可以完全放在仓库外：做一个**机器人包**，Dora Nav 固定在某个版本、只读，所有生成物和报告写进你自己的**工作区**（计划 `docs/superpowers/plans/2026-11-29-robot-package-plan.md`）。
 
-包的布局和 Dora Nav 同构，根目录有 `dora_nav_package.yaml` 作为标记：
+包的布局和 Dora Nav 同构，根目录有清单 `dora_nav_package.yaml`：
 
 ```
 <包>/
-  dora_nav_package.yaml           # 包名、依赖的 Dora Nav 版本、底盘契约版本
+  dora_nav_package.yaml           # 清单：包名、需要的接口版本（requires）、验收记录（verified）、提供什么（provides）
   robots/<车>/robot.yaml, kit.yaml
   robots/_drivers/<驱动>.yaml
   sites/<场地>/site.yaml
   <python 包>/                    # 厂商 SDK 封装（client）、底盘适配器节点、替身
   nodes/                          # dora 和一致性工具启动用的入口脚本
 ```
+
+### 清单 `dora_nav_package.yaml`
+
+**接口版本：`package_manifest` 1.0**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。例子（Hunter 包）：
+
+```yaml
+manifest_version: 1                 # 清单格式（package_manifest 的大版本；"1.0" 也行）
+package: hunter-se-dora-node
+requires:                           # 兼容范围：Dora Nav 在读包里任何档案之前检查
+  robot_profile: ">=1.0,<2"
+  driver_description: ">=1.0,<2"
+  chassis_contract: ">=1.1,<2"      # 用了可选的 rc（约定 1.1）
+  sensor_formats: [XYZITRR]         # 用到的传感器格式（contracts/sensor_formats.md），Dora Nav 必须有
+verified:                           # 验收记录：可复现，不参与兼容判断
+  - core: {repo: https://github.com/bobdingAI/DORA_NAV-private, commit: 1df5cae50b7a96ff1eff299d63ac835d3f7bc96d}
+    package_commit: 404b86a…
+    date: 2026-11-30
+    levels: "L0-L2 (sim), L4 real car partial"
+    report: <路径或说明>
+provides:
+  robots: [agilex_hunter_se]
+  drivers: [agilex_hunter_v2]
+  sites: [agilex_hunter_lab_20261127]
+```
+
+| 键 | 必填 | 说明 |
+|---|---|---|
+| `manifest_version` | 是 | 清单格式。大版本要和 Dora Nav 的 `package_manifest` 相同，小版本不能比它新 |
+| `package` | 是 | 包名（仓库名） |
+| `requires` | 是 | 每个用到的接口的范围：`robot_profile`、`driver_description`、`chassis_contract`、`nav_api`、`bridge_json` 写 `">=a.b,<c"` 这样的范围（逗号分隔，`>=`、`>`、`<=`、`<`、`==`；不写上限会警告）；`sensor_formats` 写格式名列表。至少写包里实际有的东西：档案（`robot_profile`）、驱动描述（`driver_description`）、底盘驱动（`chassis_contract`）、雷达的点云格式（`sensor_formats`） |
+| `verified` | 否 | 验收过的组合：`core: {repo, branch?, commit}`、`package_commit`、`date`、`levels`、`report`。只是记录 |
+| `provides` | 否 | 包里的 `robots`、`drivers`、`sites` |
+
+**检查：** `render.py`、`run.py check`、`run.py live` 带 `--package` 时，第一步读清单、按 `contracts/versions.yaml` 比版本，然后才读包里的档案、场地和驱动描述。不合就退出（`render.py` 退出码 2，`run.py` 2），报错写明两边的版本，例如：
+
+```
+render.py: <包>/dora_nav_package.yaml: hunter-se-dora-node requires robot_profile >=1.1,<2; this Dora Nav provides robot_profile 1.0 (contracts/versions.yaml). Use a newer Dora Nav or an older package.
+```
+
+**老格式**（没有 `manifest_version`：顶层 `dora_nav: {repo, branch, commit}`、`chassis_contract_version`）照读：`dora_nav` 当作一条验收记录，`chassis_contract_version: N` 当作 `chassis_contract: ">=N.0,<N+1"`，另给警告"没声明兼容范围"。R1 以前的 Dora Nav（比如 `aefa432`、`fd24411`）不看清单里的版本：新格式的包拿给它们，碰到新字段仍然只报 `unknown field`，所以包的 README 写明"需要 R1 之后的 Dora Nav"。
+
+一致性报告记两边的版本：`meta.provenance.interfaces`（Dora Nav 的接口版本）、`meta.package_provenance.requires`（包要的范围）和 `manifest_version`。
 
 规则：
 - **查找**：档案、场地、驱动描述先在包里找，再在 Dora Nav 里找，所以 Dora Nav 自带的雷达、IMU 驱动可以直接复用。包里和 Dora Nav 有同名的，直接报错，包不能覆盖 Dora Nav 的东西。
@@ -189,7 +231,7 @@ cd <工作区>/apps/<apps_dir> && dora start <dataflow_name>.gen.yml --name <dat
 python3 tools/conformance/run.py live preflight --robot <车> --package <包> --workspace <工作区>
 ```
 
-例子：`agilex-hunter-dora-node`（Hunter SE），按 `agibot-d1-dora-node` 的结构组织：
+例子：`hunter-se-dora-node`（Hunter SE，原名 `agilex-hunter-dora-node`），按 `agibot-d1-dora-node` 的结构组织：
 - `agilex_hunter_node/client/`：CAN V2 编解码、SocketCAN 收发、转向几何；
 - `chassis_node.py`：底盘适配器；
 - `double/`：替身；

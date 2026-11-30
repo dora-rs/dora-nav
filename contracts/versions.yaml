@@ -1,0 +1,55 @@
+# Interface versions of this Dora Nav: the one place the core declares them (rules: contracts/README.md; history:
+# contracts/CHANGELOG.md). Read by tools/profile/profile_lib/versions.py: render.py / run.py --package check a robot
+# package's `requires` (dora_nav_package.yaml) against these before any of its files is parsed; bridge.json gets its
+# "format" from bridge_json; reports record them (meta.provenance.interfaces).
+#
+# version      MAJOR.MINOR. Minor +1: an optional field, an enum value, an optional command or output. Major +1: a
+#              field removed or renamed, optional made required, a meaning or a unit changed. Only the current major
+#              is supported.
+# fingerprint  16 hex digits over the field table and enum values in code (versions.field_tables), or null: no field
+#              table in code, the document is the contract. tools/profile/tests/test_versions.py fails when the
+#              code's fields change and this file does not: bump the version, add a CHANGELOG entry, then the new
+#              fingerprint.
+# doc          the document; its head names the same version (checked by test_versions.py).
+interfaces:
+  robot_profile:                   # robots/<robot>/robot.yaml, sites/<site>/site.yaml
+    version: "1.0"
+    owner: DORA_NAV
+    doc: docs/ROBOT_PROFILE.md
+    fingerprint: "65cd02f2a46a018a"
+  driver_description:              # robots/_drivers/<driver>.yaml
+    version: "1.0"
+    owner: DORA_NAV
+    doc: docs/ROBOT_PROFILE.md
+    fingerprint: "2a5feb1b4a95540d"
+  chassis_contract:                # the chassis node's inputs and outputs; drivers declare the major
+    version: "1.1"                 # (chassis_contract_version: 1). 1.0 = the original v1, 1.1 = the optional rc
+    owner: DORA_NAV
+    doc: docs/CHASSIS_CONTRACT.md
+    fingerprint: null
+  sensor_formats:                  # wire formats of the lidar and IMU outputs (point_format of a lidar driver)
+    version: "1.0"
+    owner: DORA_NAV
+    doc: contracts/sensor_formats.md
+    formats: {MID360: "1.0", XYZITRR: "1.0", XYZI: "1.0", IMU_JSON: "1.0"}
+    fingerprint: "2bd70915d31d5fb0"
+  nav_api:                         # nav_command's UDP interface (replies carry "v": the major)
+    version: "1.0"
+    owner: DORA_NAV
+    doc: docs/NAV_API.md
+    fingerprint: null
+  package_manifest:                # dora_nav_package.yaml (manifest_version)
+    version: "1.0"
+    owner: DORA_NAV
+    doc: docs/INTEGRATION.md
+    fingerprint: "16a4b60173e47716"
+  bridge_json:                     # the generated gen/bridge.json ("format"; Studio's nav bridge checks the major)
+    version: "1.0"
+    owner: DORA_NAV
+    doc: docs/ROBOT_PROFILE.md
+    fingerprint: "a8d016533b203b49"
+  dviz_protocol:                   # Studio's nav bridge <-> panel; owned by dorobot-studio (PROTOCOL_VERSION in
+    version: "1.0"                 # crates/dviz-protocol); recorded here as the version this Dora Nav was checked with
+    owner: dorobot-studio
+    doc: dorobot-studio crates/dviz-protocol
+    fingerprint: null

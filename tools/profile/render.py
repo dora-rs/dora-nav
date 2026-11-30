@@ -274,7 +274,9 @@ def main(argv=None):
         parser.error("--out DIR needs --configs-only (a full render writes apps/<apps_dir>/gen/, which the dataflow "
                      "names)" if not args.configs_only else "--out: empty directory name")
     try:
-        repo = Layout(os.path.abspath(args.repo), args.package, args.workspace)
+        repo = Layout(os.path.abspath(args.repo), args.package, args.workspace)   # checks the package's versions first
+        for w in repo.warnings:
+            print("render.py: warning: %s" % w.replace("\n", " "), file=sys.stderr)
         env = declared_env(args.env_file, os.environ)
         gen, files, rid = render_outputs(repo, args.robot, args.site, env, args.configs_only, args.out,
                                          args.flow, args.map_dir, args.log_dir)

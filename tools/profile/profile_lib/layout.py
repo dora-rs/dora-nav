@@ -15,12 +15,152 @@ Relative paths in a driver description are relative to the root that holds it. I
 historical convention (relative to apps/<apps_dir>/, where dora runs the dataflow) and config.default /
 double.program are relative to the tree root; in a package every one of them, node.path included, is relative to
 the package root. A render into a workspace writes absolute node paths, since the dataflow no longer sits in the
-tree's apps/ (render_dataflow.node_path). Without a package and a workspace everything is as before."""
+tree's apps/ (render_dataflow.node_path). Without a package and a workspace everything is as before.
+
+The package's manifest (dora_nav_package.yaml, read_manifest) is read and its `requires` checked against the core's
+interface versions (contracts/versions.yaml, profile_lib/versions.py) when the Layout is made, so before any profile,
+site or driver file of the package is parsed: a package that needs a newer profile format gets a version error that
+names both versions, not an `unknown field`."""
 import os
 
-from .schema import ProfileError
+import yaml
 
-PACKAGE_MANIFEST = "dora_nav_package.yaml"   # marks a robot package's root (name, the Dora Nav version it pins)
+from .schema import ProfileError
+from .versions import REQUIRABLE, check_requires, has_upper_bound, load_versions, parse_range, parse_version
+
+PACKAGE_MANIFEST = "dora_nav_package.yaml"   # marks a robot package's root: its name, the interface versions it
+                                             # needs (requires), the Dora Nav commits it was accepted with (verified)
+# manifest format 1.0 (docs/INTEGRATION.md section 9): section -> its keys (fingerprinted, contracts/versions.yaml)
+MANIFEST_KEYS = {
+    "": ("manifest_version", "package", "requires", "verified", "provides"),
+    "requires": REQUIRABLE,
+    "verified[]": ("core", "package_commit", "date", "levels", "report"),
+    "verified[].core": ("repo", "branch", "commit"),
+    "provides": ("robots", "drivers", "sites"),
+}
+# before manifest_version (the M2 packages, 2026-11-29): package, dora_nav {repo, branch, commit},
+# chassis_contract_version, provides; read as one verified record, with a warning (no compatibility range)
+OLD_MANIFEST_KEYS = ("package", "name", "dora_nav", "chassis_contract_version", "provides")
+
+
+def read_manifest(package, core):
+    """<package>/dora_nav_package.yaml, checked against the core's interface versions before anything else of the
+    package is read: {"manifest_version": "M.m" or None (the old format), "package": name, "requires": {interface:
+    "range"}, "verified": [...], "provides": {...}, "warnings": [str]}. ProfileError on a malformed manifest, a
+    manifest format this core does not read, or an interface version the core does not provide."""
+    path = os.path.join(package, PACKAGE_MANIFEST)
+    try:
+        with open(path) as f:
+            data = yaml.safe_load(f)
+    except OSError as e:
+        raise ProfileError("%s: (file): cannot read: %s" % (path, e.strerror))
+    except yaml.YAMLError as e:
+        raise ProfileError("%s: (file): invalid YAML: %s" % (path, str(e).replace("\n", " ")))
+
+    def fail(field, reason):
+        raise ProfileError("%s: %s: %s" % (path, field, reason))
+
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        fail("(file)", "top level must be a mapping")
+    versions = load_versions(core)
+    core_manifest = versions["interfaces"]["package_manifest"]["version"]
+    if "manifest_version" not in data:
+        return _old_manifest(data, path, fail, versions)
+    try:
+        mv = parse_version(data["manifest_version"], "manifest_version")
+    except ValueError as e:
+        fail("manifest_version", str(e))
+    name = data.get("package")
+    who = name if isinstance(name, str) and name else os.path.basename(package.rstrip(os.sep))
+    if mv.major != core_manifest.major or mv > core_manifest:
+        fail("manifest_version", "%s uses manifest format %s; this Dora Nav reads %d.0 to %s (contracts/versions.yaml). "
+             "%s" % (who, mv, core_manifest.major, core_manifest,
+                     "Use a newer Dora Nav or an older package." if mv > core_manifest
+                     else "Use an older Dora Nav or a newer package."))
+    for key in data:
+        if key not in MANIFEST_KEYS[""]:
+            fail(key, "unknown field (manifest format %s: %s)" % (mv, ", ".join(MANIFEST_KEYS[""])))
+    if not isinstance(name, str) or not name:
+        fail("package", "expected the package's name, got %r" % (name,))
+    req = data.get("requires")
+    if not isinstance(req, dict) or not req:
+        fail("requires", "missing: the interface versions this package needs, e.g. robot_profile: \">=1.0,<2\" "
+             "(docs/INTEGRATION.md section 9)")
+    requires, parsed, warnings = {}, {}, []
+    for key, value in req.items():
+        if key not in REQUIRABLE:
+            if key in versions["interfaces"] or not isinstance(key, str):
+                fail("requires." + str(key), "not an interface a package can require (%s)" % ", ".join(REQUIRABLE))
+            fail("requires." + key, "%s requires an interface %r this Dora Nav does not provide (%s: %s). Use a "
+                 "newer Dora Nav or an older package." % (name, key, "contracts/versions.yaml",
+                                                         ", ".join(REQUIRABLE)))
+        if key == "sensor_formats":
+            if not isinstance(value, list) or not value or any(not isinstance(v, str) for v in value):
+                fail("requires.sensor_formats", "expected a list of format names, e.g. [XYZITRR], got %r" % (value,))
+            parsed[key], requires[key] = list(value), list(value)
+            continue
+        try:
+            rng = parse_range(value, "requires." + key)
+        except ValueError as e:
+            fail("requires." + key, str(e))
+        if not has_upper_bound(rng):
+            warnings.append("%s: requires.%s %s has no upper bound: a later major of %s may not work with this "
+                            "package (write e.g. \"%s,<%d\")" % (path, key, value, key, value,
+                                                                   versions["interfaces"][key]["version"].major + 1))
+        parsed[key], requires[key] = rng, " ".join(value.split())
+    verified = data.get("verified") or []
+    if not isinstance(verified, list) or any(not isinstance(v, dict) for v in verified):
+        fail("verified", "expected a list of {core: {repo, commit}, package_commit, date, levels, report}")
+    for i, v in enumerate(verified):
+        for key in v:
+            if key not in MANIFEST_KEYS["verified[]"]:
+                fail("verified[%d].%s" % (i, key), "unknown field")
+        c = v.get("core")
+        if not isinstance(c, dict) or not isinstance(c.get("commit"), str):
+            fail("verified[%d].core" % i, "expected {repo, commit} of the Dora Nav it was accepted with")
+        for key in c:
+            if key not in MANIFEST_KEYS["verified[].core"]:
+                fail("verified[%d].core.%s" % (i, key), "unknown field")
+    provides = data.get("provides") or {}
+    if not isinstance(provides, dict) or any(k not in MANIFEST_KEYS["provides"] for k in provides):
+        fail("provides", "expected a mapping with robots, drivers, sites")
+    try:
+        check_requires(parsed, versions, name, requires)
+    except ProfileError as e:
+        raise ProfileError("%s: %s" % (path, e))
+    return {"manifest_version": str(mv), "package": name, "requires": requires, "verified": verified,
+            "provides": provides, "warnings": warnings}
+
+
+def _old_manifest(data, path, fail, versions):
+    """The manifest before manifest_version: its dora_nav commit as one verified record, no requires (warning)."""
+    for key in data:
+        if key not in OLD_MANIFEST_KEYS:
+            fail(key, "unknown field (no manifest_version: the format before 1.0, keys %s)"
+                 % ", ".join(OLD_MANIFEST_KEYS))
+    name = data.get("package") or data.get("name") or os.path.basename(os.path.dirname(path))
+    verified, requires = [], {}
+    dn = data.get("dora_nav")
+    if isinstance(dn, dict) and isinstance(dn.get("commit"), str):
+        verified.append({"core": {k: dn[k] for k in ("repo", "branch", "commit") if k in dn}})
+    if "chassis_contract_version" in data:       # the chassis contract's major
+        try:
+            major = parse_version(data["chassis_contract_version"], "chassis_contract_version").major
+        except ValueError as e:
+            fail("chassis_contract_version", str(e))
+        rng = [(">=", parse_version(major)), ("<", parse_version(major + 1))]
+        requires["chassis_contract"] = ">=%d.0,<%d" % (major, major + 1)
+        try:
+            check_requires({"chassis_contract": rng}, versions, name, requires)
+        except ProfileError as e:
+            raise ProfileError("%s: %s" % (path, e))
+    warn = ("%s: no manifest_version: %s declares no compatibility range (requires); it was checked only with the "
+            "Dora Nav commit it names (dora_nav.commit). Move it to manifest format 1.0 (docs/INTEGRATION.md "
+            "section 9)" % (path, name))
+    return {"manifest_version": None, "package": name, "requires": requires, "verified": verified,
+            "provides": data.get("provides") or {}, "warnings": [warn]}
 
 
 class Layout(str):
@@ -37,6 +177,9 @@ class Layout(str):
         if self.package is not None and not os.path.isfile(os.path.join(self.package, PACKAGE_MANIFEST)):
             raise ProfileError("--package %s: no %s, not a robot package (docs/INTEGRATION.md)"
                                % (self.package, PACKAGE_MANIFEST))
+        # first: the package's manifest against the core's interface versions, before any of its files is parsed
+        self.manifest = read_manifest(self.package, self.core) if self.package is not None else None
+        self.warnings = list(self.manifest["warnings"]) if self.manifest else []
         if self.workspace is not None and _inside(self.workspace, self.core):
             raise ProfileError("--workspace %s: inside the Dora Nav tree %s; a workspace is outside it"
                                % (self.workspace, self.core))
