@@ -260,26 +260,26 @@ def test_start_escape_footprint_is_the_stop_zone():
     assert [(p, v, f) for p, v, f in want if p == ("start_escape_footprint",)] == [got[:3]] and got[3] is True
 
 
-# --- the frozen oracles follow feature/hunter-se 1bdb95d (C1) ---
+# --- the frozen oracles follow feature/hunter-se 131b7fe (C1: 1bdb95d, C3: 131b7fe) ---
 
-ORACLE_BASE = "1bdb95d"
+ORACLE_BASE = "131b7fe"
 # the lines legacy_derive had changed before the switch (P1b Task 3: site_map for the site's map files)
 _SITE_MAP = {'site["map"]["grid_yaml"]': 'site_map(site, "grid_yaml", "the planner")',
              'site["map"]["pcd"]': 'site_map(site, "pcd", "hdl")'}
 
 
-def test_the_oracles_say_1bdb95d():
+def test_the_oracles_say_131b7fe():
     import package_oracle
     import pre_switch
     from profile_lib.matrix import BASELINE
     assert BASELINE == ORACLE_BASE
     for mod in (legacy_derive, pre_switch, package_oracle):
         assert ORACLE_BASE in mod.__doc__ or "<BASELINE>" in mod.__doc__, mod.__name__
-    assert "feature/hunter-se 1bdb95d" in legacy_derive.__doc__ and "feature/hunter-se 1bdb95d" in pre_switch.__doc__
+    assert "feature/hunter-se 131b7fe" in legacy_derive.__doc__ and "feature/hunter-se 131b7fe" in pre_switch.__doc__
 
 
-def test_legacy_derive_is_1bdb95d_verbatim():
-    # every function of the oracle is 1bdb95d's render_configs text (the start escape and self filter included),
+def test_legacy_derive_is_131b7fe_verbatim():
+    # every function of the oracle is ORACLE_BASE's render_configs text (the start escape and self filter included),
     # apart from the site_map lines it had before
     import inspect
     import subprocess
@@ -299,3 +299,21 @@ def test_legacy_derive_is_1bdb95d_verbatim():
         assert inspect.getsource(getattr(legacy_derive, name)) == theirs, name
     i = src.index("\n_DERIVE = {")
     assert src[i:src.index("}\n", i) + 2] in inspect.getsource(legacy_derive)
+
+
+def test_pre_switch_ackermann_defaults_are_131b7fe_s():
+    # pre_switch.ACKERMANN_DEFAULTS (what pure_pursuit.yaml's extra_defaults are pinned to) equals ORACLE_BASE's own
+    # render_configs.ACKERMANN_DEFAULTS, carrot_extend included
+    import ast
+    import subprocess
+    import pre_switch
+    r = subprocess.run(["git", "-C", REPO, "show", ORACLE_BASE + ":tools/profile/profile_lib/render_configs.py"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        pytest.skip("git cannot show %s's render_configs.py here: %s" % (ORACLE_BASE, r.stderr.strip()))
+    node = [n for n in ast.parse(r.stdout).body if isinstance(n, ast.Assign)
+            and any(getattr(t, "id", None) == "ACKERMANN_DEFAULTS" for t in n.targets)][0]
+    theirs = ast.literal_eval(node.value)
+    assert pre_switch.ACKERMANN_DEFAULTS == theirs
+    assert list(pre_switch.ACKERMANN_DEFAULTS["pure_pursuit"]) == list(theirs["pure_pursuit"])
+    assert pre_switch.ACKERMANN_DEFAULTS["pure_pursuit"]["carrot_extend"] is True

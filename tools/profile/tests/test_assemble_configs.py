@@ -1,6 +1,6 @@
 """Node configs assembled from module descriptions (profile_lib/assemble.py assemble_configs, nav modules P1a
 Task 9, P1b Task 6): for every robot, site and flow of the render matrix they equal the render baseline
-tests/render_baseline/<BASELINE>/ (made by the template renderer's render_configs / render_mapping_configs at 1bdb95d),
+tests/render_baseline/<BASELINE>/ (made by the template renderer's render_configs / render_mapping_configs at 131b7fe),
 a profile variant changes them exactly as it did then, a refused case gets the message it got then (pre_switch.py),
 and every derived key stays protected from modules.<tuning name>. With NAV_TEST_PACKAGES_DIR the package cases are held
 to their committed oracle (package_oracle.py), or skipped with the reason."""
@@ -541,7 +541,7 @@ def test_a_profile_cannot_set_the_self_filter_or_the_start_escape_footprint(key,
     assert ("unknown key" in str(got)) is not derived
 
 
-SELF_FILTER_VARIANTS = {   # the variant (pre_switch.CONFIG_DELTAS, captured from 1bdb95d) -> (robot, site, patch)
+SELF_FILTER_VARIANTS = {   # the variant (pre_switch.CONFIG_DELTAS, captured from the base renderer) -> (robot, site, patch)
     "tracer_mini self-filter-margin nav": TRACER + (_set_margin(0.05),),
     "hunter_se no-self-filter-margin nav": HUNTER + (_drop_margin,),
     "hunter_se sim2d-self-points nav":
@@ -552,7 +552,7 @@ SELF_FILTER_VARIANTS = {   # the variant (pre_switch.CONFIG_DELTAS, captured fro
 
 
 @pytest.mark.parametrize("key", sorted(SELF_FILTER_VARIANTS))
-def test_self_filter_and_start_escape_variants_change_the_files_as_1bdb95d(key):
+def test_self_filter_and_start_escape_variants_change_the_files_as_the_base_did(key):
     # the baseline case renders the baseline; the variant changes its files exactly as 1bdb95d's render_configs did
     robot, site, patch = SELF_FILTER_VARIANTS[key]
     r, s = load_profiles(REPO, robot, site)
