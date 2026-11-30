@@ -457,7 +457,7 @@ def test_logger_names_l4_reads(): ...                     # 装配出的 nav 和
 - Tracer L2 70 PASS、ref L2 72 PASS、Tracer 包 L2 69 PASS，都是 0 FAIL / 0 SKIP。期望值按计划的 65/67/64 加 5：`C2.rc_flag`（计划 4，db066e4 里已有）加任务 8 的四项 L0（`static.modules`、`static.types`、`static.safety_wiring`、`static.map_bundle`）。用检查 id 的 diff 核对过，没有其他增减。
 - selftest 25/25（比 P1a 的 24 多 `selftest.B19`，来自计划 4 的 `C2.rc_flag`）。第一次整体跑在 B11 的第 3 次小运行卡住（"the probe node did not come up within 30 s"），同样的代码原样重跑 25/25 通过；没有改代码。另有一次作废的尝试 2a：我的 PATH 设置有误，旧版 dora CLI 排在前面，1 秒内就死了，不是产品失败，日志留着。
 - ref L2 紧跟在 Tracer L2 之后，第一次就过，Task 6 里那次首跑失败这次没有复现（两次是不是同一类问题，只是假设，没有证明）。
-- Hunter 包 L2 在 Orin 上跑不了（站点 `agilex_hunter_lab_20261127` 的 map.pcd 在 Xavier 上），P1a 同样，不是回归，记为未跑。
+- Hunter 包 L2 在 Orin 上跑不了（站点 `agilex_hunter_lab_20261127` 的 map.pcd 在 Xavier 上），P1a 同样，不是回归，记为未跑。2026-11-30 用户决定这次不跑（规格第 14 节要求两个包都跑 L2，这一项由用户豁免）；Hunter 包的渲染和 db066e4 的输出逐字相同，四项新 L0 在 Hunter 包上也通过。
 - `git grep -il cartographer -- ':!docs/superpowers' ':!tools/profile/tests/test_contract_docs.py'` 为空。
 - `tracer-nav` 全程 Running，没碰。
 
