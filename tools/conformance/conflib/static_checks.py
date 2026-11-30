@@ -166,6 +166,116 @@ def _check_golden(repo, robot):
     return _r("static.golden", "PASS" if p.returncode == 0 else "FAIL", tail or "exit %d" % p.returncode)
 
 
+# --- the module checks (nav modules P1b): the profile's pipeline against the module descriptions, all three flows. All
+# of it is the assembler's own machinery (assemble.plan / wiring / bundles); nothing here wires a port a second time.
+FLOWS = ("nav", "localization", "mapping")
+ARMED_INPUTS = ("cmd_vel", "arm", "estop")      # what no listening chassis may be given (design section 10)
+
+
+def _plans(robot_d, repo):
+    """{flow: assemble.Plan} of the profile in the three flows."""
+    from profile_lib.assemble import plan
+    p = plan(robot_d, repo, "nav")
+    return {f: p if f == "nav" else p.for_flow(f) for f in FLOWS}
+
+
+def _site_modules(p):
+    """The chosen modules of a plan and its new-format sensors: what a site's resources are checked against."""
+    return [m for _, m in p.chosen] + [m for m in p.sensors.values() if not m.get("_legacy")]
+
+
+def _check_modules(repo, robot_d, site_d):
+    """The chosen descriptions are valid (check_module: fields, the contract version the core supports), the slots
+    they need are bound, and the site gives the resources they require (requires.site) in the flows with a site."""
+    from profile_lib.bundles import resolve_site
+    plans = _plans(robot_d, repo)
+    seen = {}
+    for flow, p in plans.items():
+        for m in _site_modules(p) + ([p.chassis_module()] if p.has_chassis else []):
+            seen.setdefault(m["module"], m)
+        if flow != "mapping":
+            resolve_site(site_d, "sites/%s/site.yaml" % site_d["site"], _site_modules(p), flow)
+
+    def contract(m):
+        c = m.get("contract") or {}
+        return " ".join("%s %s" % kv for kv in sorted(c.items()))
+    shown = ", ".join("%s (%s)" % (n, contract(m)) if contract(m) else n for n, m in sorted(seen.items()))
+    return _r("static.modules", "PASS", "%d modules in 3 flows: %s; slots bound, site resources present"
+              % (len(seen), shown))
+
+
+def _check_types(repo, robot_d):
+    """Every port input of every module of each flow resolves against the flow's ports with a type it accepts
+    (wiring.resolve_inputs, the function the assembler wires with)."""
+    from profile_lib.wiring import resolve_inputs
+    counts = {}
+    for flow, p in _plans(robot_d, repo).items():
+        n = 0
+        for m in p.modules() + [x for x in p.sensors.values() if not x.get("_legacy")]:
+            for node in m["nodes"]:
+                resolve_inputs(m, node, p.ports_for(m), flow)
+                n += sum(1 for v in (node.get("inputs") or {}).values()
+                         if isinstance(v, dict) and "port" in v and flow in v.get("flows", [flow]))
+        counts[flow] = n
+    return _r("static.types", "PASS", "checked %d port inputs (%s)"
+              % (sum(counts.values()), ", ".join("%s %d" % kv for kv in counts.items())))
+
+
+def _check_safety_wiring(repo, robot_d, site_d, work):
+    """The three flows are rendered (assemble_dataflow runs wiring.check_safety on each); in localization and mapping
+    the chassis node, when there is one, must have nothing but timers as inputs: no cmd_vel, arm or estop source."""
+    from profile_lib.assemble import assemble_dataflow, pin_site_for
+    chassis_id = robot_d["chassis"]["node_id"]
+    done, errors = [], []
+    for flow in FLOWS:
+        try:
+            site = None if flow == "mapping" else pin_site_for(robot_d, site_d, repo, ["nav"] if flow == "nav"
+                                                               else ["nav", flow])
+            text = assemble_dataflow(robot_d, site, repo, flow=flow,
+                                     map_dir=os.path.join(os.path.abspath(str(work)), "map") if flow == "mapping"
+                                     else None)
+        except Exception as e:   # noqa: BLE001  (a ProfileError of the safety rules, or of the flow's wiring)
+            errors.append("%s: %s" % (flow, str(e).replace("\n", " ")))
+            continue
+        if flow == "nav":
+            done.append("nav: check_safety passed")
+            continue
+        node = next((n for n in yaml.safe_load(text)["nodes"] if n["id"] == chassis_id), None)
+        if node is None:
+            done.append("%s: no chassis node" % flow)
+            continue
+        inputs = node.get("inputs") or {}
+        bad = [n for n, v in inputs.items() if n in ARMED_INPUTS
+               or not str(v["source"] if isinstance(v, dict) else v).startswith("dora/")]
+        if bad:
+            errors.append("%s: the chassis %s listens only, but has the input%s %s (%s)" % (
+                flow, chassis_id, "s" if len(bad) > 1 else "", ", ".join(bad), "/".join(ARMED_INPUTS)
+                + " must have no source here"))
+        else:
+            done.append("%s: chassis %s listen-only (timer inputs %s; no cmd_vel / arm / estop source)"
+                        % (flow, chassis_id, ", ".join(inputs) or "-"))
+    if errors:
+        return _r("static.safety_wiring", "FAIL", "; ".join(errors))
+    return _r("static.safety_wiring", "PASS", "; ".join(done))
+
+
+def _check_map_bundle(repo, robot_d, site_d):
+    """Each map bundle the site gives for a resource type that a chosen module declares: `current` resolves to a
+    version whose manifest and files check out (bundles.resolve_bundle)."""
+    from profile_lib.assemble import _bundle_modules
+    from profile_lib.bundles import LEGACY_KEYS, declared, resolve_bundle
+    decl = declared(_bundle_modules(robot_d, repo, ["nav", "localization"]))
+    found = []
+    for t, (spec, _) in sorted(decl.items()):
+        if t in site_d["map"] and t not in LEGACY_KEYS:
+            where = "sites/%s/site.yaml: map.%s" % (site_d["site"], t)
+            found.append("%s -> %s" % (t, os.path.basename(resolve_bundle(site_d["map"][t], spec, where, t))))
+    if not found:
+        return _r("static.map_bundle", "PASS", "没有地图包")
+    return _r("static.map_bundle", "PASS", "%d map bundle%s: %s" % (len(found), "s" if len(found) > 1 else "",
+                                                                    "; ".join(found)))
+
+
 def run_static(repo, robot, site, work):
     """L0 results (all level 0). Never raises on a broken profile: static.profile FAILs with the error and the
     checks that need a loaded profile are left out."""
@@ -209,6 +319,10 @@ def run_static(repo, robot, site, work):
             return _r("static.no_ros", "FAIL", "; ".join(bad))
         return _r("static.no_ros", "PASS", evidence(nbin, nscr, missing))
     results.append(_guard("static.no_ros", no_ros))
+    results.append(_guard("static.modules", lambda: _check_modules(repo, robot_d, site_d)))
+    results.append(_guard("static.types", lambda: _check_types(repo, robot_d)))
+    results.append(_guard("static.safety_wiring", lambda: _check_safety_wiring(repo, robot_d, site_d, work)))
+    results.append(_guard("static.map_bundle", lambda: _check_map_bundle(repo, robot_d, site_d)))
 
     gen = os.path.join(str(work), "gen")
 

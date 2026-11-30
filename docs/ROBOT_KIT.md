@@ -16,7 +16,7 @@
 | `modules/chassis/<驱动>_dora/double/` | 硬件替身程序 | 你 |
 | `sites/<场地>/site.yaml` 的 `test_goals` | 仿真用目标点 | 你 |
 
-只认一种管线：`stack: lio3d`（三维雷达 + LIO 三维定位 + Nav2 式导航）。底盘运动学是差速（`kinematics.type: differential`，腿式机器人也按差速用）或阿克曼（`kinematics.type: ackermann`，见 3a 的"阿克曼车"）；全向不在范围内：先停下来问用户。雷达和 IMU 用 `robots/_drivers/` 里已有的驱动描述（`kind: lidar` / `kind: imu`）；要用的传感器没有驱动描述，就停下来问用户。
+默认管线：`stack: lio3d`（三维雷达 + LIO 三维定位 + Nav2 式导航）。底盘运动学是差速（`kinematics.type: differential`，腿式机器人也按差速用）或阿克曼（`kinematics.type: ackermann`，见 3a 的"阿克曼车"）；全向不在范围内：先停下来问用户。雷达和 IMU 用 `robots/_drivers/` 里已有的驱动描述（`kind: lidar` / `kind: imu`）；要用的传感器没有驱动描述，就停下来问用户。
 
 ## 第 0 步：收集资料
 
@@ -86,7 +86,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
 |---|---|---|---|
 | `kit_version` | 整数 | 必填 | 只能是 `1` |
 | `robot` | 字符串 | 必填 | 等于目录名 |
-| `stack` | 字符串 | 必填 | 只能是 `lio3d` |
+| `stack` | 字符串 | 必填 | `lio3d`，或核心 / 机器人包里任何 `localization` 角色的模块名（只用来显示，不影响渲染）；写别的会报错并列出可选的值 |
 | `claims` | `0`、`1`、`2` 或 `4` | 必填 | 套件声称达到的等级（L3 不能声称）。审查员拿它和报告里的 `level` 对照；`run.py` 不检查它是否达到。新车 `0`，做完 `2` |
 | `live.max_goal_dist_m` | 数 > 0 | `1.0` | L4 的 `live goal` 拒绝比这更远的目标 |
 | `exceptions` | 列表 | `[]` | 每项 `{check, reason, approved_by, date}`：`check`、`reason` 是非空字符串且必填，`approved_by`、`date` 是字符串或 `null`（见"例外怎么提"） |
@@ -264,6 +264,10 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 | `static.profile` | 档案和场地能加载，没有字段错误，没有 `TODO` |
 | `static.render` | 完整生成（数据流和全部配置）能在内存里做出来 |
 | `static.no_ros` | 渲染出的节点不依赖 ROS：C++ 节点的 `ldd` 输出和 RPATH / RUNPATH 里没有 `/opt/ros`；Python 节点不 import `rclpy` / `rospy`；节点 `env` 里没有 `ROS_*` / `AMENT_*`；渲染用了机器人包时，包根下 `build*/CMakeCache.txt`（上两层）里没有 `/opt/ros`。还没编出来的节点不算问题，只在证据里计数；核心自己的编译缓存不查 |
+| `static.modules` | 档案选中的模块描述（nav、localization、mapping 三个流程）都合格：字段对、契约版本核心支持；模块要的传感器槽位都绑上了，要的场地资源（`requires.site`）场地里都有 |
+| `static.types` | 用装配器的接线函数再检查一遍三个流程里每个模块的端口输入：有生产者、类型被接受；证据写"检查了 N 个端口输入" |
+| `static.safety_wiring` | 三个流程都渲染一遍，装配器的安全规则（cmd_vel 只走 tracker -> cmd_gate -> 底盘，arm / estop 只来自 navcmd）都过；localization 和 mapping 流程里底盘（有的话，只听）的输入只有定时器，没有 `cmd_vel`、`arm`、`estop` 的来源 |
+| `static.map_bundle` | 场地里选中模块声明的每个地图包：`current` 指向一个版本，清单和文件的 sha256 / 大小都对（`resolve_bundle`）；没有地图包时 PASS，证据"没有地图包" |
 | `static.configs` | `--configs-only` 生成的节点配置写到 `<work>/gen` |
 | `static.drivers_implemented` | 档案用的两个驱动都是 `implemented: true` |
 | `static.kit` | `kit.yaml` 合法，`robot` 等于目录名 |

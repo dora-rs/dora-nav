@@ -1,4 +1,5 @@
 import copy
+import sys
 import os
 
 import pytest
@@ -206,3 +207,51 @@ def test_missing_not_ready_exception_only_when_nothing_is_declared():
     assert missing_not_ready({"not_ready": []}, [ok]) == [] and missing_not_ready({}, [ok]) == []
     assert missing_not_ready({"not_ready": None}, [ok]) == []
     assert missing_not_ready({"not_ready": ["no_feedback", "low_battery"]}, [ok]) == []
+
+
+# --- stack: lio3d or a localization module of the core / a package (nav modules P1b, Task 8) ---
+
+def _loc_package(tmp_path):
+    """A package providing the generic localization module test_loc (tools/profile/tests/test_sensors_pipeline.py)."""
+    sys.path.insert(0, os.path.join(REPO, "tools", "profile", "tests"))
+    from test_sensors_pipeline import make_pkg, FRONT
+    layout = make_pkg(tmp_path / "pk", {"lidar2d": FRONT}, {"localization": "test_loc"})
+    return layout
+
+
+def _stack_kit(layout, stack):
+    d = os.path.join(layout.package, "robots", "r1")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "kit.yaml"), "w") as f:
+        f.write(GOOD.replace("lio3d", stack))
+    with open(os.path.join(d, "robot.yaml"), "w") as f:
+        f.write("robot: r1\n")
+
+
+def test_stack_names_a_localization_module_of_a_package(tmp_path):
+    layout = _loc_package(tmp_path)
+    _stack_kit(layout, "test_loc")
+    assert load_kit(layout, "r1")["stack"] == "test_loc"
+
+
+def test_stack_of_the_core_localization_module_and_lio3d(tmp_path):
+    layout = _loc_package(tmp_path)
+    for stack in ("lio3d", "lio3d_hdl"):
+        _stack_kit(layout, stack)
+        assert load_kit(layout, "r1")["stack"] == stack
+
+
+def test_stack_that_is_no_localization_module_lists_the_choices(tmp_path):
+    layout = _loc_package(tmp_path)
+    for bad in ("nope", "pure_pursuit"):          # unknown; a module of another role
+        _stack_kit(layout, bad)
+        with pytest.raises(KitError) as e:
+            load_kit(layout, "r1")
+        msg = str(e.value)
+        assert "kit.yaml" in msg and "stack" in msg and "lio3d, lio3d_hdl, test_loc" in msg, msg
+
+
+def test_stack_without_a_package_only_the_core_choices(tmp_path):
+    with pytest.raises(KitError) as e:
+        load_kit(make_repo(tmp_path, GOOD.replace("lio3d", "test_loc")), "r1")
+    assert "lio3d" in str(e.value) and "test_loc" not in str(e.value).split("choose")[-1]
