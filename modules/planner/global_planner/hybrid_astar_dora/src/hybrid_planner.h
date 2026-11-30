@@ -11,12 +11,20 @@
 //   collision is no_path); otherwise by the search, from the exact start. A failed search is search_limit when it
 //   used max_iterations or max_planning_time_s, else no_path; an exception from the core is no_path.
 //   allow_reverse false: a path that reverses is no_path (the core always searches forward and reverse).
+//   start escape (start_escape_footprint non-empty and start_escape_m > 0; tools/profile renders the body grown by the
+//   stop zone only, the footprint being grown by the stop zone + plan_clearance): a start whose footprint collides but
+//   whose escape footprint does not is planned from (else start_in_lethal). Within start_escape_m of the start (the
+//   rear axle's straight-line distance) a pose whose footprint collides is valid when its escape footprint is clear and
+//   no more collision cells lie under its footprint than at the start (never deeper into the margin); beyond, the
+//   footprint as always. The goal's checks are never relaxed. HybridResult::start_escape tells it was used. A start
+//   clear of the margin plans exactly as without it.
 //   path: from the exact start; a Reeds-Shepp cusp between two of the search's poses becomes a pose; dir of a pose is
 //   the direction the car moves to reach it (+1 forward, -1 reverse: the step's projection on the heading; the first
 //   pose takes the second's), so a cusp is the last pose of its run; resampled every resample_m, restarting at each
 //   cusp, keeping every cusp and the last pose; yaw in [-pi, pi].
 #pragma once
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -35,6 +43,7 @@ struct HybridResult {
   std::vector<PathPose> poses;
   int iterations = 0;  // the search's expansions (0 when it did not run)
   double time_s = 0;   // time in plan()
+  bool start_escape = false;  // planned out of a start in the planning margin (start escape)
 };
 
 class HybridPlanner {
@@ -43,6 +52,8 @@ class HybridPlanner {
   void onScan(const nav_costmap::Pose2D& robot, const nav_costmap::LaserScan& scan);
   void clearObstacles();
   HybridResult plan(const nav_costmap::Pose2D& start, const nav_costmap::Pose2D& goal) const;
+  // Whether a footprint (base frame, >= 3 vertices) at a pose collides on the current costmap, by the planner's rule.
+  bool collides(const std::vector<std::array<double, 2>>& footprint, const nav_costmap::Pose2D& pose) const;
   const nav_costmap::Costmap2D& costmap() const { return costmap_; }
   const HybridConfig& config() const { return cfg_; }
 

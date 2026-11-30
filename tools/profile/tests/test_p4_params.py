@@ -90,6 +90,20 @@ def test_margins_reach_stop_zone_and_hybrid_footprint(tmp_path):
     default = _configs(load_robot(HUNTER), HUNTER_SITE)
     assert default["pure_pursuit.json"]["stop_zone"] == _grow(fp, 0.10)
     assert default["hybrid_astar.json"]["footprint"] == _grow(fp, 0.15)
+    # the start escape (hybrid_astar_dora README): the planner may start where only the stop zone is clear
+    assert c["hybrid_astar.json"]["start_escape_footprint"] == _grow(fp, 0.2)
+    assert default["hybrid_astar.json"]["start_escape_footprint"] == _grow(fp, 0.10)
+    assert default["hybrid_astar.json"]["start_escape_m"] == 1.0
+
+
+def test_start_escape_tunable_but_its_footprint_derived(tmp_path):
+    doc = _doc(HUNTER)
+    doc.setdefault("modules", {}).setdefault("hybrid_astar", {})["start_escape_m"] = 0.0   # 0 = off
+    c = _configs(_load(tmp_path, doc), HUNTER_SITE)
+    assert c["hybrid_astar.json"]["start_escape_m"] == 0.0
+    doc["modules"]["hybrid_astar"] = {"start_escape_footprint": [[0.1, 0.1], [0.1, -0.1], [-0.1, 0.0]]}
+    with pytest.raises(ProfileError, match="start_escape_footprint.*derived"):
+        _configs(_load(tmp_path / "b", doc), HUNTER_SITE)
 
 
 @pytest.mark.parametrize("field", ["stop_zone_margin", "plan_clearance"])

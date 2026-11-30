@@ -12,7 +12,8 @@
 // failed replan sends an error path with replan_seq (the controller drives on; it does not end the goal) and keeps the
 // last good plan for the re-sends. Requests for another goal, or before the first plan, are ignored.
 //   path JSON: {"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y","yaw","dir"}..],"error":bool,
-//               "reason"?, "replan_seq"? (an answer to onReplan)}
+//               "reason"?, "replan_seq"? (an answer to onReplan), "start_escape"?: true (planned out of the planning
+//               margin, hybrid_planner.h; the log line says "start escape", plan_info carries it)}
 #pragma once
 
 #include <optional>

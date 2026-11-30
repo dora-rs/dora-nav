@@ -6,7 +6,10 @@
 //    "resend_period_s" (>= 0; with replan_period_s 0, re-send the plan every this many s; 0 = never),
 //    "goal_tolerance_xy", "goal_tolerance_yaw", "reverse_penalty", "change_penalty", "non_straight_penalty",
 //    "cost_penalty", "analytic_expansion_ratio", "angle_bins", "max_iterations", "max_on_approach_iterations",
-//    "max_planning_time_s", "resample_m" (<= 0: the search's poses as they are)}
+//    "max_planning_time_s", "resample_m" (<= 0: the search's poses as they are),
+//    "start_escape_footprint":[[x,y]..] ([] = off, else >= 3 vertices: the footprint a start may keep clear instead
+//    of "footprint" -- tools/profile renders the body grown by the stop zone only), "start_escape_m" (m, >= 0; 0 =
+//    off: how far from the start that applies; hybrid_planner.h "start escape")}
 // The inscribed radius of the inflation is the footprint's (origin to the nearest edge).
 #pragma once
 
@@ -35,6 +38,11 @@ struct HybridConfig {
   int angle_bins = 72, max_iterations = 200000, max_on_approach_iterations = 1000;
   double max_planning_time_s = 2.0;
   double resample_m = 0.10;
+  // Start escape (hybrid_planner.h): a start whose footprint collides but whose start_escape_footprint does not is
+  // planned from; within start_escape_m of it a pose may collide with the footprint as long as start_escape_footprint
+  // is clear and no more collision cells lie under the footprint than at the start. Empty footprint or 0 m: off.
+  std::vector<std::array<double, 2>> start_escape_footprint;
+  double start_escape_m = 1.0;
 };
 
 // The radius the search plans with.

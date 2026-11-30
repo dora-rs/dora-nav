@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <memory>
 
 #include "a_star.hpp"
 #include "collision_checker.hpp"
@@ -16,7 +18,84 @@ namespace {
 using Clock = std::chrono::steady_clock;
 struct FootprintPoint { double x, y; };
 using Checker = GridCollisionChecker<GridCostmap, FootprintPoint>;
-using Search = AStarAlgorithm<GridCostmap, Checker>;
+
+// The start escape (start_escape_footprint, start_escape_m; see hybrid_planner.h): a pose whose footprint collides
+// is still valid when it is within `radius` (cells) of the start, its escape footprint is clear, and no more
+// collision cells lie under its footprint than under the start's (max_cells).
+struct Escape {
+  Checker zone;
+  double sx, sy, radius;
+  uint32_t max_cells;
+};
+
+// The core's collision checker (the search and the adapter's checks): Checker, plus the start escape once set. Without
+// one it is Checker (same results: the core's paths are unchanged).
+class EscapeChecker : public Checker {
+ public:
+  explicit EscapeChecker(GridCostmap* costmap) : Checker(costmap) {}
+  void setEscape(std::shared_ptr<Escape> e) { escape_ = std::move(e); }
+
+  bool inCollision(const float& x, const float& y, const float& theta, const bool& traverse_unknown) {
+    if (!Checker::inCollision(x, y, theta, traverse_unknown)) return false;  // getCost(): the footprint's outline
+    if (!escape_ || std::hypot(x - escape_->sx, y - escape_->sy) > escape_->radius) return true;
+    if (escape_->zone.inCollision(x, y, theta, traverse_unknown)) return true;
+    return collisionCells(x, y, theta, traverse_unknown) > escape_->max_cells;
+  }
+
+  // Collision cells under the footprint at (x, y, theta) (continuous map cells): those its outline passes plus those
+  // whose centre lies inside it (a cell can count twice); off the map: UINT32_MAX.
+  uint32_t collisionCells(double x, double y, double theta, bool traverse_unknown) {
+    double wx, wy;
+    this->costmap_->mapToWorld(x, y, wx, wy);
+    const Footprint& o = this->orient(wx, wy, theta);
+    uint64_t n = 0;
+    for (size_t a = 0, b = o.size() - 1; a < o.size(); b = a++) {
+      unsigned int x0, y0, x1, y1;
+      if (!this->worldToMap(o[b].x, o[b].y, x0, y0) || !this->worldToMap(o[a].x, o[a].y, x1, y1)) return UINT32_MAX;
+      for (LineIterator line(x0, y0, x1, y1); line.isValid(); line.advance()) {
+        const double c = this->pointCost(line.getX(), line.getY());
+        n += c == GridCostmap::OCCUPIED || (!traverse_unknown && c == GridCostmap::UNKNOWN);
+      }
+    }
+    const std::vector<uint32_t>& s = this->collisionTable(traverse_unknown);
+    const InteriorCells& c = *this->cells_;
+    const size_t k = o.size();
+    std::vector<double> u(k), v(k), cross;
+    double vmin = 1e300, vmax = -1e300;
+    for (size_t i = 0; i < k; ++i) {
+      u[i] = (o[i].x - c.u0) / c.du;
+      v[i] = (o[i].y - c.v0) / c.dv;
+      vmin = std::min(vmin, v[i]);
+      vmax = std::max(vmax, v[i]);
+    }
+    const int j0 = std::max(0, static_cast<int>(std::ceil(vmin)));
+    const int j1 = std::min(static_cast<int>(c.h) - 1, static_cast<int>(std::floor(vmax)));
+    for (int j = j0; j <= j1; ++j) {  // each row's spans inside the polygon (even-odd), as interiorCollides
+      cross.clear();
+      for (size_t a = 0, b = k - 1; a < k; b = a++)
+        if ((v[a] <= j) != (v[b] <= j)) cross.push_back(u[b] + (j - v[b]) * (u[a] - u[b]) / (v[a] - v[b]));
+      std::sort(cross.begin(), cross.end());
+      for (size_t i = 0; i + 1 < cross.size(); i += 2) {
+        const int a = std::max(0, static_cast<int>(std::ceil(cross[i])));
+        const int b = std::min(static_cast<int>(c.w) - 1, static_cast<int>(std::floor(cross[i + 1])));
+        if (a <= b) n += this->count(s, a, b, j, j);
+      }
+    }
+    return static_cast<uint32_t>(std::min<uint64_t>(n, UINT32_MAX));
+  }
+
+ private:
+  std::shared_ptr<Escape> escape_;
+};
+
+using Search = AStarAlgorithm<GridCostmap, EscapeChecker>;
+
+// The search, with the start escape handed to its checker (after createGraph, which makes the checker).
+class EscapeSearch : public Search {
+ public:
+  using Search::Search;
+  void setEscape(std::shared_ptr<Escape> e) { _collision_checker.setEscape(std::move(e)); }
+};
 
 constexpr double kTwoPi = 2 * M_PI;
 
@@ -137,6 +216,7 @@ HybridResult run(const HybridConfig& cfg, const nav_costmap::Costmap2D& cm, cons
     r.ok = false;
     r.reason = reason;
     r.poses.clear();
+    r.start_escape = false;
     return r;
   };
   const double res = cm.resolution(), ox = cm.originX(), oy = cm.originY();
@@ -145,19 +225,36 @@ HybridResult run(const HybridConfig& cfg, const nav_costmap::Costmap2D& cm, cons
   GridCostmap grid(cm);
   Checker::Footprint footprint;
   for (const auto& v : cfg.footprint) footprint.push_back({v[0], v[1]});
-  Checker checker(&grid);
+  EscapeChecker checker(&grid);
   checker.setFootprint(footprint, false);
   const bool traverse_unknown = !cfg.unknown_is_lethal;
-  // footprint at continuous map coordinates (cells) and a heading (rad)
+  // footprint at continuous map coordinates (cells) and a heading (rad); the start escape, once set, applies
   auto collides = [&](double cx, double cy, double yaw) { return checker.inCollision(cx, cy, yaw, traverse_unknown); };
+  // the footprint alone (the goal's checks: the escape is for leaving the start)
+  auto collidesFull = [&](double cx, double cy, double yaw) {
+    return checker.Checker::inCollision(cx, cy, yaw, traverse_unknown);
+  };
 
   int mx, my;
   if (!cm.worldToMap(start.x, start.y, mx, my)) return fail("start_off_map");
   const double sx = (start.x - ox) / res, sy = (start.y - oy) / res;
-  if (collides(sx, sy, start.yaw)) return fail("start_in_lethal");
+  std::shared_ptr<Escape> escape;
+  if (collidesFull(sx, sy, start.yaw)) {
+    // start escape: only when the footprint grown by less (the stop zone) is clear here
+    if (cfg.start_escape_footprint.size() < 3 || !(cfg.start_escape_m > 0)) return fail("start_in_lethal");
+    Checker::Footprint zone_fp;
+    for (const auto& v : cfg.start_escape_footprint) zone_fp.push_back({v[0], v[1]});
+    Checker zone(&grid);
+    zone.setFootprint(zone_fp, false);
+    if (zone.inCollision(sx, sy, start.yaw, traverse_unknown)) return fail("start_in_lethal");
+    escape = std::make_shared<Escape>(Escape{zone, sx, sy, cfg.start_escape_m / res,
+                                             checker.collisionCells(sx, sy, start.yaw, traverse_unknown)});
+    checker.setEscape(escape);
+    r.start_escape = true;
+  }
   if (!cm.worldToMap(goal.x, goal.y, mx, my)) return fail("goal_off_map");
   const double gcx = (goal.x - ox) / res, gcy = (goal.y - oy) / res;
-  if (collides(gcx, gcy, goal.yaw)) return fail("goal_blocked");
+  if (collidesFull(gcx, gcy, goal.yaw)) return fail("goal_blocked");
   if (std::hypot(goal.x - start.x, goal.y - start.y) <= cfg.goal_tolerance_xy &&
       std::fabs(wrapPi(goal.yaw - start.yaw)) <= cfg.goal_tolerance_yaw) {  // already there
     r.ok = true;
@@ -169,7 +266,7 @@ HybridResult run(const HybridConfig& cfg, const nav_costmap::Costmap2D& cm, cons
   const unsigned int gx = static_cast<unsigned int>(std::max(0, std::min(cm.width() - 1, static_cast<int>(std::lround(gcx)))));
   const unsigned int gy = static_cast<unsigned int>(std::max(0, std::min(cm.height() - 1, static_cast<int>(std::lround(gcy)))));
   const unsigned int gb = static_cast<unsigned int>(std::lround(wrap2Pi(goal.yaw) / bin)) % bins;
-  if (collides(gx, gy, gb * bin)) return fail("goal_blocked");  // the pose the path ends at
+  if (collidesFull(gx, gy, gb * bin)) return fail("goal_blocked");  // the pose the path ends at
 
   const ReedsShepp rs(effectiveTurningRadius(cfg));
   const SE2 s{start.x, start.y, start.yaw};
@@ -191,12 +288,13 @@ HybridResult run(const HybridConfig& cfg, const nav_costmap::Costmap2D& cm, cons
     info.cost_penalty = static_cast<float>(cfg.cost_penalty);
     info.analytic_expansion_ratio = static_cast<float>(cfg.analytic_expansion_ratio);
     // a fresh search each time: createGraph sets up the (static) motion table only for a new instance
-    Search a_star(MotionModel::REEDS_SHEPP, info);
+    EscapeSearch a_star(MotionModel::REEDS_SHEPP, info);
     int max_iterations = cfg.max_iterations;
     a_star.initialize(traverse_unknown, max_iterations, cfg.max_on_approach_iterations, cfg.max_planning_time_s);
     a_star.setFootprint(footprint, false);
     GridCostmap* grid_ptr = &grid;
     a_star.createGraph(grid.getSizeInCellsX(), grid.getSizeInCellsY(), bins, grid_ptr);
+    if (escape) a_star.setEscape(escape);
     double st = wrap2Pi(start.yaw) / bin;
     if (st >= bins) st -= bins;
     a_star.setStart(static_cast<unsigned int>(sx), static_cast<unsigned int>(sy), static_cast<unsigned int>(st));
@@ -231,6 +329,18 @@ void HybridPlanner::onScan(const nav_costmap::Pose2D& robot, const nav_costmap::
 }
 
 void HybridPlanner::clearObstacles() { costmap_.clearObstacles(); }
+
+bool HybridPlanner::collides(const std::vector<std::array<double, 2>>& footprint, const nav_costmap::Pose2D& q) const {
+  GridCostmap grid(costmap_);
+  Checker checker(&grid);
+  Checker::Footprint fp;
+  for (const auto& v : footprint) fp.push_back({v[0], v[1]});
+  checker.setFootprint(fp, false);
+  int mx, my;
+  if (!costmap_.worldToMap(q.x, q.y, mx, my)) return true;
+  return checker.inCollision((q.x - costmap_.originX()) / costmap_.resolution(),
+                             (q.y - costmap_.originY()) / costmap_.resolution(), q.yaw, !cfg_.unknown_is_lethal);
+}
 
 HybridResult HybridPlanner::plan(const nav_costmap::Pose2D& start, const nav_costmap::Pose2D& goal) const {
   const auto t0 = Clock::now();

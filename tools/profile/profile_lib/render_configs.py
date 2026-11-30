@@ -240,6 +240,10 @@ def _derive_hybrid(robot, site, ctx=None):
         (("footprint",), _grow(robot["base"]["footprint"], robot["base"]["stop_zone_margin"]
                                + robot["base"]["plan_clearance"]),
          "base.footprint / base.stop_zone_margin / base.plan_clearance"),
+        # the start escape: a start (a cusp replan) whose planning footprint is in that margin but whose stop zone is
+        # clear is still planned from, leaving the margin within start_escape_m (src/hybrid_planner.h)
+        (("start_escape_footprint",), _grow(robot["base"]["footprint"], robot["base"]["stop_zone_margin"]),
+         "base.footprint / base.stop_zone_margin"),
         (("minimum_turning_radius",), k["min_turning_radius"], "kinematics.wheelbase / kinematics.max_steering_angle"),
         (("allow_reverse",), k["max_reverse"] > 0, "kinematics.max_reverse"),
     ]

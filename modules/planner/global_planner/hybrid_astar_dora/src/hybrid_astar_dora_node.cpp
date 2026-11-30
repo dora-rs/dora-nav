@@ -10,8 +10,9 @@
 //            pose now, answered with "replan_seq": seq in the path)
 //   outputs: costmap (nav_costmap/costmap_wire.h: 32-byte header + Nav2 cost bytes; on change <= 1 Hz, resent every 5 s)
 //            path {"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y","yaw","dir"}],"error",
-//            ("reason"), ("replan_seq")} -- dir +1 forward / -1 reverse (hybrid_planner.h);
-//            plan_info {"timestamp","goal_id","ok","poses","cusps","length_m",("reason"),("replan_seq")} once per plan
+//            ("reason"), ("replan_seq"), ("start_escape")} -- dir +1 forward / -1 reverse (hybrid_planner.h);
+//            plan_info {"timestamp","goal_id","ok","poses","cusps","length_m",("reason"),("replan_seq"),
+//            ("start_escape")} once per plan
 //            (not on re-sends; hybrid_core.h planInfo; nav_logger records it, live sizes the goal's time limit)
 // A plan is attempted after every input event when one is due (so dataflows without a tick still plan on goal / pose).
 #include <chrono>
@@ -47,7 +48,11 @@ int main(int argc, char** argv) {
             << (cfg.allow_reverse ? "allowed" : "not allowed") << ", inflation " << cfg.inflation_radius
             << " m, unknown " << (cfg.unknown_is_lethal ? "blocked" : "free") << ", " << cfg.angle_bins
             << " heading bins, limit " << cfg.max_iterations << " expansions / " << cfg.max_planning_time_s
-            << " s, replan " << cfg.replan_period_s << " s, re-send " << cfg.resend_period_s << " s" << std::endl;
+            << " s, replan " << cfg.replan_period_s << " s, re-send " << cfg.resend_period_s << " s, start escape "
+            << (cfg.start_escape_footprint.size() >= 3 && cfg.start_escape_m > 0
+                    ? std::to_string(cfg.start_escape_m) + " m"
+                    : std::string("off"))
+            << std::endl;
   HybridPlanner planner(cfg, map);
   HybridCore core(planner, cfg.replan_period_s, cfg.resend_period_s);
   void* ctx = init_dora_context_from_env();

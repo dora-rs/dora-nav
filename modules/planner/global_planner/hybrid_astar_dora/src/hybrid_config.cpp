@@ -40,6 +40,12 @@ bool loadHybridConfig(const std::string& path, HybridConfig& c, std::string& err
     c.max_on_approach_iterations = j.value("max_on_approach_iterations", c.max_on_approach_iterations);
     c.max_planning_time_s = j.value("max_planning_time_s", c.max_planning_time_s);
     c.resample_m = j.value("resample_m", c.resample_m);
+    if (j.contains("start_escape_footprint")) {
+      c.start_escape_footprint.clear();
+      for (const auto& v : j["start_escape_footprint"])
+        c.start_escape_footprint.push_back({v.at(0).get<double>(), v.at(1).get<double>()});
+    }
+    c.start_escape_m = j.value("start_escape_m", c.start_escape_m);
   } catch (const std::exception& e) { err = path + ": " + e.what(); return false; }
   if (!(c.minimum_turning_radius > 0)) {
     err = path + ": minimum_turning_radius must be > 0 (m; the robot profile derives it)";
@@ -54,6 +60,14 @@ bool loadHybridConfig(const std::string& path, HybridConfig& c, std::string& err
     return false;
   }
   if (c.footprint.size() < 3) { err = path + ": needs a footprint (>= 3 vertices)"; return false; }
+  if (c.start_escape_footprint.size() == 1 || c.start_escape_footprint.size() == 2) {
+    err = path + ": start_escape_footprint must be [] (off) or >= 3 vertices";
+    return false;
+  }
+  if (!(c.start_escape_m >= 0)) {
+    err = path + ": start_escape_m must be >= 0 (m; 0 = off)";
+    return false;
+  }
   if (c.angle_bins < 1 || c.max_iterations < 1 || !(c.max_planning_time_s > 0)) {
     err = path + ": angle_bins, max_iterations and max_planning_time_s must be > 0";
     return false;
