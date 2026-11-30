@@ -2,7 +2,8 @@
 # Plan 7 M5 + robot profile: stop the Dora navigation dataflow (nodes get Stop: the chassis node sends zeros + standby
 # if armed), then dora destroy. ExecStop of the systemd user unit dora-nav. Shared by every robot (apps/common/);
 # apps/tracer/autostop.sh is a wrapper. NAV_APPS_DIR (a name under apps/ or an absolute path) is the app directory
-# autostart.sh started from; NAV_ENV_SH as in autostart.sh.
+# autostart.sh started from (with NAV_WORKSPACE, a name means <workspace>/apps/<name>, as in autostart.sh);
+# NAV_ENV_SH as in autostart.sh.
 # The name is the one autostart.sh recorded in <app dir>/.started_name (the profile's dataflow_name). When that file
 # is missing or unreadable, or does not hold one plain name (letters, digits, _ and -, not starting with -), it stops
 # DATAFLOW_NAME from <app dir>/gen/bringup.env if that is one, else tracer-nav, saying so on stderr.
@@ -14,7 +15,7 @@ SCRIPTS=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || SCRIPTS=.
 case ${NAV_APPS_DIR:-} in
   "") HERE=""; echo "dora-nav: NAV_APPS_DIR is not set -- no recorded name to read" >&2 ;;
   /*) HERE=$NAV_APPS_DIR ;;
-  *)  HERE=$SCRIPTS/../$NAV_APPS_DIR ;;
+  *)  if [ -n "${NAV_WORKSPACE:-}" ]; then HERE=$NAV_WORKSPACE/apps/$NAV_APPS_DIR; else HERE=$SCRIPTS/../$NAV_APPS_DIR; fi ;;
 esac
 if [ "${DORA_DRYRUN:-}" = 1 ]; then
   if [ -z "${DORA_DRYRUN_DORA:-}" ]; then

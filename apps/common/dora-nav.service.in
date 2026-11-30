@@ -12,6 +12,7 @@ After=default.target
 Type=oneshot
 EnvironmentFile=-%h/.config/dora-nav/env
 Environment=NAV_APPS_DIR=@APPS_DIR@
+@WORKSPACE_ENV@
 RemainAfterExit=yes
 ExecStart=@SCRIPTS@/autostart.sh
 ExecStop=@SCRIPTS@/autostop.sh

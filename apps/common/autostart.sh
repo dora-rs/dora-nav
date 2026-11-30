@@ -7,6 +7,11 @@
 #                   hunter) or an absolute path (required)
 #   NAV_ENV_SH      sourced before dora up (default $HOME/dora-lab/env.sh, the Orin's; inside the Xavier's container
 #                   /home/demo/dora_nav_x/scripts/env.sh)
+#   NAV_WORKSPACE   optional (R2): an absolute workspace outside this tree: render.py --workspace renders into
+#                   <workspace>/apps/<apps_dir>/ (absolute node paths) and NAV_APPS_DIR as a name means that directory.
+#                   Unset: the tree's apps/<apps_dir>/ as before
+#   NAV_PACKAGE     optional (R2), only with NAV_WORKSPACE: an absolute robot package (dora_nav_package.yaml) whose
+#                   robots/, sites/ and drivers render.py --package reads first (its manifest checked first)
 # Steps (docs/ROBOT_PROFILE.md):
 #   1. render ROBOT + SITE with tools/profile/render.py into the app directory: <dataflow>.gen.yml and
 #      gen/ (node configs, bridge.json, bringup.env). render.py runs under `timeout -k 5 60`: a render that has not
@@ -28,10 +33,29 @@ for v in ROBOT SITE NAV_APPS_DIR; do
     exit 2
   fi
 done
+# A workspace render (R2): NAV_WORKSPACE and NAV_PACKAGE are absolute paths of plain characters (they go into render.py's
+# arguments and the systemd unit); a package needs a workspace, since its renders never go into the tree.
+WS=${NAV_WORKSPACE:-}; PKG=${NAV_PACKAGE:-}
+for v in NAV_WORKSPACE NAV_PACKAGE; do
+  val=${!v:-}
+  if [ -n "$val" ] && ! [[ $val =~ ^/[A-Za-z0-9_./+-]*$ ]]; then
+    echo "dora-nav: $v='$val' is not an absolute path of letters, digits and _./+- -- not starting" >&2; exit 2
+  fi
+done
+if [ -n "$PKG" ] && [ -z "$WS" ]; then
+  echo "dora-nav: NAV_PACKAGE needs NAV_WORKSPACE (a package's render goes into a workspace, never into the tree)" \
+       "-- not starting" >&2; exit 2
+fi
+if [ -n "$PKG" ] && [ ! -f "$PKG/dora_nav_package.yaml" ]; then
+  echo "dora-nav: NAV_PACKAGE=$PKG has no dora_nav_package.yaml (not a robot package) -- not starting" >&2; exit 2
+fi
 case $NAV_APPS_DIR in
   /*) HERE=$NAV_APPS_DIR ;;
-  *)  HERE=$REPO/apps/$NAV_APPS_DIR ;;
+  *)  if [ -n "$WS" ]; then HERE=$WS/apps/$NAV_APPS_DIR; else HERE=$REPO/apps/$NAV_APPS_DIR; fi ;;
 esac
+RENDER_ARGS=(--robot "$ROBOT" --site "$SITE" --repo "$REPO")
+[ -n "$WS" ] && RENDER_ARGS+=(--workspace "$WS")
+[ -n "$PKG" ] && RENDER_ARGS+=(--package "$PKG")
 if ! mkdir -p "$HERE" 2>/dev/null || ! HERE=$(cd "$HERE" && pwd); then
   echo "dora-nav: cannot use the app directory $HERE -- not starting" >&2; exit 2
 fi
@@ -96,8 +120,7 @@ load_render() {
 # 1. + 2. Render, then load the render (or the last good one). timeout exits 124 when the render ran out of time
 # (SIGTERM ended it) and 137 when SIGKILL had to end it.
 render_rc=0
-render_out=$(timeout -k 5 "$RENDER_TIMEOUT" python3 "$RENDER" --robot "$ROBOT" --site "$SITE" --repo "$REPO" 2>&1) \
-  || render_rc=$?
+render_out=$(timeout -k 5 "$RENDER_TIMEOUT" python3 "$RENDER" "${RENDER_ARGS[@]}" 2>&1) || render_rc=$?
 if [ "$render_rc" = 0 ]; then
   echo "$render_out"
   made=$(sed -n 's/.*, render id \([0-9a-f]\{16\}\)$/\1/p' <<<"$render_out" | tail -n 1)

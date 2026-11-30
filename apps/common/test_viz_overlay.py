@@ -174,7 +174,7 @@ def write_exe(path, text):
 def scratch_repo(root):
     """What render.py reads, copied: the profiles, the drivers, tools/profile, every module's config/ directory."""
     ignore = shutil.ignore_patterns("__pycache__", ".pytest_cache")
-    for rel in ("robots", "sites", os.path.join("tools", "profile")):
+    for rel in ("robots", "sites", "contracts", os.path.join("tools", "profile")):   # contracts/: versions.yaml (R1)
         shutil.copytree(REPO / rel, root / rel, ignore=ignore)
     for dirpath, dirnames, _ in os.walk(REPO / "modules"):
         if os.path.basename(dirpath) == "config":
@@ -962,3 +962,182 @@ def test_the_unit_needs_a_render_of_that_app_dir(app):
     shutil.copytree(d / "gen", d.parent / "other" / "gen")             # a render for apps_dir tracer, not other
     r, unit = install_unit(d, "other")
     assert r.returncode == 2 and "not 'other'" in r.stderr and unit is None
+
+
+# --- R2: boot from a workspace (NAV_WORKSPACE, NAV_PACKAGE; plan docs/superpowers/plans/2026-11-30-r2-package-tooling.md)
+
+def _make_package(tmp_path):
+    """The robot package of tools/profile/tests/test_layout.py (the Hunter's profile as pkgbot, apps_dir pkgbot)."""
+    import importlib.util
+    for extra in (REPO / "tools" / "profile", REPO / "tools" / "profile" / "tests"):
+        if str(extra) not in sys.path:
+            sys.path.insert(0, str(extra))
+    spec = importlib.util.spec_from_file_location("r2_test_layout", REPO / "tools" / "profile" / "tests" / "test_layout.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return Path(mod.make_package(tmp_path))
+
+
+def _apps_files(root):
+    d = root / "apps"
+    return sorted(str(p.relative_to(d)) for p in d.rglob("*")) if d.exists() else []
+
+
+def test_a_workspace_render_starts_and_stops_there(tmp_path):
+    """NAV_WORKSPACE: render.py --workspace, the dataflow started from <workspace>/apps/go2/ (absolute node paths) and
+    recorded there; autostop.sh with the same NAV_WORKSPACE stops it. The tree's apps/ gets nothing."""
+    root = scratch_repo(tmp_path / "repo")
+    common = install_app(root).parent / "common"
+    before = _apps_files(root)
+    ws = tmp_path / "ws"
+    env = common_env(root, ROBOT="go2_mid360", SITE=SITE, NAV_APPS_DIR="go2", NAV_WORKSPACE=str(ws))
+    r, calls = run_autostart(common, env)
+    assert r.returncode == 0, r.stderr
+    assert calls == ["dora start go2-nav.gen.yml --name go2-nav --detach"]
+    app = ws / "apps" / "go2"
+    assert (app / STARTED).read_text() == "go2-nav\n" and (app / "gen" / "bringup.env").is_file()
+    flow = yaml.safe_load((app / "go2-nav.gen.yml").read_text())
+    paths = [n["path"] for n in flow["nodes"] if "/" in n.get("path", "")]
+    assert paths and all(os.path.isabs(p) for p in paths)             # the dataflow is outside the tree
+    assert "-> go2-nav.gen.yml + %s/gen" % app in r.stdout             # the real render.py's line
+    assert _apps_files(root) == before                                # nothing rendered into the tree
+    r, calls = run_autostop(common, {"NAV_APPS_DIR": "go2", "NAV_WORKSPACE": str(ws)})
+    assert r.returncode == 0 and calls == ["dora stop --name go2-nav --grace-duration 10s", DESTROY]
+    assert "no recorded name" not in r.stderr
+
+
+def test_a_package_starts_from_the_workspace(tmp_path):
+    """NAV_PACKAGE + NAV_WORKSPACE: render.py --workspace --package (the package's manifest, robot, driver); the render
+    is a render of robots/pkgbot + sites/pkgsite, so autostart.sh starts it; autostop.sh stops it."""
+    root = scratch_repo(tmp_path / "repo")
+    common = install_app(root).parent / "common"
+    pkg, ws = _make_package(tmp_path), tmp_path / "ws"
+    env = common_env(root, ROBOT="pkgbot", SITE="pkgsite", NAV_APPS_DIR="pkgbot", NAV_WORKSPACE=str(ws),
+                     NAV_PACKAGE=str(pkg))
+    r, calls = run_autostart(common, env)
+    assert r.returncode == 0, r.stderr
+    assert "render.py: pkgbot (package %s)" % pkg in r.stdout
+    assert calls == ["dora start pkgbot-nav.gen.yml --name pkgbot-nav --detach"]
+    app = ws / "apps" / "pkgbot"
+    assert (app / STARTED).read_text() == "pkgbot-nav\n"
+    flow = yaml.safe_load((app / "pkgbot-nav.gen.yml").read_text())
+    base = [n for n in flow["nodes"] if n["id"] == "base"][0]
+    assert base["path"] == str(pkg / "pkgbot_node" / "chassis_node.py")   # the package's adapter
+    assert "link up: can0" in r.stdout                                    # the waits come from the package's render
+    r, calls = run_autostop(common, {"NAV_APPS_DIR": "pkgbot", "NAV_WORKSPACE": str(ws)})
+    assert r.returncode == 0 and calls == ["dora stop --name pkgbot-nav --grace-duration 10s", DESTROY]
+
+
+def test_a_package_whose_versions_do_not_match_starts_nothing(tmp_path):
+    """The manifest is checked first (R1): a package that needs a newer profile format renders nothing, and with no
+    last good render nothing starts."""
+    root = scratch_repo(tmp_path / "repo")
+    common = install_app(root).parent / "common"
+    pkg, ws = _make_package(tmp_path), tmp_path / "ws"
+    m = pkg / "dora_nav_package.yaml"
+    m.write_text(re.sub(r'robot_profile: "[^"]*"', 'robot_profile: ">=1.9,<2"', m.read_text()))
+    env = common_env(root, ROBOT="pkgbot", SITE="pkgsite", NAV_APPS_DIR="pkgbot", NAV_WORKSPACE=str(ws),
+                     NAV_PACKAGE=str(pkg))
+    r, calls = run_autostart(common, env)
+    assert r.returncode == 1 and "requires robot_profile >=1.9,<2" in r.stderr and "not starting" in r.stderr
+    assert no_dora_call(calls)
+
+
+@pytest.mark.parametrize("env,words", [
+    ({"NAV_PACKAGE": "@PKG@"}, "NAV_PACKAGE needs NAV_WORKSPACE"),
+    ({"NAV_WORKSPACE": "ws"}, "is not an absolute path"),
+    ({"NAV_WORKSPACE": "/tmp/a b"}, "is not an absolute path"),
+    ({"NAV_WORKSPACE": "@WS@", "NAV_PACKAGE": "@WS@"}, "no dora_nav_package.yaml"),
+])
+def test_bad_workspace_settings_start_nothing(tmp_path, env, words):
+    root = scratch_repo(tmp_path / "repo")
+    common = install_app(root).parent / "common"
+    pkg = _make_package(tmp_path)
+    (tmp_path / "ws").mkdir()
+    env = {k: v.replace("@PKG@", str(pkg)).replace("@WS@", str(tmp_path / "ws")) for k, v in env.items()}
+    r, calls = run_autostart(common, common_env(root, ROBOT="pkgbot", SITE="pkgsite", NAV_APPS_DIR="pkgbot", **env))
+    assert r.returncode == 2 and words in r.stderr, r.stderr
+    assert calls == []
+    assert not (tmp_path / "ws" / "apps").exists() and not (root / "apps" / "pkgbot").exists()
+
+
+def test_rollback_from_the_workspace_to_the_tree(tmp_path):
+    """The documented way back (apps/common/README.md): stop the workspace dataflow (autostop.sh with NAV_WORKSPACE, as
+    the old unit does), then start without NAV_WORKSPACE (the reinstalled in-tree unit): each step renders, starts and
+    stops in its own directory. And forwards again."""
+    root = scratch_repo(tmp_path / "repo")
+    common = install_app(root).parent / "common"
+    ws = tmp_path / "ws"
+    tree_env = common_env(root, ROBOT="go2_mid360", SITE=SITE, NAV_APPS_DIR="go2")
+    ws_env = dict(tree_env, NAV_WORKSPACE=str(ws))
+    start = ["dora start go2-nav.gen.yml --name go2-nav --detach"]
+    stop = ["dora stop --name go2-nav --grace-duration 10s", DESTROY]
+    for env, app in ((ws_env, ws / "apps" / "go2"), (tree_env, root / "apps" / "go2"),
+                     (ws_env, ws / "apps" / "go2")):
+        r, calls = run_autostart(common, env)
+        assert r.returncode == 0 and calls == start, r.stderr
+        assert (app / STARTED).read_text() == "go2-nav\n"
+        stop_env = {"NAV_APPS_DIR": "go2", **({"NAV_WORKSPACE": str(ws)} if "NAV_WORKSPACE" in env else {})}
+        r, calls = run_autostop(common, stop_env)
+        assert r.returncode == 0 and calls == stop and "falling back" not in r.stderr
+    # out of order (the unit reinstalled while the workspace dataflow runs): the in-tree autostop.sh stops the same
+    # name, since the dataflow name comes from the profile
+    r, calls = run_autostart(common, ws_env)
+    assert r.returncode == 0
+    r, calls = run_autostop(common, {"NAV_APPS_DIR": "go2"})
+    assert r.returncode == 0 and calls == stop
+
+
+def install_unit_args(app_dir, *args):
+    unit_dir = app_dir.parents[2] / "units"
+    r = subprocess.run(["bash", str(app_dir.parent / "common" / "install_autostart.sh")] + list(args),
+                       capture_output=True, text=True, timeout=30,
+                       env=dict(os.environ, NAV_UNIT_DIR=str(unit_dir), NAV_UNIT_DRYRUN="1"))
+    unit = unit_dir / "dora-nav.service"
+    text = unit.read_text() if unit.exists() else None
+    if unit.exists():
+        unit.unlink()
+    return r, text
+
+
+def test_the_unit_for_a_workspace_and_back(app, tmp_path):
+    d, _, _ = app
+    populate(d)
+    r, tree_unit = install_unit_args(d, "tracer")
+    assert r.returncode == 0, r.stderr
+    template = (d.parent / "common" / "dora-nav.service.in").read_text()
+    assert "NAV_WORKSPACE" not in tree_unit and "@" not in tree_unit.split("[Unit]", 1)[1]
+    assert len(tree_unit.splitlines()) == len(template.splitlines()) - 1     # only the @WORKSPACE_ENV@ line goes
+    ws, pkg = tmp_path / "ws", _make_package(tmp_path)
+    shutil.copytree(d / "gen", ws / "apps" / "tracer" / "gen")
+    r, unit = install_unit_args(d, "tracer", "--workspace", str(ws), "--package", str(pkg))
+    assert r.returncode == 0, r.stderr
+    assert "Environment=NAV_APPS_DIR=tracer\nEnvironment=NAV_WORKSPACE=%s\nEnvironment=NAV_PACKAGE=%s\n" % (ws, pkg) \
+        in unit
+    assert unit.replace("Environment=NAV_WORKSPACE=%s\nEnvironment=NAV_PACKAGE=%s\n" % (ws, pkg), "") == tree_unit
+    assert "workspace %s" % ws in r.stdout
+    r, unit = install_unit_args(d, "tracer", "--workspace", str(ws))
+    assert r.returncode == 0 and "NAV_WORKSPACE=%s\n" % ws in unit and "NAV_PACKAGE" not in unit
+    r, unit = install_unit_args(d, "tracer")                                  # rollback: the in-tree unit again
+    assert r.returncode == 0 and unit == tree_unit
+
+
+@pytest.mark.parametrize("args,words", [
+    (["--package", "@PKG@"], "--package needs --workspace"),
+    (["--workspace", "ws"], "absolute path"),
+    (["--workspace", "@EMPTY@"], "render the profile first"),
+    (["--workspace", "@WS@", "--package", "@WS@"], "not a robot package"),
+    (["--workspace"], "usage"),
+    (["--bogus"], "usage"),
+])
+def test_bad_unit_options_write_nothing(app, tmp_path, args, words):
+    d, _, _ = app
+    populate(d)
+    pkg = _make_package(tmp_path)
+    (tmp_path / "empty").mkdir()
+    shutil.copytree(d / "gen", tmp_path / "ws" / "apps" / "tracer" / "gen")
+    args = [a.replace("@PKG@", str(pkg)).replace("@EMPTY@", str(tmp_path / "empty")).replace("@WS@", str(tmp_path / "ws"))
+            for a in args]
+    r, unit = install_unit_args(d, "tracer", *args)
+    assert r.returncode == 2 and words in r.stderr, r.stderr
+    assert unit is None
