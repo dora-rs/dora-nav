@@ -1,4 +1,4 @@
-"""The render matrix and the fac091d baseline renders (nav modules P1a, Task 1)."""
+"""The render matrix and the baseline renders, tests/render_baseline/<BASELINE>/ (nav modules P1a, Task 1)."""
 import os
 
 import pytest

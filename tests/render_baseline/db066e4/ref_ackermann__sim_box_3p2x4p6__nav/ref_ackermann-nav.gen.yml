@@ -102,7 +102,8 @@ nodes:
       goal_status: pure_pursuit/goal_status
       scan: cloud_to_scan/scan
       tick: dora/timer/millis/100
-    outputs: [path, costmap]
+      replan: pure_pursuit/replan          # the controller's replan request (at a cusp, at the goal)
+    outputs: [path, costmap, plan_info]
   - id: pure_pursuit
     path: @CORE@/build/modules/planner/local_planner/pure_pursuit_dora/pure_pursuit_dora_node
     args: gen/pure_pursuit.json
@@ -113,7 +114,7 @@ nodes:
       cancel: cmd_gate/cancel
       scan: cloud_to_scan/scan
       tick: dora/timer/millis/50
-    outputs: [cmd_vel, goal_status]
+    outputs: [cmd_vel, goal_status, replan, phase]
   - id: cmd_gate
     path: @CORE@/build/modules/safety/cmd_gate_dora/cmd_gate_dora_node
     args: gen/cmd_gate.json
@@ -159,3 +160,6 @@ nodes:
       cmd_arm: navcmd/arm
       cmd_estop: navcmd/estop
       cmd_initialpose: navcmd/initialpose
+      replan: pure_pursuit/replan
+      controller_phase: pure_pursuit/phase
+      plan_info: astar_planner/plan_info

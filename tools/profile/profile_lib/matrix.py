@@ -1,7 +1,8 @@
 """The render test matrix (nav modules P1a, Task 1): every robot x site x flow the tree renders today, plus the two
 robot packages outside the tree. A snapshot is one directory per case holding that case's rendered files, normalized so
 that two snapshots of the same renderer are byte-identical on any machine (render id, absolute roots); compare_dirs
-tells which files differ. tests/render_baseline/<BASELINE>/ is the snapshot of the tree's cases (fac091d: after plan 4)."""
+tells which files differ. tests/render_baseline/<BASELINE>/ is the snapshot of the tree's cases (db066e4: after the
+U-turn commits, which wire the replan / phase / plan_info ports and the Ackermann-only pure_pursuit keys)."""
 import os
 import re
 import shutil
@@ -12,7 +13,7 @@ from .schema import ProfileError
 
 Case = namedtuple("Case", "robot site flow package")   # package: None (a robot of the tree) or the package dir name
 
-BASELINE = "fac091d"        # tests/render_baseline/<BASELINE>/: the tree's cases rendered by the pre-assembler renderer
+BASELINE = "db066e4"        # tests/render_baseline/<BASELINE>/: the tree's cases rendered by the pre-assembler renderer
 FLOWS = ("nav", "localization", "mapping")
 MAP_DIR = "/nav-baseline/map"      # mapping's map_dir: only a string in the render, never created
 NO_SITE = "-ms"                    # the site part of a mapping case's directory name: mapping has no site
