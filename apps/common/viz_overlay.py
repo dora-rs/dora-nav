@@ -180,6 +180,10 @@ def render(base_p, ov_p, out_p, env):
     if re.search(r"^\s*-\s*id:\s*viz_bridge\s*$", base, re.M):
         raise Refused("base dataflow already has a viz_bridge node")
     overlay = bind_ports(overlay, ports)
+    bad = re.search(r"@PORT[^@\n]*@?", overlay)
+    if bad:
+        raise Refused(f"malformed port placeholder in the overlay: {bad.group(0)!r} (expected @PORT:<port>@ or "
+                      "@PORT?:<port>@, the port made of letters, digits, _ and .)")
     for k, v in values.items():
         overlay = overlay.replace(k, v)
     if re.search(r"@[A-Z_]+@", overlay):

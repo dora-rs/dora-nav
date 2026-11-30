@@ -191,6 +191,14 @@ def _read_tail(run, name, enough, nbytes):
         nbytes *= 4
 
 
+# The nav_logger inputs (<input>.jsonl) L4 reads: every literal name given to last() / rows_since() / _command_step()
+# below (tests/test_live.py checks it by reading this file: L4_LOGGER_READS + L4_ACKERMANN_READS), and the part a localization-only run records. The
+# assembler's dataflows must carry them (apps/common/test_viz_overlay.py test_logger_names_l4_reads).
+L4_LOGGER_READS = ("chassis_state", "gate_state", "goal_status", "map_base", "refine_state", "trust")
+L4_ACKERMANN_READS = ("plan_info",)       # only an Ackermann robot's planner outputs it (hybrid_astar)
+L4_LOCALIZATION_READS = ("map_base", "refine_state", "trust")
+
+
 def last(run, name):
     """The last complete row of <run>/<name>.jsonl, or None."""
     rows = _read_tail(run, name, bool, 1 << 12)

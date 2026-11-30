@@ -1272,18 +1272,32 @@ def test_required_port_without_producer_is_refused(app):
                            overlay_env(bridge))
 
 
-@pytest.mark.parametrize("flow", ["nav", "localization"])
-def test_logger_names_l4_reads(flow):
-    """The black box's input names L4 reads (trust, refine_state, map_base) in the assembled nav and localization flows."""
-    sys.path[:0] = [str(REPO / "tools" / "profile")]
+@pytest.mark.parametrize("flow,robot,site,ackermann", [("nav", ROBOT, SITE, False), ("localization", ROBOT, SITE, False),
+                                                       ("nav", "hunter_se", "area_3p2x4p6_20261127", True)])
+def test_logger_names_l4_reads(flow, robot, site, ackermann):
+    """The black box inputs L4 reads (conflib/live.py: L4_LOGGER_READS; a localization flow records the localization
+    part, L4_LOCALIZATION_READS; an Ackermann robot also L4_ACKERMANN_READS) are inputs of nav_logger in the assembled dataflow."""
+    sys.path[:0] = [str(REPO / "tools" / "profile"), str(REPO / "tools" / "conformance")]
     try:
         import render
+        from conflib import live
         from profile_lib.assemble import assemble_dataflow
         from profile_lib.layout import Layout
         repo = Layout(str(REPO), None, None)
-        robot, site = render.load_profiles(repo, ROBOT, SITE)
-        text = assemble_dataflow(robot, site, repo, flow=flow)
+        rb, st = render.load_profiles(repo, robot, site)
+        text = assemble_dataflow(rb, st, repo, flow=flow)
+        want = live.L4_LOGGER_READS if flow == "nav" else live.L4_LOCALIZATION_READS
+        want += live.L4_ACKERMANN_READS if ackermann else ()
     finally:
-        sys.path.pop(0)
+        del sys.path[:2]
     logger = next(n for n in yaml.safe_load(text)["nodes"] if n["id"] == "nav_logger")
-    assert {"trust", "refine_state", "map_base"} <= set(logger["inputs"])
+    assert set(want) <= set(logger["inputs"]), sorted(set(want) - set(logger["inputs"]))
+
+
+def test_malformed_port_token_is_refused(app):
+    d, bridge, _ = app
+    populate(d)
+    ov = d.parent / "common" / "viz_bridge.yml.in"
+    ov.write_text(ov.read_text().replace("@PORT:task.goal@", "@PORT:foo bar@"))
+    with pytest.raises(viz_overlay.Refused, match=r"malformed port placeholder.*@PORT:foo bar@"):
+        viz_overlay.render(str(d / FLOW), str(ov), str(d / VIZ_FLOW), overlay_env(bridge))
