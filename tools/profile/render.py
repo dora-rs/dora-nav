@@ -55,6 +55,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from profile_lib.render_configs import dumps_config, render_configs, render_mapping_configs  # noqa: E402
 from profile_lib.render_dataflow import (DATAFLOW_SUFFIX, DECLARED_ENV, FLOWS, GEN_DIR, NAME_RE, check_names,  # noqa: E402
                                          load_drivers, render_bridge, render_bringup_env, render_dataflow)
+from profile_lib.assemble import pin_site_for  # noqa: E402
 from profile_lib.layout import Layout, as_layout  # noqa: E402
 from profile_lib.schema import ProfileError, load_robot, load_site  # noqa: E402
 
@@ -136,6 +137,8 @@ def render_outputs(repo, robot_name, site_name, env, configs_only=False, out_dir
     check_names(robot)
     nav = flow == "nav"
     load_drivers(robot, repo, chassis=nav)
+    if flow != "mapping":      # the site's map bundles are resolved once here; every renderer below gets this copy
+        site = pin_site_for(robot, site, repo, ["nav"] if nav else ["nav", flow])
     app = as_layout(repo).apps(robot["apps_dir"])     # the tree's apps/<apps_dir>/, or the workspace's
     gen = os.path.abspath(out_dir) if out_dir is not None else os.path.join(app, GEN_DIR)
     if flow == "mapping":

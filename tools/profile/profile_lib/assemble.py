@@ -36,7 +36,7 @@ from .derive import BUILDS, run_derive
 from .render_configs import (_PLANNERS, _apply, _comment, _merge, _parse_cfg_path, _read,
                              _render_driver, _render_sim2d, _robot_file, _ros_params,
                              check_abs_dir, check_imu_source, check_point_format, planner_for)
-from .bundles import placeholder, resolve_site
+from .bundles import LEGACY_KEYS, pin_site, placeholder, resolve_site
 from .render_dataflow import (DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN_DIR, ID_RE, NAME_RE, NAV_LOGGER_PATH, NODE_KEYS,
                               _absolute_template_line, _check_graph, _driver, _emit_node, _fill, _node_block, _placed,
                               _scalar, _site_file, check_names, load_drivers, nav_api_node, nav_log_dir, nav_logger_env,
@@ -885,17 +885,33 @@ def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=
     return files
 
 
-def site_grid_yaml(robot, site, repo, pipeline=None):
-    """The grid map's yaml file for the nav flow: the site's own map.grid_yaml, else the file a map bundle of the
-    chosen modules provides (the bundle is pinned in the site, bundles.resolve_site); None when neither."""
-    if site.get("map", {}).get("grid_yaml") is not None:
-        return site["map"]["grid_yaml"]
-    layout = as_layout(repo)
+def _bundle_modules(robot, layout, flows, pipeline=None):
+    """The chosen modules of these flows and the new-format sensors that take part: what a map bundle is pinned for."""
     types = load_types(layout.roots())
     pipeline = _pipeline_of(robot, pipeline)
     instances, bindings = instances_and_bindings(robot, layout, types, pipeline)
-    chosen = _select(layout, robot, "nav", pipeline, bindings, types, instances)
-    mods = [m for _, m in chosen] + [m for m in instances.values() if not m.get("_legacy") and "nav" in m["flows"]]
+    out = []
+    for flow in flows:
+        out += [m for _, m in _select(layout, robot, flow, pipeline, bindings, types, instances)]
+        out += [m for m in instances.values() if not m.get("_legacy") and flow in m["flows"]]
+    return out
+
+
+def pin_site_for(robot, site, repo, flows, pipeline=None):
+    """A copy of the site with its map bundles pinned for a render of these flows (bundles.pin_site), to be handed to
+    every renderer of that render so they all see one version; the site itself is unchanged. A site without a bundle
+    (every legacy site) is returned as it is."""
+    if site is None or not (set(site.get("map", {})) - set(LEGACY_KEYS)):
+        return site
+    return pin_site(site, _site_file(site), _bundle_modules(robot, as_layout(repo), flows, pipeline))
+
+
+def site_grid_yaml(robot, site, repo, pipeline=None):
+    """The grid map's yaml file for the nav flow: the site's own map.grid_yaml, else the file a map bundle of the
+    chosen modules provides (pinned in the site when it carries pins, else on a private copy); None when neither."""
+    if site.get("map", {}).get("grid_yaml") is not None:
+        return site["map"]["grid_yaml"]
+    mods = _bundle_modules(robot, as_layout(repo), ["nav"], pipeline)
     return resolve_site(site, _site_file(site), mods, "nav")["grid_yaml"]
 
 

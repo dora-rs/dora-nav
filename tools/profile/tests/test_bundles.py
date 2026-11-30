@@ -11,7 +11,8 @@ import pytest
 import yaml
 
 from profile_lib import bundles
-from profile_lib.assemble import assemble_configs, assemble_dataflow
+from profile_lib.assemble import assemble_configs, assemble_dataflow, pin_site_for
+from profile_lib.render_dataflow import render_bridge
 from profile_lib.bundles import bundle_file, resolve_bundle
 from profile_lib.matrix import BASELINE, snapshot, tree_cases, compare_dirs
 from profile_lib.modules import check_module
@@ -177,17 +178,82 @@ def test_grid_yaml_comes_from_the_bundle(tmp_path):
 
 
 def test_one_render_pins_one_version(tmp_path):
-    # configs, bridge and dataflow of one render read the same site: `current` switching in between changes nothing
+    # render_outputs pins once and hands one pinned copy to every renderer: the dataflow env, the planner's and
+    # sim2d's map_yaml and bridge.json all carry the same version directory
+    layout, vdir = bundle_pkg(tmp_path)
+    files = _render(layout)
+    seen = {json.loads(files["gen/%s.json" % n])["map_yaml"] for n in ("astar_planner", "sim2d", "bridge")}
+    assert seen == {os.path.join(vdir, "map.yaml")}
+    assert vdir in files["tracer-nav.gen.yml"]
+
+
+def test_current_switching_between_renderers_is_not_seen(tmp_path):
     layout, vdir = bundle_pkg(tmp_path)
     robot, site = load_profiles(layout, "twod_bot", "box")
+    pinned = pin_site_for(robot, site, layout, ["nav"])
     maps = os.path.dirname(site["map"][RTYPE])
-    first = assemble_configs(robot, site, {}, layout)
-    make_version(maps, name="20261130T010299Z", content=b"v2")
-    again = assemble_configs(robot, site, {}, layout)
-    assert again["astar_planner.json"] == first["astar_planner.json"]
-    assert vdir in assemble_dataflow(robot, site, layout)
-    robot, site = load_profiles(layout, "twod_bot", "box")             # a new render sees the new version
-    assert "20261130T010299Z" in assemble_dataflow(robot, site, layout)
+    first = assemble_configs(robot, pinned, {}, layout)
+    v2 = make_version(maps, name="20261130T010299Z", content=b"v2")        # current moves after the pin
+    assert assemble_configs(robot, pinned, {}, layout) == first
+    assert vdir in assemble_dataflow(robot, pinned, layout) and v2 not in assemble_dataflow(robot, pinned, layout)
+    assert "_pinned" not in site                                             # the caller's site is untouched
+    robot, site = load_profiles(layout, "twod_bot", "box")                  # a new render sees the new version
+    assert v2 in assemble_dataflow(robot, site, layout)
+
+
+def test_renders_never_change_the_callers_site(tmp_path):
+    layout, vdir = bundle_pkg(tmp_path)
+    robot, site = load_profiles(layout, "twod_bot", "box")
+    before = copy.deepcopy(site)
+    assemble_dataflow(robot, site, layout)
+    assemble_configs(robot, site, {}, layout)
+    render_bridge(robot, site, {}, layout)
+    assert site == before and "_pinned" not in site
+    render_outputs(layout, "twod_bot", "box", {})
+    robot2, site2 = load_profiles(layout, "twod_bot", "box")
+    assert site2 == before
+    # standalone renders on the one object: switching `current` in between is seen by the next one
+    v2 = make_version(os.path.dirname(site["map"][RTYPE]), name="20261130T010299Z", content=b"v2")
+    assert v2 in assemble_dataflow(robot, site, layout) and vdir not in assemble_dataflow(robot, site, layout)
+
+
+def test_a_pinned_site_is_verified_against_each_modules_files(tmp_path):
+    # the pin was made for a module listing fewer files; a module listing more verifies its own on a cache hit
+    layout, vdir = bundle_pkg(tmp_path)
+    robot, site = load_profiles(layout, "twod_bot", "box")
+    small = {"module": "s", "_file": "s.yaml", "bundles": {RTYPE: {"files": ["map.yaml"]}}}
+    pinned = bundles.pin_site(site, "sites/box/site.yaml", [small])
+    assert pinned["_pinned"] == {RTYPE: vdir}
+    big = {"module": "b", "_file": "b.yaml", "bundles": {RTYPE: SPEC}}
+    bundles.pin_site(pinned, "sites/box/site.yaml", [big])                  # the wider list verifies too
+    with open(os.path.join(vdir, "extra.bin"), "ab") as f:                  # a pinned version changed on disk
+        f.write(b"!")
+    with pytest.raises(ProfileError) as e:
+        bundles.pin_site(pinned, "sites/box/site.yaml", [big])
+    assert "extra.bin" in str(e.value)
+    wider = {"module": "w", "_file": "w.yaml", "bundles": {RTYPE: {"files": ["map.yaml", "never.bin"]}}}
+    with pytest.raises(ProfileError) as e:                                  # a file the manifest does not list
+        bundles.pin_site(pinned, "sites/box/site.yaml", [wider])
+    assert "never.bin" in str(e.value) and "w.yaml" not in str(e.value) or "never.bin" in str(e.value)
+
+
+def test_symlinks_in_a_version_are_refused(tmp_path):
+    v = make_version(tmp_path / "a")
+    outside = tmp_path / "outside.dat"
+    data = open(os.path.join(v, "map.dat"), "rb").read()
+    outside.write_bytes(data)                                             # same bytes: the hash would pass
+    os.remove(os.path.join(v, "map.dat"))
+    os.symlink(str(outside), os.path.join(v, "map.dat"))
+    with pytest.raises(ProfileError) as e:
+        resolve(tmp_path / "a")
+    assert "map.dat" in str(e.value) and "symlink" in str(e.value)
+    real = make_version(tmp_path / "b", name="20261130T010203Z")
+    moved = str(tmp_path / "elsewhere")
+    os.rename(real, moved)
+    os.symlink(moved, real)                                               # versions/<name> itself a symlink
+    with pytest.raises(ProfileError) as e:
+        resolve(tmp_path / "b")
+    assert "20261130T010203Z" in str(e.value) and "symlink" in str(e.value)
 
 
 def test_requires_site_is_checked_per_flow(tmp_path):

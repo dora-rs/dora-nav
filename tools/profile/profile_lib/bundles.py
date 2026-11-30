@@ -11,6 +11,7 @@ site gives it as `<map dir>/current`. The bundle format is the one the outside p
 resolve_bundle reads `current` ONCE, verifies the version against its manifest and returns the version directory's
 absolute path; the renderer writes that path into every config, so a running dataflow never sees a half-switched map.
 No concrete resource type name appears in this module: types come from the descriptions and the site."""
+import copy
 import hashlib
 import os
 import re
@@ -132,16 +133,36 @@ def _manifest(path, where, rtype):
 
 def resolve_bundle(site_dir_value, spec, where, rtype=None):
     """The absolute path of the version directory the bundle's `current` (site_dir_value: <map dir>/current) points
-    at, read once; every file of spec["files"] is there and matches the manifest (sha256, bytes), as is every other
-    file the manifest lists. rtype (optional): the manifest's `bundle` must equal it. where: what the errors name first
-    (e.g. "sites/x/site.yaml: map.<type>"). Any problem: ProfileError naming the file."""
+    at, read once; the version is then verified (verify_version). rtype (optional): the manifest's `bundle` must
+    equal it. where: what the errors name first (e.g. "sites/x/site.yaml: map.<type>"). Any problem: ProfileError
+    naming the file."""
     link = os.path.abspath(site_dir_value)
     name = _link_target(link, where)
     map_dir = os.path.dirname(link)
     vdir = os.path.join(map_dir, "versions", name)
+    verify_version(vdir, spec, where, rtype)
+    return vdir
+
+
+def _inside(path, root):
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def verify_version(vdir, spec, where, rtype=None):
+    """vdir (an absolute version directory) is a complete version of the bundle: a real directory (not a symlink, nor
+    under a symlinked versions/), a manifest, every file of spec["files"] listed, and every listed file a regular file
+    inside vdir (no symlinks) of the stated size and sha256. Also what a pinned version is checked with again by a
+    consumer whose description lists other files than the one that pinned it."""
+    versions = os.path.dirname(vdir)
+    for d in (versions, vdir):
+        if os.path.islink(d):
+            raise ProfileError("%s: %s: a symlink; a version directory is a real directory (its files could change "
+                               "under a pinned render)" % (where, d))
     if not os.path.isdir(vdir):
-        raise ProfileError("%s: %s: current points at the missing version directory %s" % (where, link, vdir))
+        raise ProfileError("%s: %s: current points at this missing version directory" % (where, vdir))
     mpath = os.path.join(vdir, MANIFEST)
+    if os.path.islink(mpath):
+        raise ProfileError("%s: %s: a symlink; the manifest is a regular file of the version" % (where, mpath))
     if not os.path.isfile(mpath):
         raise ProfileError("%s: %s: no %s: the version is incomplete (the map store writes it last)"
                            % (where, mpath, MANIFEST))
@@ -149,8 +170,12 @@ def resolve_bundle(site_dir_value, spec, where, rtype=None):
     for f in spec["files"]:
         if f not in listed:
             raise ProfileError("%s: %s: not listed (the description needs %s in the bundle)" % (where, mpath, f))
+    real = os.path.realpath(vdir)
     for f in list(spec["files"]) + [f for f in listed if f not in spec["files"]]:
         path = os.path.join(vdir, f)
+        if os.path.islink(path) or (os.path.exists(path) and not _inside(os.path.realpath(path), real)):
+            raise ProfileError("%s: %s: a symlink (or outside the version directory); a bundle file is a regular "
+                               "file of its version" % (where, path))
         try:
             sha, size = _sha256(path)
         except OSError as e:
@@ -161,7 +186,6 @@ def resolve_bundle(site_dir_value, spec, where, rtype=None):
         if sha != want_sha:
             raise ProfileError("%s: %s: sha256 mismatch (the manifest says %s, the file is %s)"
                                % (where, path, want_sha, sha))
-    return vdir
 
 
 def bundle_file(version_dir, name):
@@ -193,23 +217,38 @@ def declared(modules):
     return out
 
 
+def pin_site(site, site_file, modules):
+    """A COPY of the site with the bundles that these modules declare and the site has pinned in its `_pinned` (the
+    caller's site is never changed). A site that already carries pins (a pinned copy of the same render) keeps them:
+    `current` is not read again, but the version is verified again against these modules' file lists. One render pins
+    once (render.render_outputs, assemble.pin_site_for) and hands the copy to every renderer; a renderer given an
+    unpinned site pins a private copy."""
+    out = copy.deepcopy(site)
+    pinned = out.setdefault("_pinned", {})
+    for t, (spec, _) in declared(modules).items():
+        if t not in out["map"] or t in LEGACY_KEYS:
+            continue
+        where = "%s: map.%s" % (site_file, t)
+        if t in pinned:
+            verify_version(pinned[t], spec, where, t)
+        else:
+            pinned[t] = resolve_bundle(out["map"][t], spec, where, t)
+    return out
+
+
 def resolve_site(site, site_file, modules, flow):
-    """Pins the bundles of the site that the chosen modules declare, and checks the modules' requires.site for this
-    flow. Returns {"resources": {type: version dir}, "grid_yaml": <path or None>}. The pins are kept in
-    site["_pinned"], so one site dict is resolved once however many renders (configs, bridge, dataflow) read it;
-    load the site again for a new render. A mapping render has no site: nothing to do."""
+    """The site resources of these chosen modules in this flow: {"resources": {type: pinned version dir}, "grid_yaml":
+    <path or None>}; the modules' requires.site for the flow is checked. The site is not changed (pin_site). A
+    mapping render has no site: nothing to do."""
     if site is None or flow == "mapping":
         return {"resources": {}, "grid_yaml": None}
-    mp = site["map"]
-    decl = declared(modules)
-    pinned = site.setdefault("_pinned", {})
+    pinned = pin_site(site, site_file, modules)
+    mp, decl = pinned["map"], declared(modules)
     resources, seen = {}, {}
-    for t, (spec, _) in decl.items():
-        if t not in mp or t in LEGACY_KEYS:
+    for t in decl:
+        if t not in pinned["_pinned"] or t not in mp or t in LEGACY_KEYS:
             continue
-        if t not in pinned:
-            pinned[t] = resolve_bundle(mp[t], spec, "%s: map.%s" % (site_file, t), t)
-        resources[t] = pinned[t]
+        resources[t] = pinned["_pinned"][t]
         ph = placeholder(t)
         if ph in seen:
             raise ProfileError("%s: map.%s: the placeholder %s is also map.%s's; rename one resource type"
