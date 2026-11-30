@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """new_kit.py <robot> [--driver <existing> | --new-driver <name>] [--kinematics differential|ackermann]
-[--lidar <driver>] [--imu <driver>] [--repo DIR]: scaffold a robot kit (docs/ROBOT_KIT.md, docs/INTEGRATION.md).
+[--lidar <driver>] [--imu <driver>] [--repo DIR] [--package DIR [--lang python|cpp] ...]: scaffold a robot kit (docs/ROBOT_KIT.md, docs/INTEGRATION.md).
 
 Two entries: --driver reuses a chassis driver that is already in robots/_drivers/ (the robot gets only its profile and
 kit; its chassis.params keys come from the driver's config.required_params, and the kinematics type from what the
@@ -17,6 +17,11 @@ robots/<robot>/kit.yaml (claims: 0). With --new-driver <name> it also writes
   modules/chassis/<name>_dora/double/fake_<name>.py    the hardware double: stdin / stdout protocol done, hardware TODO
 Nothing is overwritten: when any target exists the run writes nothing and exits 2 (so does a bad name or repo).
 Until every TODO is filled in, `run.py check --level 0` fails at static.profile and names the TODO fields.
+
+--package DIR [--lang python|cpp] [--package-name NAME] [--site NAME] writes a robot package outside the tree instead
+(new_kit_package.py): the same profile and kit, plus the manifest (1.0), the driver description with paths relative
+to the package, a site placeholder, the adapter (its contract logic complete, the base's protocol TODO), the double
+and tests. Without --driver / --new-driver the new driver is <robot>_base. The tree is not written.
 Exit status: 0 written; 2 refused."""
 import argparse
 import os
@@ -163,19 +168,21 @@ DEFAULT_LIDAR = "livox_mid360"
 
 
 def _drivers_of_kind(repo, kind):
-    """{name: description} for every robots/_drivers/*.yaml of `kind` (unreadable files are skipped)."""
+    """{name: description} for every robots/_drivers/*.yaml of `kind` (unreadable files are skipped). repo: a tree
+    root, or a list of roots searched in order (--package: the package, then Dora Nav; the first one wins)."""
     import yaml
     out = {}
-    ddir = os.path.join(repo, "robots", "_drivers")
-    for fn in sorted(os.listdir(ddir)) if os.path.isdir(ddir) else []:
-        if not fn.endswith(".yaml"):
-            continue
-        try:
-            d = yaml.safe_load(open(os.path.join(ddir, fn)))
-        except (OSError, yaml.YAMLError):
-            continue
-        if isinstance(d, dict) and d.get("kind") == kind and d.get("name") == fn[:-5]:
-            out[d["name"]] = d
+    for root in reversed(repo if isinstance(repo, (list, tuple)) else [repo]):
+        ddir = os.path.join(root, "robots", "_drivers")
+        for fn in sorted(os.listdir(ddir)) if os.path.isdir(ddir) else []:
+            if not fn.endswith(".yaml"):
+                continue
+            try:
+                d = yaml.safe_load(open(os.path.join(ddir, fn)))
+            except (OSError, yaml.YAMLError):
+                continue
+            if isinstance(d, dict) and d.get("kind") == kind and d.get("name") == fn[:-5]:
+                out[d["name"]] = d
     return out
 
 
@@ -569,7 +576,19 @@ def main(argv=None):
     ap.add_argument("--imu", metavar="DRIVER", help="separate IMU driver (robots/_drivers/<DRIVER>.yaml, kind imu) "
                     "for sensors.imu")
     ap.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
+    ap.add_argument("--package", metavar="DIR", help="scaffold a robot package outside the tree instead (a new "
+                    "package if DIR is missing or empty; another robot in it if DIR is one): manifest 1.0, profile, "
+                    "kit, driver description, site, adapter, double, tests (docs/INTEGRATION.md section 9)")
+    ap.add_argument("--lang", choices=("python", "cpp"), help="--package: the adapter's language (default python)")
+    ap.add_argument("--package-name", metavar="NAME", help="--package: the package's name (default: DIR's name)")
+    ap.add_argument("--site", metavar="NAME", help="--package: the site to scaffold (default <robot>_site)")
     args = ap.parse_args(argv)
+    if args.package:
+        return _main_package(args)
+    for opt in ("lang", "package_name", "site"):
+        if getattr(args, opt) is not None:
+            print("new_kit.py: --%s goes with --package" % opt.replace("_", "-"), file=sys.stderr)
+            return 2
     try:
         written = scaffold(args.repo, args.robot, args.new_driver, args.kinematics, args.lidar, args.driver,
                            args.imu)
@@ -585,6 +604,35 @@ def main(argv=None):
           "  3. python3 tools/conformance/run.py check --robot %s --site <site> --level 0   (then --level 1, 2)\n"
           "  4. python3 tools/profile/render.py --robot %s --site <site>"
           % ("" if not args.new_driver else ", and implement modules/chassis/%s_dora/" % args.new_driver, r, r))
+    return 0
+
+
+def _main_package(args):
+    import new_kit_package as nkp
+    try:
+        written, info = nkp.scaffold(args.package, args.robot, args.new_driver, args.kinematics, args.lidar,
+                                     args.driver, args.imu, args.lang or "python", args.package_name, args.site,
+                                     core=args.repo)
+    except EnvError as e:
+        print("new_kit.py: %s" % e, file=sys.stderr)
+        return 2
+    pkg = os.path.abspath(args.package)
+    for rel in written:
+        print("wrote " + os.path.join(pkg, rel))
+    r, s = args.robot, info["site"]
+    if info["existing"]:
+        first = ("add %s to provides.robots and %s to provides.sites in %s, then fill every TODO in the files above"
+                 % (r, s, os.path.join(pkg, nkp.MANIFEST)))
+    else:
+        first = ("fill every TODO in robots/%s/robot.yaml, robots/_drivers/%s.yaml and sites/%s/site.yaml; write the "
+                 "link (the base's protocol) and the double's hardware model; set implemented: true; "
+                 "see %s" % (r, info["driver"], s, os.path.join(pkg, "README.md")))
+    print("next (docs/INTEGRATION.md section 9):\n"
+          "  1. %s\n"
+          "  2. python3 tools/conformance/run.py check --robot %s --site %s --level 0 --package %s --workspace <ws>"
+          "   (then --level 1, 2)\n"
+          "  3. python3 tools/profile/render.py --robot %s --site %s --package %s --workspace <ws>"
+          % (first, r, s, pkg, r, s, pkg))
     return 0
 
 

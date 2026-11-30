@@ -51,6 +51,9 @@ option(BUILD_SAFETY             "Build cmd_gate / goal_resume nodes" ON)
 option(BUILD_SIM2D              "Build the 2D kinematic simulator"  ON)
 
 # ── 子模块 ────────────────────────────────────────────────────
+# The chassis contract's C++ helper header (contracts/cpp: header-only, robot packages copy it) and its test.
+add_subdirectory(contracts/cpp)
+
 if(BUILD_DRIVER)
     add_subdirectory(modules/drivers/livox_driver)
     add_subdirectory(modules/drivers/rslidar_sdk)

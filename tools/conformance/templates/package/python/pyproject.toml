@@ -1,0 +1,32 @@
+[project]
+name = "@PACKAGE@"
+version = "0.1.0"
+description = "@ROBOT@ for Dora Nav: chassis adapter @DRIVER@, hardware double, robot profile (scaffolded by Dora Nav new_kit.py)"
+requires-python = ">=3.10"
+dependencies = [
+    # dora-rs is NOT a hard dependency: chassis_node imports dora inside main(), so the core, the link and the tests
+    # run without it. On the robot install the runtime extra with the dora version Dora Nav pins.
+    "pyarrow>=14",
+    "numpy",
+]
+
+[project.optional-dependencies]
+runtime = ["dora-rs==1.1.0"]
+dev = ["pytest>=8", "pyyaml"]
+
+[project.scripts]
+@SCRIPT_PREFIX@-chassis = "@PYPKG@.chassis_node:main"
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["@PYPKG@*"]
+
+[tool.setuptools.package-data]
+@PYPKG@ = ["config/*.json"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
