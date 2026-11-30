@@ -201,8 +201,9 @@
 | `sensor_mount` | `slot`、`key` | 槽位绑的实例的 `mount` |
 | `sensor_params` | `slot`、`key` | 槽位绑的实例的 `params` |
 | `footprint` | `key` | `base.footprint` |
-| `footprint_stop_zone` | `key` | 轮廓外扩 `stop_zone_margin` |
+| `footprint_stop_zone` | `key` | 轮廓外扩 `stop_zone_margin`（停车区；pure_pursuit 的 `stop_zone`，hybrid_astar 起步脱困用的 `start_escape_footprint`） |
 | `footprint_plan_zone` | `key` | 轮廓外扩 `stop_zone_margin + plan_clearance` |
+| `footprint_self_filter` | `key` | 轮廓外扩 `obstacles.self_filter_margin`（自身点过滤的多边形，和 `cloud_to_scan.json`、`sim2d.json` 的同一个）；档案没写 `self_filter_margin` 时什么也不写（这时在 `modules.*` 里写这个键，报的是默认配置里没有这个键） |
 | `min_turning_radius` | `key` | `kinematics.min_turning_radius` |
 | `allow_reverse` | `key` | `kinematics.max_reverse > 0` |
 | `reverse_cap` | `key` | `-max_reverse`；差速车 `max_reverse` 为 0 时不写 |

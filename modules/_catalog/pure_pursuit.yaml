@@ -34,6 +34,9 @@ config:
       - ackermann_rpp
       - footprint: {key: [footprint]}
       - footprint_stop_zone: {key: [stop_zone]}
+      # only with obstacles.self_filter_margin: the robot's own body in the scan counts for neither the stop zone nor
+      # the collision sweep (cloud_to_scan already drops it; this covers a scan that did not come through it)
+      - footprint_self_filter: {key: [self_filter]}
       - kinematics: {key: [desired_linear_vel], from: max_linear}
       - kinematics: {key: [max_angular_vel], from: max_angular}
       - kinematics: {key: [min_linear_vel], from: min_linear}

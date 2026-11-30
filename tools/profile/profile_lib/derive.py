@@ -168,6 +168,16 @@ def _footprint_plan_zone(ctx, p, where):
              "base.footprint / base.stop_zone_margin / base.plan_clearance", True)]
 
 
+def _footprint_self_filter(ctx, p, where):
+    """The footprint grown by obstacles.self_filter_margin: the polygon whose scan points are the robot's own body (one
+    source, render_configs._self_filter, for every file that carries it). Nothing when the profile has no
+    self_filter_margin, so the key is neither written nor owned."""
+    poly = rc._self_filter(ctx["robot"])
+    if poly is None:
+        return []
+    return [(_path(p["key"], where, "key"), poly, "base.footprint / obstacles.self_filter_margin", True)]
+
+
 def _min_turning_radius(ctx, p, where):
     return [(_path(p["key"], where, "key"), ctx["robot"]["kinematics"]["min_turning_radius"],
              "kinematics.wheelbase / kinematics.max_steering_angle", True)]
@@ -256,6 +266,7 @@ DERIVES = {
     "remove": _entry(_remove, "key", "field"),
     "footprint_stop_zone": _entry(_footprint_stop_zone, "key"),
     "footprint_plan_zone": _entry(_footprint_plan_zone, "key"),
+    "footprint_self_filter": _entry(_footprint_self_filter, "key"),
     "min_turning_radius": _entry(_min_turning_radius, "key"),
     "allow_reverse": _entry(_allow_reverse, "key"),
     "ackermann_rpp": _entry(_ackermann_rpp),

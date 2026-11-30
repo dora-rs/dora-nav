@@ -32,5 +32,9 @@ config:
     derive:
       - grid_yaml: {key: [map_yaml]}
       - footprint_plan_zone: {key: [footprint]}
+      # the start escape (src/hybrid_planner.h): a start whose planning footprint is in the planning margin but whose
+      # stop zone -- this polygon, the footprint grown by base.stop_zone_margin -- is clear is still planned from,
+      # leaving the margin within start_escape_m (tunable in modules.hybrid_astar)
+      - footprint_stop_zone: {key: [start_escape_footprint]}
       - min_turning_radius: {key: [minimum_turning_radius]}
       - allow_reverse: {key: [allow_reverse]}

@@ -18,7 +18,7 @@ from profile_lib import derive
 from profile_lib.assemble import _select, assemble_configs, default_pipeline, legacy_ctx
 from profile_lib.layout import Layout
 from profile_lib.matrix import BASELINE, MAP_DIR, case_dirname, normalize_text, tree_cases
-from profile_lib.render_configs import _MODULES, _PLANNERS, dumps_config, render_configs
+from profile_lib.render_configs import _MODULES, _PLANNERS, _grow, dumps_config, render_configs
 from profile_lib.schema import ProfileError, load_robot, load_site
 from profile_lib.types import load_types
 from render import load_profiles
@@ -440,3 +440,156 @@ def test_new_format_profile_keeps_its_sim2d_realism(tmp_path):
     sim = assemble_configs(robot, site, {}, layout)["sim2d.json"]
     assert {k: sim[k] for k in SIM2D_REALISM} == SIM2D_REALISM
     assert json.loads(render_files(layout, "tracer_p")["gen/sim2d.json"])["pose_error"] == SIM2D_REALISM["pose_error"]
+
+
+# --- feature/hunter-se 1bdb95d: the scan self filter and the planner's start escape ---
+
+HUNTER = ("hunter_se", "area_3p2x4p6_20261127")
+TRACER = ("tracer_mini", "garage_20261121")
+POLY = [[0.1, 0.1], [0.1, -0.1], [-0.1, 0.0]]       # test_p4_params.test_start_escape_tunable_but_its_footprint_derived
+
+
+def _set_margin(margin):
+    return lambda r: r["obstacles"].__setitem__("self_filter_margin", margin)
+
+
+def _drop_margin(r):
+    r["obstacles"].pop("self_filter_margin")
+
+
+@pytest.mark.parametrize("robot,site,patch", [
+    HUNTER + (None,), HUNTER + (_drop_margin,), TRACER + (None,), TRACER + (_set_margin(0.05),),
+    ("ref_ackermann", "sim_box_3p2x4p6", None),
+], ids=["hunter_se", "hunter_se-without-margin", "tracer_mini", "tracer_mini-margin-0.05", "ref_ackermann"])
+def test_self_filter_only_with_a_margin_and_before_desired_linear_vel(robot, site, patch):
+    # pure_pursuit's self_filter is derived (the footprint grown by obstacles.self_filter_margin) only when the profile
+    # gives the margin; in the description's derive list it comes after stop_zone and before desired_linear_vel, as in
+    # 1bdb95d's _derive_pure_pursuit
+    r, s = load_profiles(REPO, robot, site)
+    if patch:
+        patch(r)
+    pp = assemble_configs(copy.deepcopy(r), s, {}, REPO)["pure_pursuit.json"]
+    paths = [p for k, p, _ in owned_keys(Layout(REPO), r, s) if k == "pure_pursuit"]
+    margin = r["obstacles"].get("self_filter_margin")
+    if margin is None:
+        assert "self_filter" not in pp and ("self_filter",) not in paths
+        return
+    assert pp["self_filter"] == _grow(r["base"]["footprint"], margin)
+    i = paths.index(("self_filter",))
+    assert paths[i - 1] == ("stop_zone",) and paths[i + 1] == ("desired_linear_vel",), paths
+
+
+def test_start_escape_footprint_in_every_hybrid_astar_render():
+    # every hybrid_astar.json the matrix renders (the tree's, and the packages' with NAV_TEST_PACKAGES_DIR) has the
+    # start escape: start_escape_footprint = the footprint grown by base.stop_zone_margin; start_escape_m tunable
+    seen = set()
+    for case in _cases():
+        if case.flow == "mapping" or (case.package and package_oracle.skip_reason(case)):
+            continue
+        layout = _layout(case)
+        robot, site = load_profiles(layout, case.robot, case.site)
+        got = assembled(robot, site, layout, case.flow)
+        assert not isinstance(got, ProfileError), got
+        if "hybrid_astar.json" in got:
+            ha = got["hybrid_astar.json"]
+            assert ha["start_escape_footprint"] == _grow(robot["base"]["footprint"], robot["base"]["stop_zone_margin"])
+            assert ha["start_escape_m"] == 1.0
+            seen.add(case.robot)
+    assert {"hunter_se", "ref_ackermann"} <= seen
+    # a differential robot whose pipeline chooses the Hybrid-A* planner: the same derivation
+    robot, site = load_profiles(REPO, *TRACER)
+    robot["modules"].pop("astar_planner", None)
+    ha = assemble_configs(robot, site, {}, REPO, pipeline={"path_source": "hybrid_astar"})["hybrid_astar.json"]
+    assert ha["start_escape_footprint"] == _grow(robot["base"]["footprint"], 0.10)
+
+
+def _tune(**modules):
+    return lambda r: _merge(r, {"modules": modules})
+
+
+def _both(*patches):
+    return lambda r: [p(r) for p in patches]
+
+
+SET_ESCAPE = _tune(hybrid_astar={"start_escape_footprint": POLY})
+SET_FILTER = _tune(pure_pursuit={"self_filter": POLY})
+# the refused case (pre_switch.CONFIG_ERRORS, captured from 1bdb95d) -> (robot, site, patch, derived): a derived key
+# gets "is derived from the profile; set <field> instead"; self_filter without the margin is not derived and not in
+# pure_pursuit's default file, so it is an "unknown key"
+REFUSED = {
+    "hunter_se modules.hybrid_astar.start_escape_footprint": HUNTER + (SET_ESCAPE, True),
+    "ref_ackermann modules.hybrid_astar.start_escape_footprint": ("ref_ackermann", "sim_box_3p2x4p6", SET_ESCAPE, True),
+    "hunter_se modules.pure_pursuit.self_filter": HUNTER + (SET_FILTER, True),
+    "tracer_mini with self_filter_margin modules.pure_pursuit.self_filter":
+        TRACER + (_both(_set_margin(0.05), SET_FILTER), True),
+    "hunter_se without self_filter_margin modules.pure_pursuit.self_filter":
+        HUNTER + (_both(_drop_margin, SET_FILTER), False),
+    "tracer_mini modules.pure_pursuit.self_filter": TRACER + (SET_FILTER, False),
+}
+
+
+@pytest.mark.parametrize("key", sorted(REFUSED))
+@pytest.mark.parametrize("flow", ["nav", "localization"])
+def test_a_profile_cannot_set_the_self_filter_or_the_start_escape_footprint(key, flow):
+    robot, site, patch, derived = REFUSED[key]
+    r, s = load_profiles(REPO, robot, site)
+    patch(r)
+    got = assembled(r, s, REPO, flow)
+    assert isinstance(got, ProfileError), sorted(got)
+    assert str(got) == pre_switch.CONFIG_ERRORS[key]          # 1bdb95d's message, byte for byte
+    assert ("is derived from the profile; set base.footprint / " in str(got)) is derived
+    assert ("unknown key" in str(got)) is not derived
+
+
+SELF_FILTER_VARIANTS = {   # the variant (pre_switch.CONFIG_DELTAS, captured from 1bdb95d) -> (robot, site, patch)
+    "tracer_mini self-filter-margin nav": TRACER + (_set_margin(0.05),),
+    "hunter_se no-self-filter-margin nav": HUNTER + (_drop_margin,),
+    "hunter_se sim2d-self-points nav":
+        HUNTER + (lambda r: r["modules"].__setitem__("sim2d", {"self_points": {"points": [[-0.16, -0.08]],
+                                                                               "dropout": 0.5}}),),
+    "hunter_se start-escape-off nav": HUNTER + (_tune(hybrid_astar={"start_escape_m": 0.0}),),
+}
+
+
+@pytest.mark.parametrize("key", sorted(SELF_FILTER_VARIANTS))
+def test_self_filter_and_start_escape_variants_change_the_files_as_1bdb95d(key):
+    # the baseline case renders the baseline; the variant changes its files exactly as 1bdb95d's render_configs did
+    robot, site, patch = SELF_FILTER_VARIANTS[key]
+    r, s = load_profiles(REPO, robot, site)
+    base = texts(assembled(copy.deepcopy(r), s, REPO, "nav"), Layout(REPO))
+    _same(baseline_configs(_case_of(robot, "nav")), base)
+    patch(r)
+    got = assembled(r, s, REPO, "nav")
+    assert not isinstance(got, ProfileError), got
+    got = texts(got, Layout(REPO))
+    assert sorted(got) == sorted(base)
+    assert {k: delta(base[k], got[k]) for k in sorted(base) if base[k] != got[k]} == pre_switch.CONFIG_DELTAS[key]
+
+
+def test_new_format_profile_with_self_points_and_a_self_filter_margin(tmp_path):
+    # modules.sim2d.self_points (a sim2d group, schema.NOT_MODULE_TUNINGS) and obstacles.self_filter_margin in a
+    # profile with a pipeline: gen/sim2d.json has both self_points and scan.self_filter, and every self-filter file
+    # equals the same profile's without a pipeline (old-format)
+    from test_sensors_pipeline import make_pkg, render_files
+    import json
+
+    def body(doc):
+        doc["modules"]["sim2d"] = {"self_points": {"points": [[-0.16, -0.08]], "dropout": 0.5}}
+        doc.setdefault("obstacles", {})["self_filter_margin"] = 0.05
+    new = make_pkg(tmp_path / "new", None, {"localization": "lio3d_hdl", "mapper": "super_lio_map"},
+                   robot="tracer_p", patch=body)
+    old = make_pkg(tmp_path / "old", None, None, robot="tracer_p", patch=body)
+    robot, site = load_profiles(new, "tracer_p", "garage_20261121")
+    assert robot["pipeline"] and robot["modules"]["sim2d"]["self_points"]["dropout"] == 0.5
+    got = assemble_configs(robot, site, {}, new)
+    want = _grow(robot["base"]["footprint"], 0.05)
+    assert got["sim2d.json"]["self_points"] == {"points": [[-0.16, -0.08]], "dropout": 0.5}
+    assert got["sim2d.json"]["scan"] == {"self_filter": want}
+    assert got["cloud_to_scan.json"]["self_filter"] == want and got["pure_pursuit.json"]["self_filter"] == want
+    legacy_robot, legacy_site = load_profiles(old, "tracer_p", "garage_20261121")
+    assert not legacy_robot.get("pipeline")                  # old-format: sensors.lidar / sensors.imu, no pipeline
+    legacy = assemble_configs(legacy_robot, legacy_site, {}, old)
+    for name in ("sim2d.json", "cloud_to_scan.json", "pure_pursuit.json"):
+        assert got[name] == legacy[name], name
+    sim = json.loads(render_files(new, "tracer_p")["gen/sim2d.json"])        # and through render.py
+    assert (sim["self_points"], sim["scan"]) == (got["sim2d.json"]["self_points"], {"self_filter": want})

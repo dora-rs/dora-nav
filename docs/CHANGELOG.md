@@ -176,3 +176,6 @@ master/dev分支不包含和机械臂协同的部分，删除pure_pursuit发布�
 - 包依赖的警告（依赖提交对不上）在渲染出错时也打印，在错误之前。
 - `apps/common/viz_overlay.py` 的 `PORT_SRC` 和 `ID_RE` 对齐：输出名里的 `-` 不再让整个 `gen/ports.json` 被拒。
 - L0 的 TODO 扫描：机器人没有 `sensors.lidar` 时，以前丢掉底盘驱动；现在底盘驱动和每个 `sensors.*` 的驱动各自读取。
+
+#### feat(modules): 跟上 feature/hunter-se 1bdb95d（自身点过滤、起步脱困）
+派生 `footprint_self_filter`（pure_pursuit 的 `self_filter`，只在写了 `obstacles.self_filter_margin` 时有）和 `footprint_stop_zone`（hybrid_astar 的 `start_escape_footprint`）进了模块描述，两个键在 `modules.*` 里都不许写（报错和 1bdb95d 一样）；`modules.sim2d.self_points` 在带 `pipeline` 的档案里照样生效；渲染基准换成 1bdb95d 自己的渲染器生成的 `tests/render_baseline/1bdb95d/`。

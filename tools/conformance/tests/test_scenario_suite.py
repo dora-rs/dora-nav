@@ -132,6 +132,40 @@ def test_strip_self_filter(tmp_path):
     assert sim == {"scan": {"z_min": 0.1}}
 
 
+def _rendered(tmp_path, monkeypatch, robot, site):
+    """The configs-only render run_scenario works on (sim_suite._profile, render.py: the assembler since nav modules
+    P1b), in <tmp_path>/gen; the sites' maps live on the robots, so their existence is not checked here."""
+    import json
+    from conflib import sim_suite
+    monkeypatch.setattr(sim_suite, "_map_exists", lambda path: True)
+    ss._profile(REPO, robot, site, str(tmp_path))
+    gen = tmp_path / "gen"
+    return gen, (lambda name: json.loads((gen / name).read_text()) if (gen / name).exists() else None)
+
+
+def test_no_self_filter_and_no_start_escape_on_the_assembled_render(tmp_path, monkeypatch):
+    # --no-self-filter / --no-start-escape on the Hunter's real render: both are there, and each flag takes its own out
+    gen, read = _rendered(tmp_path, monkeypatch, "hunter_se", "area_3p2x4p6_20261127")
+    sim, pp, ha = read("sim2d.json"), read("pure_pursuit.json"), read("hybrid_astar.json")
+    poly = [[0.72, 0.37], [0.72, -0.37], [-0.2, -0.37], [-0.2, 0.37]]          # footprint + self_filter_margin 0.05
+    assert pp["self_filter"] == sim["scan"]["self_filter"] == read("cloud_to_scan.json")["self_filter"] == poly
+    assert ha["start_escape_m"] == 1.0 and ha["start_escape_footprint"]
+    assert ss.strip_self_filter(str(gen), sim) is True
+    assert "scan" not in sim and "self_filter" not in read("pure_pursuit.json")
+    assert {k: v for k, v in pp.items() if k != "self_filter"} == read("pure_pursuit.json")
+    assert ss.strip_start_escape(str(gen)) is True
+    assert read("hybrid_astar.json") == dict(ha, start_escape_m=0.0)
+    assert ss.strip_self_filter(str(gen), sim) is False and ss.strip_start_escape(str(gen)) is False
+
+
+def test_no_self_filter_and_no_start_escape_on_a_render_without_them(tmp_path, monkeypatch):
+    # the Tracer (differential, no self_filter_margin): no Hybrid-A*, no self filter -- both flags report "none"
+    gen, read = _rendered(tmp_path, monkeypatch, "tracer_mini", "garage_20261121")
+    sim = read("sim2d.json")
+    assert read("hybrid_astar.json") is None and "scan" not in sim and "self_filter" not in read("pure_pursuit.json")
+    assert ss.strip_self_filter(str(gen), sim) is False and ss.strip_start_escape(str(gen)) is False
+
+
 def test_scenario_without_sim2d_and_with_start(tmp_path):
     sc = ss.load_scenario(write(tmp_path, BASE.replace("start: null", "start: {x: 1, y: 2}")))
     assert sc["sim2d"] == {} and sc["start"] == {"x": 1.0, "y": 2.0, "yaw_deg": 0.0}
