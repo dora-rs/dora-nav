@@ -2,7 +2,7 @@
 """run.py check --robot R --site S --level N [--work DIR] [--report FILE] [--repo DIR]
    run.py selftest [--work DIR] [--report FILE] [--repo DIR]
    run.py live STEP [--work DIR] [--port 9998] ...   (L4 on the real robot; conflib/live.py; run.py live --help)
-   run.py scenario FILE [--seeds N] [--ideal] [--require K] [--work DIR] [--repo DIR]
+   run.py scenario FILE [--seeds N] [--ideal] [--no-self-filter] [--require K] [--work DIR] [--repo DIR]
 
 check exit status: 0 the requested level was reached; 1 a FAIL, or the level was not reached; 2 usage or environment
 error (one line on stderr).
@@ -149,8 +149,10 @@ def cmd_scenario(args):
     if args.seeds is not None and args.seeds < 1:
         raise EnvError("--seeds: expected >= 1, got %d" % args.seeds)
     work = os.path.abspath(args.work or os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance",
-                                                     "scenario_" + sc["scenario"] + ("_ideal" if args.ideal else "")))
-    report = run_scenario(repo, args.file, work, seeds=args.seeds, ideal=args.ideal, progress=main_progress)
+                                                     "scenario_" + sc["scenario"] + ("_ideal" if args.ideal else "")
+                                                     + ("_noself" if args.no_self_filter else "")))
+    report = run_scenario(repo, args.file, work, seeds=args.seeds, ideal=args.ideal,
+                          no_self_filter=args.no_self_filter, progress=main_progress)
     t = report["totals"]
     need = t["runs"] if args.require is None else args.require
     print("scenario %s: %d/%d SUCCEEDED (required %d); report %s"
@@ -187,6 +189,9 @@ def main(argv=None):
     sc.add_argument("file", help="the scenario file, e.g. tools/conformance/scenarios/hunter_uturn.yaml")
     sc.add_argument("--seeds", type=int, help="runs (default: the scenario's seeds); run k uses pose_error seed k")
     sc.add_argument("--ideal", action="store_true", help="without the scenario's sim2d realism (the ideal L2 sim)")
+    sc.add_argument("--no-self-filter", action="store_true", help="without the profile's scan self-filter "
+                    "(obstacles.self_filter_margin; sim2d's scan and the controller): the body points (sim2d "
+                    "self_points) reach the controller, as on the car before the filter")
     sc.add_argument("--require", type=int, help="exit 0 when at least this many runs SUCCEEDED (default: all)")
     sc.add_argument("--work", help="work directory (default: $TMPDIR/conformance/scenario_<name>[_ideal])")
     sc.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")

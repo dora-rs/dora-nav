@@ -18,6 +18,8 @@
 # With these values the controller and planner of step 1 (51b8f28) failed D 8 of 8 times, like the car; with --ideal
 # (no sim2d realism) D from the marker ended ABORTED (no_progress) after ~25 s. Since step 2 (a replan from the pose at
 # every cusp, cusp latch, measured standstill, heading progress; Hunter change_penalty 3): 8/8 and 3/3.
+# With the car's body points below (self_points, 2026-11-29) and the profile's self-filter: 8/8 (71-108 s); with
+# --no-self-filter 0/3 (ABORTED no_progress after 24-30 s of collision_stop / collision_ahead, as on the car).
 scenario: hunter_uturn
 robot: hunter_se
 site: area_3p2x4p6_20261127
@@ -31,3 +33,11 @@ sim2d:
   actuator: {latency_s: 0.1, start_delay_s: 0.5, accel: 0.5, decel: 0.8, steer_rate: 0.4, steer_zero_at_stop: true,
              v_gain: 0.9}
   pose_error: {white_xy: 0.008, white_yaw: 0.004, drift_xy: 0.025, drift_yaw: 0.01, tau_s: 1.0}
+  # the car's own rear edge in the scan (2026-11-29, standing still, 1124 scans in work/scan_probe on the Xavier: 1-6
+  # points per scan, > 3 in 24 %): the mean point of each of the 9 busiest 0.5 deg bins, each left out with p 0.7
+  # (2.7 per scan, > 3 in ~27 %). The profile's obstacles.self_filter_margin drops them; --no-self-filter reproduces
+  # the car's collision_stop / collision_ahead stalls (docs/superpowers/plans/2026-11-29-uturn.md, "自身点")
+  self_points:
+    points: [[-0.189, -0.086], [-0.158, -0.075], [-0.145, -0.070], [-0.166, -0.082], [-0.144, -0.073],
+             [-0.161, -0.083], [-0.149, -0.078], [-0.143, -0.077], [-0.163, -0.090]]
+    dropout: 0.7

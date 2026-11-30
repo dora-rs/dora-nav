@@ -1,0 +1,23 @@
+# Goal C from goal B for the Hunter SE, as on the car on 2026-11-29 (hunter-nav log 20261130_040722: A' and B
+# SUCCEEDED, then C from B ended ABORTED no_progress after 54 s of collision_stop / collision_ahead flips, the car's
+# own rear edge in the scan). Run from the repository root:
+#   python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_c_from_b.yaml [--seeds N] [--no-self-filter]
+# sim2d: the realism of hunter_uturn.yaml (calibrated from the 2026-11-28 run; the values and their origin are there),
+# with the same body points (self_points). Without the profile's self-filter (--no-self-filter) the body points stop
+# the car like on 2026-11-29; with it (robots/hunter_se obstacles.self_filter_margin) they are dropped
+# (docs/superpowers/plans/2026-11-29-uturn.md, "自身点").
+scenario: hunter_c_from_b
+robot: hunter_se
+site: area_3p2x4p6_20261127
+goal: C                 # (1.21, 0.27, 92.9 deg): the 90 deg turn, with reversing in this site
+start: {x: 2.39, y: 0.83, yaw_deg: 2.9}   # goal B
+seeds: 8
+wait: {base_s: 30, per_m_s: 8, per_cusp_s: 4, cap_s: 180, no_path_s: 15}
+sim2d:
+  actuator: {latency_s: 0.1, start_delay_s: 0.5, accel: 0.5, decel: 0.8, steer_rate: 0.4, steer_zero_at_stop: true,
+             v_gain: 0.9}
+  pose_error: {white_xy: 0.008, white_yaw: 0.004, drift_xy: 0.025, drift_yaw: 0.01, tau_s: 1.0}
+  self_points:
+    points: [[-0.189, -0.086], [-0.158, -0.075], [-0.145, -0.070], [-0.166, -0.082], [-0.144, -0.073],
+             [-0.161, -0.083], [-0.149, -0.078], [-0.143, -0.077], [-0.163, -0.090]]
+    dropout: 0.7

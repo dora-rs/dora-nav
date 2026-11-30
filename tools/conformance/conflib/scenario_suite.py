@@ -381,7 +381,7 @@ def run_one(k, sc, goal, robot_d, dora_nav, repo, gen, work, base_sim2d, ideal):
     shutil.rmtree(rundir, ignore_errors=True)
     os.makedirs(rundir)
     doc = json.loads(json.dumps(base_sim2d))
-    for g in ("actuator", "pose_error"):
+    for g in ("actuator", "pose_error", "self_points"):
         doc.pop(g, None)
     if not ideal:
         for g, keys in sc["sim2d"].items():
@@ -463,8 +463,29 @@ def _write(path, obj):
         f.write("\n")
 
 
-def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, progress=print):
-    """Every run of the scenario; the report dict (also <work>/scenario_report.json, <work>/summary.txt)."""
+def strip_self_filter(gen, base_sim2d):
+    """--no-self-filter: the render without the profile's obstacles.self_filter_margin as the sim stack sees it --
+    sim2d's scan.self_filter (base_sim2d, in place) and pure_pursuit's self_filter (<gen>/pure_pursuit.json rewritten).
+    True when there was one."""
+    had = "self_filter" in (base_sim2d.get("scan") or {})
+    if had:
+        del base_sim2d["scan"]["self_filter"]
+        if not base_sim2d["scan"]:
+            del base_sim2d["scan"]
+    pp = os.path.join(gen, "pure_pursuit.json")
+    with open(pp) as f:
+        doc = json.load(f)
+    if doc.pop("self_filter", None) is not None:
+        had = True
+        with open(pp, "w") as f:
+            json.dump(doc, f, indent=2, sort_keys=True)
+            f.write("\n")
+    return had
+
+
+def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, no_self_filter=False, progress=print):
+    """Every run of the scenario; the report dict (also <work>/scenario_report.json, <work>/summary.txt).
+    no_self_filter: without the profile's scan self-filter (strip_self_filter)."""
     from profile_lib.layout import as_layout
     from profile_lib.schema import ProfileError
     sc = load_scenario(scenario_path)
@@ -489,6 +510,8 @@ def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, progress=pr
     with open(os.path.join(gen, "sim2d.json")) as f:
         base_sim2d = json.load(f)
     mode = "ideal sim (no sim2d realism)" if ideal else "realistic sim %s" % json.dumps(sc["sim2d"], sort_keys=True)
+    if no_self_filter:
+        mode += ", no self-filter" + ("" if strip_self_filter(gen, base_sim2d) else " (the profile has none)")
     progress("scenario %s: %s on %s, goal %s (%g, %g, %g deg) from %s, %d runs, %s"
              % (sc["scenario"], sc["robot"], sc["site"], goal["id"], goal["x"], goal["y"], goal.get("yaw_deg", 0.0),
                 "start %s" % sc["start"] if sc["start"] else "the site's start_pose", n, mode))
@@ -501,7 +524,7 @@ def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, progress=pr
         progress(lines[-1])
     tot = totals(runs)
     progress(totals_text(tot))
-    report = {"scenario": sc, "ideal": ideal, "goal": goal, "time": _now(), "runs": runs, "totals": tot,
+    report = {"scenario": sc, "ideal": ideal, "no_self_filter": no_self_filter, "goal": goal, "time": _now(), "runs": runs, "totals": tot,
               "dora_nav": dora_nav}
     _write(os.path.join(work, "scenario_report.json"), report)
     with open(os.path.join(work, "summary.txt"), "w") as f:

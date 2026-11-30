@@ -31,6 +31,28 @@ def test_uturn_scenario_loads():
     assert sc["sim2d"]["pose_error"] == {"white_xy": 0.008, "white_yaw": 0.004, "drift_xy": 0.025,
                                          "drift_yaw": 0.01, "tau_s": 1.0}
     assert sc["wait"]["cap_s"] == 180
+    sp = sc["sim2d"]["self_points"]          # the car's rear edge in its scan (2026-11-29)
+    assert sp["dropout"] == 0.7 and len(sp["points"]) == 9
+
+
+def test_c_from_b_scenario_loads():
+    sc = ss.load_scenario(os.path.join(REPO, "tools", "conformance", "scenarios", "hunter_c_from_b.yaml"))
+    assert (sc["goal"], sc["start"]) == ("C", {"x": 2.39, "y": 0.83, "yaw_deg": 2.9})
+    assert sc["sim2d"] == ss.load_scenario(UTURN)["sim2d"]
+
+
+def test_strip_self_filter(tmp_path):
+    import json
+    poly = [[0.72, 0.37], [0.72, -0.37], [-0.2, -0.37], [-0.2, 0.37]]
+    (tmp_path / "pure_pursuit.json").write_text(json.dumps({"footprint": poly, "self_filter": poly}))
+    sim = {"footprint": poly, "scan": {"self_filter": poly}}
+    assert ss.strip_self_filter(str(tmp_path), sim) is True
+    assert sim == {"footprint": poly}
+    assert json.loads((tmp_path / "pure_pursuit.json").read_text()) == {"footprint": poly}
+    assert ss.strip_self_filter(str(tmp_path), sim) is False       # none (any more)
+    sim = {"scan": {"self_filter": poly, "z_min": 0.1}}
+    ss.strip_self_filter(str(tmp_path), sim)
+    assert sim == {"scan": {"z_min": 0.1}}
 
 
 def test_scenario_without_sim2d_and_with_start(tmp_path):
@@ -47,6 +69,7 @@ def test_scenario_without_sim2d_and_with_start(tmp_path):
     (BASE.replace(", no_path_s: 15", ""), "wait: expected"),
     (BASE + "sim2d: {actuator: {latency: 1}}\n", r"sim2d.actuator.latency: unknown field"),
     (BASE + "sim2d: {pose_error: {tau_s: -1}}\n", r"sim2d.pose_error.tau_s: expected a number > 0"),
+    (BASE + "sim2d: {self_points: {points: [[0, 0]], dropout: 1}}\n", r"sim2d.self_points.dropout: expected a prob"),
 ])
 def test_bad_scenario(tmp_path, text, match):
     with pytest.raises(EnvError, match=match):
@@ -146,6 +169,10 @@ def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(ss, "run_scenario", lambda *a, **k: _report(8))
     assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w")]) == 0
     assert "8/8 SUCCEEDED" in capsys.readouterr().out
+    seen = {}
+    monkeypatch.setattr(ss, "run_scenario", lambda *a, **k: seen.update(k) or _report(8))
+    assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w"), "--no-self-filter"]) == 0
+    assert seen["no_self_filter"] is True
 
 
 def test_cli_bad_scenario_exit2(tmp_path, capsys):
