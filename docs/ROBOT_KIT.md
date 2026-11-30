@@ -308,7 +308,7 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 | 编号 | 证明什么 |
 |---|---|
 | `S1.streams` | Studio 看到的各路数据都按档案里的值出现（`dviz_probe --expect`） |
-| `S2.not_armed`、`S2.goal`（每个目标 `S2.goal.<id>`）、`S2.estop_cancels`、`S2.arm_refused`、`S2.release_refused`、`S2.bad_token`、`S2.estop_no_token` | 命令安全：没武装时目标被拒；武装后每个 `test_goals` 点到达；急停取消目标；Studio 不能 `arm` / `release`；没有令牌的目标被拒、没有令牌的急停仍然有效 |
+| `S2.not_armed`、`S2.goal`（每个目标 `S2.goal.<id>`）、`S2.estop_cancels`、`S2.arm_refused`、`S2.release_refused`、`S2.bad_token`、`S2.estop_no_token` | 命令安全：没武装时目标被拒；武装后每个 `test_goals` 点到达（每个目标等 60 s，阿克曼车 180 s：多点掉头、每个换向点重规划）；急停取消目标；Studio 不能 `arm` / `release`；没有令牌的目标被拒、没有令牌的急停仍然有效 |
 | `S3.robot_id` | 桥用档案的 `robot_id` 应答 |
 | `S3.model` | 桥提供的模型 sha256 等于档案里模型文件的 |
 | `N1.status` | 导航接口（`docs/NAV_API.md`）的状态里有位姿、定位和安全门，都不陈旧，`robot_id` 对 |

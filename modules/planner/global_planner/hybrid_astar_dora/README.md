@@ -19,6 +19,8 @@
 - **失败**：发 `error: true` 和理由，不抛异常。搜到 `max_iterations` 或 `max_planning_time_s` 还没找到是 `search_limit`，搜完了没有路是 `no_path`；核心抛出的异常也当 `no_path`。`allow_reverse` 为假时，要倒车的路径也是 `no_path`（核心总是前进、倒车一起搜）。
 - **失败恢复**（同 astar）：`no_path`、`goal_blocked`、`start_in_lethal` 时先清掉扫描障碍，再试一次，还不行才发错误路径。
 - **每次规划一行日志**：节点每规划一次（重发不算）打一行，计时是 `steady_clock` 包住 `plan()`（含失败恢复的第二次）：`[hybrid_astar] plan for <goal_id>: ok, <N> poses, <C> cusps, <T> ms, <I> iterations`；出错是 `[hybrid_astar] plan for <goal_id>: <reason>, <T> ms, <I> iterations`。换向次数 C 是相邻两点 `dir` 不同的次数。迭代数 I 只算最后送出的那次搜索（失败恢复的第二次尝试，如果有；第一次的不算）。
+- **重规划请求**（控制器的 `replan` 输入，阿克曼车的数据流才接）：`{"goal_id","seq"}` 是当前目标的、且这个目标已经规划过一次时，下一次检查马上从当前位姿规划（不管 `replan_period_s`），路径带 `"replan_seq": seq`；失败（含失败恢复的第二次）发带 `replan_seq` 的错误路径，控制器沿原路径继续（不结束目标），之后的重发仍是上一条成功的路径。成功后重发的是新路径（不带 `replan_seq`）。日志行是 `plan for <goal_id> (replan <seq>): ...`。
+- **`plan_info` 输出**：每次规划（不含重发）发一条小消息 `{"timestamp","goal_id","ok","poses","cusps","length_m",("reason"),("replan_seq")}`，nav_logger 记下来；`run.py live goal` 按目标第一条规划的长度和换向点数定等待时间。
 - **目标朝向**：`goal` 带 `yaw` 就用它；不带时取第一次规划时从车到目标的方向（车离目标已在 `goal_tolerance_xy` 以内时取车的朝向：几厘米的方向是噪声），之后重规划不变。
 
 ## 路径
@@ -38,8 +40,10 @@
 | `goal_status` | 输入 | 控制器的目标状态（可选；终态停止重规划） |
 | `scan` | 输入 | LaserScan 二进制（可选，障碍层） |
 | `tick` | 输入 | 定时器（可选；没有时每个输入事件后检查要不要规划） |
+| `replan` | 输入 | 控制器的重规划请求 `{"goal_id","seq","reason"}`（可选，阿克曼车的数据流接上） |
 | `costmap` | 输出 | 全局代价地图，格式同 astar（`msg/README.md`）：有变化时最多 1 Hz，另每 5 s 补发 |
-| `path` | 输出 | `{"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y","yaw","dir"}],"error",("reason")}` |
+| `path` | 输出 | `{"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y","yaw","dir"}],"error",("reason"),("replan_seq")}` |
+| `plan_info` | 输出 | 每次规划一条：`{"timestamp","goal_id","ok","poses","cusps","length_m",("reason"),("replan_seq")}` |
 
 ## 参数
 

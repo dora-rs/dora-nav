@@ -15,8 +15,9 @@
 #     the published heading as much as on the car (16-21 deg rms by the investigation's measure). slip_rms_deg in the
 #     report (scenario_suite.slip_rms_deg, a stricter measure) gives 33 / 37 deg on the car's two D runs of 2026-11-28
 #     and 38-44 deg on these runs.
-# With these values today's controller and planner fail D 8 of 8 times, like the car; with --ideal (no sim2d
-# realism) D from the marker ends ABORTED (no_progress) after ~25 s.
+# With these values the controller and planner of step 1 (51b8f28) failed D 8 of 8 times, like the car; with --ideal
+# (no sim2d realism) D from the marker ended ABORTED (no_progress) after ~25 s. Since step 2 (a replan from the pose at
+# every cusp, cusp latch, measured standstill, heading progress; Hunter change_penalty 3): 8/8 and 3/3.
 scenario: hunter_uturn
 robot: hunter_se
 site: area_3p2x4p6_20261127

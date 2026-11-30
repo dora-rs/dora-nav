@@ -22,7 +22,7 @@ python3 tools/conformance/run.py scenario <场景文件> [--seeds N] [--ideal] [
 | `run.py scenario` | 仿真场景（不是一致性等级，和 L2 分开）：一个目标、一个起点，在加了逼真度的仿真上跑 N 次，统计成功率、用时、最终朝向、各控制阶段的时间。见下面"场景" |
 | `run.py live` | L4 实车清单，一次一步，只在用户说 go 之后运行。参数见 `run.py live --help` 和 `live <步骤> --help` |
 
-`live` 的步骤：`preflight`（只读，查定位可信、重定位跟踪、底盘未武装无故障）、`arm`、`goal --x --y --yaw-deg [--id]`（一个目标，距离不超过 `kit.yaml` 的 `live.max_goal_dist_m`；被打断或目标 ABORTED / CANCELED 时先撤防）、`disarm`、`estop`（车要静止：`chassis_state` 未武装且 1 s 内收到，1 s 内 `map_base` 散布 < 5 cm、至少 2 个位姿；定位静止时也抖 2–3 cm）、`release`、`report --robot R --site S`（把 `live.json` 合进检查报告，写 `report_l4.json`）。每一步都必须给 `--robot`（不再默认 `tracer_mini`）。它们默认连 UDP 9998，读 `$NAV_LOG_DIR` 里的 `nav_logger` 记录；没设时读这台车自己的目录 `~/nvme/<robot_id>_nav/dora_logs`（和 `tools/profile` 给 `nav_logger` 渲染的一致，Tracer 仍是 `~/nvme/tracer_nav/dora_logs`）。
+`live` 的步骤：`preflight`（只读，查定位可信、重定位跟踪、底盘未武装无故障）、`arm`、`goal --x --y --yaw-deg [--id]`（一个目标，距离不超过 `kit.yaml` 的 `live.max_goal_dist_m`；被打断、超时或目标 ABORTED / CANCELED 时先撤防；等待 60 s，阿克曼车按记录里这个目标第一条 `plan_info` 定：30 + 8 × 长度 + 4 × 换向点数，不少于 60 s、最多 180 s，和场景同一个算法）、`disarm`、`estop`（车要静止：`chassis_state` 未武装且 1 s 内收到，1 s 内 `map_base` 散布 < 5 cm、至少 2 个位姿；定位静止时也抖 2–3 cm）、`release`、`report --robot R --site S`（把 `live.json` 合进检查报告，写 `report_l4.json`）。每一步都必须给 `--robot`（不再默认 `tracer_mini`）。它们默认连 UDP 9998，读 `$NAV_LOG_DIR` 里的 `nav_logger` 记录；没设时读这台车自己的目录 `~/nvme/<robot_id>_nav/dora_logs`（和 `tools/profile` 给 `nav_logger` 渲染的一致，Tracer 仍是 `~/nvme/tracer_nav/dora_logs`）。
 
 ## 等级
 
@@ -57,7 +57,7 @@ python3 tools/conformance/run.py scenario <场景文件> [--seeds N] [--ideal] [
 
 ## 场景（`run.py scenario`）
 
-场景文件在 `scenarios/`，现在只有一个：`scenarios/hunter_uturn.yaml`，Hunter SE 的掉头。从起点标记（场地 `area_3p2x4p6_20261127` 的 `start_pose`）只发目标 D（0.31, 0.23, −177.1°），Hybrid-A* 的路径有 11–17 个换向点。仿真加了从 2026-11-28 实车记录标定的逼真度（`modules.sim2d` 的 `actuator` / `pose_error`，数值和来历写在场景文件里，`docs/superpowers/plans/2026-11-29-uturn.md` 有诊断）。它复现实车的失败：今天的代码 8 次都到不了 D；`--ideal`（理想仿真）从标记出发约 25 s 就 `ABORTED (no_progress)`。标准 L2 不受影响：它还是在理想仿真上按 A、B、C、D 的顺序跑。
+场景文件在 `scenarios/`，现在只有一个：`scenarios/hunter_uturn.yaml`，Hunter SE 的掉头。从起点标记（场地 `area_3p2x4p6_20261127` 的 `start_pose`）只发目标 D（0.31, 0.23, −177.1°），Hybrid-A* 的路径有 11–17 个换向点。仿真加了从 2026-11-28 实车记录标定的逼真度（`modules.sim2d` 的 `actuator` / `pose_error`，数值和来历写在场景文件里，`docs/superpowers/plans/2026-11-29-uturn.md` 有诊断）。它复现了实车的失败：第 1 步时的代码 8 次都到不了 D，`--ideal`（理想仿真）从标记出发约 25 s 就 `ABORTED (no_progress)`；第 2 步（换向点重规划等，`docs/superpowers/plans/2026-11-29-uturn.md`）以后逼真仿真 8/8、理想仿真 3/3。标准 L2 不受影响：它还是在理想仿真上按 A、B、C、D 的顺序跑。
 
 ```bash
 python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_uturn.yaml                 # 8 个种子
@@ -69,6 +69,7 @@ python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_utu
 - 一次的过程：`nav_command` 应答 → 武装（操作端口 19997）→ 发目标 → 收到这个目标的第一条路径，按路径定等待时间：`base_s + per_m_s × 长度 + per_cusp_s × 换向点数`，最多 `cap_s`（D：7.4 m、11 个换向点 → 133 s；不用 L2 固定的 60 s）→ 目标结束（SUCCEEDED / ABORTED / CANCELED）或等待到时（取消，记 `TIMEOUT`）→ 撤防、`dora stop`。每次开始前读 Jetson 的温度，超过 90 °C 就等降到 85 °C。
 - 输出：每次一行（像调查时的 `batch1.log`）：用时、结束状态和原因、最终朝向（仿真真值）、各控制阶段（`follow`、`cusp_stop`、`final_heading`、`collision_stop`……，取自 `pure_pursuit` 日志里阶段变化的时间戳）、路径的换向点数和长度、不同路径的条数、`slip`（发布位姿的运动方向和朝向之差的 RMS，0.2 s 间隔、移动 ≥ 1 cm 的样本；同一算法在 2026-11-28 实车 D 的两次记录上是 33° / 37°）；最后一行是汇总。文件：`<work>/summary.txt`、`<work>/scenario_report.json`、`<work>/run_<k>/result.json`（及 `recorder.jsonl`、节点日志）。工作目录默认 `$TMPDIR/conformance/scenario_<名字>[_ideal]`。
 - 退出码：至少 `--require` 次（默认全部）SUCCEEDED 为 0，否则 1；场景文件错、环境问题为 2（和 L2 一样：节点二进制缺、有残留 `conf-*` 数据流、端口被占、场地地图不在本机）。
+- 每行另有 `dxy`（终点离目标的距离，仿真真值）和 `replans`（控制器按原因数的重规划请求：`cusp`、`final_heading`）；汇总行有每次的平均重规划数。
 - 场景文件的键：`scenario`、`robot`、`site`、`goal`（场地的 `test_goals` 的 id）、`start`（`null` = 场地的 `start_pose`，或 `{x, y, yaw_deg}`）、`seeds`、`wait`（`base_s`、`per_m_s`、`per_cusp_s`、`cap_s`、`no_path_s`）、`sim2d`（和档案的 `modules.sim2d` 同一套校验）。
 
 ## 退出码

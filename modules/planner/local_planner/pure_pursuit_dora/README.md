@@ -8,6 +8,14 @@
 - 路径比它的目标先到时先存着，目标到了再用（Dora 不保证两路消息的先后）。
 - `ABORTED`：当前目标收到错误路径（带规划器的原因）、`progress_movement_time_allowance` 内没移动 `progress_required_movement_radius`。`CANCELED`：`cancel` 输入，或新目标顶替（`preempted`）。旧节点规划失败时还会沿旧路径开，现在会停。
 - **阿克曼模式**（`allow_reversing`；tools/profile 只给 `kinematics.type: ackermann` 的车生成，连同 `max_reverse_vel`、`max_curvature` = 1 / 最小转弯半径、`use_rotate_to_heading: false`、`final_heading_in_place: false`；都不在模块默认文件里，差速车一切照旧）：路径按每个点的 `dir`（hybrid_astar；没有 `dir` = 前进）在换向点切段，最近点、前视点、接近减速都只看当前段（前视点不跨换向点，车减速开进换向点）；v 的符号 = 段的方向，限在 [−`max_reverse_vel`, `desired_linear_vel`]，|w / v| ≤ `max_curvature`，不原地转。离段末 ≤ `cusp_tolerance`（默认 0.03 m）或已越过段末时输出 (0, 0)，停够 `cusp_dwell_s`（默认 0.5 s）再开下一段，车已在其段末 `cusp_tolerance` 内的段直接跳过；方向改变前一定先停够 `cusp_dwell_s`（重规划的新路径反向开头时也是）；越过最后一段的末点时停住（`overshot`）。到点检查只在最后一段生效（掉头路径的终点就是起点）。`final_heading_in_place` 为假时，位置到了朝向不在容差内 → `ABORTED`（`final_heading`），不原地转。预测碰撞跟着 v 的符号往后扫；四周一圈的停车区不变。
+- **阿克曼掉头的键**（`docs/superpowers/plans/2026-11-29-uturn.md` 第 2 步；代码默认都关，和以前一样；tools/profile 给阿克曼车生成下面括号里的值，可经 `modules.pure_pursuit` 调，差速车写了报错）：
+  - `cusp_latch`（true）：到了换向点就锁住，停够之前不会因为位姿抖动又"离开"换向点回去跟踪（原来会在 `cusp_stop` 和 `follow` 之间来回跳，停顿重新计时）。
+  - `cusp_standstill_vel`（0.03 m/s）：停顿从实测静止（`pose` 的 `twist.linear.x` 绝对值小于它）开始算，不是从发出 (0, 0) 开始；发 (0, 0) 满 `cusp_dwell_s + standstill_timeout_s`（2 s）还没读到静止（twist 太抖）也算停够。2026-11-29 实车静止时的 twist 平均 0.009、最大 0.027 m/s。
+  - `progress_heading_rad`（0.17 rad）：进度检查也把"离目标朝向的差比锚点时小了这么多"算作进展（多点掉头在原地附近来回，xy 几乎不动）。过了一个换向点本身不算：在两个换向点之间来回开的车最后还是 `no_progress`。
+  - `replan_at_cusp`（true）：在换向点停够以后发 `replan` 请求（`{"goal_id","seq","reason":"cusp"}`），停着（`replan_wait`）等规划器从当前位姿规划的、带 `"replan_seq": seq` 的路径，收到后从它的起点开；`replan_timeout_s`（3 s）内没收到，或收到的是错误路径，就沿原路径开下一段（重规划失败不会结束目标）；在这个目标以前请求过的位置（`replan_min_move_m` 0.05 m 以内、朝向差 0.1 rad 以内）不再请求，沿手上的路径开：新路径开头就是换向点时，以及 Hybrid-A* 从两个相近的位姿给出方向相反的第一步、每个换向点都重规划就会在两点之间来回开下去时（2026-11-29 Hunter L2 的 N1 在理想仿真里就这样开了 180 s）。停在换向点上、已经在到点容差内（xy 对路径终点、朝向对目标）时直接 `SUCCEEDED`（多点掉头会经过目标位姿）。不是定时重规划（调查里定时重规划会来回换路径）。
+  - `final_heading_replans`（3）：`final_heading_in_place` 为假、位置到了朝向不在容差内时，先停稳（`final_heading_stop`，同上的停顿），再请求一次重规划（`reason: "final_heading"`），在新路径上重新做到点检查；最多这么多次，用完、错误路径或超时才 `ABORTED`（`final_heading`）。
+  - `publish_phase`（true，只在节点里用）：控制阶段（`follow`、`cusp_stop`、`replan_wait`、`collision_stop`……，和日志里的 `[pure_pursuit] <阶段>` 一样）变化时发 `phase` 输出，nav_logger 记下来，实车跑完能分清是在哪里停的。
+  - `cusp_dwell_s`（0.5 s）、`cusp_tolerance`（0.03 m）：原来只是代码默认值，现在阿克曼车的生成结果里写出来，能经档案调。
 
 ## 输入 / 输出
 
@@ -21,6 +29,8 @@
 | `tick` / `timer` | 输入 | 50 ms 定时器 |
 | `cmd_vel` | 输出 | 每个 tick 都发 |
 | `goal_status` | 输出 | `{"timestamp","id","state","reason"}`，状态变化时 |
+| `replan` | 输出 | 阿克曼（`replan_at_cusp` / `final_heading_replans`）：`{"timestamp","goal_id","seq","reason"}`，接 hybrid_astar 的 `replan` 输入；回答是带 `replan_seq` 的 `path` |
+| `phase` | 输出 | 阿克曼（`publish_phase`）：`{"timestamp","goal_id","phase"}`，目标进行中阶段变化时 |
 
 ## 参数
 
@@ -28,4 +38,4 @@
 
 ## 测试
 
-`ctest --test-dir build -R "Rpp|ControllerParams|Ackermann"`。
+`ctest --test-dir build -R "Rpp|ControllerParams|Ackermann"`（掉头的键：`AckermannUturn.*`）。
