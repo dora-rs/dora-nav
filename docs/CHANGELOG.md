@@ -179,3 +179,6 @@ master/dev分支不包含和机械臂协同的部分，删除pure_pursuit发布�
 
 #### feat(modules): 跟上 feature/hunter-se 1bdb95d（自身点过滤、起步脱困）
 派生 `footprint_self_filter`（pure_pursuit 的 `self_filter`，只在写了 `obstacles.self_filter_margin` 时有）和 `footprint_stop_zone`（hybrid_astar 的 `start_escape_footprint`）进了模块描述，两个键在 `modules.*` 里都不许写（报错和 1bdb95d 一样）；`modules.sim2d.self_points` 在带 `pipeline` 的档案里照样生效；渲染基准换成 1bdb95d 自己的渲染器生成的 `tests/render_baseline/1bdb95d/`。
+
+#### feat(modules): 跟上 feature/hunter-se 131b7fe（pure_pursuit 的 `carrot_extend`）
+阿克曼车的 `pure_pursuit.json` 多了默认键 `carrot_extend: true`（写在 `modules/_catalog/pure_pursuit.yaml` 的 `extra_defaults`，只有阿克曼车有，可调；差速车不变）；渲染基准换成 131b7fe 自己的渲染器生成的 `tests/render_baseline/131b7fe/`；冻结的 oracle 对到 131b7fe。1df5cae..131b7fe 只有文档提交。

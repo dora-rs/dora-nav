@@ -51,4 +51,5 @@ config:
       - when: {kinematics: [ackermann]}
         values: {cusp_dwell_s: 0.5, cusp_tolerance: 0.03, cusp_latch: true, cusp_standstill_vel: 0.03,
                  standstill_timeout_s: 2.0, progress_heading_rad: 0.17, replan_at_cusp: true,
-                 replan_timeout_s: 3.0, replan_min_move_m: 0.05, final_heading_replans: 3, publish_phase: true}
+                 replan_timeout_s: 3.0, replan_min_move_m: 0.05, final_heading_replans: 3, publish_phase: true,
+                 carrot_extend: true}
