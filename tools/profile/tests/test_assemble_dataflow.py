@@ -361,3 +361,50 @@ def test_banner_names_the_descriptions():
 def test_tracer_nav_equals_the_golden_render_parsed():
     r, s = load_profiles(REPO, "tracer_mini", "garage_20261121")
     assert yaml.safe_load(assemble_dataflow(r, s, REPO)) == yaml.safe_load(render_dataflow(r, s, REPO))
+
+
+# --- the type / safety / single-producer / namespace checks run through assemble_dataflow ---
+
+def _expect_refused(scratch, base, name, fn, role, words, **kw):
+    _variant(scratch, base, name, fn)
+    with pytest.raises(ProfileError) as e:
+        _scratch_assemble(scratch, pipeline={role: name}, **kw)
+    for w in words:
+        assert w in str(e.value), str(e.value)
+
+
+def test_type_mismatch_is_refused(scratch):
+    _expect_refused(scratch, "lio3d_hdl", "lio_t",
+                    lambda d: d["nodes"][0]["inputs"]["pointcloud"].update(accepts=["cloud.XYZI/v1"]),
+                    "localization", ["accepts only", "cloud.MID360/v1"])
+
+
+def test_tracker_consuming_navcmd_arm_is_refused(scratch):
+    _expect_refused(scratch, "pure_pursuit", "pp_arm", lambda d: d["nodes"][0]["inputs"].update(arm="navcmd/arm"),
+                    "tracker", ["safety rule 2"])
+
+
+def test_tracker_consuming_gate_cmd_vel_is_refused(scratch):
+    _expect_refused(scratch, "pure_pursuit", "pp_g", lambda d: d["nodes"][0]["inputs"].update(g="cmd_gate/cmd_vel"),
+                    "tracker", ["safety rule 1"])
+
+
+def test_obstacle_providing_a_localization_port_is_refused(scratch):
+    _expect_refused(scratch, "cloud_to_scan", "c2s_p",
+                    lambda d: d["provides"].update({"localization.pose": {"from": "cloud_to_scan/scan",
+                                                                          "type": "pose.map_base/v1"}}),
+                    "obstacle", ["belong to role localization"])
+
+
+def test_second_producer_of_a_port_is_refused(scratch):
+    _expect_refused(scratch, "cloud_to_scan", "c2s_d",
+                    lambda d: d["provides"].update({"odom.lio": {"from": "cloud_to_scan/scan", "type": "odom.lio/v1"}}),
+                    "obstacle", ["at most one producer"])
+
+
+def test_module_node_named_navcmd_is_refused_against_the_module_file(scratch):
+    def f(d):
+        d["nodes"][0]["id"] = "navcmd"
+        d["provides"] = {"obstacle.scan": {"from": "navcmd/scan", "type": "scan.base/v1"}}
+        d["config"]["cloud_to_scan"]["node"] = "navcmd"
+    _expect_refused(scratch, "cloud_to_scan", "c2s_n", f, "obstacle", ["navcmd", "modules/_catalog/c2s_n.yaml"])

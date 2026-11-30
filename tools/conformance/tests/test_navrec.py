@@ -5,7 +5,7 @@ import struct
 
 import pytest
 
-from navrec import MAGIC, Record, Writer, read_records, replay_schedule, shift_stamp, write_records
+from navrec import MAGIC, Record, Writer, port_entries, read_records, replay_schedule, shift_stamp, write_records
 from profile_lib.types import load_types
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -77,3 +77,12 @@ def test_schedule_keeps_relative_timing():
     assert [round(t, 6) for t, _ in sched] == [100.0, 100.25, 101.0]
     assert [r for _, r in sched] == recs
     assert replay_schedule([], 5.0) == []
+
+
+def test_port_entries_unknown_type_is_an_error_null_is_no_shift():
+    types = load_types([REPO])
+    got = port_entries({"scan": "scan.sensor/v1", "raw": None, "blank": ""}, types)
+    assert got == {"scan": types["scan.sensor/v1"], "raw": None, "blank": None}
+    with pytest.raises(ValueError) as e:
+        port_entries({"scan": "scan.sensor/V1"}, types)
+    assert "scan" in str(e.value) and "scan.sensor/V1" in str(e.value)

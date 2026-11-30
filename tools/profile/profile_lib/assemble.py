@@ -29,7 +29,7 @@ from .layout import as_layout
 from .modules import load_module, module_from_driver
 from .derive import BUILDS, run_derive
 from .render_configs import (_PLANNERS, _apply, _comment, _load_driver, _merge, _parse_cfg_path, _profile_get, _read,
-                             _render_driver, _render_sim2d, _robot_file, _ros_params, _set_cfg, _dotted,
+                             _render_driver, _render_sim2d, _robot_file, _ros_params,
                              check_abs_dir, check_imu_source, planner_for)
 from .render_dataflow import (DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN_DIR, ID_RE, NAV_LOGGER_PATH, NODE_KEYS,
                               _absolute_template_line, _check_graph, _emit_node, _fill, _node_block, _placed, _scalar,
@@ -462,7 +462,10 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
     # checks: plain sources of the descriptions, today's graph check (owners: a module's node -> its description, a
     # later one over an earlier; the drivers' ids as today), the safety rules
     _check_sources(entries, flow)
-    owners = {e.node["id"]: (e.file, e.id_field) for e in entries if e.driver is None}
+    owners = {}
+    for e in entries:                       # a clash is reported against the module the user can change, not the spine
+        if e.driver is None and not (e.node["id"] in owners and e.role.startswith("spine.")):
+            owners[e.node["id"]] = (e.file, e.id_field)
     owners.update({e.node["id"]: (e.file, e.id_field) for e in entries if e.driver is not None})
     _check_graph(text, owners, {e.node["id"]: e.driver for e in entries if e.driver is not None}, ASSEMBLED)
     nodes = [dict(e.node, _file=e.driver or e.file) for e in entries]

@@ -5,7 +5,6 @@ The first record is "_meta", its data the JSON {"ports": {input: type or None}, 
 Replay (docs/SENSOR_CONTRACT.md): every port is shifted by one offset (now - the first record's t); only a type with
 clock "mono" gets the stamp inside the message shifted by that offset too, so the data looks live."""
 import json
-import os
 import socket
 import struct
 import time
@@ -88,6 +87,21 @@ def read_records(path):
     if truncated:
         meta["truncated"] = True
     return meta, out[1:]
+
+
+def port_entries(ports, registry):
+    """{port: registry entry or None} for {port: type name or None}. A port with no type (None / "") is not shifted;
+    a type name the registry does not know is an error (a misspelling must not mean "do not shift"): ValueError naming
+    the port and the type."""
+    out = {}
+    for port, t in ports.items():
+        if not t:
+            out[port] = None
+        elif t not in registry:
+            raise ValueError("port %s: unknown type %r (not in the type registry)" % (port, t))
+        else:
+            out[port] = registry[t]
+    return out
 
 
 def shift_stamp(data, type_entry, offset):

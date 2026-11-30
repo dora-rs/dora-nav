@@ -17,7 +17,7 @@ def _resolve(path, apps_dir):
     if os.path.isabs(path):
         p = path
     elif "/" in path:
-        p = os.path.join(apps_dir, path)
+        p = os.path.normpath(os.path.join(apps_dir, path))   # lexical, as render_dataflow.node_path
     else:
         if os.path.isfile(os.path.join(apps_dir, path)):
             p = os.path.join(apps_dir, path)

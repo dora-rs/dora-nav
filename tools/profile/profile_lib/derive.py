@@ -78,7 +78,6 @@ def _point_format(ctx, p, where):
 
 
 def _lio_imu_extrinsics(ctx, p, where):
-    robot = ctx["robot"]
     li_name, lidar = _sensor(ctx, p["lidar_slot"], where)
     im_name, imu_s = _sensor(ctx, p["imu_slot"], where)
     if im_name == li_name:        # the lidar's built-in IMU

@@ -58,6 +58,6 @@ L1-loc（回放）：把回放数据喂给定位模块，单独跑，不跑别�
 - `loc.initialpose`：中途给一个初始位姿，规定时间内进入 RELOCALIZING 或 CONVERGING；
 - `loc.lost`：中途把传感器停掉，1 s 内 trust 变成 2，或者已经 0.5 s 不再发（不发也算不可信）。
 
-数据集放在包里，或者 `NAV_DATASETS` 指向的目录。录制用核心的录制节点 `tools/conformance/recorder`：按端口把原始字节和接收时间写进文件，二进制也照存；回放工具 `tools/conformance/replay.py` 按原来的时间把它们发回去。`nav_logger` 的日志不能当回放数据，它把二进制消息只记成 `{"raw_bytes": n}`。
+数据集放在包里，或者 `NAV_DATASETS` 指向的目录。录制用核心的录制节点 `tools/conformance/nodes/recorder.py`：按端口把原始字节和接收时间写进文件，二进制也照存；回放工具 `tools/conformance/nodes/replay.py` 按原来的时间把它们发回去。`nav_logger` 的日志不能当回放数据，它把二进制消息只记成 `{"raw_bytes": n}`。
 
 L2 在仿真里跑。lio3d 目前只要求 L0、L2 和实车预检，L1-loc 等录到 Mid-360 加 IMU 的数据以后补。

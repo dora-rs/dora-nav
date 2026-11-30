@@ -205,7 +205,6 @@ def run_static(repo, robot, site, work):
             for pat in ("build*", os.path.join("*", "build*")):       # top two levels
                 caches += glob.glob(os.path.join(repo.package, pat, "CMakeCache.txt"))
         bad, missing, nbin, nscr = scan_no_ros(dataflow, os.path.dirname(files[0][0]), sorted(caches))
-        n = len(dataflow.get("nodes") or [])
         if bad:
             return _r("static.no_ros", "FAIL", "; ".join(bad))
         return _r("static.no_ros", "PASS", evidence(nbin, nscr, missing))

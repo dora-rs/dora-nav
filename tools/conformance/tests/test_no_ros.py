@@ -130,9 +130,33 @@ def test_evidence_text():
     assert evidence(2, 1, []) == "3 inspected, 0 not built, 1 scripts"
 
 
-def test_tracer_render_passes_on_this_tree(tmp_path):
+def test_relative_path_is_normalised_when_the_apps_dir_does_not_exist(tmp_path):
+    """apps/<x>/ of an in-memory render need not exist: '../../build/node' is resolved lexically."""
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "node").write_bytes(b"\x7fELF" + b"\0" * 12)
+    df = {"nodes": [{"id": "n", "path": "../../build/node"}]}
+    apps = str(tmp_path / "apps" / "missing")
+    assert scan_no_ros(df, apps, [], run=fake_run(ldd="libc.so.6\n", readelf="0x1 (NEEDED) libc\n")) == ([], [], 1, 0)
+    bad, _, _, _ = scan_no_ros(df, apps, [], run=fake_run(ldd="x => /opt/ros/lib/y.so\n", readelf=""))
+    assert any(ROS_PREFIX in b for b in bad)
+
+
+TREE = [("tracer_mini", "garage_20261121"), ("hunter_se", "area_3p2x4p6_20261127"),
+        ("ref_ackermann", "sim_box_3p2x4p6"), ("go2_mid360", "garage_20261121_opt5"),
+        ("sensor_rig_helios_wit", "garage_20261121")]
+
+
+@pytest.mark.parametrize("robot,site", TREE)
+def test_tree_render_is_inspected_on_this_tree(tmp_path, robot, site):
     if not os.path.isdir(os.path.join(REPO, "build")):
         pytest.skip("no build/ in this tree yet: every C++ node is 'not built', so ldd has nothing to check")
     from conflib.static_checks import run_static
-    rs = {r.id: r for r in run_static(REPO, "tracer_mini", "garage_20261121", str(tmp_path / "w"))}
-    assert rs["static.no_ros"].result == "PASS", rs["static.no_ros"].evidence
+    r = {x.id: x for x in run_static(REPO, robot, site, str(tmp_path / "w"))}["static.no_ros"]
+    assert r.result == "PASS", r.evidence
+    assert not r.evidence.startswith("nothing inspected"), r.evidence
+    if robot == "go2_mid360":        # go2_twist_dora (the node named go2) is not built on every machine: expected
+        missing = r.evidence.split("(not built: ")[1].rstrip(")").split(", ") if "(not built: " in r.evidence else []
+        assert missing in ([], ["go2"]), r.evidence
+    else:
+        assert ", 0 not built," in r.evidence, r.evidence

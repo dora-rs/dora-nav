@@ -101,6 +101,8 @@ def _safety_nodes(case):
     other = {"id": "astar_planner", "inputs": {}}
     if case == "module_feeds_chassis_cmd_vel":
         chassis["inputs"]["cmd_vel"] = "pure_pursuit/cmd_vel"
+    elif case == "chassis_extra_input_from_tracker":
+        chassis["inputs"]["extra"] = "pure_pursuit/cmd_vel"
     elif case == "module_reads_navcmd_arm":
         other["inputs"]["arm"] = "navcmd/arm"
     elif case == "gate_cmd_vel_not_from_tracker":
@@ -125,7 +127,8 @@ def test_safe_wiring_passes():
 
 @pytest.mark.parametrize("case", ["module_feeds_chassis_cmd_vel", "module_reads_navcmd_arm",
                                   "gate_cmd_vel_not_from_tracker", "chassis_arm_not_from_navcmd",
-                                  "module_reads_gate_cmd_vel", "module_reads_navcmd_release"])
+                                  "module_reads_gate_cmd_vel", "module_reads_navcmd_release",
+                                  "chassis_extra_input_from_tracker"])
 def test_safety_rules(case):
     with pytest.raises(ProfileError) as e:
         check_safety(_safety_nodes(case), ROLES, "drv", SAFE_PORTS)
@@ -133,7 +136,8 @@ def test_safety_rules(case):
 
 
 RULE = {"module_feeds_chassis_cmd_vel": 1, "module_reads_navcmd_arm": 2, "gate_cmd_vel_not_from_tracker": 1,
-        "chassis_arm_not_from_navcmd": 2, "module_reads_gate_cmd_vel": 1, "module_reads_navcmd_release": 2}
+        "chassis_arm_not_from_navcmd": 2, "module_reads_gate_cmd_vel": 1, "module_reads_navcmd_release": 2,
+        "chassis_extra_input_from_tracker": 1}
 
 
 def test_node_named_cmd_gate_without_the_gate_role_is_refused():

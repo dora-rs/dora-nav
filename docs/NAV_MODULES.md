@@ -126,19 +126,20 @@
 | `provides` | 是 | 角色端口 → `{from: 节点/输出, type: 具体类型}`；一个输出可以同时是好几个端口 |
 | `observe` | 否 | 黑匣子要额外记录的输出 |
 | `nodes` | 是 | 节点块，键和模板里的节点块一样；外部输入写成 `{port: <角色端口或传感器槽位>, accepts: [具体类型…], queue_size?, optional?, flows?}` |
-| `config` | 否 | 每个调参名字一项：`node`、`gen`、`default`、`from_profile`、`required_params`，再加 `derive`（引用核心有名字的派生函数） |
+| `config` | 否 | 每个调参名字一项：`node`、`gen`、`default`、`from_profile`、`required_params`，再加 `derive`（引用核心有名字的派生函数）。整个文件由核心生成的配置写 `build: <名字>` 代替 `default`（现有：`cloud_to_scan`，见 `derive.py` 的 `BUILDS`），不带参数 |
 | `double` / `replay` | 按角色 | 一致性测试用的替身或回放数据 |
+| `fixed` | 否 | `true` / `false`；只有核心的骨干模块（`spine.*`）写 `fixed: true`，包里的模块不能写 |
 | `sim` | 否 | 在 L2 里能不能跑：`{slots: [lidar2d], odom: true}`；没有这一项就用 `sim_truth` |
 
 **占位符：** `@GEN@`、`@ROBOT_ID@`、`@MAP_<资源>@`、`@FLOW_MODE@`、`@MAP_OUT@`、`@MAP_ORIGIN@`，以及模板里已有的那些。由渲染器填写。
 
 **节点路径：** 树内的描述写相对 `apps/<apps_dir>/` 的路径；包里的描述写相对包根的路径，渲染时在工作区里写成绝对路径，规则和底盘包相同。
 
-**派生（`derive`）：** 有名字的、可以引用的函数，比如 `footprint_stop_zone`、`lidar_extrinsics`、`map_pcd`、`grid_yaml`、`start_pose`、`sensor_mount`。包不能往核心里加 Python 派生代码，但可以引用核心提供的这些，也可以用 `from_profile` 直接取档案字段。
+**派生（`derive`）：** 有名字的、可以引用的函数，比如 `footprint_stop_zone`、`lio_imu_extrinsics`、`map_pcd`、`grid_yaml`、`lidar_initial_pose`、`lidar_to_base`、`sensor_mount`、`sensor_params`（全表见 `tools/profile/profile_lib/derive.py` 的 `DERIVES`）。包不能往核心里加 Python 派生代码，但可以引用核心提供的这些，也可以用 `from_profile` 直接取档案字段。
 
 **按槽位取值：** 和传感器有关的值一律按槽位取。
 
-- 模块描述里不许直接写 `sensors.<实例名>.…` 这种路径。要外参、参数时，用按槽位的派生：`sensor_mount(slot)`、`sensor_params(slot)`、`imu_extrinsics(slot=imu)`。它们取的是这个槽位实际绑定的那个实例的值。
+- 模块描述里不许直接写 `sensors.<实例名>.…` 这种路径。要外参、参数时，用按槽位的派生：`sensor_mount(slot)`、`sensor_params(slot)`、`lio_imu_extrinsics(lidar_slot, imu_slot)`、`lidar_initial_pose(slot)`、`lidar_to_base(slot)`。它们取的是这个槽位实际绑定的那个实例的值。
 - 所以槽位通过 `pipeline.bindings` 换绑到另一个实例时，扫描和外参一起换过去。
 
 **`self.*`：** 新格式的驱动描述引用自己实例的字段，写 `self.mount`、`self.params.port`。旧格式的驱动描述照今天写死 `sensors.lidar.…`，因为旧档案里那个实例就叫 `lidar`，仍然对。
@@ -188,9 +189,13 @@ provides:
   localization.state: {from: loc_refine/state, type: loc.state/v1}
   localization.map_odom: {from: pose_fuser/map_odom, type: pose.map_odom/v1}
   odom.lio: {from: super_lio/odom, type: odom.lio/v1}
+  cloud.body: {from: super_lio/cloud_body, type: cloud.XYZI/v1}
   viz.cloud: {from: super_lio/cloud_body, type: cloud.XYZI/v1}
 observe:
+  refine_state: localization.state
   refine_initialpose: loc_refine/initialpose
+  trust: localization.trust
+  map_base: localization.pose
   hdl_pose: hdl/pose
   lio_odom: super_lio/odom
 nodes:
@@ -221,7 +226,7 @@ nodes:
 | 槽位 | 绑定规则 |
 |---|---|
 | `lidar3d`、`lidar2d`、`camera`… | 档案里这个种类只有一个，就绑它。有好几个时，必须在 `pipeline.bindings` 里写明：`{<模块>.<槽位>: <传感器名>}`。 |
-| `imu` | 有单独的 IMU（档案里 kind 是 imu 的传感器）就用它；没有，就用已绑定的 3D 雷达的内置 IMU。外参随之而定：用单独 IMU 时取它的 `mount`，用内置 IMU 时取雷达的 `imu_in_lidar`。外参由核心派生函数交给消费者，比如 super_lio、hdl 的 `lidar_extrinsics`。 |
+| `imu` | 有单独的 IMU（档案里 kind 是 imu 的传感器）就用它；没有，就用已绑定的 3D 雷达的内置 IMU。外参随之而定：用单独 IMU 时取它的 `mount`，用内置 IMU 时取雷达的 `imu_in_lidar`。外参由核心派生函数交给消费者，比如 super_lio 的 `lio_imu_extrinsics`、hdl 的 `lidar_to_base`。 |
 
 - 旧的驱动描述按上一节变成实例：`lidar` 实例提供 `cloud`，输出里有 imu 的再提供 `imu`。
 - 所以 Tracer（没有单独 IMU，用 Mid-360 内置 IMU）和 Hunter（有单独的 WIT IMU）都照原样接上。

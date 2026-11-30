@@ -18,7 +18,7 @@ from dora import Node
 CONF = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CONF)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(CONF)), "tools", "profile"))
-from navrec import read_records, replay_schedule, shift_stamp  # noqa: E402
+from navrec import port_entries, read_records, replay_schedule, shift_stamp  # noqa: E402
 
 
 def main():
@@ -29,7 +29,10 @@ def main():
     if any(ports.values()):
         from profile_lib.types import load_types
         reg = load_types([os.path.dirname(os.path.dirname(CONF))])
-        entries = {p: reg.get(t) for p, t in ports.items() if t}
+        try:
+            entries = port_entries(ports, reg)
+        except ValueError as e:
+            sys.exit("replay: %s" % e)
     node = Node()
     delay = float(os.environ.get("NAVREC_DELAY_S") or 0)
     t_start = time.monotonic()

@@ -138,6 +138,9 @@ def check_safety(nodes, roles, chassis_id, ports):
                             "the chassis %s comes only from %s" % (name, allowed[name]))
                 if name not in allowed and s in protected:
                     _unsafe(n, name, v, rule, "%s feeds only the chassis input %s" % (s, protected[s]))
+                elif name not in allowed and not s.startswith("dora/") and s not in allowed.values():
+                    _unsafe(n, name, v, 1, "only %s enter the chassis (cmd_gate's cmd_vel, navcmd's arm / estop)"
+                            % ", ".join(sorted(allowed.values())))
             elif s in protected and not role.startswith("spine."):
                 _unsafe(n, name, v, rule, "only the spine and the chassis consume the spine's cmd_vel / arm / estop "
                         "/ release (this node's role: %s)" % role)
