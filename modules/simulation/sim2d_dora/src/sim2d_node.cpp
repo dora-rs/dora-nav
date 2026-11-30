@@ -59,6 +59,11 @@ int main(int argc, char** argv) {
     std::cout << "[sim2d] pose error: white " << e.white_xy << " m / " << e.white_yaw << " rad, drift " << e.drift_xy << " m / "
               << e.drift_yaw << " rad, tau " << e.tau_s << " s, seed " << e.seed << std::endl;
   }
+  if (!cfg.self_points.points.empty())
+    std::cout << "[sim2d] self points: " << cfg.self_points.points.size() << " body points in the scan, dropout "
+              << cfg.self_points.dropout << std::endl;
+  if (!cfg.scan.self_filter.empty())
+    std::cout << "[sim2d] scan self-filter: polygon of " << cfg.scan.self_filter.size() << " vertices" << std::endl;
   Sim2D sim(cfg, map);
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[sim2d] no dora context\n"; return 1; }

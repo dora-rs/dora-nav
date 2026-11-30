@@ -56,6 +56,15 @@ struct SimConfig {
     unsigned seed = 1;
     bool active() const;
   } pose_error;
+  // self_points: fixed points of the robot's own body in base_footprint (x, y), added to every scan before the binning
+  // (z inside the band), each left out of a scan with probability dropout (0 = always there) so their count flickers
+  // like the Hunter SE's rear edge seen by its front lidar (2026-11-29: 1-6 points per scan behind the rear edge).
+  // The scan's self_filter (ScanParams, rendered from obstacles.self_filter_margin) drops them like cloud_to_scan
+  // does on the car. Draws from its own generator (seed pose_error.seed): the pose error sequence stays the same.
+  struct SelfPoints {
+    std::vector<std::array<double, 2>> points;
+    double dropout = 0;
+  } self_points;
 };
 
 // JSON: {"map_yaml", "start":[x,y,yaw_deg], "footprint":[[x,y]..], "sensor_xy":[x,y], "cmd_timeout_s", "dt",
@@ -66,7 +75,9 @@ struct SimConfig {
 //        ackermann needs wheelbase > 0 and 0 < max_steering_angle < pi/2, else a load error naming the field),
 //        "actuator":{"latency_s","start_delay_s","accel","decel","steer_rate","steer_zero_at_stop","v_gain"},
 //        "pose_error":{"white_xy","white_yaw","drift_xy","drift_yaw","tau_s","seed"} (optional, every key optional;
-//        an unknown key, a negative value, v_gain <= 0 or tau_s <= 0 is a load error)}
+//        an unknown key, a negative value, v_gain <= 0 or tau_s <= 0 is a load error),
+//        "self_points":{"points":[[x,y]..] (required, >= 1), "dropout": 0 <= p < 1} (optional; unknown key = error)}
+//        "scan" also takes "self_filter":[[x,y]..] (>= 3 vertices; the polygon cloud_to_scan drops points in)
 bool loadSimConfig(const std::string& path, SimConfig& out, std::string& err);
 
 class Sim2D {
@@ -99,6 +110,7 @@ class Sim2D {
   double delta_ = 0, moving_req_since_ = -1, ex_ = 0, ey_ = 0, eyaw_ = 0;  // steering, start delay, drift
   std::mt19937 rng_;
   std::normal_distribution<double> n01_{0.0, 1.0};
+  mutable std::mt19937 self_rng_;  // self_points dropout (scan() is const)
   int collisions_ = 0;
   double min_clearance_ = 1e9, clearance_ = 1e9;
   std::vector<bool> box_on_, triggered_;

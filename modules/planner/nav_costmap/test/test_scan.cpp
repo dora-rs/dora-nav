@@ -50,3 +50,25 @@ TEST(Scan, ScanToPointsAndCountInPolygon) {
   Footprint zone({{0.19, 0.30}, {0.19, -0.30}, {-0.41, -0.30}, {-0.41, 0.30}});  // Tracer stop zone
   EXPECT_EQ(countInPolygon(s, zone), 2);  // (0.15, 0) and (0, 0.25) are inside, (0, -1) is not
 }
+
+TEST(Scan, SelfFilterDropsBodyPoints) {  // Hunter SE 2026-11-29: the rear body edge seen by the front Helios
+  ScanParams p;
+  const float bx = -0.17f, by = -0.085f;  // 0.02 m behind the footprint's rear edge (-0.15)
+  const double a = std::atan2(by, bx);
+  std::vector<float> c = {
+      bx, by, 0.30f, 1.0f,                                                       // body point
+      static_cast<float>(1.0 * std::cos(a)), static_cast<float>(1.0 * std::sin(a)), 0.30f, 1.0f,  // same bearing, 1 m
+      -0.40f, 0.05f, 0.30f, 1.0f,                                                // 0.25 m behind the tail: real
+  };
+  const size_t kb = static_cast<size_t>((a + M_PI) / p.increment);
+  const LaserScan none = cloudToScan(1.0, c.data(), c.size() / 4, p);  // no self-filter: the body point wins its bin
+  EXPECT_NEAR(none.ranges[kb], std::hypot(bx, by), 1e-5);
+  p.self_filter = {{0.72, 0.37}, {0.72, -0.37}, {-0.20, -0.37}, {-0.20, 0.37}};  // footprint grown by 0.05
+  const LaserScan s = cloudToScan(1.0, c.data(), c.size() / 4, p);
+  EXPECT_NEAR(s.ranges[kb], 1.0, 1e-5);           // the bin keeps the nearest point outside the polygon
+  int behind = 0;
+  for (const auto& q : scanToPoints(s)) if (std::hypot(q[0] + 0.40, q[1] - 0.05) < 0.01) ++behind;
+  EXPECT_EQ(behind, 1);                           // outside the polygon: kept
+  p.self_filter = {{0.0, 0.0}, {1.0, 0.0}};       // fewer than 3 vertices: no filter
+  EXPECT_NEAR(cloudToScan(1.0, c.data(), c.size() / 4, p).ranges[kb], std::hypot(bx, by), 1e-5);
+}

@@ -13,6 +13,7 @@ double sgn(double x) { return x < 0 ? -1.0 : 1.0; }
 RppController::RppController(ControllerParams p) : p_(std::move(p)) {
   if (p_.footprint.size() >= 3) footprint_.emplace(p_.footprint);
   if (p_.stop_zone.size() >= 3) stop_zone_.emplace(p_.stop_zone);
+  if (p_.self_filter.size() >= 3) self_filter_.emplace(p_.self_filter);
 }
 
 void RppController::end(const std::string& state, const std::string& reason) {
@@ -187,7 +188,13 @@ void RppController::cancel(double, const std::string& reason) {
 void RppController::onScan(double t, const nav_costmap::LaserScan& scan) {
   scan_t_ = t;
   scan_pts_ = nav_costmap::scanToPoints(scan);
-  in_zone_ = stop_zone_ ? nav_costmap::countInPolygon(scan, *stop_zone_) : 0;
+  if (self_filter_)  // the robot's own body (ControllerParams::self_filter)
+    scan_pts_.erase(std::remove_if(scan_pts_.begin(), scan_pts_.end(),
+                                   [&](const std::array<double, 2>& q) { return self_filter_->containsLocal(q[0], q[1]); }),
+                    scan_pts_.end());
+  in_zone_ = 0;
+  if (stop_zone_)
+    for (const auto& q : scan_pts_) in_zone_ += stop_zone_->containsLocal(q[0], q[1]) ? 1 : 0;
 }
 
 RppController::Command RppController::followSegment(double t, const nav_costmap::Pose2D& pose, double v_meas) {

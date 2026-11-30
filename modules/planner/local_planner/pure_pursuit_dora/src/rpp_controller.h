@@ -104,7 +104,7 @@ class RppController {
   void replanFailed();
   void noteCommand(double t, double v);
   ControllerParams p_;
-  std::optional<nav_costmap::Footprint> footprint_, stop_zone_;
+  std::optional<nav_costmap::Footprint> footprint_, stop_zone_, self_filter_;
   std::string id_, state_ = "IDLE";
   double gx_ = 0, gy_ = 0;
   std::optional<double> gyaw_;

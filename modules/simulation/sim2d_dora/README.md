@@ -21,13 +21,14 @@
 
 ## 逼真度（可选）
 
-配置里可以有两组（`sim2d.h` 的 `SimConfig`；档案里写在 `modules.sim2d`，见 `docs/ROBOT_PROFILE.md`）。两组都没有时行为和以前完全相同。
+配置里可以有三组（`sim2d.h` 的 `SimConfig`；档案里写在 `modules.sim2d`，见 `docs/ROBOT_PROFILE.md`）。都没有时行为和以前完全相同。
 
 - `actuator`：`latency_s`（底盘晚这么久才收到每条指令）、`start_delay_s`（静止时要收到这么久的非零指令才动；换向时速度先降到 0，所以每次换向后也要等）、`accel` / `decel`（加速 / 减速上限，0 = 瞬时）、`steer_rate`（阿克曼：转向角速率上限，0 = 瞬时）、`steer_zero_at_stop`（阿克曼：指令 v = 0 时转向回正，Hunter 驱动就是这样）、`v_gain`（实际速度 = 指令 × 它）。差速车保持指令的 w / v。
 - `pose_error`：只加在发布的 `map_base` 上，`sim_state`、碰撞和激光用真值。误差 = AR(1) 漂移（稳态标准差 `drift_xy` m（每轴）/ `drift_yaw` rad，时间常数 `tau_s`，只在车动时推进：按 |v| / 0.1 m/s，最多 1；车停着时漂移保持不变）+ 每个发布位姿的白噪声（`white_xy` / `white_yaw`）。`seed`：随机种子，同一种子和同一指令序列给出同一误差序列。
-- 未知的键、负数、`v_gain` 或 `tau_s` 不大于 0：加载报错。开启时节点启动时打印 `[sim2d] actuator: ...` / `[sim2d] pose error: ...`。
+- `self_points`：车身自己的点，`points`（`base_footprint` 下的 `[x, y]`，至少 1 个）在分扇区之前加进每帧激光（高度在带内），每个点每帧以概率 `dropout`（0 ≤ p < 1，默认 0）缺席，点数像实车一样在停车阈值上下跳。用自己的随机数发生器（种子 = `pose_error.seed`），位姿误差序列不受影响。`scan.self_filter`（档案的 `obstacles.self_filter_margin` 生成，和 `cloud_to_scan` 同一个多边形）把它们滤掉，像车上的 `cloud_to_scan` 一样。
+- 未知的键、负数、`v_gain` 或 `tau_s` 不大于 0、`self_points` 没有点或 `dropout` 不在 [0, 1)、`scan.self_filter` 不到 3 个顶点：加载报错。开启时节点启动时打印 `[sim2d] actuator: ...` / `[sim2d] pose error: ...` / `[sim2d] self points: ...` / `[sim2d] scan self-filter: ...`。
 
-Hunter SE 的标定值（2026-11-28 实车记录）和用它的掉头场景：`tools/conformance/scenarios/hunter_uturn.yaml`（`run.py scenario`，见 `tools/conformance/README.md`）。
+Hunter SE 的标定值（2026-11-28 实车记录；车尾自身点：2026-11-29）和用它的场景：`tools/conformance/scenarios/hunter_uturn.yaml`、`hunter_c_from_b.yaml`（`run.py scenario`，见 `tools/conformance/README.md`）。
 
 ## 场景节点和示例数据流
 

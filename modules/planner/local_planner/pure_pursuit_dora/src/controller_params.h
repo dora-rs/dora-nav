@@ -72,6 +72,11 @@ struct ControllerParams {
   double xy_goal_tolerance = 0.05, yaw_goal_tolerance = 0.1396;
   double progress_required_movement_radius = 0.3, progress_movement_time_allowance = 15.0;
   std::vector<std::array<double, 2>> footprint, stop_zone;
+  // self_filter ([[x,y]..] in the base frame, empty = off): scan points strictly inside it are the robot's own body and
+  // count for neither the stop zone nor the collision-ahead sweep. tools/profile renders it (the footprint grown by
+  // obstacles.self_filter_margin, the same polygon cloud_to_scan drops points in) only when the profile sets that key:
+  // a second line of defence for a scan that did not come through cloud_to_scan's self-filter.
+  std::vector<std::array<double, 2>> self_filter;
   int stop_zone_max_points = 3;
   double path_timeout_s = 2.5, scan_timeout_s = 1.0, pose_timeout_s = 0.5;
 };

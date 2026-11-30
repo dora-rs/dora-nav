@@ -54,6 +54,11 @@ bool loadSimConfig(const std::string& path, SimConfig& c, std::string& err) {
       c.scan.range_min = s.value("range_min", c.scan.range_min); c.scan.range_max = s.value("range_max", c.scan.range_max);
       c.scan.angle_min = s.value("angle_min", c.scan.angle_min); c.scan.angle_max = s.value("angle_max", c.scan.angle_max);
       c.scan.increment = s.value("increment", c.scan.increment);
+      if (s.contains("self_filter")) {
+        c.scan.self_filter.clear();
+        for (const auto& v : s["self_filter"]) c.scan.self_filter.push_back(xy(v));
+        if (c.scan.self_filter.size() < 3) { err = path + ": scan.self_filter needs >= 3 vertices"; return false; }
+      }
     }
     if (j.contains("kinematics")) {
       const auto& k = j["kinematics"];
@@ -100,6 +105,17 @@ bool loadSimConfig(const std::string& path, SimConfig& c, std::string& err) {
         err = path + ": pose_error: values must be >= 0 and tau_s > 0"; return false;
       }
     }
+    if (j.contains("self_points")) {
+      const auto& a = j["self_points"];
+      if (!known(a, "self_points", {"points", "dropout"})) return false;
+      auto& o = c.self_points;
+      o.points.clear();
+      for (const auto& v : a.at("points")) o.points.push_back(xy(v));
+      o.dropout = a.value("dropout", o.dropout);
+      if (o.points.empty() || !(o.dropout >= 0 && o.dropout < 1)) {
+        err = path + ": self_points: needs >= 1 point and 0 <= dropout < 1"; return false;
+      }
+    }
   } catch (const std::exception& e) { err = path + ": " + e.what(); return false; }
   if (c.footprint.size() < 3) { err = path + ": footprint needs >= 3 vertices"; return false; }
   return true;
@@ -112,7 +128,8 @@ bool SimConfig::Actuator::active() const {
 bool SimConfig::PoseError::active() const { return white_xy > 0 || white_yaw > 0 || drift_xy > 0 || drift_yaw > 0; }
 
 Sim2D::Sim2D(SimConfig cfg, const nav_costmap::OccupancyGrid& map)
-    : cfg_(std::move(cfg)), grid_(map), fp_(cfg_.footprint), pose_(cfg_.start), rng_(cfg_.pose_error.seed) {
+    : cfg_(std::move(cfg)), grid_(map), fp_(cfg_.footprint), pose_(cfg_.start), rng_(cfg_.pose_error.seed),
+      self_rng_(cfg_.pose_error.seed ^ 0x5e1f0001u) {
   const size_t n = static_cast<size_t>(grid_.width) * grid_.height;
   static_.assign(n, 0); box_.assign(n, 0); box_on_.assign(cfg_.boxes.size(), false); triggered_.assign(cfg_.boxes.size(), false);
   std::vector<Footprint> clear;
@@ -277,6 +294,11 @@ LaserScan Sim2D::scan(double t) const {
       pts.insert(pts.end(), {static_cast<float>(bx), static_cast<float>(by), 0.3f, 0.0f});
       break;
     }
+  }
+  std::uniform_real_distribution<double> u01(0.0, 1.0);
+  for (const auto& b : cfg_.self_points.points) {  // the robot's own body (SimConfig::self_points)
+    if (cfg_.self_points.dropout > 0 && u01(self_rng_) < cfg_.self_points.dropout) continue;
+    pts.insert(pts.end(), {static_cast<float>(b[0]), static_cast<float>(b[1]), 0.3f, 0.0f});
   }
   return nav_costmap::cloudToScan(t, pts.data(), pts.size() / 4, p);
 }

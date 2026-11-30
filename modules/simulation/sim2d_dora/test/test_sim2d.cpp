@@ -412,3 +412,67 @@ TEST(SimConfig, BadRealismIsAnError) {
   EXPECT_NE(err.find("pose_error"), std::string::npos) << err;
   EXPECT_FALSE(load(R"("pose_error":[1])", err));
 }
+
+TEST(Sim2DSelfPoints, AddedToTheScanAndFilteredBySelfFilter) {  // Hunter SE 2026-11-29: the scan sees the rear edge
+  auto count = [](const nav_costmap::LaserScan& s, double x, double y) {
+    int n = 0;
+    for (const auto& q : nav_costmap::scanToPoints(s)) n += std::hypot(q[0] - x, q[1] - y) < 0.01 ? 1 : 0;
+    return n;
+  };
+  SimConfig c = cfg();
+  c.self_points.points = {{-0.33, -0.10}, {-0.32, -0.14}};
+  {
+    Sim2D s(c, freeMap());  // free map: the body points are the only points
+    const auto sc = s.scan(0.0);
+    EXPECT_EQ(count(sc, -0.33, -0.10), 1); EXPECT_EQ(count(sc, -0.32, -0.14), 1);
+    EXPECT_EQ(nav_costmap::scanToPoints(sc).size(), 2u);
+  }
+  c.scan.self_filter = {{0.14, 0.25}, {0.14, -0.25}, {-0.36, -0.25}, {-0.36, 0.25}};  // outline grown by 0.05
+  {
+    Sim2D s(c, freeMap());
+    EXPECT_TRUE(nav_costmap::scanToPoints(s.scan(0.0)).empty());
+  }
+  c.scan.self_filter.clear();
+  c.self_points.dropout = 0.5;
+  {
+    Sim2D s(c, freeMap()), t(c, freeMap());
+    int n = 0, same = 0;
+    for (int k = 0; k < 200; ++k) {
+      const auto a = nav_costmap::scanToPoints(s.scan(k * 0.1)), b = nav_costmap::scanToPoints(t.scan(k * 0.1));
+      n += static_cast<int>(a.size()); same += a.size() == b.size() ? 1 : 0;
+    }
+    EXPECT_GT(n, 150); EXPECT_LT(n, 250);  // ~ 400 * 0.5
+    EXPECT_EQ(same, 200);                  // seeded: the same flicker
+  }
+  {  // the pose error sequence does not depend on self_points
+    SimConfig e = cfg(); e.pose_error.white_xy = 0.01;
+    SimConfig f = e; f.self_points = c.self_points;
+    Sim2D a(e, freeMap()), b(f, freeMap());
+    for (int k = 0; k < 20; ++k) {
+      a.scan(k * 0.1); b.scan(k * 0.1);
+      EXPECT_EQ(a.measuredPose().x, b.measuredPose().x);
+    }
+  }
+}
+
+TEST(SimConfig, LoadsSelfPointsAndSelfFilter) {
+  SimConfig c; std::string err;
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_self_test.json", std::string("{") + kFp + R"(,
+    "self_points":{"points":[[-0.15,-0.08],[-0.17,-0.09]],"dropout":0.6},
+    "scan":{"self_filter":[[0.72,0.37],[0.72,-0.37],[-0.2,-0.37],[-0.2,0.37]]}})"), c, err)) << err;
+  ASSERT_EQ(c.self_points.points.size(), 2u); EXPECT_DOUBLE_EQ(c.self_points.points[1][0], -0.17);
+  EXPECT_DOUBLE_EQ(c.self_points.dropout, 0.6); EXPECT_EQ(c.scan.self_filter.size(), 4u);
+  auto bad = [&](const std::string& extra) {
+    SimConfig d;
+    return !loadSimConfig(writeTmp("sim2d_self_bad.json", std::string("{") + kFp + "," + extra + "}"), d, err);
+  };
+  EXPECT_TRUE(bad(R"("self_points":{"points":[]})"));
+  EXPECT_TRUE(bad(R"("self_points":{"points":[[0,0]],"dropout":1.0})"));
+  EXPECT_TRUE(bad(R"("self_points":{"points":[[0,0]],"drop":0.1})"));
+  EXPECT_NE(err.find("self_points.drop"), std::string::npos) << err;
+  EXPECT_TRUE(bad(R"("self_points":{"dropout":0.1})"));
+  EXPECT_TRUE(bad(R"("scan":{"self_filter":[[0,0],[1,0]]})"));
+  SimConfig none;
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_self_none.json", std::string("{") + kFp + "}"), none, err)) << err;
+  EXPECT_TRUE(none.self_points.points.empty()); EXPECT_TRUE(none.scan.self_filter.empty());
+}

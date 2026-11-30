@@ -24,8 +24,8 @@ bool loadControllerParams(const std::string& path, ControllerParams& p, std::str
     GET(progress_heading_rad); GET(replan_at_cusp); GET(replan_timeout_s); GET(replan_min_move_m);
     GET(final_heading_replans); GET(publish_phase);
 #undef GET
-    for (const char* k : {"footprint", "stop_zone"}) {
-      auto& dst = std::string(k) == "footprint" ? p.footprint : p.stop_zone;
+    for (const char* k : {"footprint", "stop_zone", "self_filter"}) {
+      auto& dst = std::string(k) == "footprint" ? p.footprint : std::string(k) == "stop_zone" ? p.stop_zone : p.self_filter;
       if (!j.contains(k)) continue;
       dst.clear();
       for (const auto& v : j[k]) dst.push_back({v.at(0).get<double>(), v.at(1).get<double>()});
@@ -37,6 +37,7 @@ bool loadControllerParams(const std::string& path, ControllerParams& p, std::str
                  "final_heading_replans must be >= 0, replan_timeout_s > 0";
     return false;
   }
+  if (!p.self_filter.empty() && p.self_filter.size() < 3) { err = path + ": self_filter needs >= 3 vertices"; return false; }
   if (p.use_collision_detection && p.footprint.size() < 3) { err = path + ": use_collision_detection needs a footprint"; return false; }
   return true;
 }

@@ -1056,3 +1056,39 @@ TEST(AckermannUturn, StoppedAtCuspWithinGoalToleranceSucceeds) {  // the path wo
   EXPECT_EQ(end, "SUCCEEDED");
   EXPECT_FALSE(replan);
 }
+
+TEST(Ackermann, SelfFilterIgnoresBodyPoints) {  // Hunter SE 2026-11-29: the scan sees the car's own rear edge
+  // Tracer outline (rear edge x -0.31), stop zone +0.10. Body points: 4 just behind / inside the rear edge, in separate
+  // bins. Without self_filter they stop a reverse leg (collision_stop: 4 > 3 points); one alone still stops it
+  // (collision_ahead: inside the reverse sweep). With self_filter = the outline grown by 0.05 they are ignored, while
+  // real points 0.08 m behind (outside the self-filter, inside the stop zone) still stop it.
+  const std::vector<std::array<double, 2>> body = {{-0.33, -0.10}, {-0.32, -0.12}, {-0.30, -0.14}, {-0.34, -0.19}};
+  const std::vector<std::array<double, 2>> real = {{-0.39, 0.10}, {-0.39, 0.05}, {-0.39, -0.05}, {-0.39, -0.10}};
+  auto drive = [](const ControllerParams& params, const std::vector<std::array<double, 2>>& pts) {
+    RppController c(params);
+    c.setGoal(0.0, "g1", -2.0, 0.0, 0.0);
+    const auto p = legs(0, 0, {{-2.0, 0, -1}});
+    c.setPath(0.0, "g1", p.poses, false, "", p.dirs);
+    c.onScan(0.0, scanOf(pts));
+    return c.update(0.0, {0, 0, 0}, 0.0);
+  };
+  auto params = ackermann();
+  ASSERT_TRUE(params.self_filter.empty());  // off unless the profile asks (Tracer unchanged)
+  EXPECT_EQ(drive(params, body).why, "collision_stop");
+  EXPECT_EQ(drive(params, {body[0]}).why, "collision_ahead");
+  params.self_filter = {{0.14, 0.25}, {0.14, -0.25}, {-0.36, -0.25}, {-0.36, 0.25}};
+  const auto o = drive(params, body);
+  EXPECT_EQ(o.why, "follow"); EXPECT_LT(o.v, 0.0);
+  EXPECT_EQ(drive(params, real).why, "collision_stop");
+  EXPECT_EQ(drive(params, {real[0]}).why, "collision_ahead");
+  // loaded from JSON; fewer than 3 vertices is a load error
+  const std::string f = ::testing::TempDir() + "/rpp_self_filter.json";
+  { std::ofstream(f) << R"({"footprint": [[0.1, 0.1], [0.1, -0.1], [-0.1, -0.1]], "self_filter": [[0, 0], [1, 0]]})"; }
+  ControllerParams q; std::string err;
+  EXPECT_FALSE(loadControllerParams(f, q, err));
+  EXPECT_NE(err.find("self_filter"), std::string::npos) << err;
+  { std::ofstream(f) << R"({"footprint": [[0.1, 0.1], [0.1, -0.1], [-0.1, -0.1]], "self_filter": [[0.2, 0.2], [0.2, -0.2], [-0.2, -0.2]]})"; }
+  ControllerParams r;
+  ASSERT_TRUE(loadControllerParams(f, r, err)) << err;
+  EXPECT_EQ(r.self_filter.size(), 3u);
+}
