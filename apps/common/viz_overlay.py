@@ -29,7 +29,7 @@ import tempfile
 # Characters a substituted path may use: Dora's shell-style split of `args`, YAML double quotes and the template's
 # @NAME@ placeholders leave these alone.
 PORT_REF = re.compile(r"@PORT(\??):([A-Za-z0-9_.]+)@")
-PORT_SRC = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*/[A-Za-z0-9_]+")        # "<node>/<output>"
+PORT_SRC = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*/[A-Za-z_][A-Za-z0-9_-]*")  # "<node>/<output>" (ID_RE both)
 PATH_OK = re.compile(r"[A-Za-z0-9_./+,:=%~-]+")
 NODE_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")    # a Dora node id (tools/profile render_dataflow.ID_RE)
 HELP_TIMEOUT_S = 5

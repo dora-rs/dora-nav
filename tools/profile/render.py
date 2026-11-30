@@ -306,6 +306,7 @@ def main(argv=None):
     if args.out is not None and (not args.configs_only or not args.out):
         parser.error("--out DIR needs --configs-only (a full render writes apps/<apps_dir>/gen/, which the dataflow "
                      "names)" if not args.configs_only else "--out: empty directory name")
+    repo = None
     try:
         repo = Layout(os.path.abspath(args.repo), args.package, args.workspace)   # checks the package's versions first
         for w in repo.warnings:
@@ -313,7 +314,15 @@ def main(argv=None):
         env = declared_env(args.env_file, os.environ)
         gen, files, rid = render_outputs(repo, args.robot, args.site, env, args.configs_only, args.out,
                                          args.flow, args.map_dir, args.log_dir, map_origin)
+        if map_origin is not None:       # a different origin that changes nothing: no file reads @MAP_ORIGIN@
+            probe = (map_origin[0] + 1.0,) + tuple(map_origin[1:])
+            if render_outputs(repo, args.robot, args.site, env, args.configs_only, args.out, args.flow,
+                              args.map_dir, args.log_dir, probe)[2] == rid:
+                print("render.py: warning: --map-origin has no effect: no node of this render uses @MAP_ORIGIN@",
+                      file=sys.stderr)
     except ProfileError as e:
+        for w in (repo.warnings if repo is not None else []):      # the package warnings come before the error
+            print("render.py: warning: %s" % w, file=sys.stderr)
         print("render.py: %s" % str(e).replace("\n", " "), file=sys.stderr)
         return 2
     try:

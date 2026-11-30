@@ -262,12 +262,12 @@ def test_separate_imu_and_imu_in_lidar_still_refused(tmp_path):
 def test_pipeline_loads(tmp_path):
     p = load_robot(write(tmp_path, MINIMAL + """
 pipeline:
-  localization: carto2d
-  obstacle: scan_to_base
-  bindings: {carto2d.lidar2d: front_scan}
+  localization: loc2d
+  obstacle: scan_guard
+  bindings: {loc2d.lidar2d: front_scan}
 """))
-    assert p["pipeline"] == {"localization": "carto2d", "obstacle": "scan_to_base",
-                             "bindings": {"carto2d.lidar2d": "front_scan"}}
+    assert p["pipeline"] == {"localization": "loc2d", "obstacle": "scan_guard",
+                             "bindings": {"loc2d.lidar2d": "front_scan"}}
 
 
 @pytest.mark.parametrize("pipeline,field,reason", [
@@ -277,9 +277,9 @@ pipeline:
     ("{localization: ''}", "pipeline.localization", "expected a module name"),
     ("[lio3d_hdl]", "pipeline", "expected a mapping"),
     ("{bindings: [x]}", "pipeline.bindings", "expected a mapping"),
-    ("{bindings: {carto2d: front}}", "pipeline.bindings.carto2d", "<module>.<slot>"),
+    ("{bindings: {loc2d: front}}", "pipeline.bindings.loc2d", "<module>.<slot>"),
     ("{bindings: {a.b.c: front}}", "pipeline.bindings.a.b.c", "<module>.<slot>"),
-    ("{bindings: {carto2d.lidar2d: 7}}", "pipeline.bindings.carto2d.lidar2d", "expected a sensor name"),
+    ("{bindings: {loc2d.lidar2d: 7}}", "pipeline.bindings.loc2d.lidar2d", "expected a sensor name"),
 ], ids=["spine", "sensor", "number", "empty", "list", "bindings-list", "no-dot", "two-dots", "instance-number"])
 def test_pipeline_shape_errors(tmp_path, pipeline, field, reason):
     msg, path = err(tmp_path, MINIMAL + "pipeline: %s\n" % pipeline)

@@ -340,12 +340,20 @@ def as_layout(repo):
 
 
 def _read_manifest(root):
+    """The parsed dora_nav_package.yaml of a root: None when the file is not there; an unparseable file or a top level
+    that is not a mapping is a ProfileError naming the file."""
     import yaml
-    try:
-        with open(os.path.join(root, PACKAGE_MANIFEST)) as f:
-            return yaml.safe_load(f)
-    except (OSError, yaml.YAMLError):
+    path = os.path.join(root, PACKAGE_MANIFEST)
+    if not os.path.isfile(path):
         return None
+    try:
+        with open(path) as f:
+            data = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError) as e:
+        raise ProfileError("%s: yaml: %s" % (path, " ".join(str(e).split())))
+    if data is not None and not isinstance(data, dict):
+        raise ProfileError("%s: top level: expected a mapping, got %s" % (path, type(data).__name__))
+    return data
 
 
 def _git_head(path):

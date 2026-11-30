@@ -155,6 +155,7 @@ master/dev分支不包含和机械臂协同的部分，删除pure_pursuit发布�
 - 说明：如需 `dora stop/logs/list` 管理，改用 `dora up` + `dora start --detach` + `dora stop` + `dora down`；`dora run` 为本机隔离运行。
 
 - 完善README
+
 #### feat(modules): 档案的传感器表、pipeline、场地资源和地图包，几个包，模块描述装配数据流
 渲染器改用模块描述装配数据流和配置（`tools/profile/profile_lib/assemble.py`），三个数据流模板删掉；所有现有机器人和包的渲染，除了注释和 render id，一个字不变。文档：`docs/ROBOT_PROFILE.md`、`docs/INTEGRATION.md`、`docs/NAV_MODULES.md`。
 - **档案：** `sensors` 变成按名字的表（`lidar`、`imu` 保留专用字段，别的名字写 `{driver, mount, params}`，驱动用新格式的描述，`@SELF@` 和 `self.*`）；`sensors.lidar` 不再必填，选中的模块需要的槽位必须绑上。新增 `pipeline`（每个角色用哪个模块）和 `pipeline.bindings`（槽位绑哪个传感器）。旧格式底盘描述可选 `odom_type`（`odom.wheel/v1` 默认，或 `v2`）。
@@ -165,3 +166,13 @@ master/dev分支不包含和机械臂协同的部分，删除pure_pursuit发布�
 - **报错信息有两处变了：** `modules.<名字>: unknown module (known: …)` 的括号里，现在只列这个机器人用得上的调参名（以前列核心的全部）；场地没有 `map.pcd`、而选中的模块要它时，信息指出是哪份描述要求的（`map.pcd: missing (module <名字> needs it: <描述文件>: requires.site)`），只有地图包的场地不再被要求有 `map.pcd`（`bridge.json` 的 `map_pcd` 写 `null`）。
 - **`gen/ports.json` 和升级：** nav 渲染多写 `gen/ports.json`（角色端口到 `节点/输出`），Studio 桥的叠加按角色端口取来源（`@PORT:<端口>@`）。这次改动之前渲染的 `gen/` 没有它：Studio 叠加拒绝，开机脚本退回启动没有 Studio 桥的纯数据流。**升级后要重新渲染一次。**
 - **L0 新增四项检查：** `static.modules`、`static.types`、`static.safety_wiring`、`static.map_bundle`。`kit.yaml` 的 `stack` 可以写 `lio3d` 或任何定位模块的名字（只用来显示）。
+
+#### fix(modules): 最终评审的修补
+- 同时是定位和建图的模块（`also: [mapper]`）在 `--flow mapping` 里用 `grid_yaml`、`map_pcd`、`lidar_initial_pose` 这几个读场地的推导，以前是 Python 回溯，现在报 `<文件>: <推导名> needs a site; the mapping flow has none`。
+- 资源类型 `out`、`origin` 是保留名（它们的占位符 `@MAP_OUT@`、`@MAP_ORIGIN@` 是流程占位符），场地的 `map:` 表和模块描述的 `bundles` 都拒绝。
+- `dora_nav_package.yaml` 解析不了，或者顶层不是映射，现在报错并写明文件名；以前被当成空文件，`depends` 和 `provides.modules` 的检查被跳过。没有这个文件的包不变。
+- 新格式驱动描述有 YAML 语法错误时，报 YAML 的错误（文件名在前），不再说成"旧格式驱动描述"。
+- `--map-origin` 在没有任何节点用 `@MAP_ORIGIN@` 时，`render.py` 往 stderr 打一行警告；渲染和 render id 不变。
+- 包依赖的警告（依赖提交对不上）在渲染出错时也打印，在错误之前。
+- `apps/common/viz_overlay.py` 的 `PORT_SRC` 和 `ID_RE` 对齐：输出名里的 `-` 不再让整个 `gen/ports.json` 被拒。
+- L0 的 TODO 扫描：机器人没有 `sensors.lidar` 时，以前丢掉底盘驱动；现在底盘驱动和每个 `sensors.*` 的驱动各自读取。

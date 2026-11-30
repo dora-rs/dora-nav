@@ -114,6 +114,12 @@ def _load_sensor(robot, layout, types, inst, s):
     if inst in _LEGACY_KINDS:
         d, dfile = _driver(inst, robot, layout)
         return "old", (d, dfile, root)
+    if os.path.isfile(path):
+        try:
+            with open(path) as f:
+                yaml.safe_load(f)
+        except yaml.YAMLError as e:      # not a file whose format can be told: say what is wrong with it
+            raise ProfileError("%s: (file): invalid YAML: %s" % (layout.display(path), " ".join(str(e).split())))
     if not os.path.exists(path):
         raise ProfileError("%s: %s: no driver description %s (robots/_drivers/%s.yaml in the robot package or in "
                            "Dora Nav)" % (rfile, field, s["driver"], s["driver"]))

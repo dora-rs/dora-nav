@@ -262,6 +262,19 @@ def test_old_format_driver_only_under_lidar_or_imu(tmp_path):
     assert "sensors.front3d.driver" in msg and "livox_mid360" in msg and "new format" in msg, msg
 
 
+def test_new_format_driver_with_a_yaml_error_reports_the_yaml_error(tmp_path):
+    layout = make_pkg(tmp_path, {"lidar2d": FRONT, "front3d": {"driver": "broken_scan", "mount": {"xyz": [0, 0, 0]}}},
+                      {"localization": "test_loc"})
+    path = os.path.join(layout.package, "robots", "_drivers", "broken_scan.yaml")
+    with open(path, "w") as f:
+        f.write("module: broken_scan\nrole: sensor\nnodes: [unclosed\n")
+    robot, site = profiles(layout)
+    with pytest.raises(ProfileError) as e:
+        assemble_dataflow(robot, site, layout)
+    msg = str(e.value)
+    assert msg.startswith(path + ": (file): invalid YAML: ") and "old-format" not in msg, msg
+
+
 def test_instance_name_clashing_with_a_node_or_a_gen_file_names_the_profile(tmp_path):
     layout = make_pkg(tmp_path / "a", {"navcmd": FRONT}, {"localization": "test_loc"})
     robot, site = profiles(layout)
@@ -401,7 +414,7 @@ def test_bindings_move_extrinsics_with_the_scan(tmp_path):
     ({"test_loc.lidar3d": "front"}, ["pipeline.bindings.test_loc.lidar3d", "front is a lidar2d"]),
     ({"test_loc.radar": "front"}, ["pipeline.bindings.test_loc.radar", "unknown slot"]),
     ({"pure_pursuit.lidar2d": "front"}, ["pipeline.bindings.pure_pursuit.lidar2d", "does not use slot lidar2d"]),
-    ({"carto9.lidar2d": "front"}, ["pipeline.bindings.carto9.lidar2d", "not in the pipeline"]),
+    ({"loc9.lidar2d": "front"}, ["pipeline.bindings.loc9.lidar2d", "not in the pipeline"]),
 ], ids=["no-instance", "wrong-kind", "unknown-slot", "unused-slot", "module-not-chosen"])
 def test_bad_binding_is_refused_in_every_flow(tmp_path, bindings, words):
     layout = make_pkg(tmp_path, {"front": FRONT, "rear": REAR}, {"localization": "test_loc", "bindings": bindings})

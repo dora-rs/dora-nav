@@ -184,3 +184,30 @@ def test_unlisted_module_is_a_warning(tmp_path):
     a, b, ws = split(tmp_path, manifest_b="package: loc-pkg\nprovides: {modules: []}\n")
     w = Layout(REPO, [a, b], ws).warnings
     assert len(w) == 1 and "test_loc" in w[0] and "not listed" in w[0]
+
+
+@pytest.mark.parametrize("text,reason", [("package: [unclosed\n", "yaml"), ("- a\n- b\n", "top level: expected a mapping"),
+                                         ("just text\n", "top level: expected a mapping")])
+def test_malformed_package_manifest_is_an_error(tmp_path, text, reason):
+    a, b, ws = split(tmp_path, manifest_a=text)
+    with pytest.raises(ProfileError) as e:
+        Layout(REPO, [a, b], ws)
+    assert str(e.value).startswith(os.path.join(a, PACKAGE_MANIFEST) + ": " + reason), str(e.value)
+
+
+def test_root_without_a_manifest_file_keeps_its_directory_name(tmp_path):
+    a, b, ws = split(tmp_path)
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    assert Layout(REPO, [a, b], ws).package_name(str(bare)) == "bare"
+
+
+def test_dependency_warning_is_printed_before_a_render_error(tmp_path):
+    a, b, ws = split(tmp_path, manifest_a="package: test-pkg\ndepends: [{package: loc-pkg, commit: \"%s\"}]\n" % ("1" * 40))
+    _git_package_in_place(b)
+    p = subprocess.run([sys.executable, RENDER, "--robot", "twod_bot", "--site", "no_such_site", "--package", a,
+                        "--package", b, "--workspace", ws, "--configs-only", "--out", str(tmp_path / "out")],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    assert p.returncode == 2, p.stdout + p.stderr
+    lines = p.stderr.splitlines()
+    assert "warning" in lines[0] and "loc-pkg" in lines[0] and "warning" not in lines[-1], p.stderr

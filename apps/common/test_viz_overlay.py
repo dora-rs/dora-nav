@@ -1301,3 +1301,15 @@ def test_malformed_port_token_is_refused(app):
     ov.write_text(ov.read_text().replace("@PORT:task.goal@", "@PORT:foo bar@"))
     with pytest.raises(viz_overlay.Refused, match=r"malformed port placeholder.*@PORT:foo bar@"):
         viz_overlay.render(str(d / FLOW), str(ov), str(d / VIZ_FLOW), overlay_env(bridge))
+
+
+def test_port_table_accepts_a_dash_in_an_output_name(tmp_path):
+    """tools/profile ID_RE lets an output name hold '-': one such output must not refuse the whole port table."""
+    import json
+    pj = tmp_path / "ports.json"
+    pj.write_text(json.dumps({"ports": {"a.b": "node-1/out-put", "c.d": "n/o"}, "chassis": "base"}))
+    ports, chassis = viz_overlay.read_ports(str(pj))
+    assert ports["a.b"] == "node-1/out-put" and chassis == "base"
+    pj.write_text(json.dumps({"ports": {"a.b": "node/-bad"}, "chassis": "base"}))
+    with pytest.raises(viz_overlay.Refused, match="not a port table"):
+        viz_overlay.read_ports(str(pj))

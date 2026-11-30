@@ -455,10 +455,10 @@ def test_logger_names_l4_reads(): ...                     # 装配出的 nav 和
 - ctest 504/504；pytest 1951 passed（0 xfail、0 skip）；apps/common 94 passed。
 - `render_matrix compare`：树内对 `tests/render_baseline/db066e4` same；两个包对 `tests/render_baseline/db066e4-packages` same。
 - Tracer L2 70 PASS、ref L2 72 PASS、Tracer 包 L2 69 PASS，都是 0 FAIL / 0 SKIP。期望值按计划的 65/67/64 加 5：`C2.rc_flag`（计划 4，db066e4 里已有）加任务 8 的四项 L0（`static.modules`、`static.types`、`static.safety_wiring`、`static.map_bundle`）。用检查 id 的 diff 核对过，没有其他增减。
-- selftest 25/25（比 P1a 的 24 多 `selftest.B19`，来自计划 4 的 `C2.rc_flag`）。第一次整体跑在 B11 的第 3 次小运行卡住（"the probe node did not come up within 30 s"），同样的代码原样重跑 25/25 通过；没有改代码。
-- ref L2 紧跟在 Tracer L2 之后，第一次就过，Task 6 里那次首跑失败这次没有复现。
+- selftest 25/25（比 P1a 的 24 多 `selftest.B19`，来自计划 4 的 `C2.rc_flag`）。第一次整体跑在 B11 的第 3 次小运行卡住（"the probe node did not come up within 30 s"），同样的代码原样重跑 25/25 通过；没有改代码。另有一次作废的尝试 2a：我的 PATH 设置有误，旧版 dora CLI 排在前面，1 秒内就死了，不是产品失败，日志留着。
+- ref L2 紧跟在 Tracer L2 之后，第一次就过，Task 6 里那次首跑失败这次没有复现（两次是不是同一类问题，只是假设，没有证明）。
 - Hunter 包 L2 在 Orin 上跑不了（站点 `agilex_hunter_lab_20261127` 的 map.pcd 在 Xavier 上），P1a 同样，不是回归，记为未跑。
 - `git grep -il cartographer -- ':!docs/superpowers' ':!tools/profile/tests/test_contract_docs.py'` 为空。
 - `tracer-nav` 全程 Running，没碰。
 
-与计划的差别：基底 fac091d→db066e4（插入 Task 5U）；L2 期望值各 +5（计划写的是 +4，漏了 `C2.rc_flag`，它在 db066e4 里才有）；selftest 25 而不是 24；脚本里 `matrix_cmp` 对包基准的比较要先把 `agilex_*` 单拿出来（见 SUMMARY 说明 1）。
+与计划的差别：基底 fac091d→db066e4（插入 Task 5U）；L2 期望值各 +5（计划写的是 +4，漏了 `C2.rc_flag`，它在 db066e4 里才有）；selftest 25 而不是 24；脚本里 `matrix_cmp` 那一步退出码是 1（"only in"），因为它拿完整快照（21 个树内用例加 6 个包用例）去比只含包的基准；包的 "same" 来自只比较 `agilex_*` 用例（见 SUMMARY 说明 1）。

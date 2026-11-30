@@ -19,7 +19,7 @@ from profile_lib.modules import check_module
 from profile_lib.schema import ProfileError
 from profile_lib.types import load_types
 from render import load_profiles, render_outputs
-from test_sensors_pipeline import FRONT, REPO, TEST_LOC, TRACER, make_pkg
+from test_sensors_pipeline import FRONT, REPO, SITE, TEST_LOC, TRACER, make_pkg
 
 RTYPE = "test.map-v1"                      # `.` and `-` become `_`: @MAP_TEST_MAP_V1@
 FILES = ["map.dat", "map.yaml", "extra.bin"]
@@ -369,3 +369,21 @@ def test_legacy_profile_with_a_bundle_only_site_names_the_file(tmp_path):
     # the module that needs the file, and where it says so (the template renderer said "(the localization needs it)")
     assert str(e.value) == ("sites/x/site.yaml: map.pcd: missing (module lio3d_hdl needs it: "
                             "modules/_catalog/lio3d_hdl.yaml: requires.site)")
+
+
+@pytest.mark.parametrize("rtype", ["out", "origin"])
+def test_resource_types_named_like_a_flow_placeholder_are_reserved(tmp_path, rtype):
+    """@MAP_OUT@ / @MAP_ORIGIN@ are the flow placeholders: a site's map table and a module's bundles refuse the type."""
+    from profile_lib.schema import load_site
+    path = tmp_path / "site.yaml"
+    path.write_text("site: g\nmap: {%s: maps/current}\nstart_pose: {x: 0, y: 0}\n" % rtype)
+    with pytest.raises(ProfileError) as e:
+        load_site(str(path))
+    assert str(e.value).startswith("%s: map.%s: reserved" % (path, rtype)), str(e.value)
+    loc = copy.deepcopy(LOC_B)
+    loc["bundles"] = {rtype: SPEC}
+    layout = make_pkg(tmp_path / "p", {"lidar2d": FRONT}, {"localization": loc["module"]},
+                      modules=[(loc["module"], loc)])
+    with pytest.raises(ProfileError) as e:
+        render_outputs(layout, "twod_bot", SITE, {}, flow="nav")
+    assert "bundles.%s: reserved" % rtype in str(e.value), str(e.value)

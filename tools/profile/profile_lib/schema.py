@@ -185,6 +185,14 @@ def _port(v):
 # the roles a profile's pipeline: chooses a module for (nav modules P1b; assemble.default_pipeline gives the rest)
 PIPELINE_ROLES = ("localization", "mapper", "obstacle", "path_source", "tracker")
 MAP_TYPE_RE = re.compile(r"[a-z][a-z0-9_.-]*")      # a site resource type (map.<type>): becomes @MAP_<TYPE>@
+RESERVED_MAP_TYPES = ("out", "origin")   # their @MAP_<TYPE>@ is the flow placeholder @MAP_OUT@ / @MAP_ORIGIN@
+
+
+def reserved_map_type(t):
+    """True when the resource type's placeholder (the type upper-cased, `.` and `-` made `_`) is a flow placeholder."""
+    return t.upper().replace(".", "_").replace("-", "_") in [r.upper() for r in RESERVED_MAP_TYPES]
+
+
 SENSOR_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")   # an instance name becomes a node id (@SELF@) and a file name
 
 
@@ -503,6 +511,10 @@ def _validate(spec, value, path, fail, open_ended=False):
                     fail(q, "not a resource type: lower-case letters, digits, _ . - (it becomes @MAP_<TYPE>@)")
                 if not isinstance(entry, str) or not entry:
                     fail(q, "expected a path (a bundle's <map dir>/current), got %r" % (entry,))
+                if reserved_map_type(name):
+                    fail(q, "reserved: @MAP_%s@ is a flow placeholder (not a resource type; known flow placeholders: "
+                            "%s)" % (name.upper().replace(".", "_").replace("-", "_"),
+                                     ", ".join("@MAP_%s@" % r.upper() for r in RESERVED_MAP_TYPES)))
                 out[key][name] = entry
         elif isinstance(node, _Optional):
             if not present or value[key] is None:

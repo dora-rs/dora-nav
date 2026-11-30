@@ -220,6 +220,23 @@ def test_port_wired_through_the_assembler(tmp_path):
     assert assemble_configs(robot, site, {}, layout3, flow="nav")["test_loc.json"]["use_odom"] is True
 
 
+@pytest.mark.parametrize("entry,name", [
+    ({"map_pcd": {"key": ["pcd"]}}, "map_pcd"),
+    ({"grid_yaml": {"key": ["grid"]}}, "grid_yaml"),
+    ({"lidar_initial_pose": {"slot": "lidar2d", "key": ["pose"]}}, "lidar_initial_pose"),
+])
+def test_site_derivation_in_the_mapping_flow_is_a_profile_error(tmp_path, entry, name):
+    """A module that localizes and maps and derives from the site: the mapping flow has no site -> a ProfileError."""
+    loc = copy.deepcopy(ODOM_LOC)
+    loc["config"]["test_loc"]["derive"].append(entry)
+    layout = make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "odom_loc", "mapper": "odom_loc"}, modules=[("odom_loc", loc)])
+    robot, _ = profiles(layout, flow="mapping")
+    with pytest.raises(ProfileError) as e:
+        assemble_configs(robot, None, {}, layout, flow="mapping", map_dir=MAP_DIR)
+    assert "%s needs a site; the mapping flow has none" % name in str(e.value)
+    assert ": " in str(e.value).split(" needs a site")[0]
+
+
 # --- the outside packages' own mapper / localization modules, three flows ---
 
 PKGS = os.environ.get("NAV_TEST_PACKAGES_DIR")
@@ -309,3 +326,16 @@ def test_outside_mapper_modules_render_in_three_flows(tmp_path, pkg, mod):
                 assert env[key] == want[raw], (flow, key, raw, env[key])
                 checked += 1
         assert checked, "the description's node env uses none of the flow placeholders"
+
+
+def test_map_origin_nothing_uses_it_warns(tmp_path, capsys):
+    mapper = copy.deepcopy(TEST_MAPPER)
+    del mapper["nodes"][0]["env"]["ORIGIN"]
+    layout = odom_pkg(tmp_path, mapper=mapper)
+    assert cli(layout, "--flow", "mapping", "--map-dir", MAP_DIR, "--map-origin", "5,3,90") == 0
+    assert "--map-origin has no effect" in capsys.readouterr().err
+    assert cli(layout, "--flow", "mapping", "--map-dir", MAP_DIR) == 0
+    assert "no effect" not in capsys.readouterr().err
+    layout = odom_pkg(tmp_path / "u")                  # a node that reads @MAP_ORIGIN@: no warning
+    assert cli(layout, "--flow", "mapping", "--map-dir", MAP_DIR, "--map-origin", "5,3,90") == 0
+    assert "no effect" not in capsys.readouterr().err

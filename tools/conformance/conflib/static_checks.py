@@ -72,10 +72,12 @@ def todo_paths(repo, robot):
     found += ["kit.yaml:" + p for p in kit]
     names = []
     if isinstance(robot_d, dict):
-        try:
-            names = [robot_d["chassis"]["driver"], robot_d["sensors"]["lidar"]["driver"]]
-        except (KeyError, TypeError):
-            pass
+        chassis = robot_d.get("chassis")
+        sensors = robot_d.get("sensors")
+        if isinstance(chassis, dict):
+            names.append(chassis.get("driver"))
+        if isinstance(sensors, dict):
+            names += [s.get("driver") for s in sensors.values() if isinstance(s, dict)]
     for name in dict.fromkeys(n for n in names if isinstance(n, str) and "/" not in n and not n.startswith(".")):
         drv = []
         try:

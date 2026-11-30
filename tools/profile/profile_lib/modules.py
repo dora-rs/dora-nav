@@ -38,7 +38,7 @@ from .bundles import LEGACY_KEYS, check_spec
 from .derive import check_entry
 from .render_configs import _robot_file
 from .render_dataflow import ID_RE, NODE_KEYS, PLACEHOLDER_RE, RESTART_POLICIES, SOURCE_RE, _node_block
-from .schema import KINEMATICS_TYPES, MAP_TYPE_RE, ProfileError
+from .schema import KINEMATICS_TYPES, MAP_TYPE_RE, ProfileError, reserved_map_type
 
 ROLES = ("chassis", "sensor", "localization", "mapper", "obstacle", "world_model", "path_source", "tracker")
 SPINE_ROLES = ("spine.navcmd", "spine.resume", "spine.gate", "spine.logger")
@@ -261,6 +261,9 @@ def _check_bundles(b, mfile):
         if not isinstance(t, str) or not MAP_TYPE_RE.fullmatch(t) or t in LEGACY_KEYS:
             _fail(mfile, "bundles.%s" % (t,), "not a resource type: lower-case letters, digits, _ . - (and not %s, "
                                               "which are the site's own files)" % " / ".join(LEGACY_KEYS))
+        if reserved_map_type(t):
+            _fail(mfile, "bundles.%s" % t, "reserved: @MAP_%s@ is a flow placeholder (@MAP_OUT@, @MAP_ORIGIN@), "
+                                           "not a resource type" % t.upper().replace(".", "_").replace("-", "_"))
         check_spec(spec, "%s: bundles.%s" % (mfile, t))
 
 

@@ -52,14 +52,22 @@ def _field(ctx, inst, s, key, where, why=""):
     return s[key]
 
 
+def _site(ctx, name, where):
+    """The site of a site-reading derivation; the mapping flow has none (assemble_configs sets it to None)."""
+    if ctx.get("site") is None:
+        raise ProfileError("%s: %s needs a site; the mapping flow has none" % (where, name))
+    return ctx["site"]
+
+
 def _map_pcd(ctx, p, where):
-    return [(_path(p["key"], where, "key"), rc.site_map(ctx["site"], "pcd", where), "the site's map.pcd", True)]
+    return [(_path(p["key"], where, "key"), rc.site_map(_site(ctx, "map_pcd", where), "pcd", where), "the site's map.pcd", True)]
 
 
 def _lidar_initial_pose(ctx, p, where):
+    site = _site(ctx, "lidar_initial_pose", where)
     inst, s = _sensor(ctx, p["slot"], where)
     mount = rc._pose(_field(ctx, inst, s, "mount", where))
-    lidar_in_map = compose(rc._site_pose(ctx["site"]), mount)      # hdl's initial pose is the lidar's pose
+    lidar_in_map = compose(rc._site_pose(site), mount)      # hdl's initial pose is the lidar's pose
     q = quat(lidar_in_map[1])
     return [(_path(p["key"], where, "key"), {
         "position": dict(zip("xyz", (rc._r(c) for c in lidar_in_map[0]))),
@@ -134,7 +142,7 @@ def _owned(ctx, p, where):
 
 def _grid_yaml(ctx, p, where):
     # the site's own grid_yaml, else the one a pinned map bundle provides (bundles.resolve_site; ctx["grid_yaml"])
-    return [(_path(p["key"], where, "key"), rc.site_map(ctx["site"], "grid_yaml", where, ctx.get("grid_yaml")),
+    return [(_path(p["key"], where, "key"), rc.site_map(_site(ctx, "grid_yaml", where), "grid_yaml", where, ctx.get("grid_yaml")),
              "the site's map.grid_yaml", True)]
 
 
