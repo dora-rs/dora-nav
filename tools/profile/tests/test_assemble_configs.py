@@ -271,3 +271,39 @@ def test_assembling_does_not_mutate_the_profile():
     before = copy.deepcopy(robot)
     assemble_configs(robot, site, {}, REPO)
     assert robot == before
+
+
+# --- plan 4 (fac091d): the profile fields it added ---
+
+def _merge(dst, patch):
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _merge(dst[k], v)
+        else:
+            dst[k] = copy.deepcopy(v)
+
+
+@pytest.mark.parametrize("robot,site", [("tracer_mini", "garage_20261121"), ("hunter_se", "area_3p2x4p6_20261127")])
+@pytest.mark.parametrize("patch", [
+    {"base": {"stop_zone_margin": 0.2, "plan_clearance": 0.1}},
+    {"kinematics": {"max_reverse": 0.2}},                                  # a differential car's min_vx (W6)
+    {"obstacles": {"angle_min": -2.0, "angle_max": 2.0}},
+], ids=["margins", "max-reverse", "obstacle-angles"])
+@pytest.mark.parametrize("flow", ["nav", "localization"])
+def test_plan4_config_fields(robot, site, patch, flow):
+    r, s = load_profiles(REPO, robot, site)
+    _merge(r, patch)
+    want, got = both(REPO, r, s, flow)
+    assert not isinstance(want, ProfileError), want
+    _same(want, got)
+
+
+def test_xyzi_lidar_is_refused_like_today(tmp_path):
+    from test_point_formats import _xyzi_package
+    layout, robot = _xyzi_package(tmp_path)
+    site = load_site(os.path.join(REPO, "sites", "garage_20261121", "site.yaml"))
+    for flow in ("nav", "mapping"):
+        s = None if flow == "mapping" else site
+        want, got = both(layout, robot, s, flow)
+        assert isinstance(want, ProfileError) and "declares point_format XYZI" in str(want), want
+        assert isinstance(got, ProfileError) and str(got) == str(want), (str(got), str(want))

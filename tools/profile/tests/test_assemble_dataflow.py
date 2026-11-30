@@ -408,3 +408,43 @@ def test_module_node_named_navcmd_is_refused_against_the_module_file(scratch):
         d["provides"] = {"obstacle.scan": {"from": "navcmd/scan", "type": "scan.base/v1"}}
         d["config"]["cloud_to_scan"]["node"] = "navcmd"
     _expect_refused(scratch, "cloud_to_scan", "c2s_n", f, "obstacle", ["navcmd", "modules/_catalog/c2s_n.yaml"])
+
+
+# --- plan 4 (fac091d): nav ports, the gateway's app port, the point-format check ---
+
+def _merge(dst, patch):
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _merge(dst[k], v)
+        else:
+            dst[k] = copy.deepcopy(v)
+
+
+_ZENOH = {"token_file": "~/.config/dora-nav/nav_api_token", "max_goal_per_s": 2.0}
+
+
+@pytest.mark.parametrize("robot", ["tracer_mini", "hunter_se"])
+@pytest.mark.parametrize("patch", [
+    {"nav_api": {"operator_port": 19998, "app_port": 19999}},                        # @NAV_PORT_ENV@ two lines
+    {"nav_api": {"operator_port": 19998}},                                           # one line
+    {"nav_api": {"app_port": 19999, "zenoh": dict(_ZENOH, listen=["tcp/0.0.0.0:7460"])}},   # the gateway's NAV_API_PORT
+], ids=["both-ports", "operator-port", "gateway-app-port"])
+def test_plan4_dataflow_fields(robot, patch, tmp_path):
+    for workspace in (True, False):
+        want, got = render_both(REPO, _case(robot, "nav"), tmp_path, workspace=workspace,
+                                robot_patch=lambda r: _merge(r, patch))
+        assert not isinstance(want, ProfileError), want
+        _same(want, got)
+    assert "NAV_API_PORT" in want if "app_port" in patch["nav_api"] else "NAV_COMMAND_PORT" in want
+
+
+def test_xyzi_lidar_is_refused_like_today(tmp_path):
+    from test_point_formats import _xyzi_package
+    layout, robot = _xyzi_package(tmp_path)
+    site = load_site(os.path.join(REPO, "sites", "garage_20261121", "site.yaml"))
+    for kw in ({}, {"flow": "localization"}, {"flow": "mapping", "map_dir": MAP_DIR}):
+        s = None if kw.get("flow") == "mapping" else site
+        want = _call(render_dataflow, copy.deepcopy(robot), s, layout, **kw)
+        got = _call(assemble_dataflow, copy.deepcopy(robot), s, layout, **kw)
+        assert isinstance(want, ProfileError) and "declares point_format XYZI" in str(want), want
+        assert isinstance(got, ProfileError) and str(got) == str(want), (kw, str(got), str(want))

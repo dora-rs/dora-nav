@@ -77,6 +77,15 @@ def _point_format(ctx, p, where):
              "the lidar driver's point_format (%s)" % d["name"], True)]
 
 
+def _super_lio_point_format(ctx, p, where):
+    """super_lio's lio.dora.point_format: MID360 is the node's default, so it is left out (_DELETE)."""
+    d = ctx.get("drivers", {}).get(ctx.get("bindings", {}).get("lidar3d", "lidar"))
+    if d is None:
+        return []
+    value = rc._DELETE if d["point_format"] == "MID360" else d["point_format"]
+    return [(_path(p["key"], where, "key"), value, "the lidar driver's point_format (%s)" % d["name"], True)]
+
+
 def _lio_imu_extrinsics(ctx, p, where):
     li_name, lidar = _sensor(ctx, p["lidar_slot"], where)
     im_name, imu_s = _sensor(ctx, p["imu_slot"], where)
@@ -119,13 +128,14 @@ def _remove(ctx, p, where):
 
 def _footprint_stop_zone(ctx, p, where):
     fp = ctx["robot"]["base"]["footprint"]
-    return [(_path(p["key"], where, "key"), rc._grow(fp, rc.STOP_ZONE_MARGIN), "base.footprint", True)]
+    return [(_path(p["key"], where, "key"), rc._grow(fp, ctx["robot"]["base"]["stop_zone_margin"]),
+             "base.footprint / base.stop_zone_margin", True)]
 
 
 def _footprint_plan_zone(ctx, p, where):
-    fp = ctx["robot"]["base"]["footprint"]
-    return [(_path(p["key"], where, "key"), rc._grow(fp, rc.STOP_ZONE_MARGIN + rc.PLAN_CLEARANCE),
-             "base.footprint", True)]
+    b = ctx["robot"]["base"]
+    return [(_path(p["key"], where, "key"), rc._grow(b["footprint"], b["stop_zone_margin"] + b["plan_clearance"]),
+             "base.footprint / base.stop_zone_margin / base.plan_clearance", True)]
 
 
 def _min_turning_radius(ctx, p, where):
@@ -142,7 +152,12 @@ def _ackermann_rpp(ctx, p, where):
     k = ctx["robot"]["kinematics"]
     if k["type"] != "ackermann":
         return []
-    return [(path, v, f, True) for path, v, f in rc._derive_pure_pursuit(ctx["robot"], ctx["site"])[:5]]
+    return [(("allow_reversing",), True, "kinematics.type", True),
+            (("max_reverse_vel",), k["max_reverse"], "kinematics.max_reverse", True),
+            (("max_curvature",), 1.0 / k["min_turning_radius"],
+             "kinematics.wheelbase / kinematics.max_steering_angle", True),
+            (("use_rotate_to_heading",), False, "kinematics.type", True),
+            (("final_heading_in_place",), False, "kinematics.type", True)]
 
 
 def _kinematics(ctx, p, where):
@@ -160,7 +175,7 @@ def _kinematics(ctx, p, where):
 
 def _reverse_cap(ctx, p, where):
     k = ctx["robot"]["kinematics"]
-    if k["type"] != "ackermann":
+    if k["type"] != "ackermann" and not k["max_reverse"] > 0:     # Ackermann: always; differential (W6): when it may reverse
         return []
     return [(_path(p["key"], where, "key"), -k["max_reverse"] + 0.0, "kinematics.max_reverse", True)]
 
@@ -193,6 +208,7 @@ DERIVES = {
     "lidar_to_base": _entry(_lidar_to_base, "key", "slot"),
     "imu_accel_unit": _entry(_imu_accel_unit, "key", "slot"),
     "point_format": _entry(_point_format, "key", "slot"),
+    "super_lio_point_format": _entry(_super_lio_point_format, "key"),
     "lio_imu_extrinsics": _entry(_lio_imu_extrinsics, "lidar_imu_key", "odom_robo_key", "lidar_slot", "imu_slot"),
     "owned": _entry(_owned, "key", "field"),
     "grid_yaml": _entry(_grid_yaml, "key"),

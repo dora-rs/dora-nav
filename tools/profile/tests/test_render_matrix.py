@@ -1,9 +1,9 @@
-"""The render matrix and the fd24411 baseline renders (nav modules P1a, Task 1)."""
+"""The render matrix and the fac091d baseline renders (nav modules P1a, Task 1)."""
 import os
 
 import pytest
 
-from profile_lib.matrix import (compare_dirs, normalize_text, package_cases, snapshot, strip_comments, tree_cases)
+from profile_lib.matrix import (BASELINE, compare_dirs, normalize_text, package_cases, snapshot, strip_comments, tree_cases)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
@@ -25,7 +25,7 @@ def test_strip_comments():
 
 def test_tree_renders_match_baseline(tmp_path):            # P1a changes no render
     snapshot(REPO, tree_cases(), str(tmp_path / "snap"), None, str(tmp_path / "ws"))
-    assert compare_dirs(os.path.join(REPO, "tests", "render_baseline", "fd24411"), str(tmp_path / "snap")) == []
+    assert compare_dirs(os.path.join(REPO, "tests", "render_baseline", BASELINE), str(tmp_path / "snap")) == []
 
 
 def test_package_renders_are_snapshotted(tmp_path):

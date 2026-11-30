@@ -30,7 +30,8 @@ ENTRIES = {
             {"point_format": dict(key=["scan_matching", "input_format"], **L)}],
     "super_lio": [{"lio_imu_extrinsics": {"lidar_imu_key": ["lio.extrinsic.lidar_imu"],
                                           "odom_robo_key": ["lio.extrinsic.odom_robo"],
-                                          "lidar_slot": "lidar3d", "imu_slot": "imu"}}],
+                                          "lidar_slot": "lidar3d", "imu_slot": "imu"}},
+                  {"super_lio_point_format": {"key": ["lio.dora.point_format"]}}],
     "loc_refine": [{"owned": {"key": ["map_pcd"],
                               "field": "the site's map.pcd (the dataflow passes it in env MAP_PCD)"}}],
     "loc_trust": [],
@@ -195,4 +196,31 @@ def test_imu_accel_unit_by_structure_not_by_name():
 
 def test_builds():
     assert BUILDS["cloud_to_scan"] is rc._render_cloud_to_scan
-    assert len(DERIVES) == 20
+    assert len(DERIVES) == 21
+
+
+def test_super_lio_point_format_leaves_the_default_out():
+    ctx = ctx0("tracer_mini", "garage_20261121")
+    (path, v, field, owned), = run_derive({"super_lio_point_format": {"key": ["lio.dora.point_format"]}}, ctx, "w")
+    assert (path, v, owned) == (("lio.dora.point_format",), rc._DELETE, True)
+    assert field == "the lidar driver's point_format (%s)" % ctx["drivers"]["lidar"]["name"]
+    ctx = ctx0()
+    (_, v, _, _), = run_derive({"super_lio_point_format": {"key": ["lio.dora.point_format"]}}, ctx, "w")
+    assert v == ctx["drivers"]["lidar"]["point_format"] != "MID360"
+
+
+def test_reverse_cap_of_a_differential_car_that_may_reverse():
+    ctx = ctx0("tracer_mini", "garage_20261121")
+    ctx["robot"]["kinematics"]["max_reverse"] = 0.2
+    assert [(p, v) for p, v, _, _ in run_derive({"reverse_cap": {"key": ["min_vx"]}}, ctx, "w")] == [(("min_vx",), -0.2)]
+
+
+def test_stop_zone_and_plan_zone_follow_the_profile_margins():
+    ctx = ctx0()
+    ctx["robot"]["base"].update(stop_zone_margin=0.3, plan_clearance=0.2)
+    (_, stop, f1, _), = run_derive({"footprint_stop_zone": {"key": ["z"]}}, ctx, "w")
+    (_, plan, f2, _), = run_derive({"footprint_plan_zone": {"key": ["z"]}}, ctx, "w")
+    fp = ctx["robot"]["base"]["footprint"]
+    assert stop == rc._grow(fp, 0.3) and plan == rc._grow(fp, 0.5)
+    assert f1 == "base.footprint / base.stop_zone_margin"
+    assert f2 == "base.footprint / base.stop_zone_margin / base.plan_clearance"

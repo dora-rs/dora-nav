@@ -99,6 +99,7 @@ config:
           odom_robo_key: [lio.extrinsic.odom_robo]
           lidar_slot: lidar3d
           imu_slot: imu
+      - super_lio_point_format: {key: [lio.dora.point_format]}
   loc_refine:
     node: loc_refine
     gen: loc_refine.yaml

@@ -30,11 +30,11 @@ from .modules import load_module, module_from_driver
 from .derive import BUILDS, run_derive
 from .render_configs import (_PLANNERS, _apply, _comment, _load_driver, _merge, _parse_cfg_path, _profile_get, _read,
                              _render_driver, _render_sim2d, _robot_file, _ros_params,
-                             check_abs_dir, check_imu_source, planner_for)
+                             check_abs_dir, check_imu_source, check_point_format, planner_for)
 from .render_dataflow import (DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN_DIR, ID_RE, NAV_LOGGER_PATH, NODE_KEYS,
                               _absolute_template_line, _check_graph, _emit_node, _fill, _node_block, _placed, _scalar,
                               _site_file, check_names, load_drivers, nav_api_node, nav_log_dir, nav_logger_env,
-                              nav_logger_path, node_path)
+                              nav_logger_path, nav_port_env, node_path)
 from .schema import ProfileError
 from .types import load_types
 from .wiring import check_safety, collect_ports, resolve_inputs
@@ -72,8 +72,10 @@ def default_pipeline(robot):
 
 def _bindings(robot, lidar_driver):
     """slot -> instance, today's rule: the imu slot is the separate IMU (sensors.imu), else the lidar's built-in one --
-    which must exist (check_imu_source, today's error)."""
+    which must exist (check_imu_source, today's error); the lidar's point_format must be one super_lio parses
+    (check_point_format), in render_dataflow's and render_configs' order."""
     check_imu_source(robot, lidar_driver)
+    check_point_format(robot, lidar_driver)
     return {"lidar3d": "lidar", "imu": "imu" if robot["sensors"]["imu"] is not None else "lidar"}
 
 
@@ -432,6 +434,10 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
         else:
             for i, raw in enumerate(m["nodes"]):
                 n = _expand(layout, robot, m, i, raw, ports, flow, dsubst)
+                if role == "spine.navcmd":       # NAV_COMMAND_PORT / NAV_API_PORT lines (only non-default ports)
+                    ports_env = dict(line.strip().split(": ", 1) for line in nav_port_env(robot).splitlines())
+                    if ports_env:
+                        n["env"] = dict(n.get("env") or {}, **{k: json.loads(v) for k, v in ports_env.items()})
                 if role == "spine.logger":       # path (@NAV_LOGGER@) above; env and inputs here
                     if log_env is not None:
                         n["env"] = dict(n.get("env") or {}, NAV_LOG_DIR=log_env)
