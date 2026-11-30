@@ -42,7 +42,8 @@ config:
       - kinematics: {key: [final_heading_min_angular_vel], from: final_heading.min_angular_vel}
       - kinematics: {key: [final_heading_gain], from: final_heading.gain}
     # not in the robot-neutral default file: an Ackermann robot's only, tunable in its modules.pure_pursuit (the
-    # meanings in controller_params.h); equal to render_configs.ACKERMANN_DEFAULTS["pure_pursuit"] until Task 6
+    # meanings in controller_params.h). This is their only source (the template renderer's ACKERMANN_DEFAULTS, pinned
+    # by tools/profile/tests: pre_switch.ACKERMANN_DEFAULTS)
     extra_defaults:
       - when: {kinematics: [ackermann]}
         values: {cusp_dwell_s: 0.5, cusp_tolerance: 0.03, cusp_latch: true, cusp_standstill_vel: 0.03,

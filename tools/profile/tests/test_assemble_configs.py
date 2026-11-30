@@ -2,20 +2,22 @@
 Task 9, P1b Task 6): for every robot, site and flow of the render matrix they equal the render baseline
 tests/render_baseline/<BASELINE>/ (made by the template renderer's render_configs / render_mapping_configs at db066e4),
 a profile variant changes them exactly as it did then, a refused case gets the message it got then (pre_switch.py),
-and every derived key stays protected from modules.<tuning name>."""
+and every derived key stays protected from modules.<tuning name>. With NAV_TEST_PACKAGES_DIR the package cases are held
+to their committed oracle (package_oracle.py), or skipped with the reason."""
 import copy
 import difflib
 import os
 
 import pytest
 
+import package_oracle
 import pre_switch
 import test_golden_configs as golden
 from legacy_derive import _DERIVE
 from profile_lib import derive
 from profile_lib.assemble import _select, assemble_configs, default_pipeline, legacy_ctx
 from profile_lib.layout import Layout
-from profile_lib.matrix import BASELINE, MAP_DIR, case_dirname, normalize_text, package_cases, tree_cases
+from profile_lib.matrix import BASELINE, MAP_DIR, case_dirname, normalize_text, tree_cases
 from profile_lib.render_configs import _MODULES, _PLANNERS, dumps_config, render_configs
 from profile_lib.schema import ProfileError, load_robot, load_site
 from profile_lib.types import load_types
@@ -27,19 +29,13 @@ BASELINE_DIR = os.path.join(REPO, "tests", "render_baseline", BASELINE)
 NOT_CONFIGS = {"bridge.json", "bringup.env"}      # gen/ files of a render that render_bridge / render_bringup_env write
 
 
-def _packages():
-    """(packages dir, pre-switch snapshot of their cases) when NAV_TEST_PACKAGES_DIR and NAV_TEST_PACKAGES_BASELINE are
-    both set (test_assemble_dataflow._packages)."""
-    d, b = os.environ.get("NAV_TEST_PACKAGES_DIR"), os.environ.get("NAV_TEST_PACKAGES_BASELINE")
-    return (os.path.expanduser(d), os.path.expanduser(b)) if d and b else (None, None)
-
-
 def _cases():
-    return tree_cases() + package_cases(_packages()[0])
+    """The tree's cases, and with NAV_TEST_PACKAGES_DIR the package cases (their oracle: package_oracle)."""
+    return tree_cases() + package_oracle.cases()
 
 
 def _layout(case):
-    package = os.path.join(_packages()[0], case.package) if case.package else None
+    package = os.path.join(package_oracle.packages_dir(), case.package) if case.package else None
     return Layout(REPO, package, "/nonexistent-workspace" if package else None)
 
 
@@ -63,7 +59,8 @@ def texts(files, layout):
 
 def baseline_configs(case):
     """{gen/ file: text} of a case in the baseline, without bridge.json and bringup.env."""
-    d = os.path.join(_packages()[1] if case.package else BASELINE_DIR, case_dirname(case), "gen")
+    case_dir = package_oracle.oracle_dir(case) if case.package else os.path.join(BASELINE_DIR, case_dirname(case))
+    d = os.path.join(case_dir, "gen")
     out = {}
     for name in sorted(set(os.listdir(d)) - NOT_CONFIGS):
         with open(os.path.join(d, name)) as f:
@@ -85,6 +82,8 @@ def delta(a, b):
 
 @pytest.mark.parametrize("case", _cases(), ids=str)
 def test_assembled_configs_equal_baseline(case):
+    if case.package and package_oracle.skip_reason(case):
+        pytest.skip(package_oracle.skip_reason(case))
     layout = _layout(case)
     robot, site = load_profiles(layout, case.robot, None if case.flow == "mapping" else case.site)
     got = assembled(robot, site, layout, case.flow)

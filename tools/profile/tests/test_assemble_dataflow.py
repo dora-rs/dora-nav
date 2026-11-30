@@ -2,7 +2,8 @@
 every robot, site and flow of the render matrix it equals the render baseline tests/render_baseline/<BASELINE>/ (made by
 the template renderer at db066e4) once comments are stripped (decision 2); a profile variant outside the baseline
 differs from its baseline case exactly as the template renderer's did, and a refused case gets the template
-renderer's message (pre_switch.py)."""
+renderer's message (pre_switch.py). With NAV_TEST_PACKAGES_DIR the package cases are held to their committed oracle
+(package_oracle.py), or skipped with the reason."""
 import builtins
 import copy
 import difflib
@@ -12,13 +13,13 @@ import shutil
 import pytest
 import yaml
 
+import package_oracle
 import pre_switch
 import test_golden_dataflow as golden
 from profile_lib.assemble import (FLOW_ROLES, LOGGER_ROLE_PORTS, ORDER, assemble_dataflow, default_pipeline,
                                   legacy_ctx, legacy_instances, plan)
 from profile_lib.layout import Layout
-from profile_lib.matrix import (BASELINE, MAP_DIR, case_dirname, normalize_text, package_cases, strip_comments,
-                                tree_cases)
+from profile_lib.matrix import BASELINE, MAP_DIR, case_dirname, normalize_text, strip_comments, tree_cases
 from profile_lib.render_dataflow import NAV_LOGGER_PATH, nav_logger_path
 from profile_lib.schema import ProfileError, load_robot, load_site
 from render import load_profiles
@@ -28,21 +29,14 @@ TREE_ROBOTS = sorted({c.robot for c in tree_cases()})
 BASELINE_DIR = os.path.join(REPO, "tests", "render_baseline", BASELINE)
 
 
-def _packages():
-    """(packages dir, snapshot dir holding their cases) when both NAV_TEST_PACKAGES_DIR and NAV_TEST_PACKAGES_BASELINE
-    (a render_matrix.py snapshot of the package cases made before the switch) are set, else (None, None): the package
-    cases have no baseline in the tree."""
-    d, b = os.environ.get("NAV_TEST_PACKAGES_DIR"), os.environ.get("NAV_TEST_PACKAGES_BASELINE")
-    return (os.path.expanduser(d), os.path.expanduser(b)) if d and b else (None, None)
-
-
 def _cases():
-    return tree_cases() + package_cases(_packages()[0])
+    """The tree's cases, and with NAV_TEST_PACKAGES_DIR the package cases (their oracle: package_oracle)."""
+    return tree_cases() + package_oracle.cases()
 
 
 def _layout(core, case, workspace):
     """The layout render_case builds (matrix.py): the case's package, a workspace; workspace None: the tree alone."""
-    package = os.path.join(_packages()[0], case.package) if case.package else None
+    package = os.path.join(package_oracle.packages_dir(), case.package) if case.package else None
     return Layout(core, package, workspace)
 
 
@@ -55,7 +49,7 @@ def _call(fn, *args, **kw):
 
 def baseline_dataflow(case):
     """The dataflow of a case in the baseline (comments stripped; workspace paths as @CORE@ / @PKG@ / @WS@)."""
-    d = os.path.join(_packages()[1] if case.package else BASELINE_DIR, case_dirname(case))
+    d = package_oracle.oracle_dir(case) if case.package else os.path.join(BASELINE_DIR, case_dirname(case))
     (name,) = [f for f in os.listdir(d) if f.endswith(".gen.yml")]
     with open(os.path.join(d, name)) as f:
         return strip_comments(f.read())
@@ -118,6 +112,8 @@ def _assemble(robot, flow, **kw):
 
 @pytest.mark.parametrize("case", _cases(), ids=str)
 def test_assembled_equals_baseline(case, tmp_path):
+    if case.package and package_oracle.skip_reason(case):
+        pytest.skip(package_oracle.skip_reason(case))
     # into a workspace (as the baseline was rendered: absolute node paths); a tree robot also into the tree (relative)
     want = baseline_dataflow(case)
     for workspace in (True, False) if case.package is None else (True,):
@@ -374,6 +370,20 @@ def test_default_pipeline_by_kinematics():
                                         "obstacle": "cloud_to_scan", "path_source": "astar_planner",
                                         "tracker": "pure_pursuit"}
     assert default_pipeline(hunter)["path_source"] == "hybrid_astar"
+
+
+@pytest.mark.parametrize("kinematics", ["differential", "ackermann"])
+def test_planner_table_agrees_with_the_descriptions(kinematics):
+    # render_configs._PLANNERS / planner_for (default_pipeline, conformance sim_suite) name the planner's binary and gen
+    # file once more: they must be the description's node path (../../build/<binary>) and its config entry's gen file
+    from profile_lib.modules import load_module
+    from profile_lib.render_configs import _PLANNERS, planner_for
+    from profile_lib.types import load_types
+    name, binary = _PLANNERS[kinematics]
+    m = load_module(Layout(REPO), name, load_types([REPO]))
+    (node,) = m["nodes"]
+    assert node["path"] == "../../build/" + binary
+    assert planner_for({"kinematics": {"type": kinematics}}) == (m["config"][name]["gen"], binary)
 
 
 def test_legacy_instances_and_bindings():

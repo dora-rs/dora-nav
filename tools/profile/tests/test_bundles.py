@@ -366,4 +366,6 @@ def test_legacy_profile_with_a_bundle_only_site_names_the_file(tmp_path):
     from profile_lib.render_dataflow import render_dataflow
     with pytest.raises(ProfileError) as e:
         render_dataflow(robot, load_site(str(site)), REPO)
-    assert "map.pcd" in str(e.value) and "sites/x/site.yaml" in str(e.value), str(e.value)
+    # the module that needs the file, and where it says so (the template renderer said "(the localization needs it)")
+    assert str(e.value) == ("sites/x/site.yaml: map.pcd: missing (module lio3d_hdl needs it: "
+                            "modules/_catalog/lio3d_hdl.yaml: requires.site)")

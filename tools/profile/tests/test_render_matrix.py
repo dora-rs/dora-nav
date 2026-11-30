@@ -1,11 +1,14 @@
 """The render matrix and the baseline renders, tests/render_baseline/<BASELINE>/ (nav modules P1a, Task 1; P1b Task 6:
-render.py assembles from the module descriptions and still renders the baseline, dataflows compared without comments)."""
+render.py assembles from the module descriptions and still renders the baseline, dataflows compared without comments;
+the package cases against tests/render_baseline/<BASELINE>-packages/, package_oracle.py)."""
 import os
 
 import pytest
 
+import package_oracle
 import render_matrix
-from profile_lib.matrix import (BASELINE, compare_dirs, normalize_text, package_cases, snapshot, strip_comments, tree_cases)
+from profile_lib.matrix import (BASELINE, CASES, case_dirname, compare_dirs, normalize_text, package_cases, snapshot,
+                                strip_comments, tree_cases)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
@@ -62,6 +65,58 @@ def test_compare_refuses_missing_dirs(tmp_path, capsys):
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and missing in err and "render_matrix.py" in err, err
     assert render_matrix.main(["compare", good, good]) == 0
+
+
+@pytest.mark.parametrize("case", package_oracle.cases(), ids=str)
+def test_package_render_equals_its_oracle(case, tmp_path):
+    # the package cases through render.py's render_outputs, against tests/render_baseline/<BASELINE>-packages/ (the
+    # template renderer's, at the package commits recorded beside it); skipped with the reason when a package moved
+    reason = package_oracle.skip_reason(case)
+    if reason:
+        pytest.skip(reason)
+    snapshot(REPO, [case], str(tmp_path / "snap"), package_oracle.packages_dir(), str(tmp_path / "ws"))
+    assert compare_dirs(package_oracle.oracle_dir(case), str(tmp_path / "snap" / case_dirname(case))) == []
+
+
+def test_package_oracle_covers_the_package_cases():
+    # every package case of the matrix has its oracle and its package's commit recorded (no case can go untested by
+    # lacking one); the oracle holds nothing else
+    import json
+    cases = [c for c in CASES if c.package]
+    assert sorted(os.listdir(package_oracle.ORACLE)) == sorted(case_dirname(c) for c in cases)
+    with open(package_oracle.COMMITS) as f:
+        commits = json.load(f)
+    assert sorted(commits) == sorted({c.package for c in cases})
+    assert all(len(v["commit"]) == 40 for v in commits.values())
+
+
+def test_package_oracle_skips_with_the_reason(tmp_path, monkeypatch):
+    # a package at another commit, with uncommitted changes, without a recorded commit or without its oracle: a stated
+    # skip reason, never a silent pass
+    import json
+    import subprocess
+    case = [c for c in CASES if c.package][0]
+    root = tmp_path / "pkgs" / case.package
+    root.mkdir(parents=True)
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git + ["init", "-q"], check=True)
+    (root / "f").write_text("1\n")
+    subprocess.run(git + ["add", "f"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "x"], check=True)
+    head = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    monkeypatch.setenv("NAV_TEST_PACKAGES_DIR", str(tmp_path / "pkgs"))
+    commits = tmp_path / "commits.json"
+    monkeypatch.setattr(package_oracle, "COMMITS", str(commits))
+    commits.write_text(json.dumps({case.package: {"commit": "0" * 40}}))
+    assert "is at %s" % head[:12] in package_oracle.skip_reason(case)
+    commits.write_text(json.dumps({case.package: {"commit": head}}))
+    assert package_oracle.skip_reason(case) is None
+    (root / "f").write_text("2\n")
+    assert "uncommitted changes" in package_oracle.skip_reason(case)
+    commits.write_text(json.dumps({}))
+    assert "records no commit of %s" % case.package in package_oracle.skip_reason(case)
+    monkeypatch.setattr(package_oracle, "ORACLE", str(tmp_path / "none"))
+    assert "no package oracle" in package_oracle.skip_reason(case)
 
 
 def test_package_renders_are_snapshotted(tmp_path):
