@@ -425,3 +425,40 @@ def test_logger_names_l4_reads(): ...                     # 装配出的 nav 和
   - `sensors.lidar2d`：rplidar_a2m8，`mount` 的 yaw 是 π，`params.mask_deg` 是 `[[-65, 65]]`；
   - `pipeline: {localization: carto2d, mapper: carto2d, obstacle: scan_to_base}`。
 - **Studio：** 核实 `bridge.json` 的 `map_pcd: null` 是否被当成"没有点云地图"（决定 12）。
+
+---
+
+## 执行记录
+
+2026-11-30 在 Orin 上执行，分支 `feature/nav-modules`，`ce2baab..9903666`（计划提交 `1e3eb1b` 之后），基底 `private/feature/hunter-se` **db066e4**。
+
+**基底有变。** 计划写的是 fac091d（计划 4 收尾）。Task 6 开工时发现 `feature/hunter-se` 多了 8 个 U-turn 提交（Ackermann 的重规划 / 阶段 / plan_info 端口、logger 条目、`ACKERMANN_DEFAULTS`），Task 6 按 R3 停下，用户说"现在就变基到 db066e4"，于是插了 **Task 5U**（`cd19607`、`c8a3328`：新基准 `tests/render_baseline/db066e4/`，替换 fac091d；`when:` 条件、U-turn 端口和类型），之后的 Task 6–10 都以 db066e4 为基准。变基前的头标签 `p1b-pre-rebase-db066e4`（76120c0）。
+
+| 任务 | 提交 |
+|---|---|
+| 1 跟上计划 4，换基准（fac091d） | `56f1bf5` |
+| 2 sensors 表、pipeline、新格式驱动描述、odom_type | `21d4017`、`ba5f638` |
+| 3 场地资源表和版本化地图包 | `aea54c0`、`35ed9a5` |
+| 4 只听的底盘、`--map-origin`、流程占位符、配置按流程 | `6c569b7`、`1726f36` |
+| 5 几个包一起用 | `f00b002`、`aa05e37` |
+| 5U 跟上 U-turn 提交（计划外插入） | `cd19607`、`c8a3328` |
+| 6 切换渲染器，删三个数据流模板 | `e0d134c`、`8fbfc15` |
+| 7 Studio 桥按角色端口（`gen/ports.json`） | `b77d4f6`、`b5ccb50`、`709f713` |
+| 8 L0 四项新检查、kit 的 `stack` | `41ba76a` |
+| 9 文档 | `9903666` |
+| 10 整体验证 | 本提交 |
+
+（提交哈希是变基到 db066e4 之后的，上表按 `git log ce2baab..HEAD` 的主题归类。）
+
+验证（任务 10，详见 `~/nvme/dora-lab/tmp/validate_p1b/SUMMARY.md`，日志同目录）：
+
+- ctest 504/504；pytest 1951 passed（0 xfail、0 skip）；apps/common 94 passed。
+- `render_matrix compare`：树内对 `tests/render_baseline/db066e4` same；两个包对 `tests/render_baseline/db066e4-packages` same。
+- Tracer L2 70 PASS、ref L2 72 PASS、Tracer 包 L2 69 PASS，都是 0 FAIL / 0 SKIP。期望值按计划的 65/67/64 加 5：`C2.rc_flag`（计划 4，db066e4 里已有）加任务 8 的四项 L0（`static.modules`、`static.types`、`static.safety_wiring`、`static.map_bundle`）。用检查 id 的 diff 核对过，没有其他增减。
+- selftest 25/25（比 P1a 的 24 多 `selftest.B19`，来自计划 4 的 `C2.rc_flag`）。第一次整体跑在 B11 的第 3 次小运行卡住（"the probe node did not come up within 30 s"），同样的代码原样重跑 25/25 通过；没有改代码。
+- ref L2 紧跟在 Tracer L2 之后，第一次就过，Task 6 里那次首跑失败这次没有复现。
+- Hunter 包 L2 在 Orin 上跑不了（站点 `agilex_hunter_lab_20261127` 的 map.pcd 在 Xavier 上），P1a 同样，不是回归，记为未跑。
+- `git grep -il cartographer -- ':!docs/superpowers' ':!tools/profile/tests/test_contract_docs.py'` 为空。
+- `tracer-nav` 全程 Running，没碰。
+
+与计划的差别：基底 fac091d→db066e4（插入 Task 5U）；L2 期望值各 +5（计划写的是 +4，漏了 `C2.rc_flag`，它在 db066e4 里才有）；selftest 25 而不是 24；脚本里 `matrix_cmp` 对包基准的比较要先把 `agilex_*` 单拿出来（见 SUMMARY 说明 1）。
