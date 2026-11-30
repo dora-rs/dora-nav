@@ -298,3 +298,100 @@ def test_contract_by_role_errors(tmp_path, role, contract):
     write(core, "demo_loc", role_desc(role, contract))
     with pytest.raises(ProfileError, match="contract"):
         load_module(Layout(core), "demo_loc", TYPES)
+
+
+# --- kinematics conditions (when:) and extra config defaults (the U-turn, db066e4) ---
+
+ACK = {"kinematics": ["ackermann"]}
+
+
+def conditional():
+    """good() with a `when` on an input, an output, an observe entry and an extra_defaults block."""
+    d = good()
+    n = d["nodes"][0]
+    n["outputs"] = ["pose", {"name": "extra", "when": ACK}]
+    n["inputs"]["hint"] = {"port": "tracker.replan", "accepts": ["replan_request/v1"], "when": ACK}
+    n["inputs"]["raw"] = {"source": "x/z", "when": {"kinematics": ["differential", "ackermann"]}}
+    d["observe"]["extra_seen"] = {"from": "a/extra", "when": ACK}
+    d["config"]["a"]["extra_defaults"] = [{"when": ACK, "values": {"k2": 0.5, "flag": True}}]
+    return d
+
+
+def test_when_on_inputs_outputs_observe_and_defaults_loads(tmp_path):
+    core = tree(tmp_path)
+    write(core, "demo_loc", conditional())
+    m = load_module(Layout(core), "demo_loc", TYPES)
+    assert m["nodes"][0]["outputs"][1] == {"name": "extra", "when": ACK}
+    assert m["config"]["a"]["extra_defaults"][0]["values"] == {"k2": 0.5, "flag": True}
+
+
+def _resolved(kinematics):
+    from profile_lib.modules import resolve_when
+    m = check_module(conditional(), "pkg/m.yaml", TYPES)
+    m["provides"]["extra.port"] = {"from": "a/extra", "type": "pose.map_base/v1"}
+    m["observe"]["via_port"] = "extra.port"
+    return resolve_when(m, {"robot": "r", "kinematics": {"type": kinematics}})
+
+
+def test_resolve_when_keeps_what_holds_and_drops_the_rest():
+    ack, diff = _resolved("ackermann"), _resolved("differential")
+    assert ack["nodes"][0]["outputs"] == ["pose", "extra"] and diff["nodes"][0]["outputs"] == ["pose"]
+    assert ack["nodes"][0]["inputs"]["hint"] == {"port": "tracker.replan", "accepts": ["replan_request/v1"]}
+    assert "hint" not in diff["nodes"][0]["inputs"]
+    assert ack["nodes"][0]["inputs"]["raw"] == diff["nodes"][0]["inputs"]["raw"] == "x/z"   # {source} alone: the string
+    assert ack["observe"]["extra_seen"] == "a/extra" and "extra_seen" not in diff["observe"]
+    # a provided port, and an observe entry, whose output a `when` leaves out go with it
+    assert "extra.port" in ack["provides"] and "extra.port" not in diff["provides"]
+    assert ack["observe"]["via_port"] == "extra.port" and "via_port" not in diff["observe"]
+    assert diff["config"] == ack["config"]           # the blocks stay: assemble_configs needs both sides
+
+
+@pytest.mark.parametrize("where,when,field,words", [
+    ("output", {"robot": ["hunter_se"]}, "nodes[0].outputs[1].when.robot", "unknown condition"),
+    ("output", {"kinematics": ["omni"]}, "nodes[0].outputs[1].when.kinematics", "unknown kinematics type 'omni'"),
+    ("input", {"kinematics": "ackermann"}, "nodes[0].inputs.hint.when.kinematics", "list"),
+    ("input", {}, "nodes[0].inputs.hint.when", "kinematics"),
+    ("input", ["ackermann"], "nodes[0].inputs.hint.when", "mapping"),
+    ("source", {"flow": ["nav"]}, "nodes[0].inputs.raw.when.flow", "unknown condition"),
+    ("observe", {"kinematics": []}, "observe.extra_seen.when.kinematics", "list"),
+    ("defaults", {"kinematics": ["ackermann"], "site": ["x"]}, "config.a.extra_defaults[0].when.site",
+     "unknown condition"),
+])
+def test_bad_when_is_a_description_error(where, when, field, words):
+    d = conditional()
+    n = d["nodes"][0]
+    target = {"output": n["outputs"][1], "input": n["inputs"]["hint"], "source": n["inputs"]["raw"],
+              "observe": d["observe"]["extra_seen"], "defaults": d["config"]["a"]["extra_defaults"][0]}[where]
+    target["when"] = when
+    with pytest.raises(ProfileError) as e:
+        check_module(d, "pkg/m.yaml", TYPES)
+    assert str(e.value).startswith("pkg/m.yaml: %s: " % field) and words in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("patch,field,words", [
+    (lambda d: d["nodes"][0].update(outputs=["pose", {"name": "extra"}]), "nodes[0].outputs[1]", "when"),
+    (lambda d: d["nodes"][0].update(outputs=["pose", {"name": "pose", "when": ACK}]), "nodes[0].outputs", "distinct"),
+    (lambda d: d["nodes"][0].update(outputs=["pose", {"name": "x", "when": ACK, "q": 1}]), "nodes[0].outputs[1].q",
+     "unknown field"),
+    (lambda d: d["observe"].update(extra_seen={"from": "a/extra"}), "observe.extra_seen", "when"),
+    (lambda d: d["observe"].update(extra_seen={"from": "nowhere", "when": ACK}), "observe.extra_seen", "neither"),
+    (lambda d: d["config"]["a"].update(extra_defaults=[{"values": {"k2": 1}}]), "config.a.extra_defaults[0].when",
+     "missing"),
+    (lambda d: d["config"]["a"].update(extra_defaults=[{"when": ACK, "values": {}}]),
+     "config.a.extra_defaults[0].values", "non-empty mapping"),
+    (lambda d: d["config"]["a"].update(extra_defaults=[{"when": ACK, "values": {"k2": 1}, "x": 1}]),
+     "config.a.extra_defaults[0].x", "unknown field"),
+    (lambda d: d["config"]["a"].update(extra_defaults=[{"when": ACK, "values": {"k2": 1}},
+                                                       {"when": {"kinematics": ["differential"]}, "values": {"k2": 2}}]),
+     "config.a.extra_defaults[1].values.k2", "also in extra_defaults[0]"),
+    (lambda d: d["config"]["a"].update(extra_defaults={"when": ACK}), "config.a.extra_defaults", "list"),
+    (lambda d: d["config"].update(b={"node": "a", "gen": "b.json", "build": "cloud_to_scan",
+                                     "extra_defaults": [{"when": ACK, "values": {"k": 1}}]}),
+     "config.b.extra_defaults", "default"),
+])
+def test_bad_conditional_entry_is_a_description_error(patch, field, words):
+    d = conditional()
+    patch(d)
+    with pytest.raises(ProfileError) as e:
+        check_module(d, "pkg/m.yaml", TYPES)
+    assert str(e.value).startswith("pkg/m.yaml: %s: " % field) and words in str(e.value), str(e.value)

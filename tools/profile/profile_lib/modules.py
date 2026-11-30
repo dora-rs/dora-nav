@@ -5,7 +5,29 @@ The check is by field, like render_dataflow._node_block. A `derive` name and its
 derive.DERIVES. check_module checks only where `self.*` / `@SELF@` may be written; expand_self fills them for one sensor
 instance of the profile's sensors table (nav modules P1b, decision 3). New-format sensor driver descriptions
 (robots/_drivers/<name>.yaml with a top-level module:) load with load_driver_module; the old ones become modules with
-module_from_driver."""
+module_from_driver.
+
+Kinematics conditions (the U-turn, db066e4). `when: {kinematics: [<type>, ...]}` (kinematics is the only condition, the
+types those of schema.KINEMATICS_TYPES) holds when the robot's kinematics.type is one of them. It may be written on
+  - an input, {port: ...} or {source: ...};
+  - an output: an outputs item {name: <output>, when: ...} instead of the bare name;
+  - an observe entry: {from: <node>/<output> or <provided port>, when: ...} instead of the bare source;
+  - a block of extra config defaults: config.<tuning>.extra_defaults: [{when: ..., values: {<key>: <value>}}]: keys
+    the default file does not have, added (as setdefault) for a robot the condition holds for, before the profile's
+    modules.<tuning> is merged, so that robot can tune them; for any other robot a modules.<tuning>.<key> naming one is
+    an error ("only an Ackermann robot (kinematics.type: ackermann) has this key").
+resolve_when gives a description as one robot sees it: what holds stays, without its `when`; what does not is left out,
+together with the provides entries and observe entries whose output it leaves out. The extra_defaults blocks stay for
+assemble._entry_config (it needs both sides).
+
+The black box's inputs (the spine.logger node; assemble._logger_inputs), in this order:
+  1. the chosen modules' observe entries, in assemble.ORDER, each module's in its own order (decision 3), the input
+     named by the entry's key; a localization / mapping module's LOGGER_ROLE_PORTS it provides and does not observe
+     after its own;
+  2. the spine logger's own inputs, in its description's order. An optional one (optional: true) is there only when
+     a module of the flow provides its port; that is how a role port gets a logger input name and a place after
+     navcmd's cmd_* inputs (tracker.phase is recorded as controller_phase) without naming the module producing it.
+Every name is given once; a second one is an error naming both."""
 import copy
 import json
 import re
@@ -16,7 +38,7 @@ from .bundles import LEGACY_KEYS, check_spec
 from .derive import check_entry
 from .render_configs import _robot_file
 from .render_dataflow import ID_RE, NODE_KEYS, PLACEHOLDER_RE, RESTART_POLICIES, SOURCE_RE, _node_block
-from .schema import MAP_TYPE_RE, ProfileError
+from .schema import KINEMATICS_TYPES, MAP_TYPE_RE, ProfileError
 
 ROLES = ("chassis", "sensor", "localization", "mapper", "obstacle", "world_model", "path_source", "tracker")
 SPINE_ROLES = ("spine.navcmd", "spine.resume", "spine.gate", "spine.logger")
@@ -29,8 +51,11 @@ ROLE_CONTRACT = {"localization": "localization", "mapper": "localization", "obst
 FLOWS = ("nav", "mapping", "localization")
 TOP_KEYS = ("module", "role", "also", "contract", "flows", "kind", "requires", "provides", "observe", "nodes",
             "config", "writes_maps", "bundles", "double", "replay", "sim", "fixed")
-CONFIG_KEYS = ("node", "gen", "default", "build", "derive", "from_profile", "required_params")
-INPUT_PORT_KEYS = ("port", "accepts", "queue_size", "optional", "flows")
+CONFIG_KEYS = ("node", "gen", "default", "build", "derive", "from_profile", "required_params", "extra_defaults")
+INPUT_PORT_KEYS = ("port", "accepts", "queue_size", "optional", "flows", "when")
+INPUT_SOURCE_KEYS = ("source", "queue_size", "when")
+WHEN_KEYS = ("kinematics",)        # the conditions a `when` may test
+_KINEMATICS_ROBOT = {"differential": "a differential robot", "ackermann": "an Ackermann robot"}
 SAFETY_SUFFIXES = (".arm", ".estop", ".release")   # safety rule 2: only the spine (navcmd) makes or takes these
 _DRIVER_GEN = {"chassis": "chassis.json", "lidar": "lidar.json", "imu": "imu.json"}   # as render_configs._DRIVERS
 _PH = re.compile(r"__PH_([A-Z_][A-Z0-9_]*)__")
@@ -288,18 +313,69 @@ def _check_nodes(m, mfile, role, sensor, spine, legacy):
             if k in n and (isinstance(n[k], bool) or not isinstance(n[k], (int, float)) or n[k] < 0):
                 _fail(mfile, "%s.%s" % (at, k), "expected a number >= 0, got %r" % (n[k],))
         outs = n.get("outputs", [])
-        if (not isinstance(outs, list) or any(not isinstance(o, str) or not ID_RE.fullmatch(o) for o in outs)
-                or len(set(outs)) != len(outs)):
+        if not isinstance(outs, list):
+            _fail(mfile, "%s.outputs" % at, "expected a list of distinct output names, got %r" % (outs,))
+        names = [_check_output(mfile, "%s.outputs[%d]" % (at, j), o) for j, o in enumerate(outs)]
+        if any(not isinstance(o, str) or not ID_RE.fullmatch(o) for o in names) or len(set(names)) != len(names):
             _fail(mfile, "%s.outputs" % at, "expected a list of distinct output names, got %r" % (outs,))
         if "env" in n:
             if not isinstance(n["env"], dict):
                 _fail(mfile, "%s.env" % at, "expected a mapping of variables, got %r" % (n["env"],))
             for k, v in n["env"].items():
                 _self_check(mfile, "%s.env.%s" % (at, k), v, sensor)
-        ids[nid] = list(outs)
+        ids[nid] = names
         if "inputs" in n:
             _check_inputs(n["inputs"], mfile, at, spine, sensor)
     return ids
+
+
+def _check_output(mfile, w, o):
+    """An outputs item: the output's name, or {name, when} (an output only some robots have). Returns the name."""
+    if not isinstance(o, dict):
+        return o
+    for k in o:
+        if k not in ("name", "when"):
+            _fail(mfile, "%s.%s" % (w, k), "unknown field (known: name, when)")
+    if "when" not in o:
+        _fail(mfile, w, "a mapping is an output with a condition, {name: <output>, when: {kinematics: [...]}}; an "
+                        "output without one is just its name, got %r" % (o,))
+    check_when(mfile, w + ".when", o["when"])
+    return o.get("name")
+
+
+def check_when(mfile, field, w):
+    """when: {kinematics: [<type>, ...]} (module docstring): kinematics is the only condition, its types those of
+    schema.KINEMATICS_TYPES."""
+    if not isinstance(w, dict):
+        _fail(mfile, field, "expected a mapping {kinematics: [<type>, ...]}, got %r" % (w,))
+    for k in w:
+        if k not in WHEN_KEYS:
+            _fail(mfile, "%s.%s" % (field, k), "unknown condition (known: %s)" % ", ".join(WHEN_KEYS))
+    if "kinematics" not in w:
+        _fail(mfile, field, "expected a condition {kinematics: [<type>, ...]}, got %r" % (w,))
+    ks = w["kinematics"]
+    if (not isinstance(ks, list) or not ks or any(not isinstance(k, str) for k in ks)
+            or len(set(ks)) != len(ks)):
+        _fail(mfile, field + ".kinematics", "expected a non-empty list of distinct kinematics types (%s), got %r"
+              % (", ".join(KINEMATICS_TYPES), ks))
+    for k in ks:
+        if k not in KINEMATICS_TYPES:
+            _fail(mfile, field + ".kinematics", "unknown kinematics type %r (known: %s)"
+                  % (k, ", ".join(KINEMATICS_TYPES)))
+    return w
+
+
+def when_holds(w, robot):
+    """True when the checked condition w holds for the robot (its kinematics.type is listed)."""
+    return robot["kinematics"]["type"] in w["kinematics"]
+
+
+def when_text(w):
+    """The robots a checked condition holds for, as messages name them: "an Ackermann robot (kinematics.type:
+    ackermann)"."""
+    ks = w["kinematics"]
+    return "%s (kinematics.type: %s)" % (" or ".join(_KINEMATICS_ROBOT.get(k, "a %s robot" % k) for k in ks),
+                                         " / ".join(ks))
 
 
 def _self_check(mfile, field, value, sensor):
@@ -319,11 +395,13 @@ def _check_inputs(inputs, mfile, at, spine, sensor):
                 _fail(mfile, w, "expected <node>/<output> or dora/timer/millis/<n>, got %r" % v)
         elif isinstance(v, dict) and "source" in v:
             for kk in v:
-                if kk not in ("source", "queue_size"):
-                    _fail(mfile, "%s.%s" % (w, kk), "unknown field (known: source, queue_size)")
+                if kk not in INPUT_SOURCE_KEYS:
+                    _fail(mfile, "%s.%s" % (w, kk), "unknown field (known: %s)" % ", ".join(INPUT_SOURCE_KEYS))
             if not isinstance(v["source"], str) or not SOURCE_RE.fullmatch(v["source"]):
                 _fail(mfile, "%s.source" % w, "expected <node>/<output> or dora/timer/millis/<n>, got %r" % (v["source"],))
             _queue(mfile, w, v)
+            if "when" in v:
+                check_when(mfile, w + ".when", v["when"])
         elif isinstance(v, dict) and "port" in v:
             for kk in v:
                 if kk not in INPUT_PORT_KEYS:
@@ -336,12 +414,15 @@ def _check_inputs(inputs, mfile, at, spine, sensor):
                 _fail(mfile, "%s.optional" % w, "expected true or false, got %r" % (v["optional"],))
             if "flows" in v:
                 _str_list(mfile, "%s.flows" % w, v["flows"], FLOWS)
+            if "when" in v:
+                check_when(mfile, w + ".when", v["when"])
             acc = v.get("accepts")
             if not isinstance(acc, list) or not acc:
                 _fail(mfile, "%s.accepts" % w, "a port input needs accepts: a non-empty list of concrete types")
             v["accepts"] = _concrete(mfile, "%s.accepts" % w, acc)
         else:
-            _fail(mfile, w, "expected <node>/<output>, {source, queue_size} or {port, accepts, ...}, got %r" % (v,))
+            _fail(mfile, w, "expected <node>/<output>, {source, queue_size?, when?} or {port, accepts, ...}, got %r"
+                  % (v,))
 
 
 def _queue(mfile, w, v):
@@ -400,6 +481,15 @@ def _check_observe(o, mfile, nodes, provides):
         at = "observe.%s" % k
         if not isinstance(k, str) or not ID_RE.fullmatch(k):
             _fail(mfile, at, "not an input name for the black box")
+        if isinstance(v, dict):
+            for kk in v:
+                if kk not in ("from", "when"):
+                    _fail(mfile, "%s.%s" % (at, kk), "unknown field (known: from, when)")
+            if "when" not in v:
+                _fail(mfile, at, "a mapping is an entry with a condition, {from: <source>, when: {kinematics: [...]}}; "
+                                 "an entry without one is just its source, got %r" % (v,))
+            check_when(mfile, at + ".when", v["when"])
+            v = v.get("from")
         _str(mfile, at, v)
         node, _, out = v.partition("/")
         if v in provides or (node in nodes and out in nodes[node]):
@@ -432,6 +522,8 @@ def _check_config(c, mfile, nodes, sensor, legacy):
             _fail(mfile, at + ".build", "expected a name or a mapping, got %r" % (e["build"],))
         if "required_params" in e:
             _str_list(mfile, at + ".required_params", e["required_params"])
+        if "extra_defaults" in e:
+            _check_extra_defaults(e["extra_defaults"], mfile, at + ".extra_defaults", "default" in e)
         if "from_profile" in e:
             fp = e["from_profile"]
             if not isinstance(fp, dict) or not fp:
@@ -442,6 +534,36 @@ def _check_config(c, mfile, nodes, sensor, legacy):
                 _profile_ref(mfile, w, v, sensor, legacy)
         if "derive" in e:
             _check_derive(e["derive"], mfile, at + ".derive", sensor, legacy)
+
+
+def _check_extra_defaults(blocks, mfile, at, has_default):
+    """extra_defaults: [{when, values: {key: value}}] (module docstring); a key is in one block only."""
+    if not has_default:
+        _fail(mfile, at, "only for an entry with a default file (its keys are added to that file's); a build: entry "
+                         "writes its whole file")
+    if not isinstance(blocks, list) or not blocks:
+        _fail(mfile, at, "expected a non-empty list of {when: {kinematics: [...]}, values: {<key>: <value>}}, got %r"
+              % (blocks,))
+    seen = {}
+    for i, b in enumerate(blocks):
+        w = "%s[%d]" % (at, i)
+        if not isinstance(b, dict):
+            _fail(mfile, w, "expected {when: {kinematics: [...]}, values: {<key>: <value>}}, got %r" % (b,))
+        for k in b:
+            if k not in ("when", "values"):
+                _fail(mfile, "%s.%s" % (w, k), "unknown field (known: when, values)")
+        for k in ("when", "values"):
+            if k not in b:
+                _fail(mfile, "%s.%s" % (w, k), "missing required field")
+        check_when(mfile, w + ".when", b["when"])
+        values = b["values"]
+        if not isinstance(values, dict) or not values:
+            _fail(mfile, w + ".values", "expected a non-empty mapping {<config key>: <value>}, got %r" % (values,))
+        for k in values:
+            _str(mfile, "%s.values" % w, k)
+            if k in seen:
+                _fail(mfile, "%s.values.%s" % (w, k), "also in extra_defaults[%d]; a key is in one block only" % seen[k])
+            seen[k] = i
 
 
 def _profile_ref(mfile, w, v, sensor, legacy):
@@ -469,6 +591,60 @@ def _check_derive(d, mfile, at, sensor, legacy):
             _profile_ref(mfile, "%s.%s" % (w, nm), s, sensor, legacy)
     for i, e in enumerate(d):
         check_entry(e, "%s: %s[%d]" % (mfile, at, i))
+
+
+# --- one robot's view of a description ---
+
+def resolve_when(m, robot):
+    """A copy of the checked description m as this robot sees it (module docstring): inputs, outputs and observe
+    entries whose `when` holds stay, without it (an input {source} alone becomes its source string); the others are
+    left out, with every provides entry and observe entry (by source or by provided port) whose output that leaves
+    out. Not changed: config (the extra_defaults blocks are for assemble._entry_config) and the loader's markers."""
+    out = dict(m)
+    dropped = set()                      # "<node>/<output>" a `when` leaves out
+    nodes = []
+    for n in m.get("nodes") or []:
+        n2 = dict(n)
+        if "outputs" in n:
+            outs = []
+            for o in n["outputs"]:
+                if isinstance(o, dict):
+                    if not when_holds(o["when"], robot):
+                        dropped.add("%s/%s" % (n["id"], o["name"]))
+                        continue
+                    o = o["name"]
+                outs.append(o)
+            n2["outputs"] = outs
+        if "inputs" in n:
+            inputs = {}
+            for k, v in n["inputs"].items():
+                if isinstance(v, dict) and "when" in v:
+                    if not when_holds(v["when"], robot):
+                        continue
+                    v = {kk: x for kk, x in v.items() if kk != "when"}
+                    if set(v) == {"source"}:
+                        v = v["source"]
+                inputs[k] = v
+            n2["inputs"] = inputs
+            if not inputs:
+                del n2["inputs"]
+        nodes.append(n2)
+    if "nodes" in m:
+        out["nodes"] = nodes
+    provides = m.get("provides") or {}
+    if "provides" in m:
+        out["provides"] = {p: e for p, e in provides.items() if e["from"] not in dropped}
+    if "observe" in m:
+        observe = {}
+        for k, v in m["observe"].items():
+            if isinstance(v, dict):
+                if not when_holds(v["when"], robot):
+                    continue
+                v = v["from"]
+            if (provides[v]["from"] if v in provides else v) not in dropped:
+                observe[k] = v
+        out["observe"] = observe
+    return out
 
 
 # --- legacy driver descriptions (spec 8.4) ---

@@ -210,3 +210,21 @@ types:
     frame: null
     doc: modules/interface/nav_command/nav_command.py
     summary: "Request to cancel the current goal (navcmd)."
+  - name: replan_request/v1
+    encoding: json
+    clock: wall
+    frame: null
+    doc: modules/planner/local_planner/pure_pursuit_dora/src/pure_pursuit_dora_node.cpp
+    summary: "The tracker's request for a new plan of its goal (pure_pursuit replan, an Ackermann robot's tracker.replan): {timestamp, goal_id, seq, reason: cusp | final_heading}; timestamp is wall time (system_clock). The path source answers with a path carrying replan_seq = seq."
+  - name: tracker.phase/v1
+    encoding: json
+    clock: wall
+    frame: null
+    doc: modules/planner/local_planner/pure_pursuit_dora/src/pure_pursuit_dora_node.cpp
+    summary: "The tracker's phase when it changes during a goal (pure_pursuit phase with publish_phase, an Ackermann robot's tracker.phase): {timestamp, goal_id, phase: follow | cusp_stop | replan_wait | collision_stop | ...}; timestamp is wall time (system_clock)."
+  - name: plan_info/v1
+    encoding: json
+    clock: wall
+    frame: null
+    doc: modules/planner/global_planner/hybrid_astar_dora/src/hybrid_core.h
+    summary: "A summary of each new plan, not of re-sends (Hybrid-A* plan_info, an Ackermann robot's path_source.plan_info): {timestamp, goal_id, ok, poses, cusps, length_m, reason?, replan_seq?}; timestamp is wall time (system_clock), added by hybrid_astar_dora_node."

@@ -125,3 +125,11 @@ def test_xyzi_layout_is_n_records_of_four_floats():
     n = 7
     total = sum(size[f["type"]] * ((n * 4) if f.get("count") == "4*n" else 1) for f in lay)
     assert total == 12 + 16 * n
+
+
+def test_uturn_types_are_registered_with_their_wall_clock():
+    # pure_pursuit's replan / phase and the Hybrid-A* planner's plan_info: JSON stamped with system_clock (wall)
+    t = load_types([REPO])
+    for name, field in (("replan_request/v1", "seq"), ("tracker.phase/v1", "phase"), ("plan_info/v1", "cusps")):
+        assert t[name]["encoding"] == "json" and t[name]["clock"] == "wall" and t[name]["frame"] is None, name
+        assert field in t[name]["summary"] and "wall" in t[name]["summary"], name

@@ -10,14 +10,16 @@ stripped (decision 2) -- built from:
     with a new-format description (robots/_drivers/<driver>.yaml with module:) expanded for it (modules.expand_self);
   - (nav only) the chassis's old-format driver as a module, whose node id is chassis.node_id;
   - the nav_api_zenoh gateway's block exactly as render_dataflow.nav_api_node writes it (it has no description).
-Nodes go in ORDER, by role; inside a role in the description's order. {port: ...} inputs are resolved and type-checked
-(wiring) -- sensor slot ports by the consuming module's own bindings (pipeline.bindings) --, the black box
-(spine.logger) gets the chosen modules' `observe` inputs before its own (decision 3), then the graph
-(render_dataflow._check_graph) and the safety rules (wiring.check_safety) are checked.
+Each description is taken as the robot sees it (modules.resolve_when: its kinematics conditions). Nodes go in ORDER, by
+role; inside a role in the description's order. {port: ...} inputs are resolved and type-checked (wiring) -- sensor
+slot ports by the consuming module's own bindings (pipeline.bindings) --, the black box (spine.logger) gets the chosen
+modules' `observe` inputs before its own, an optional one only when its port has a producer (decision 3; the rule is in
+modules.py), then the graph (render_dataflow._check_graph) and the safety rules (wiring.check_safety) are checked.
 
 assemble_configs does the same for the gen/ config files (render_configs / render_mapping_configs): each module's
-`config` entries (tuning name -> node, gen, default | build, derive, from_profile), the new-format sensors' entries, the
-old-format drivers' configs and sim2d.
+`config` entries (tuning name -> node, gen, default | build, derive, from_profile, extra_defaults), the new-format
+sensors' entries, the old-format drivers' configs and sim2d (with the profile's modules.sim2d, which tunes no module:
+schema.NOT_MODULE_TUNINGS).
 
 render_dataflow / render_configs call these for a profile the templates cannot render (is_legacy_profile); render.py
 switches to them for every profile in P1b Task 6. `pipeline`, when given, replaces the profile's pipeline: (tests).
@@ -32,7 +34,8 @@ from collections import namedtuple
 import yaml
 
 from .layout import as_layout
-from .modules import SENSOR_KINDS, expand_self, load_driver_module, load_module, module_from_driver
+from .modules import (SENSOR_KINDS, expand_self, load_driver_module, load_module, module_from_driver, resolve_when,
+                      when_holds, when_text)
 from .derive import BUILDS, run_derive
 from .render_configs import (_PLANNERS, _apply, _comment, _merge, _parse_cfg_path, _read,
                              _render_driver, _render_sim2d, _robot_file, _ros_params,
@@ -42,7 +45,7 @@ from .render_dataflow import (DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN_DIR, ID_RE
                               _absolute_template_line, _check_graph, _driver, _emit_node, _fill, _node_block, _placed,
                               _scalar, _site_file, check_names, load_drivers, nav_api_node, nav_log_dir, nav_logger_env,
                               nav_logger_path, nav_port_env, node_path)
-from .schema import PIPELINE_ROLES, ProfileError, is_module_description
+from .schema import NOT_MODULE_TUNINGS, PIPELINE_ROLES, ProfileError, is_module_description
 from .types import load_types
 from .wiring import check_safety, collect_ports, resolve_inputs
 
@@ -128,7 +131,7 @@ def _load_sensor(robot, layout, types, inst, s):
         if m["role"] != "sensor":
             raise ProfileError("%s: %s: %s is a %s description (%s: role), not a sensor"
                                % (rfile, field, s["driver"], m["role"], m["_file"]))
-        return "module", expand_self(m, inst, robot)
+        return "module", resolve_when(expand_self(m, inst, robot), robot)
     if inst in _LEGACY_KINDS:
         d, dfile = _driver(inst, robot, layout)
         return "old", (d, dfile, root)
@@ -445,10 +448,11 @@ def _check_slots(m, role, flow, bindings, instances, robot, pipeline):
 
 
 def _select(layout, robot, flow, pipeline, bindings, types, instances=None):
-    """[(role, Module)] in ORDER: the flow's choosable roles (the pipeline over default_pipeline) and its spine. Every
-    pipeline entry is checked first, whatever the flow (_check_pipeline). Each module carries the slot bindings it
-    runs with (_bindings: _module_bindings), each slot it needs in the flow bound (_check_slots). instances: the
-    profile's sensor instances (instances_and_bindings); None: only `bindings` is known (no pipeline.bindings)."""
+    """[(role, Module)] in ORDER: the flow's choosable roles (the pipeline over default_pipeline) and its spine, each as
+    the robot sees it (modules.resolve_when). Every pipeline entry is checked first, whatever the flow
+    (_check_pipeline). Each module carries the slot bindings it runs with (_bindings: _module_bindings), each slot it
+    needs in the flow bound (_check_slots). instances: the profile's sensor instances (instances_and_bindings); None:
+    only `bindings` is known (no pipeline.bindings)."""
     rfile = _robot_file(robot)
     pipeline = _pipeline_of(robot, pipeline)
     instances = instances if instances is not None else {}
@@ -474,6 +478,7 @@ def _select(layout, robot, flow, pipeline, bindings, types, instances=None):
                                    % (rfile, role, m["module"], flow, m["_file"], ", ".join(m["flows"])))
         if any(x["module"] == m["module"] for _, x in out):
             continue                   # one module filling two roles of this flow (`also`) runs once
+        m = resolve_when(m, robot)     # its kinematics conditions, for this robot
         m["_bindings"] = _module_bindings(m, bindings, entries, instances, rfile)
         _check_slots(m, role, flow, m["_bindings"], instances, robot, pipeline)
         out.append((role, m))
@@ -880,9 +885,10 @@ def _from_profile(robot, dotted, need):
 
 def _entry_config(m, key, e, ctx, robot, site, where):
     """(gen file, document) of one config entry of a module: the default file read, the profile's modules.<key> merged
-    in with the derived keys protected (merge order default <- modules.<key> <- derive / from_profile), the derivations
-    applied in order; `build:` entries (whole files) call derive.BUILDS. A sensor instance's required_params must be in
-    its sensors.<instance>.params (as sensors.imu.params for an old-format IMU driver)."""
+    in with the derived keys protected (merge order default <- extra_defaults whose `when` holds <- modules.<key> <-
+    derive / from_profile), the derivations applied in order; `build:` entries (whole files) call derive.BUILDS. A key
+    of an extra_defaults block whose `when` does not hold may not be named in modules.<key>. A sensor instance's
+    required_params must be in its sensors.<instance>.params (as sensors.imu.params for an old-format IMU driver)."""
     if "build" in e:
         b = e["build"]
         name, params = (b, {}) if isinstance(b, str) else next(iter(b.items()))
@@ -907,7 +913,16 @@ def _entry_config(m, key, e, ctx, robot, site, where):
         at = "%s: config.%s.from_profile.%s" % (m["_file"], key, k)
         derived.append((_parse_cfg_path(k, at), _from_profile(robot, f, at), f, True))
     owned = [(path, field) for path, _, field, o in derived if o]
-    _merge(params, robot["modules"].get(key, {}), owned, robot, "modules." + key, rel)
+    tuning = robot["modules"].get(key, {})
+    for b in e.get("extra_defaults") or []:
+        if when_holds(b["when"], robot):
+            for k, v in b["values"].items():
+                params.setdefault(k, copy.deepcopy(v))
+        else:
+            for k in sorted(set(b["values"]) & set(tuning)):
+                raise ProfileError("%s: modules.%s.%s: only %s has this key"
+                                   % (_robot_file(robot), key, k, when_text(b["when"])))
+    _merge(params, tuning, owned, robot, "modules." + key, rel)
     _apply(params, [(path, v, f) for path, v, f, _ in derived])
     if "_comment" in doc:
         doc["_comment"] = _comment(robot, site, rel)
@@ -915,12 +930,13 @@ def _entry_config(m, key, e, ctx, robot, site, where):
 
 
 def _check_tuning_names(robot, chosen):
-    """modules.<name> must be the tuning name of a config entry (one with a default file) of a chosen module: today's
-    errors -- the other planner's name gets the planner message."""
+    """modules.<name> must be the tuning name of a config entry (one with a default file) of a chosen module, or one of
+    schema.NOT_MODULE_TUNINGS (modules.sim2d: the simulator's realism, read by _render_sim2d): today's errors -- the
+    other planner's name gets the planner message."""
     known = {k for _, m in chosen for k, e in (m.get("config") or {}).items() if "default" in e}
     mine = _PLANNERS[robot["kinematics"]["type"]][0]
     for name in sorted(robot["modules"]):
-        if name in known:
+        if name in known or name in NOT_MODULE_TUNINGS:
             continue
         if name in {p for p, _ in _PLANNERS.values()} and name != mine and mine in known:
             raise ProfileError("%s: modules.%s: this robot's planner is %s (kinematics.type: %s); set modules.%s instead"

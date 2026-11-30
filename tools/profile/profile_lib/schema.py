@@ -140,7 +140,7 @@ def module_map(v):
     return v
 
 
-KINEMATICS_TYPES = ("differential", "ackermann")
+KINEMATICS_TYPES = ("differential", "ackermann")    # kinematics.type; a description's when: {kinematics: [...]} too
 DRIVER_KINDS = ("chassis", "lidar", "imu")
 
 
@@ -348,6 +348,10 @@ def _seed(v):
         raise _Fail("expected an integer 0 .. 2^32-1, got %r" % (v,))
     return v
 
+
+# modules.<name> entries that tune no module (the assembler and render_configs skip them as tunings): modules.sim2d is
+# the simulator's realism (SIM2D_SPEC), validated by load_robot and read by render_configs._render_sim2d only
+NOT_MODULE_TUNINGS = ("sim2d",)
 
 # modules.sim2d (optional): realism of the 2D simulator used by L2 (sim2d_dora, SimConfig in sim2d.h). Both groups
 # absent = the ideal sim (exact pose, instant actuators), as every robot had before; only the keys given are written

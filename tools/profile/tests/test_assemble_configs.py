@@ -307,3 +307,95 @@ def test_xyzi_lidar_is_refused_like_today(tmp_path):
         want, got = both(layout, robot, s, flow)
         assert isinstance(want, ProfileError) and "declares point_format XYZI" in str(want), want
         assert isinstance(got, ProfileError) and str(got) == str(want), (str(got), str(want))
+
+
+# --- the U-turn (db066e4): Ackermann-only defaults, modules.sim2d, the planner's tuning ---
+
+def _block_values(m, key):
+    """The values of the config entry's extra_defaults blocks, by their kinematics condition."""
+    return {tuple(b["when"]["kinematics"]): b["values"] for b in m["config"][key].get("extra_defaults") or []}
+
+
+def test_ackermann_defaults_are_render_configs_copy():
+    # U6: the pure_pursuit description carries ACKERMANN_DEFAULTS["pure_pursuit"] verbatim (until Task 6 makes
+    # render_configs a forward and the copy in render_configs goes)
+    from profile_lib.modules import load_module
+    from profile_lib.render_configs import ACKERMANN_DEFAULTS
+    m = load_module(Layout(REPO), "pure_pursuit", load_types([REPO]))
+    got = _block_values(m, "pure_pursuit")
+    want = ACKERMANN_DEFAULTS["pure_pursuit"]
+    assert list(got) == [("ackermann",)]
+    assert got[("ackermann",)] == want
+    assert {k: type(v) for k, v in got[("ackermann",)].items()} == {k: type(v) for k, v in want.items()}
+    assert set(ACKERMANN_DEFAULTS) == {"pure_pursuit"}      # no other module has Ackermann-only keys to copy
+
+
+@pytest.mark.parametrize("flow", ["nav", "localization"])
+def test_ackermann_keys_tunable_through_the_assembler(flow):
+    robot, site = load_profiles(REPO, "hunter_se", "area_3p2x4p6_20261127")
+    robot["modules"]["pure_pursuit"] = dict(robot["modules"].get("pure_pursuit") or {}, cusp_dwell_s=0.8,
+                                            replan_at_cusp=False, final_heading_replans=1)
+    want, got = both(REPO, robot, site, flow)
+    _same(want, got)
+    pp = got["pure_pursuit.json"]
+    assert (pp["cusp_dwell_s"], pp["replan_at_cusp"], pp["final_heading_replans"], pp["publish_phase"]) == \
+        (0.8, False, 1, True)
+    robot["modules"]["pure_pursuit"]["cusp_latch"] = 1          # a number where the default is true/false
+    want, got = both(REPO, robot, site, flow)
+    assert isinstance(got, ProfileError) and str(got) == str(want), (got, want)
+    assert "modules.pure_pursuit.cusp_latch: expected true/false" in str(got)
+
+
+@pytest.mark.parametrize("key", ["replan_at_cusp", "publish_phase", "cusp_dwell_s"])
+def test_differential_naming_an_ackermann_key_is_refused_by_the_assembler(key):
+    robot, site = load_profiles(REPO, "tracer_mini", "garage_20261121")
+    robot["modules"]["pure_pursuit"] = dict(robot["modules"].get("pure_pursuit") or {}, **{key: True})
+    want, got = both(REPO, robot, site, "nav")
+    assert isinstance(got, ProfileError), sorted(got)
+    assert str(got) == "%s: modules.pure_pursuit.%s: only an Ackermann robot (kinematics.type: ackermann) has this " \
+                       "key" % ("robots/tracer_mini/robot.yaml", key)
+    assert str(got) == str(want)
+
+
+def test_differential_configs_have_no_ackermann_keys():
+    from profile_lib.render_configs import ACKERMANN_DEFAULTS
+    robot, site = load_profiles(REPO, "tracer_mini", "garage_20261121")
+    pp = assemble_configs(robot, site, {}, REPO)["pure_pursuit.json"]
+    assert not set(ACKERMANN_DEFAULTS["pure_pursuit"]) & set(pp)
+
+
+def test_hunter_change_penalty_flows_through_modules_hybrid_astar():
+    robot, site = load_profiles(REPO, "hunter_se", "area_3p2x4p6_20261127")
+    assert robot["modules"]["hybrid_astar"]["change_penalty"] == 3.0
+    assert assemble_configs(robot, site, {}, REPO)["hybrid_astar.json"]["change_penalty"] == 3.0
+
+
+SIM2D_REALISM = {"actuator": {"latency_s": 0.1, "steer_zero_at_stop": True, "v_gain": 0.9},
+                 "pose_error": {"drift_xy": 0.025, "tau_s": 1.0, "seed": 3}}
+
+
+@pytest.mark.parametrize("robot,site", TREE)
+def test_sim2d_realism_equal_through_the_assembler(robot, site):
+    r, s = load_profiles(REPO, robot, site)
+    r["modules"]["sim2d"] = copy.deepcopy(SIM2D_REALISM)
+    want, got = both(REPO, r, s, "nav")
+    _same(want, got)
+    assert {k: got["sim2d.json"][k] for k in SIM2D_REALISM} == SIM2D_REALISM
+
+
+def test_new_format_profile_keeps_its_sim2d_realism(tmp_path):
+    from test_sensors_pipeline import make_pkg, render_files
+    import json
+    import yaml as _yaml
+
+    def realism(doc):
+        doc["modules"]["sim2d"] = _yaml.safe_load("actuator: {latency_s: 0.1, steer_zero_at_stop: true, v_gain: 0.9}\n"
+                                                  "pose_error: {drift_xy: 0.025, tau_s: 1, seed: 3}")
+    layout = make_pkg(tmp_path, None, {"localization": "lio3d_hdl", "mapper": "super_lio_map"}, robot="tracer_p",
+                      patch=realism)
+    robot, site = load_profiles(layout, "tracer_p", "garage_20261121")
+    from profile_lib.assemble import is_legacy_profile
+    assert not is_legacy_profile(robot, layout)
+    sim = assemble_configs(robot, site, {}, layout)["sim2d.json"]
+    assert {k: sim[k] for k in SIM2D_REALISM} == SIM2D_REALISM
+    assert json.loads(render_files(layout, "tracer_p")["gen/sim2d.json"])["pose_error"] == SIM2D_REALISM["pose_error"]

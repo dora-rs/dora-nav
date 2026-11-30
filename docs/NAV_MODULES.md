@@ -33,8 +33,8 @@
 | `mapper` 建图器（mapping 流程用） | 1 | 结束时写出地图文件（声明类型：`pcd`、`pbstream`、`grid_yaml`…） | 传感器、可选的 `odom` | `LOCALIZATION_CONTRACT.md` 的"建图"一节 | 已写 |
 | `obstacle` 障碍物 | 1（以后可多个） | `obstacle.scan`：`scan.base/v1`，base_footprint 坐标系 | 传感器端口 | `SENSOR_CONTRACT.md` 的"障碍物扫描"一节 | 已写 |
 | `world_model` 世界模型 | 多个 | `grid.costmap/v1`，以后加 gridmap、esdf、semantic 等（类型还没登记） | 位姿、障碍物、传感器 | 以后 | 只定端口名 |
-| `path_source` 路径来源 | 多个（现在只有一个） | `path/v1`（带 goal_id） | `task.goal`（按 `kind` 分）、位姿、障碍物或世界模型 | 以后 | 只定端口名 |
-| `tracker` 跟踪器 | 1 | `tracker.cmd_vel`、`tracker.goal_status` | `path`、位姿、障碍物、`cancel` | 以后 | 只定端口名 |
+| `path_source` 路径来源 | 多个（现在只有一个） | `path/v1`（带 goal_id），可选 `path_source.plan_info` | `task.goal`（按 `kind` 分）、位姿、障碍物或世界模型 | 以后 | 只定端口名 |
+| `tracker` 跟踪器 | 1 | `tracker.cmd_vel`、`tracker.goal_status`，可选 `.replan`、`.phase` | `path`、位姿、障碍物、`cancel` | 以后 | 只定端口名 |
 | 骨干 | 固定 | `task.goal`、`task.initialpose`、`gate.*`、`navcmd.*` | 上面这些角色 | `NAV_API.md`，以及本文 | 按角色绑定 |
 
 骨干分成四个角色，对应四个核心描述（决定 1，见下）：
@@ -92,8 +92,12 @@
 | | 输入 | 端口 `cloud.body` | `cloud.XYZI/v1` |
 | `astar_planner`、`hybrid_astar`（`path_source`；nav；节点 id 都是 `astar_planner`） | `path_source.path` | astar_planner/path | `path/v1` |
 | | `viz.costmap` | astar_planner/costmap | `grid.costmap/v1` |
+| `hybrid_astar`（只有 Ackermann 机器人） | `path_source.plan_info` | astar_planner/plan_info | `plan_info/v1` |
+| | 输入（只有 Ackermann 机器人，可选） | 端口 `tracker.replan` | `replan_request/v1` |
 | `pure_pursuit`（`tracker`；nav） | `tracker.cmd_vel` | pure_pursuit/cmd_vel | `cmd_vel/v1` |
 | | `tracker.goal_status` | pure_pursuit/goal_status | `goal_status/v1` |
+| | `tracker.replan`（只有 Ackermann 机器人） | pure_pursuit/replan | `replan_request/v1` |
+| | `tracker.phase`（只有 Ackermann 机器人） | pure_pursuit/phase | `tracker.phase/v1` |
 | `spine/navcmd`（`spine.navcmd`；nav、localization） | `task.initialpose` | navcmd/initialpose | `initialpose/v1` |
 | | `navcmd.goal` | navcmd/goal | `goal/v1` |
 | | `navcmd.arm` | navcmd/arm | `arm/v1` |
@@ -125,9 +129,9 @@
 | `requires` | 否 | 需要的传感器槽位（`slots`）、场地资源（`site`：列表对所有流程，或按流程写 `{nav: […], localization: […]}`，没写的流程不需要；资源是 `pcd`、`grid_yaml` 或某个 `bundles` 声明的类型） |
 | `bundles` | 否 | 版本化地图包：`{<资源类型>: {files: [文件名…], provides: {grid_yaml: <文件名>}}}`。场地写 `map: {<资源类型>: <地图目录>/current}`；渲染器解析一次 `current`、核对清单（`bundle`、`bundle_version: 1`、每个文件的 sha256 和大小），占位符 `@MAP_<类型大写，. 和 - 换成 _>@` 取版本目录的绝对路径。`provides.grid_yaml` 指的文件在场地没写 `map.grid_yaml` 时当作栅格地图。核心代码不认任何具体的类型名 |
 | `provides` | 是 | 角色端口 → `{from: 节点/输出, type: 具体类型}`；一个输出可以同时是好几个端口 |
-| `observe` | 否 | 黑匣子要额外记录的输出 |
-| `nodes` | 是 | 节点块，键和模板里的节点块一样；外部输入写成 `{port: <角色端口或传感器槽位>, accepts: [具体类型…], queue_size?, optional?, flows?}` |
-| `config` | 否 | 每个调参名字一项：`node`、`gen`、`default`、`from_profile`、`required_params`，再加 `derive`（引用核心有名字的派生函数）。整个文件由核心生成的配置写 `build: <名字>` 代替 `default`（现有：`cloud_to_scan`，见 `derive.py` 的 `BUILDS`），不带参数 |
+| `observe` | 否 | 黑匣子要额外记录的输出：`{<黑匣子的输入名>: <节点/输出或提供的端口>}`；带条件的写成 `{from: …, when: …}`（"运动学条件"一节） |
+| `nodes` | 是 | 节点块，键和模板里的节点块一样；外部输入写成 `{port: <角色端口或传感器槽位>, accepts: [具体类型…], queue_size?, optional?, flows?, when?}`；带条件的输出写成 `{name: <输出>, when: …}` |
+| `config` | 否 | 每个调参名字一项：`node`、`gen`、`default`、`from_profile`、`required_params`、`extra_defaults`（带条件的额外默认值，"运动学条件"一节），再加 `derive`（引用核心有名字的派生函数）。整个文件由核心生成的配置写 `build: <名字>` 代替 `default`（现有：`cloud_to_scan`，见 `derive.py` 的 `BUILDS`），不带参数 |
 | `double` / `replay` | 按角色 | 一致性测试用的替身或回放数据 |
 | `fixed` | 否 | `true` / `false`；只有核心的骨干模块（`spine.*`）写 `fixed: true`，包里的模块不能写 |
 | `sim` | 否 | 在 L2 里能不能跑：`{slots: [lidar2d], odom: true}`；没有这一项就用 `sim_truth` |
@@ -154,6 +158,24 @@
   - 由档案拥有的物理参数不能调：凡是 `derive` 或 `from_profile` 写的键（车体轮廓、停车区、速度上限、外参、地图、网络……），调它就报错，信息是 `… is derived from the profile; set <字段> instead`。
 - 合并顺序：`default ← modules.<名字>（只有可调的键）← derive / from_profile（最后写，覆盖一切）`。
 - 单元测试：对每个核心模块描述，试着在 `modules.*` 里调它派生的每个键，都必须被拒绝。
+- `modules.sim2d` 不是模块的调参，是 2D 仿真的真实度（`schema.SIM2D_SPEC`），原样写进 `gen/sim2d.json`；装配器和 render_configs 一样跳过它。
+
+### 运动学条件（`when`）
+
+有些端口和配置键只有某种运动学的机器人才有。例：U 形掉头的 `replan`、`phase`、`plan_info` 三个输出，以及 pure_pursuit 的尖点参数，只有 Ackermann 车有。描述里用 `when: {kinematics: [<类型>, …]}` 写这个条件，类型是 `kinematics.type` 的取值（`differential`、`ackermann`）。`kinematics` 是唯一的条件键；写别的键、或者写不认识的类型，都是描述错误。
+
+`when` 可以写在四个地方：
+
+| 位置 | 写法 |
+|---|---|
+| 输入 | `{port: …, accepts: […], when: {…}}`，或 `{source: …, when: {…}}` |
+| 输出 | `outputs` 里写 `{name: <输出>, when: {…}}`，代替只写名字 |
+| `observe` 条目 | `{from: <节点/输出或提供的端口>, when: {…}}`，代替只写来源 |
+| 额外的配置默认值 | `config.<调参名>.extra_defaults: [{when: {…}, values: {<键>: <值>}}]` |
+
+- 条件不成立时，这一项就不存在。来自这个输出的 `provides` 端口和 `observe` 条目也一起去掉。
+- `extra_defaults` 的键是默认文件里没有的。条件成立时，在合并档案的 `modules.<调参名>` 之前加进去（已有的键不覆盖），所以这种机器人可以调它们。条件不成立的机器人在档案里写了其中一个键，报 `<档案>: modules.<调参名>.<键>: only an Ackermann robot (kinematics.type: ackermann) has this key`。一个键只能在一个块里。
+- 装配器的代码里不出现任何模块或机器人的名字，条件全写在描述里（`modules.py` 的 `resolve_when`）。
 
 ### 骨干的描述（决定 1）
 
@@ -167,8 +189,10 @@
 
 黑匣子 nav_logger 的输入按下面的顺序排：
 
-1. 先是定位或建图模块的 `observe`。它是一个**有序**映射，可以用固定名字列出角色端口，比如 `refine_state: localization.state`。没列到的角色端口，排在它的 `observe` 后面。
-2. 然后是骨干黑匣子自己的输入。
+1. 先是选中的模块的 `observe`，按角色顺序。`observe` 是一个**有序**映射，键就是黑匣子的输入名，可以用固定名字列出角色端口，比如 `refine_state: localization.state`。定位或建图模块没列到的角色端口，排在它的 `observe` 后面。
+2. 然后是骨干黑匣子自己的输入，按它的描述里的顺序。其中可选的角色端口（`optional: true`），只有流程里有模块提供这个端口时才记：`tracker.replan` 记成 `replan`，`tracker.phase` 记成 `controller_phase`，`path_source.plan_info` 记成 `plan_info`，排在 navcmd 的 `cmd_*` 输入之后。所以 Ackermann 机器人记这三项，差速机器人没有。
+
+一个模块想让黑匣子用固定的名字、在固定的位置记录它的某个输出，就提供对应的角色端口，由骨干黑匣子的描述给名字和位置；装配器不需要知道是哪个模块。
 
 固定名字是：`localization.state` 记成 `refine_state`，`localization.trust` 记成 `trust`，`localization.pose` 记成 `map_base`。L4 检查读的就是这些名字。`lio3d_hdl` 把今天的顺序原样写出来，以后的模块不写也行。
 

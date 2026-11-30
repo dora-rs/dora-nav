@@ -449,3 +449,65 @@ def test_xyzi_lidar_is_refused_like_today(tmp_path):
         got = _call(assemble_dataflow, copy.deepcopy(robot), s, layout, **kw)
         assert isinstance(want, ProfileError) and "declares point_format XYZI" in str(want), want
         assert isinstance(got, ProfileError) and str(got) == str(want), (kw, str(got), str(want))
+
+
+# --- the U-turn (db066e4): kinematics conditions (when:) and the black box's optional role-port inputs ---
+
+UTURN_LOGGER = {"replan": "pure_pursuit/replan", "controller_phase": "pure_pursuit/phase",
+                "plan_info": "astar_planner/plan_info"}
+
+
+def _kinematics(robot):
+    return load_profiles(REPO, robot, None)[0]["kinematics"]["type"]
+
+
+@pytest.mark.parametrize("robot", TREE_ROBOTS)
+def test_uturn_ports_ackermann_only(robot):
+    n = nodes(_assemble(robot, "nav"))
+    plan, pp = n["astar_planner"], n["pure_pursuit"]
+    if _kinematics(robot) == "ackermann":
+        assert plan["inputs"]["replan"] == "pure_pursuit/replan" and list(plan["inputs"])[-1] == "replan"
+        assert plan["outputs"] == ["path", "costmap", "plan_info"]
+        assert pp["outputs"] == ["cmd_vel", "goal_status", "replan", "phase"]
+    else:
+        assert "replan" not in plan["inputs"] and plan["outputs"] == ["path", "costmap"]
+        assert pp["outputs"] == ["cmd_vel", "goal_status"]
+        assert not set(UTURN_LOGGER) & set(n["nav_logger"]["inputs"])
+
+
+@pytest.mark.parametrize("robot", TREE_ROBOTS)
+def test_logger_uturn_inputs_named_and_after_navcmd(robot):
+    # the logger's controller_phase is the tracker's phase port; the Ackermann entries follow navcmd's cmd_* inputs
+    names = list(nodes(_assemble(robot, "nav"))["nav_logger"]["inputs"].items())
+    k = [i for i, (name, _) in enumerate(names) if name == "cmd_initialpose"][0]
+    if _kinematics(robot) == "ackermann":
+        assert names[k + 1:] == list(UTURN_LOGGER.items())
+    else:
+        assert names[k + 1:] == []
+    for flow in ("localization", "mapping"):
+        assert not set(UTURN_LOGGER) & set(nodes(_assemble(robot, flow))["nav_logger"]["inputs"]), (robot, flow)
+
+
+def test_differential_robot_with_the_hybrid_planner_has_no_uturn_ports():
+    # the planner's side of the U-turn wiring is conditional on its own (when:), not on the tracker
+    n = nodes(_assemble("tracer_mini", "nav", pipeline={"path_source": "hybrid_astar"}))
+    assert n["astar_planner"]["path"].endswith("hybrid_astar_dora_node")
+    assert "replan" not in n["astar_planner"]["inputs"] and n["astar_planner"]["outputs"] == ["path", "costmap"]
+    assert not set(UTURN_LOGGER) & set(n["nav_logger"]["inputs"])
+
+
+def test_uturn_ports_wired_by_type():
+    from profile_lib.assemble import _flow_ports, instances_and_bindings
+    from profile_lib.types import load_types
+    types = load_types([REPO])
+    got = {}
+    for robot in ("hunter_se", "tracer_mini"):
+        r, _ = load_profiles(REPO, robot, None)
+        instances, bindings = instances_and_bindings(r, Layout(REPO), types, {})
+        ports = _flow_ports(r, Layout(REPO), "nav", {}, bindings, types, instances)
+        got[robot] = {p: (ports[p].source, ports[p].type) for p in
+                      ("tracker.replan", "tracker.phase", "path_source.plan_info") if p in ports}
+    assert got["hunter_se"] == {"tracker.replan": ("pure_pursuit/replan", "replan_request/v1"),
+                                "tracker.phase": ("pure_pursuit/phase", "tracker.phase/v1"),
+                                "path_source.plan_info": ("astar_planner/plan_info", "plan_info/v1")}
+    assert got["tracer_mini"] == {}

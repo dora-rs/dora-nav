@@ -1,5 +1,6 @@
 # Spine: the black box. The assembler computes its path (@NAV_LOGGER@) and env (NAV_LOG_DIR) as today and puts the
-# localization / mapping module's `observe` inputs before these (decision 3). Fixed by the core.
+# localization / mapping module's `observe` inputs before these (decision 3). Fixed by the core. The optional inputs
+# record a role port only when a module of the flow provides it (an Ackermann robot's tracker and planner do).
 module: nav_logger
 role: spine.logger
 fixed: true
@@ -18,3 +19,6 @@ nodes:
       cmd_arm: {port: navcmd.arm, accepts: [arm/v1], flows: [nav]}
       cmd_estop: {port: navcmd.estop, accepts: [estop/v1], flows: [nav]}
       cmd_initialpose: {port: task.initialpose, accepts: [initialpose/v1], flows: [nav, localization]}
+      replan: {port: tracker.replan, accepts: [replan_request/v1], optional: true, flows: [nav]}
+      controller_phase: {port: tracker.phase, accepts: [tracker.phase/v1], optional: true, flows: [nav]}
+      plan_info: {port: path_source.plan_info, accepts: [plan_info/v1], optional: true, flows: [nav]}
