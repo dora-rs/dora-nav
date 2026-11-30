@@ -1,9 +1,11 @@
-"""Named derivations (profile_lib/derive.py): they reproduce the per-module _DERIVE of render_configs exactly."""
+"""Named derivations (profile_lib/derive.py): they reproduce the per-module _DERIVE of the template renderer's
+render_configs exactly (kept as the oracle in legacy_derive.py)."""
 import copy
 import os
 
 import pytest
 
+import legacy_derive
 from profile_lib import render_configs as rc
 from profile_lib.derive import BUILDS, DERIVES, run_derive
 from profile_lib.modules import check_module
@@ -64,7 +66,7 @@ def legacy_ctx(robot, site, repo, map_dir="/nav-baseline/map"):
 def test_named_derivations_reproduce_todays_lists(robot, site):
     r, s = load_profiles(REPO, robot, site)
     ctx = legacy_ctx(r, s, REPO)
-    want = {name: fn(r, s, {"lidar_driver": ctx["drivers"]["lidar"]}) for name, fn in rc._DERIVE.items()}
+    want = {name: fn(r, s, {"lidar_driver": ctx["drivers"]["lidar"]}) for name, fn in legacy_derive._DERIVE.items()}
     assert set(ENTRIES) == set(want)
     got = {name: [(p, v, f) for p, v, f, _ in sum((run_derive(e, ctx, name) for e in ENTRIES[name]), [])]
            for name in want}

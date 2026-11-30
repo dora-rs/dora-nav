@@ -1,6 +1,6 @@
-# Local tracker: Regulated Pure Pursuit (tools/profile/templates/dataflow_common.yml). An Ackermann robot's has the
-# U-turn outputs (replan requests to the path source, phase changes for the black box) and keys
-# (docs/superpowers/plans/2026-11-29-uturn.md); a differential robot's has neither.
+# Local tracker: Regulated Pure Pursuit. An Ackermann robot's has the U-turn outputs (replan requests to the path
+# source, phase changes for the black box) and keys (docs/superpowers/plans/2026-11-29-uturn.md); a differential
+# robot's has neither.
 module: pure_pursuit
 role: tracker
 flows: [nav]

@@ -1,5 +1,5 @@
-# Global planner for differential robots (grid A*). Block of tools/profile/templates/dataflow_common.yml (the node id stays astar_planner; the binary is
-# render_configs._PLANNERS['differential']).
+# Global planner for differential robots (grid A*). The node id stays astar_planner (the planner's node id in every
+# dataflow); the binary is render_configs._PLANNERS['differential'].
 module: astar_planner
 role: path_source
 flows: [nav]

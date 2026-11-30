@@ -1,7 +1,8 @@
-"""Named derivations: the per-module _DERIVE functions of render_configs split into entries a module description
+"""Named derivations: the template renderer's per-module derivations (render_configs._DERIVE before nav modules P1b
+Task 6; kept as the tests' oracle, tools/profile/tests/legacy_derive.py) split into entries a module description
 references (config.<key>.derive: [name | {name: {params}}]; docs/NAV_MODULES.md). Each entry gives
 (path in the node's parameters, value, the profile field that is its source -- used in errors, owned); values and source
-fields are exactly what render_configs._derive_* give today. The slot -> instance binding is ctx["bindings"] (the
+fields are exactly what those derivations gave. The slot -> instance binding is ctx["bindings"] (the
 module's own, assemble.instances_and_bindings / pipeline.bindings); a slot bound to no sensor, a sensor the profile
 lacks or a field its entry does not have is a ProfileError naming the field, never a KeyError.
 

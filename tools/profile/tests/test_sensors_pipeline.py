@@ -10,12 +10,11 @@ import pytest
 import yaml
 
 from profile_lib import derive
-from profile_lib.assemble import (assemble_configs, assemble_dataflow, expand_self, instances_and_bindings,
-                                  is_legacy_profile)
+from profile_lib.assemble import assemble_configs, assemble_dataflow, expand_self, instances_and_bindings
 from profile_lib.layout import PACKAGE_MANIFEST, Layout
 from profile_lib.matrix import MAP_DIR, package_cases, strip_comments, tree_cases
 from profile_lib.modules import check_module, module_from_driver
-from profile_lib.schema import ProfileError, load_driver_file, load_robot, load_site
+from profile_lib.schema import ProfileError, is_module_description, load_driver_file, load_robot, load_site
 from profile_lib.types import load_types
 from render import load_profiles, render_outputs
 
@@ -146,18 +145,21 @@ def bringup(text):
     return dict(line.split("=", 1) for line in text.splitlines() if line and not line.startswith("#"))
 
 
-# --- every existing profile: the old path, unchanged ---
+# --- every existing profile: unchanged, and rendered as before ---
 
 def test_legacy_profiles_unchanged():
-    # every robot of the render matrix is a legacy profile (sensors.lidar [+ sensors.imu], no pipeline), so render.py
-    # renders it as before; the bytes are pinned by test_render_matrix.test_tree_renders_match_baseline (and
-    # test_package_renders_are_snapshotted with NAV_TEST_PACKAGES_DIR) against tests/render_baseline/<BASELINE>/
+    # every robot of the render matrix is still an old-format profile (sensors.lidar [+ sensors.imu], their drivers
+    # old-format, no pipeline): nothing in them had to change for the assembler, which renders them as the template
+    # renderer did -- the bytes are pinned by test_render_matrix.test_render_outputs_equal_baseline against
+    # tests/render_baseline/<BASELINE>/ (and by test_package_renders_are_snapshotted with NAV_TEST_PACKAGES_DIR)
     d = os.environ.get("NAV_TEST_PACKAGES_DIR")
     for c in tree_cases() + (package_cases(d) if d else []):
         layout = Layout(REPO, os.path.join(d, c.package), "/nonexistent-ws") if c.package else Layout(REPO)
         robot, _ = load_profiles(layout, c.robot, None)
         assert robot["pipeline"] == {} and set(robot["sensors"]) == {"lidar", "imu"}, c
-        assert is_legacy_profile(robot, layout), c
+        for k in ("lidar", "imu"):
+            if robot["sensors"][k] is not None:
+                assert not is_module_description(layout.driver(robot["sensors"][k]["driver"])[0]), (c, k)
 
 
 # --- a profile without sensors.lidar ---
@@ -436,7 +438,7 @@ def test_pipeline_typo_fails_in_every_flow(tmp_path):
 
 def test_profile_pipeline_equal_to_the_defaults_renders_as_today(tmp_path):
     layout = make_pkg(tmp_path, None, {"localization": "lio3d_hdl", "mapper": "super_lio_map"}, robot="tracer_p")
-    assert not is_legacy_profile(profiles(layout, "tracer_p")[0], layout)
+    assert profiles(layout, "tracer_p")[0]["pipeline"]          # a pipeline: given, equal to the defaults
     want = render_files(Layout(REPO, None, str(tmp_path / "ws0")), "tracer_mini")
     got = render_files(layout, "tracer_p")
     assert sorted(got) == sorted(want)

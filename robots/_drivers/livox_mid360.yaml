@@ -12,7 +12,7 @@ config:                           # gen/lidar.json = default <- from_profile
     MID360.host_net_info.imu_data_ip: sensors.lidar.network.host_ip
     "Mid360s.host_net_info[*].host_ip": sensors.lidar.network.host_ip
     "lidar_configs[0].ip": sensors.lidar.network.lidar_ip
-node:                             # the dataflow node block; its id is @LIDAR@ in tools/profile/templates/dataflow_common.yml
+node:                             # the dataflow node block; its id is @LIDAR@ in the other drivers' blocks
   id: livox
   path: ../../build/modules/drivers/livox_driver/livox_dora_driver
   env:

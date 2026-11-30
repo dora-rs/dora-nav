@@ -1,6 +1,7 @@
 """A separate IMU (sensors.imu), the lidar driver's point_format, and @IMU@ in the dataflow template (Hunter SE plan 1,
 Task 1.2). Profiles are the Tracer's robot.yaml with fields changed, written to tmp_path; derivations are checked
-through render_configs' _derive_* functions until the IMU driver exists (Task 1.4 renders imu.json end to end)."""
+through the template renderer's _derive_* functions (legacy_derive.py, the oracle of profile_lib/derive.py) and through
+render_configs end to end."""
 import math
 import os
 
@@ -8,7 +9,8 @@ import pytest
 import yaml
 
 from profile_lib.geometry import compose, inverse
-from profile_lib.render_configs import _derive_hdl, _derive_super_lio, render_configs
+from legacy_derive import _derive_hdl, _derive_super_lio
+from profile_lib.render_configs import render_configs
 from profile_lib.render_dataflow import render_dataflow
 from profile_lib.schema import ProfileError, load_driver, load_robot, load_site
 

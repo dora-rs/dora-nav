@@ -1,5 +1,5 @@
 # The mapper of the mapping flow: super_lio alone saves the point-cloud map on a graceful stop (no restart_policy:
-# a restart would drop the map being built). Block of tools/profile/templates/dataflow_mapping.yml.
+# a restart would drop the map being built).
 module: super_lio_map
 role: mapper
 contract: {localization: 1}

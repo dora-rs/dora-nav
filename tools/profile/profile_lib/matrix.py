@@ -1,14 +1,17 @@
 """The render test matrix (nav modules P1a, Task 1): every robot x site x flow the tree renders today, plus the two
 robot packages outside the tree. A snapshot is one directory per case holding that case's rendered files, normalized so
 that two snapshots of the same renderer are byte-identical on any machine (render id, absolute roots); compare_dirs
-tells which files differ. tests/render_baseline/<BASELINE>/ is the snapshot of the tree's cases (db066e4: after the
-U-turn commits, which wire the replan / phase / plan_info ports and the Ackermann-only pure_pursuit keys)."""
+tells which files differ, a dataflow (*.gen.yml) compared without its comments (decision 2: render.py assembles from the
+module descriptions since P1b Task 6, and the banner names those). tests/render_baseline/<BASELINE>/ is the snapshot of
+the tree's cases by the template renderer (db066e4: after the U-turn commits, which wire the replan / phase / plan_info
+ports and the Ackermann-only pure_pursuit keys)."""
 import os
 import re
 import shutil
 from collections import namedtuple
 
 from .layout import Layout
+from .render_dataflow import DATAFLOW_SUFFIX
 from .schema import ProfileError
 
 Case = namedtuple("Case", "robot site flow package")   # package: None (a robot of the tree) or the package dir name
@@ -100,12 +103,25 @@ def _tree_files(root):
     return {os.path.relpath(os.path.join(d, f), root) for d, _, fs in os.walk(root) for f in fs}
 
 
+def _content(path):
+    """What compare_dirs compares of one file: a dataflow's text without comments (decision 2: the banner names the
+    renderer's sources, render ids aside), any other file's bytes."""
+    with open(path, "rb") as f:
+        data = f.read()
+    return strip_comments(data.decode("utf-8")) if path.endswith(DATAFLOW_SUFFIX) else data
+
+
 def compare_dirs(a, b):
-    """One line per file that differs (missing on one side, or other content); [] when the two are the same."""
+    """One line per file that differs (missing on one side, or other content; dataflows without their comments); []
+    when the two are the same. ValueError when a or b is no directory or holds no file (that compares as nothing)."""
+    for d in (a, b):
+        if not os.path.isdir(d):
+            raise ValueError("%s: no such snapshot directory" % d)
+        if not _tree_files(d):
+            raise ValueError("%s: an empty snapshot (no file in it)" % d)
     fa, fb = _tree_files(a), _tree_files(b)
     out = ["only in %s: %s" % (a, f) for f in sorted(fa - fb)] + ["only in %s: %s" % (b, f) for f in sorted(fb - fa)]
     for f in sorted(fa & fb):
-        with open(os.path.join(a, f), "rb") as x, open(os.path.join(b, f), "rb") as y:
-            if x.read() != y.read():
-                out.append("differs: %s" % f)
+        if _content(os.path.join(a, f)) != _content(os.path.join(b, f)):
+            out.append("differs: %s" % f)
     return out

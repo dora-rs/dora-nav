@@ -2,7 +2,9 @@
 """Render snapshots of the test matrix, and their comparison (profile_lib/matrix.py).
 
   render_matrix.py snapshot --out DIR [--packages-dir DIR]    the tree's cases (+ the package cases with a dir)
-  render_matrix.py compare A B                                exit 1 when the two snapshot directories differ"""
+  render_matrix.py compare A B                                exit 1 when the two snapshot directories differ,
+                                                              2 when one is missing or empty (dataflows are
+                                                              compared without their comments)"""
 import argparse
 import os
 import sys
@@ -25,7 +27,11 @@ def main(argv=None):
     c.add_argument("b")
     args = ap.parse_args(argv)
     if args.cmd == "compare":
-        diffs = compare_dirs(args.a, args.b)
+        try:
+            diffs = compare_dirs(args.a, args.b)
+        except ValueError as e:
+            print("render_matrix.py: %s" % e, file=sys.stderr)
+            return 2
         print("\n".join(diffs) if diffs else "same")
         return 1 if diffs else 0
     with tempfile.TemporaryDirectory(prefix="render_matrix_") as ws:

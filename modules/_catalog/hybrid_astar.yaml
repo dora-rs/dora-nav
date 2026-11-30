@@ -1,5 +1,5 @@
-# Global planner for ackermann robots (Hybrid A*). Block of tools/profile/templates/dataflow_common.yml (the node id stays astar_planner; the binary is
-# render_configs._PLANNERS['ackermann']).
+# Global planner for ackermann robots (Hybrid A*). The node id stays astar_planner (the planner's node id in every
+# dataflow); the binary is render_configs._PLANNERS['ackermann'].
 module: hybrid_astar
 role: path_source
 flows: [nav]

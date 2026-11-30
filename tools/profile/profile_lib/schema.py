@@ -349,9 +349,7 @@ def _seed(v):
     return v
 
 
-# modules.<name> entries that tune no module (the assembler and render_configs skip them as tunings): modules.sim2d is
-# the simulator's realism (SIM2D_SPEC), validated by load_robot and read by render_configs._render_sim2d only
-NOT_MODULE_TUNINGS = ("sim2d",)
+SIM2D_TUNING = "sim2d"      # modules.sim2d: the simulator's realism (SIM2D_SPEC), read by render_configs._render_sim2d
 
 # modules.sim2d (optional): realism of the 2D simulator used by L2 (sim2d_dora, SimConfig in sim2d.h). Both groups
 # absent = the ideal sim (exact pose, instant actuators), as every robot had before; only the keys given are written
@@ -391,6 +389,11 @@ def validate_sim2d(value, fail):
         fail("", "expected a mapping, got %r" % (value,))
     out = _validate(SIM2D_SPEC, value, "", fail)
     return {k: v for k, v in out.items() if v is not None}
+
+
+# modules.<name> entries that tune no module: name -> its validator (value, fail) -> the value load_robot keeps. The
+# assembler skips them as tunings (assemble._check_tuning_names); load_robot validates them.
+NOT_MODULE_TUNINGS = {SIM2D_TUNING: validate_sim2d}
 
 
 # studio.model is validated by its own sub-spec, applied only when present
@@ -644,10 +647,11 @@ def load_robot(path):
             # real obstacle next to the body still stops the robot
             fail("obstacles.self_filter_margin", "expected 0 <= self_filter_margin < base.stop_zone_margin (%g m), got %g"
                  % (zone, m))
-    if "sim2d" in p["modules"]:
-        def sfail(field, reason):
-            fail("modules.sim2d" + ("." + field if field else ""), reason)
-        p["modules"]["sim2d"] = validate_sim2d(p["modules"]["sim2d"], sfail)
+    for name, validate in NOT_MODULE_TUNINGS.items():
+        if name in p["modules"]:
+            def sfail(field, reason, name=name):
+                fail("modules.%s%s" % (name, "." + field if field else ""), reason)
+            p["modules"][name] = validate(p["modules"][name], sfail)
     model = p["studio"].get("model")
     if model is not None:
         def mfail(field, reason):

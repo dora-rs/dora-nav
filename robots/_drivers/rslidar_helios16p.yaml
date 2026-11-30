@@ -12,7 +12,7 @@ config:                           # gen/lidar.json = default <- from_profile
     "lidar[0].driver.host_address": sensors.lidar.network.host_ip
     "lidar[0].driver.msop_port": sensors.lidar.network.msop_port
     "lidar[0].driver.difop_port": sensors.lidar.network.difop_port
-node:                             # the dataflow node block; its id is @LIDAR@ in tools/profile/templates/dataflow_common.yml
+node:                             # the dataflow node block; its id is @LIDAR@ in the other drivers' blocks
   id: rslidar
   path: ../../build/modules/drivers/rslidar_sdk/rslidar_dora_node
   args: "@GEN@/lidar.json"

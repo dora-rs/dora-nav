@@ -122,12 +122,14 @@ def bringup(text):
     return out
 
 
-# --- a scratch copy of the repository's inputs (profiles, drivers, module defaults, templates) ---
+# --- a scratch copy of the repository's inputs (profiles, drivers, module descriptions and defaults, port types, the
+# bridge's template) ---
 
 @pytest.fixture
 def repo(tmp_path):
     root = tmp_path / "repo"
-    for rel in ("robots", "sites", "contracts", os.path.join("tools", "profile", "templates")):
+    for rel in ("robots", "sites", "contracts", os.path.join("tools", "profile", "templates"),
+                os.path.join("modules", "_catalog"), "types"):
         shutil.copytree(os.path.join(REPO, rel), str(root / rel))
     for dirpath, dirnames, _ in os.walk(os.path.join(REPO, "modules")):
         if os.path.basename(dirpath) == "config":

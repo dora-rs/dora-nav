@@ -1,7 +1,10 @@
-"""The Dora dataflow assembled from module descriptions (spec 10; nav modules P1a, Task 8; P1b, Task 2).
+"""The Dora dataflow and the node configs assembled from module descriptions (spec 10; nav modules P1a, Tasks 8-9;
+P1b, Tasks 2-6): render.py's only render path. render_dataflow.render_dataflow, render_configs.render_configs and
+render_mapping_configs forward here (spec 15); the old template renderer's output is the render baseline
+(tests/render_baseline/<matrix.BASELINE>/), which every profile of the render matrix still renders, comments aside.
 
-assemble_dataflow gives the dataflow render_dataflow renders from its template -- the same text once comments are
-stripped (decision 2) -- built from:
+plan works out what one flow runs, for both renders (Plan): the sensor instances and slot bindings, the module of each
+role, the chassis, the port table. assemble_dataflow builds the dataflow from:
   - the module chosen for each role (the profile's pipeline:, else default_pipeline): modules/_catalog/<name>.yaml;
   - the spine, fixed by the core: modules/_catalog/spine/{navcmd,goal_resume,cmd_gate,nav_logger}.yaml;
   - the sensor instances of the profile's sensors table (instances_and_bindings), bound to the slots the modules
@@ -14,16 +17,15 @@ Each description is taken as the robot sees it (modules.resolve_when: its kinema
 role; inside a role in the description's order. {port: ...} inputs are resolved and type-checked (wiring) -- sensor
 slot ports by the consuming module's own bindings (pipeline.bindings) --, the black box (spine.logger) gets the chosen
 modules' `observe` inputs before its own, an optional one only when its port has a producer (decision 3; the rule is in
-modules.py), then the graph (render_dataflow._check_graph) and the safety rules (wiring.check_safety) are checked.
+modules.py), then the graph (render_dataflow._check_graph) and the safety rules (wiring.check_safety) are checked. The
+banner names the profiles, the drivers and the module descriptions the dataflow was assembled from.
 
-assemble_configs does the same for the gen/ config files (render_configs / render_mapping_configs): each module's
-`config` entries (tuning name -> node, gen, default | build, derive, from_profile, extra_defaults), the new-format
-sensors' entries, the old-format drivers' configs and sim2d (with the profile's modules.sim2d, which tunes no module:
-schema.NOT_MODULE_TUNINGS).
+assemble_configs does the same for the gen/ config files: each module's `config` entries (tuning name -> node, gen,
+default | build, derive, from_profile, extra_defaults), the new-format sensors' entries, the old-format drivers' configs
+and sim2d (with the profile's modules.sim2d, which tunes no module: schema.NOT_MODULE_TUNINGS).
 
-render_dataflow / render_configs call these for a profile the templates cannot render (is_legacy_profile); render.py
-switches to them for every profile in P1b Task 6. `pipeline`, when given, replaces the profile's pipeline: (tests).
-Nothing here writes a file or reads os.environ; equal inputs give equal text."""
+`pipeline`, when given, replaces the profile's pipeline: (tests). Nothing here writes a file or reads os.environ; equal
+inputs give equal text."""
 import copy
 import json
 import math
@@ -41,10 +43,10 @@ from .render_configs import (_PLANNERS, _apply, _comment, _merge, _parse_cfg_pat
                              _render_driver, _render_sim2d, _robot_file, _ros_params,
                              check_abs_dir, check_imu_source, check_point_format, planner_for)
 from .bundles import LEGACY_KEYS, pin_site, placeholder, resolve_site, site_needs
-from .render_dataflow import (DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN_DIR, ID_RE, NAME_RE, NAV_LOGGER_PATH, NODE_KEYS,
-                              _absolute_template_line, _check_graph, _driver, _emit_node, _fill, _node_block, _placed,
-                              _scalar, _site_file, check_names, load_drivers, nav_api_node, nav_log_dir, nav_logger_env,
-                              nav_logger_path, nav_port_env, node_path)
+from .render_dataflow import (ASSEMBLED, DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN_DIR, ID_RE, NAV_LOGGER_PATH,
+                              NODE_KEYS, _check_graph, _driver, _emit_node, _fill, _node_block, _placed, _scalar,
+                              _site_file, check_implemented, check_names, load_drivers, nav_api_node, nav_log_dir,
+                              nav_log_env, nav_logger_path, nav_port_env, node_path)
 from .schema import NOT_MODULE_TUNINGS, PIPELINE_ROLES, ProfileError, is_module_description
 from .types import load_types
 from .wiring import check_safety, collect_ports, resolve_inputs
@@ -61,11 +63,10 @@ LOGGER_ROLE_PORTS = {"localization.state": "refine_state", "localization.trust":
 SPINE_MODULES = {"spine.navcmd": "navcmd", "spine.resume": "goal_resume", "spine.gate": "cmd_gate",
                  "spine.logger": "nav_logger"}
 GATEWAY = "spine.gateway"
-ASSEMBLED = "the assembled dataflow"      # _check_graph's name for a node no file owns (every node has an owner)
 _OBSERVED_ROLES = {"localization", "mapper"}   # their modules' LOGGER_ROLE_PORTS
-_DRIVER_FIELDS = (("lidar", "sensors.lidar.driver"), ("chassis", "chassis.driver"), ("imu", "sensors.imu.driver"))
 _LEGACY_KINDS = {"lidar": "lidar3d", "imu": "imu"}   # the instances an old-format driver may fill, and their kind
 _CLOUD_TYPE_RE = re.compile(r"cloud\.([A-Za-z0-9_]+)/v1")
+_CORE_PATH_RE = re.compile(r"\.\./\.\./(\S+)\s*$")     # a core node's path relative to apps/<apps_dir>/
 
 # one node of the result: its node dict (checked by _check_graph / check_safety), its text, role, the file and field
 # that set its id, the driver description it comes from (or None), (Module, index, raw node) of a description's node
@@ -80,28 +81,6 @@ def default_pipeline(robot):
 
 
 # --- the sensor instances and their slots (spec 8.4, 8.5) ---
-
-def is_legacy_profile(robot, layout):
-    """True for a profile today's renderer renders from its templates: sensors.lidar and the optional sensors.imu, each
-    with an old-format driver, no other sensor, no pipeline:. Every robot of the render matrix is one. A driver name
-    that is no file name, or a lookup error, counts as legacy, so the templates' render reports it as before."""
-    sensors = robot["sensors"]
-    if robot.get("pipeline") or sensors.get("lidar") is None:
-        return False
-    if any(v is not None for k, v in sensors.items() if k not in _LEGACY_KINDS):
-        return False
-    layout = as_layout(layout)
-    for k in _LEGACY_KINDS:
-        s = sensors.get(k)
-        if s is None or not isinstance(s.get("driver"), str) or not NAME_RE.fullmatch(s["driver"]):
-            continue
-        try:
-            if is_module_description(layout.driver(s["driver"])[0]):
-                return False
-        except ProfileError:
-            continue
-    return True
-
 
 def _pipeline_of(robot, pipeline):
     """The pipeline a flow is assembled with: the argument when given, else the profile's pipeline: ({} = today)."""
@@ -273,20 +252,8 @@ def legacy_instances(robot, layout):
     instances `lidar`, kind lidar3d, and `imu`; slot lidar3d -> lidar, slot imu -> imu or else lidar), with today's
     ProfileErrors first: a driver not implemented."""
     layout = as_layout(layout)
-    drivers = load_drivers(robot, layout, chassis=False)
-    _check_implemented(robot, drivers)
+    check_implemented(robot, load_drivers(robot, layout, chassis=False))
     return instances_and_bindings(robot, layout, load_types(layout.roots()), {})
-
-
-def _check_implemented(robot, drivers):
-    rfile = _robot_file(robot)
-    for kind, field in _DRIVER_FIELDS:
-        if kind not in drivers:
-            continue
-        d, dfile = drivers[kind]
-        if not d["implemented"]:
-            raise ProfileError("%s: %s: driver %s is not implemented (%s: implemented: false)"
-                               % (rfile, field, d["name"], dfile))
 
 
 def _ctx_drivers(instances):
@@ -498,6 +465,79 @@ def _chassis_module(layout, d, dfile, chassis_id, chosen, flow):
     return module_from_driver(d, dfile, layout.driver(d["name"])[1], "chassis", chassis_id)
 
 
+class Plan:
+    """What one flow of a profile runs (spec 10 step 1), worked out once for both renders (assemble_dataflow,
+    assemble_configs): the sensor instances and the pipeline-wide slot bindings (instances_and_bindings), the module of
+    each of the flow's roles in ORDER, each carrying the bindings it runs with (chosen: _select), the sensors that take
+    part, and whether the flow has a chassis (nav; localization and mapping only when a chosen module reads
+    chassis.odom, then listen-only). The chassis's driver and module and the port table are built on first use
+    (chassis_driver, chassis_module, ports): a configs-only render that wires no port never loads the chassis driver,
+    and the dataflow checks the chassis's node block before the module is made from it (a bad block is reported as
+    such, as before)."""
+
+    def __init__(self, robot, layout, flow, types, pipeline, instances, bindings):
+        self.robot, self.layout, self.flow = robot, layout, flow
+        self.types, self.pipeline, self.instances, self.bindings = types, pipeline, instances, bindings
+        self.chosen = _select(layout, robot, flow, pipeline, bindings, types, instances)
+        self.listen = listens(self.chosen, flow)
+        self.has_chassis = flow == "nav" or self.listen
+        self.sensors = {k: m for k, m in instances.items() if flow in m["flows"]}
+        self._driver = self._module = self._ports = None
+
+    def for_flow(self, flow):
+        """The plan of another flow of the same profile: the same instances and bindings, that flow's modules."""
+        return Plan(self.robot, self.layout, flow, self.types, self.pipeline, self.instances, self.bindings)
+
+    def chassis_driver(self):
+        """(driver description, its file) of the chassis; None in a flow without one."""
+        if self.has_chassis and self._driver is None:
+            self._driver = _driver("chassis", self.robot, self.layout)
+        return self._driver
+
+    def chassis_module(self):
+        """The chassis driver as a module (_chassis_module); None in a flow without one."""
+        if self.has_chassis and self._module is None:
+            d, dfile = self.chassis_driver()
+            self._module = _chassis_module(self.layout, d, dfile, self.robot["chassis"]["node_id"], self.chosen,
+                                           self.flow)
+        return self._module
+
+    def modules(self):
+        """The chosen modules in ORDER, then the chassis's (the flow's non-sensor modules)."""
+        return [m for _, m in self.chosen] + ([self.chassis_module()] if self.has_chassis else [])
+
+    def ports(self):
+        """{port: wiring.Port}: the role ports of modules(), the slot ports of the sensors bound in this flow."""
+        if self._ports is None:
+            self._ports = collect_ports(self.modules(), self.sensors, self._slots(self.bindings))
+        return self._ports
+
+    def ports_for(self, m):
+        """The ports module m's inputs resolve against: ports(), its sensor slot ports by m's own bindings
+        (pipeline.bindings) when it has any."""
+        b = m.get("_bindings")
+        if b is None or b is self.bindings:
+            return self.ports()
+        own = {k: v for k, v in self.ports().items() if not k.startswith("sensor.")}
+        own.update(collect_ports([], self.sensors, self._slots(b)))
+        return own
+
+    def _slots(self, bindings):
+        return {slot: inst for slot, inst in bindings.items() if inst in self.sensors}
+
+
+def plan(robot, layout, flow, pipeline=None):
+    """The Plan of one flow of a profile. pipeline: as assemble_dataflow (None: the profile's pipeline:). Every
+    pipeline entry is checked whatever the flow (_select); another flow's plan: Plan.for_flow."""
+    if flow not in FLOWS:
+        raise ProfileError("--flow: expected one of %s, got %r" % (", ".join(FLOWS), flow))
+    layout = as_layout(layout)
+    types = load_types(layout.roots())
+    pipeline = _pipeline_of(robot, pipeline)
+    instances, bindings = instances_and_bindings(robot, layout, types, pipeline)
+    return Plan(robot, layout, flow, types, pipeline, instances, bindings)
+
+
 def chassis_consumers(chosen, flow):
     """The modules of `chosen` ([(role, Module)]) with an input on the port chassis.odom in this flow (an optional
     input counts: the module runs with the odometry when the chassis is there)."""
@@ -570,39 +610,17 @@ def _plain(value):
 
 
 def emit_node(node):
-    """The node as dataflow text, in render_dataflow._emit_node's style (flow inputs / outputs); strings quoted by
-    decision 2 (_plain)."""
-    lines = ["  - id: %s" % node["id"]]
-    for key in NODE_KEYS[1:]:
-        if key not in node:
-            continue
-        value = node[key]
-        if key == "env":
-            lines.append("    env:")
-            lines += ["      %s: %s" % (k, _plain(v)) for k, v in value.items()]
-        elif key == "inputs":
-            lines.append("    inputs:")
-            for k, v in value.items():
-                if isinstance(v, dict):
-                    v = "{%s}" % ", ".join("%s: %s" % (kk, _plain(vv)) for kk, vv in v.items())
-                else:
-                    v = _plain(v)
-                lines.append("      %s: %s" % (k, v))
-        elif key == "outputs":
-            lines.append("    outputs: [%s]" % ", ".join(value))
-        else:
-            lines.append("    %s: %s" % (key, _plain(value)))
-    return "\n".join(lines)
+    """A description node as dataflow text: render_dataflow._emit_node, strings quoted by decision 2 (_plain)."""
+    return _emit_node(node, _plain)
 
 
 def _place(layout, robot, m, path):
-    """A description node's path as the dataflow gets it: the core catalog's paths relative to apps/<apps_dir>/
-    (../../...) absolute in a workspace, as the template's lines (_absolute_template_line); a package's, and a
-    new-format driver description's (the driver convention), by node_path."""
+    """A description node's path as the dataflow gets it: the core catalog's, relative to apps/<apps_dir>/
+    (../../<path in the tree>), absolute (<core>/<path in the tree>) in a workspace, any other as written; a package's,
+    and a new-format driver description's (the driver convention), by node_path."""
     if m.get("_core") and not m.get("_driver_desc"):
-        if not layout.external:
-            return path
-        return _absolute_template_line(layout.core, "path: " + path)[len("path: "):]
+        g = _CORE_PATH_RE.match(path) if layout.external else None
+        return os.path.join(layout.core, g.group(1)) if g else path
     return node_path(layout, m["_root"], path, robot["apps_dir"])
 
 
@@ -695,15 +713,14 @@ def _check_sources(entries, flow):
 # --- the dataflow ---
 
 def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None, pipeline=None, map_origin=None):
-    """The dataflow of render_dataflow(robot, site, repo, flow=..., map_dir=..., log_dir=...) assembled from the module
+    """The dataflow of one flow of a profile (render_dataflow's text, without the render id), assembled from the module
     descriptions; the profile's pipeline: (or the argument) chooses modules (roles not given: default_pipeline) and
-    binds slots. For a legacy profile the same text as today's render once comments are stripped, and a ProfileError
-    where today's render gives one (the same message for the profile, driver and argument errors render_dataflow
-    checks). Flow placeholders of the descriptions: @FLOW_MODE@ (the flow), @MAP_OUT@ (map_dir in the mapping flow, else
-    ""), @MAP_ORIGIN@ (map_origin = (x, y, yaw_deg), the mapping start pose in the future map frame, mapping only;
-    "0,0,0" when not given). A flow whose selected module consumes chassis.odom (localization, mapping) also has the
-    chassis node, listen-only: its dora/ inputs only."""
-    # the checks before any node, in render_dataflow's order and words
+    binds slots. Every profile of the render matrix gives the baseline's text, comments aside, and a refused case the
+    message the template renderer gave (tests/pre_switch.py). Flow placeholders of the descriptions: @FLOW_MODE@ (the
+    flow), @MAP_OUT@ (map_dir in the mapping flow, else ""), @MAP_ORIGIN@ (map_origin = (x, y, yaw_deg), the mapping
+    start pose in the future map frame, mapping only; "0,0,0" when not given). A flow whose selected module consumes
+    chassis.odom (localization, mapping) also has the chassis node, listen-only: its dora/ inputs only."""
+    # the checks before any node, in the template renderer's order and words
     if flow not in FLOWS:
         raise ProfileError("--flow: expected one of %s, got %r" % (", ".join(FLOWS), flow))
     nav = flow == "nav"
@@ -711,8 +728,7 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
     rfile = _robot_file(robot)
     layout = as_layout(repo)
     origin = origin_text(map_origin, flow)
-    drivers = load_drivers(robot, layout, chassis=nav)
-    _check_implemented(robot, drivers)
+    check_implemented(robot, load_drivers(robot, layout, chassis=nav))
     if flow == "mapping":
         if site is not None:
             raise ProfileError("--site: a mapping render has no site")
@@ -724,10 +740,10 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
         if log_dir is not None:
             check_abs_dir(log_dir, "--log-dir")
 
-    # instances and bindings; the old-format blocks as today (_node_block's placeholders, _placed), in today's order
-    types = load_types(layout.roots())
-    pipeline = _pipeline_of(robot, pipeline)
-    instances, bindings = instances_and_bindings(robot, layout, types, pipeline)
+    # what the flow runs (instances, bindings, the chosen modules); the old-format blocks as the template renderer
+    # wrote them (_node_block's placeholders, _placed), the IMU's before the lidar's
+    p = plan(robot, layout, flow, pipeline)
+    instances, bindings = p.instances, p.bindings
     chassis_id = robot["chassis"]["node_id"]
     subst = {"@GEN@": GEN_DIR}
     if "lidar" in instances:                 # @LIDAR@ / @IMU@ of an old-format block: as today
@@ -745,38 +761,23 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
             d = m["_driver"]
             legacy[inst] = _placed(layout, robot, d, _node_block(inst, d, m["_file"], m["nodes"][0]["id"], subst))
     gateway = nav_api_node(robot, layout) if nav else ""
-
-    # the modules, the chassis, the ports: the sensors that take part in the flow; sensor slot ports by each module's
-    # own bindings (pipeline.bindings)
-    chosen = _select(layout, robot, flow, pipeline, bindings, types, instances)
-    modules = [m for _, m in chosen]
-    listen = listens(chosen, flow)          # localization / mapping with a module on chassis.odom: a listening chassis
-    has_chassis = nav or listen
-    if listen:
-        drivers["chassis"] = _driver("chassis", robot, layout)
-        _check_implemented(robot, {"chassis": drivers["chassis"]})
-        subst["@CHASSIS@"] = chassis_id
-    if has_chassis:
-        chassis_d, chassis_file = drivers["chassis"]
+    listen = p.listen                       # localization / mapping with a module on chassis.odom: a listening chassis
+    if p.has_chassis:                       # its node block is checked before the module is made from it
+        chassis_d, chassis_file = p.chassis_driver()
+        if listen:
+            check_implemented(robot, {"chassis": (chassis_d, chassis_file)})
+            subst["@CHASSIS@"] = chassis_id
         block = _node_block("chassis", chassis_d, chassis_file, chassis_id, subst)
         legacy["chassis"] = _placed(layout, robot, chassis_d, listen_only(block) if listen else block)
+
+    # the modules (the chassis's last), the sensors that take part in the flow, the site's pinned map bundles, the
+    # ports (sensor slot ports by each module's own bindings: Plan.ports_for)
     roles = FLOW_ROLES[flow] | ({"chassis"} if listen else set())
-    if has_chassis:
-        chassis_m = _chassis_module(layout, chassis_d, chassis_file, chassis_id, chosen, flow)
-        modules.append(chassis_m)
-    sensors = {k: m for k, m in instances.items() if flow in m["flows"]}
+    modules, sensors = p.modules(), p.sensors
     res = resolve_site(site, site and _site_file(site), modules + list(sensors.values()), flow)
-    ports = collect_ports(modules, sensors, {s: i for s, i in bindings.items() if i in sensors})
+    ports = p.ports()
 
-    def ports_of(m):
-        b = m.get("_bindings")
-        if b is None or b is bindings:
-            return ports
-        own = {k: v for k, v in ports.items() if not k.startswith("sensor.")}
-        own.update(collect_ports([], sensors, {s: i for s, i in b.items() if i in sensors}))
-        return own
-
-    # placeholders of the descriptions, as the template's: @NAV_LOGGER@ by flow, absolute into a workspace
+    # placeholders of the descriptions: @NAV_LOGGER@ by flow (nav_logger_path), absolute into a workspace
     logger_path = nav_logger_path(robot) if nav else NAV_LOGGER_PATH
     if layout.external:
         logger_path = os.path.join(layout.core, "apps", "common", "nav_logger.py")
@@ -788,8 +789,7 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
         if pcd is not None:
             dsubst["@MAP_PCD@"] = pcd
         dsubst.update({placeholder(t): d for t, d in res["resources"].items()})     # the pinned map bundles
-        d = log_dir or nav_log_dir(robot)
-        log_env = d if nav_logger_env(d) else None
+        log_env = nav_log_env(log_dir or nav_log_dir(robot))
 
     # every module of the flow in ORDER (the sensors in the profile's order; None: the gateway's place)
     placed = []
@@ -799,11 +799,11 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
         if role == "sensor":
             placed += [(role, m) for m in sensors.values()]
         elif role == "chassis":
-            placed.append((role, chassis_m))
+            placed.append((role, p.chassis_module()))
         elif role == GATEWAY:
             placed.append((role, None))
         else:
-            placed += [(r, m) for r, m in chosen if r == role]
+            placed += [(r, m) for r, m in p.chosen if r == role]
 
     entries = []
     for role, m in placed:
@@ -817,11 +817,11 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
             entries.append(_Entry(block, _emit_node(block), role, owner[0], owner[1], m["_file"], None))
         else:
             for i, raw in enumerate(m["nodes"]):
-                n = _expand(layout, robot, m, i, raw, ports_of(m), flow, module_subst(m, flow, dsubst))
-                if role == "spine.navcmd":       # NAV_COMMAND_PORT / NAV_API_PORT lines (only non-default ports)
-                    ports_env = dict(line.strip().split(": ", 1) for line in nav_port_env(robot).splitlines())
+                n = _expand(layout, robot, m, i, raw, p.ports_for(m), flow, module_subst(m, flow, dsubst))
+                if role == "spine.navcmd":       # NAV_COMMAND_PORT / NAV_API_PORT (only non-default ports)
+                    ports_env = nav_port_env(robot)
                     if ports_env:
-                        n["env"] = dict(n.get("env") or {}, **{k: json.loads(v) for k, v in ports_env.items()})
+                        n["env"] = dict(n.get("env") or {}, **ports_env)
                 if role == "spine.logger":       # path (@NAV_LOGGER@) above; env and inputs here
                     if log_env is not None:
                         n["env"] = dict(n.get("env") or {}, NAV_LOG_DIR=log_env)
@@ -835,11 +835,11 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
                     owner = (rfile, "sensors.%s" % m["_instance"])      # the id is the profile's instance name
                 entries.append(_Entry(n, emit_node(n), role, owner[0], owner[1], None, (m, i, raw)))
 
-    # the banner: render_dataflow's, the template line replaced by the descriptions used
+    # the banner: the sources (profiles, drivers, module descriptions), how to run it, what it can move
     name = robot["dataflow_name"] if nav else "%s-%s" % (robot["dataflow_name"], flow)
     srcs = "robots/%s/robot.yaml and sites/%s/site.yaml" % (robot["robot"], site["site"]) if site else \
         "robots/%s/robot.yaml" % robot["robot"]
-    dfiles = [m["_file"] for m in sensors.values()] + ([chassis_file] if has_chassis else [])
+    dfiles = [m["_file"] for m in sensors.values()] + ([chassis_file] if p.has_chassis else [])
     banner = [
         "# Generated by tools/profile/render.py from %s; do not edit." % srcs,
         "# Change the profiles, the drivers (%s)" % ", ".join(dfiles),
@@ -848,7 +848,10 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
         "# Run from this directory (nodes use paths relative to it): dora start %s%s --name %s  (or autostart.sh)"
         % (name, DATAFLOW_SUFFIX, name),
     ]
-    if not nav:
+    if nav:
+        banner.append("# The base is NOT armed at start: the chassis node only listens and cmd_gate outputs zero "
+                      "until a person arms both (tools/nav_ctl.py arm).")
+    else:
         banner[-1] = banner[-1].replace("  (or autostart.sh)", "")
         banner.append("# The %s flow has no chassis and no planner: the car is driven by the RC remote only." % flow
                       if not listen else
@@ -866,7 +869,7 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
     owners.update({e.node["id"]: (e.file, e.id_field) for e in entries if e.driver is not None})
     _check_graph(text, owners, {e.node["id"]: e.driver for e in entries if e.driver is not None}, ASSEMBLED)
     nodes = [dict(e.node, _file=e.driver or e.file) for e in entries]
-    check_safety(nodes, {e.node["id"]: e.role for e in entries}, chassis_id if has_chassis else None, ports)
+    check_safety(nodes, {e.node["id"]: e.role for e in entries}, chassis_id if p.has_chassis else None, ports)
     return text
 
 
@@ -931,8 +934,9 @@ def _entry_config(m, key, e, ctx, robot, site, where):
 
 def _check_tuning_names(robot, chosen):
     """modules.<name> must be the tuning name of a config entry (one with a default file) of a chosen module, or one of
-    schema.NOT_MODULE_TUNINGS (modules.sim2d: the simulator's realism, read by _render_sim2d): today's errors -- the
-    other planner's name gets the planner message."""
+    schema.NOT_MODULE_TUNINGS (modules.sim2d: the simulator's realism, read by _render_sim2d). The other planner's name
+    gets the template renderer's planner message; any other name lists the chosen modules' tuning names (the template
+    renderer listed every core module's, the other planner's included)."""
     known = {k for _, m in chosen for k, e in (m.get("config") or {}).items() if "default" in e}
     mine = _PLANNERS[robot["kinematics"]["type"]][0]
     for name in sorted(robot["modules"]):
@@ -945,25 +949,15 @@ def _check_tuning_names(robot, chosen):
                            % (_robot_file(robot), name, ", ".join(sorted(known))))
 
 
-def _flow_ports(robot, layout, flow, pipeline, bindings, types, instances):
-    """The ports with a producer in this flow's dataflow: the modules selected for it, the sensors that take part, and
-    the chassis (the nav flow's, or the listen-only one when a selected module consumes chassis.odom)."""
-    chosen = _select(layout, robot, flow, pipeline, bindings, types, instances)
-    modules = [m for _, m in chosen]
-    if flow == "nav" or listens(chosen, flow):
-        d, dfile = _driver("chassis", robot, layout)
-        modules.append(_chassis_module(layout, d, dfile, robot["chassis"]["node_id"], chosen, flow))
-    sensors = {k: m for k, m in instances.items() if flow in m["flows"]}
-    return collect_ports(modules, sensors, {s: i for s, i in bindings.items() if i in sensors})
-
-
 def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=None, map_origin=None):
-    """The node configs {file name in gen/: dict} of render_configs(robot, site, env, repo) (nav: the nav flow's modules;
-    localization: the union of the modules selected in the nav and localization flows) or render_mapping_configs(robot,
-    repo, map_dir) (mapping: the modules selected in the mapping flow, the sensors' and the drivers'), built from the module descriptions, the new-format sensors' config entries and the old-format drivers'
-    configs; pipeline as assemble_dataflow. For a legacy profile equal to today's render, and a ProfileError where
-    today's gives one. Each module's derivations read the slots it is bound to (pipeline.bindings). A gen/ file
-    written twice is an error. The profile is not changed."""
+    """The node configs {file name in gen/: dict} of a render (render_configs, render_mapping_configs): nav: the nav
+    flow's modules; localization: the union of the modules selected in the nav and localization flows; mapping: the
+    modules selected in the mapping flow; each with the sensors' and the drivers' configs. Built from the module
+    descriptions' config entries, the new-format sensors' and the old-format drivers' configs; pipeline as
+    assemble_dataflow. Every profile of the render matrix gives the baseline's files, and a refused case the template
+    renderer's message (tests/pre_switch.py). Each module's derivations read the slots it is bound to
+    (pipeline.bindings); port_wired reads the ports of the rendered flow (Plan.ports). A gen/ file written twice is an
+    error. The profile is not changed."""
     if flow not in FLOWS:
         raise ProfileError("--flow: expected one of %s, got %r" % (", ".join(FLOWS), flow))
     robot = copy.deepcopy(robot)
@@ -973,22 +967,21 @@ def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=
         check_abs_dir(map_dir, "--map-dir")
         site = None
     layout = as_layout(repo)
-    types = load_types(layout.roots())
-    pipeline = _pipeline_of(robot, pipeline)
-    instances, bindings = instances_and_bindings(robot, layout, types, pipeline)    # also check_imu_source
     cfg_flows = {"nav": ["nav"], "localization": ["nav", "localization"], "mapping": ["mapping"]}[flow]
+    plans = [plan(robot, layout, cfg_flows[0], pipeline)]      # (instances_and_bindings: also check_imu_source)
+    plans += [plans[0].for_flow(f) for f in cfg_flows[1:]]
+    instances, bindings = plans[0].instances, plans[0].bindings
     chosen = []                              # the modules of those flows, each once (the first flow's order)
-    for f in cfg_flows:
-        chosen += [(r, m) for r, m in _select(layout, robot, f, pipeline, bindings, types, instances)
-                   if all(m["module"] != x["module"] for _, x in chosen)]
+    for q in plans:
+        chosen += [(r, m) for r, m in q.chosen if all(m["module"] != x["module"] for _, x in chosen)]
     sensors = [("sensor", m) for m in instances.values()
                if not m.get("_legacy") and any(f in m["flows"] for f in cfg_flows)]
-    listen = mapping and listens(chosen, flow)    # the mapping flow's listen-only chassis has its config too
+    listen = mapping and plans[-1].listen    # the mapping flow's listen-only chassis has its config too
     res = resolve_site(site, site and _site_file(site), [m for _, m in chosen + sensors], flow)
-    if not mapping:          # the mapping render reads only the mapper's tuning, as today
+    if not mapping:          # the mapping render reads only the mapper's tuning, as before
         _check_tuning_names(robot, chosen + sensors)
     files, by = {}, {}
-    wired = _LazyPorts(lambda: _flow_ports(robot, layout, flow, pipeline, bindings, types, instances))
+    wired = _LazyPorts(plans[-1].ports)      # the rendered flow's (the last one)
 
     def add(gen, doc, where):
         if gen in files:
@@ -1017,13 +1010,10 @@ def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=
 
 def _bundle_modules(robot, layout, flows, pipeline=None):
     """The chosen modules of these flows and the new-format sensors that take part: what a map bundle is pinned for."""
-    types = load_types(layout.roots())
-    pipeline = _pipeline_of(robot, pipeline)
-    instances, bindings = instances_and_bindings(robot, layout, types, pipeline)
-    out = []
+    out, p = [], None
     for flow in flows:
-        out += [m for _, m in _select(layout, robot, flow, pipeline, bindings, types, instances)]
-        out += [m for m in instances.values() if not m.get("_legacy") and flow in m["flows"]]
+        p = plan(robot, layout, flow, pipeline) if p is None else p.for_flow(flow)
+        out += [m for _, m in p.chosen] + [m for m in p.sensors.values() if not m.get("_legacy")]
     return out
 
 

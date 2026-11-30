@@ -1,34 +1,45 @@
 """Node configs assembled from module descriptions (profile_lib/assemble.py assemble_configs, nav modules P1a
-Task 9): for every robot, site and flow of the render matrix they equal render_configs / render_mapping_configs, an
-error where today's render gives one, and every derived key stays protected from modules.<tuning name>."""
+Task 9, P1b Task 6): for every robot, site and flow of the render matrix they equal the render baseline
+tests/render_baseline/<BASELINE>/ (made by the template renderer's render_configs / render_mapping_configs at db066e4),
+a profile variant changes them exactly as it did then, a refused case gets the message it got then (pre_switch.py),
+and every derived key stays protected from modules.<tuning name>."""
 import copy
+import difflib
 import os
 
 import pytest
 
+import pre_switch
 import test_golden_configs as golden
+from legacy_derive import _DERIVE
 from profile_lib import derive
 from profile_lib.assemble import _select, assemble_configs, default_pipeline, legacy_ctx
 from profile_lib.layout import Layout
-from profile_lib.matrix import MAP_DIR, package_cases, tree_cases
-from profile_lib.render_configs import _DERIVE, _MODULES, _PLANNERS, dumps_config, render_configs, \
-    render_mapping_configs
+from profile_lib.matrix import BASELINE, MAP_DIR, case_dirname, normalize_text, package_cases, tree_cases
+from profile_lib.render_configs import _MODULES, _PLANNERS, dumps_config, render_configs
 from profile_lib.schema import ProfileError, load_robot, load_site
 from profile_lib.types import load_types
 from render import load_profiles
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 TREE = sorted({(c.robot, c.site) for c in tree_cases() if c.flow == "nav"})
+BASELINE_DIR = os.path.join(REPO, "tests", "render_baseline", BASELINE)
+NOT_CONFIGS = {"bridge.json", "bringup.env"}      # gen/ files of a render that render_bridge / render_bringup_env write
+
+
+def _packages():
+    """(packages dir, pre-switch snapshot of their cases) when NAV_TEST_PACKAGES_DIR and NAV_TEST_PACKAGES_BASELINE are
+    both set (test_assemble_dataflow._packages)."""
+    d, b = os.environ.get("NAV_TEST_PACKAGES_DIR"), os.environ.get("NAV_TEST_PACKAGES_BASELINE")
+    return (os.path.expanduser(d), os.path.expanduser(b)) if d and b else (None, None)
 
 
 def _cases():
-    d = os.environ.get("NAV_TEST_PACKAGES_DIR")
-    return tree_cases() + (package_cases(d) if d else [])
+    return tree_cases() + package_cases(_packages()[0])
 
 
 def _layout(case):
-    d = os.environ.get("NAV_TEST_PACKAGES_DIR")
-    package = os.path.join(os.path.expanduser(d), case.package) if case.package else None
+    package = os.path.join(_packages()[0], case.package) if case.package else None
     return Layout(REPO, package, "/nonexistent-workspace" if package else None)
 
 
@@ -39,37 +50,45 @@ def _call(fn, *args, **kw):
         return e
 
 
-def today(robot, site, layout, flow):
-    if flow == "mapping":
-        return _call(render_mapping_configs, robot, layout, MAP_DIR)
-    return _call(render_configs, robot, site, {}, layout)
-
-
 def assembled(robot, site, layout, flow, **kw):
     return _call(assemble_configs, robot, site, {}, layout, flow=flow,
                  map_dir=MAP_DIR if flow == "mapping" else None, **kw)
 
 
-def both(layout, robot, site, flow, **kw):
-    return (today(copy.deepcopy(robot), copy.deepcopy(site), layout, flow),
-            assembled(copy.deepcopy(robot), copy.deepcopy(site), layout, flow, **kw))
+def texts(files, layout):
+    """{gen/ file: its bytes as render.py writes them, roots as matrix.normalize_text writes them}."""
+    roots = {"@CORE@": REPO, "@PKG@": layout.package}
+    return {name: normalize_text(dumps_config(name, doc), roots) for name, doc in files.items()}
+
+
+def baseline_configs(case):
+    """{gen/ file: text} of a case in the baseline, without bridge.json and bringup.env."""
+    d = os.path.join(_packages()[1] if case.package else BASELINE_DIR, case_dirname(case), "gen")
+    out = {}
+    for name in sorted(set(os.listdir(d)) - NOT_CONFIGS):
+        with open(os.path.join(d, name)) as f:
+            out[name] = f.read()
+    return out
 
 
 def _same(want, got):
-    if isinstance(want, ProfileError):
-        assert isinstance(got, ProfileError), "today's render refuses (%s); the assembler gave %s" % (want, sorted(got))
-        return
-    assert not isinstance(got, ProfileError), "today's render works; the assembler refuses: %s" % got
+    assert not isinstance(got, ProfileError), "the baseline renders; the assembler refuses: %s" % got
     assert sorted(got) == sorted(want)
     for name in want:
-        assert dumps_config(name, got[name]) == dumps_config(name, want[name]), name
+        assert got[name] == want[name], name
+
+
+def delta(a, b):
+    return [ln for ln in difflib.unified_diff(a.splitlines(), b.splitlines(), lineterm="", n=0)
+            if not ln.startswith(("---", "+++"))]
 
 
 @pytest.mark.parametrize("case", _cases(), ids=str)
-def test_assembled_configs_equal_render_configs(case):
+def test_assembled_configs_equal_baseline(case):
     layout = _layout(case)
     robot, site = load_profiles(layout, case.robot, None if case.flow == "mapping" else case.site)
-    _same(*both(layout, robot, site, case.flow))
+    got = assembled(robot, site, layout, case.flow)
+    _same(baseline_configs(case), got if isinstance(got, ProfileError) else texts(got, layout))
 
 
 def test_matrix_covers_all_three_flows():
@@ -102,28 +121,27 @@ def test_lidar_without_imu_needs_separate_imu():
         r["sensors"]["imu"] = None
     for flow in ("nav", "localization", "mapping"):
         robot, site = _patched("sensor_rig_helios_wit", None if flow == "mapping" else "garage_20261121", no_imu)
-        want, got = both(REPO, robot, site, flow)
-        assert isinstance(want, ProfileError) and isinstance(got, ProfileError)
-        assert str(got) == str(want)
+        got = assembled(robot, site, REPO, flow)
+        assert isinstance(got, ProfileError), sorted(got)
+        assert str(got) == pre_switch.CONFIG_ERRORS["rig without imu %s" % flow]
 
 
 def test_mapping_needs_an_absolute_map_dir():
     robot, _ = load_profiles(REPO, "tracer_mini", None)
     for bad in (None, "relative/dir", "/a\nb"):
-        want = _call(render_mapping_configs, copy.deepcopy(robot), REPO, bad)
         got = _call(assemble_configs, copy.deepcopy(robot), None, {}, REPO, flow="mapping", map_dir=bad)
-        assert isinstance(want, ProfileError) and isinstance(got, ProfileError) and str(got) == str(want), bad
+        assert isinstance(got, ProfileError) and str(got) == pre_switch.CONFIG_ERRORS["mapping map_dir %r" % bad], bad
 
 
 def test_mapping_ignores_tuning_of_modules_it_does_not_run():
-    # today's mapping render reads only modules.super_lio; the other keys are not looked at
+    # the mapping render reads only modules.super_lio (as the template renderer did); the other keys are not looked at
     def tune(r):
         r["modules"]["pure_pursuit"] = {"lookahead_dist": 0.7}
         r["modules"]["nope"] = {"x": 1}
     robot, _ = _patched("tracer_mini", None, tune)
-    want, got = both(REPO, robot, None, "mapping")
-    _same(want, got)
-    assert not isinstance(got, ProfileError)
+    got = assembled(robot, None, REPO, "mapping")
+    case = [c for c in tree_cases() if c.robot == "tracer_mini" and c.flow == "mapping"][0]
+    _same(baseline_configs(case), got if isinstance(got, ProfileError) else texts(got, Layout(REPO)))
 
 
 def test_unknown_flow_is_an_error():
@@ -155,7 +173,8 @@ def owned_keys(layout, robot, site):
 
 
 def test_derived_keys_are_today_s_derived_keys():
-    """The descriptions derive exactly the keys render_configs._DERIVE protects, with the same source fields."""
+    """The descriptions derive exactly the keys the template renderer's _DERIVE (legacy_derive) protected, with the
+    same source fields."""
     layout = Layout(REPO)
     for robot_name, site_name in TREE:
         robot, site = load_profiles(REPO, robot_name, site_name)
@@ -211,10 +230,8 @@ def test_pinned_override_messages(patch, field, instead):
     msg = str(e.value)
     assert "robots/tracer_mini/robot.yaml" in msg and field in msg, msg
     assert "is derived from the profile; set" in msg and instead in msg, msg
-    # and it is today's message
-    with pytest.raises(ProfileError) as t:
-        render_configs(golden.tracer_with(**patch), site, {}, REPO)
-    assert msg == str(t.value)
+    # and it is the template renderer's message
+    assert msg == pre_switch.CONFIG_ERRORS["override %s" % field]
 
 
 @pytest.mark.parametrize("patch,field", [
@@ -249,13 +266,12 @@ def test_tuning_the_other_planner_is_the_planner_message():
     site = load_site(golden.SITE)
     with pytest.raises(ProfileError, match="this robot's planner is astar_planner") as e:
         assemble_configs(golden.tracer_with(modules__hybrid_astar={"x": 1}), site, {}, REPO)
-    with pytest.raises(ProfileError) as t:
-        render_configs(golden.tracer_with(modules__hybrid_astar={"x": 1}), site, {}, REPO)
-    assert str(e.value) == str(t.value)
+    assert str(e.value) == pre_switch.CONFIG_ERRORS["other planner tracer"]
     robot, site2 = load_profiles(REPO, "hunter_se", "area_3p2x4p6_20261127")
     robot["modules"]["astar_planner"] = {"x": 1}
-    with pytest.raises(ProfileError, match="this robot's planner is hybrid_astar"):
+    with pytest.raises(ProfileError, match="this robot's planner is hybrid_astar") as e:
         assemble_configs(robot, site2, {}, REPO)
+    assert str(e.value) == pre_switch.CONFIG_ERRORS["other planner hunter"]
 
 
 def test_pipeline_choice_selects_the_configs():
@@ -284,18 +300,25 @@ def _merge(dst, patch):
 
 
 @pytest.mark.parametrize("robot,site", [("tracer_mini", "garage_20261121"), ("hunter_se", "area_3p2x4p6_20261127")])
-@pytest.mark.parametrize("patch", [
-    {"base": {"stop_zone_margin": 0.2, "plan_clearance": 0.1}},
-    {"kinematics": {"max_reverse": 0.2}},                                  # a differential car's min_vx (W6)
-    {"obstacles": {"angle_min": -2.0, "angle_max": 2.0}},
+@pytest.mark.parametrize("pid,patch", [
+    ("margins", {"base": {"stop_zone_margin": 0.2, "plan_clearance": 0.1}}),
+    ("max-reverse", {"kinematics": {"max_reverse": 0.2}}),                 # a differential car's min_vx (W6)
+    ("obstacle-angles", {"obstacles": {"angle_min": -2.0, "angle_max": 2.0}}),
 ], ids=["margins", "max-reverse", "obstacle-angles"])
 @pytest.mark.parametrize("flow", ["nav", "localization"])
-def test_plan4_config_fields(robot, site, patch, flow):
+def test_plan4_config_fields(robot, site, pid, patch, flow):
+    # the variant changes the baseline case's files exactly as the template renderer's render_configs did
+    case = [c for c in tree_cases() if c.robot == robot and c.flow == flow][0]
     r, s = load_profiles(REPO, robot, site)
+    base = texts(assembled(copy.deepcopy(r), s, REPO, flow), Layout(REPO))
+    _same(baseline_configs(case), base)
     _merge(r, patch)
-    want, got = both(REPO, r, s, flow)
-    assert not isinstance(want, ProfileError), want
-    _same(want, got)
+    got = assembled(r, s, REPO, flow)
+    assert not isinstance(got, ProfileError), got
+    got = texts(got, Layout(REPO))
+    assert sorted(got) == sorted(base)
+    assert {k: delta(base[k], got[k]) for k in sorted(base) if base[k] != got[k]} == \
+        pre_switch.CONFIG_DELTAS["%s %s %s" % (robot, pid, flow)]
 
 
 def test_xyzi_lidar_is_refused_like_today(tmp_path):
@@ -304,9 +327,9 @@ def test_xyzi_lidar_is_refused_like_today(tmp_path):
     site = load_site(os.path.join(REPO, "sites", "garage_20261121", "site.yaml"))
     for flow in ("nav", "mapping"):
         s = None if flow == "mapping" else site
-        want, got = both(layout, robot, s, flow)
-        assert isinstance(want, ProfileError) and "declares point_format XYZI" in str(want), want
-        assert isinstance(got, ProfileError) and str(got) == str(want), (str(got), str(want))
+        got = assembled(copy.deepcopy(robot), s, layout, flow)
+        assert isinstance(got, ProfileError) and "declares point_format XYZI" in str(got), got
+        assert str(got) == pre_switch.CONFIG_ERRORS["xyzi %s" % flow], str(got)
 
 
 # --- the U-turn (db066e4): Ackermann-only defaults, modules.sim2d, the planner's tuning ---
@@ -316,33 +339,48 @@ def _block_values(m, key):
     return {tuple(b["when"]["kinematics"]): b["values"] for b in m["config"][key].get("extra_defaults") or []}
 
 
-def test_ackermann_defaults_are_render_configs_copy():
-    # U6: the pure_pursuit description carries ACKERMANN_DEFAULTS["pure_pursuit"] verbatim (until Task 6 makes
-    # render_configs a forward and the copy in render_configs goes)
+def _case_of(robot, flow):
+    return [c for c in tree_cases() if c.robot == robot and c.flow == flow][0]
+
+
+def test_ackermann_defaults_are_the_template_renderers():
+    # U6: the pure_pursuit description is the one source of the Ackermann-only keys; they are the template renderer's
+    # render_configs.ACKERMANN_DEFAULTS (pre_switch), values and Python types alike, and no other description has any
     from profile_lib.modules import load_module
-    from profile_lib.render_configs import ACKERMANN_DEFAULTS
-    m = load_module(Layout(REPO), "pure_pursuit", load_types([REPO]))
+    types = load_types([REPO])
+    m = load_module(Layout(REPO), "pure_pursuit", types)
     got = _block_values(m, "pure_pursuit")
-    want = ACKERMANN_DEFAULTS["pure_pursuit"]
+    want = pre_switch.ACKERMANN_DEFAULTS["pure_pursuit"]
     assert list(got) == [("ackermann",)]
     assert got[("ackermann",)] == want
     assert {k: type(v) for k, v in got[("ackermann",)].items()} == {k: type(v) for k, v in want.items()}
-    assert set(ACKERMANN_DEFAULTS) == {"pure_pursuit"}      # no other module has Ackermann-only keys to copy
+    catalog = os.path.join(REPO, "modules", "_catalog")
+    names = [os.path.splitext(f)[0] for d in (catalog, os.path.join(catalog, "spine")) for f in sorted(os.listdir(d))
+             if f.endswith(".yaml")]
+    configs = {n: load_module(Layout(REPO), n, types).get("config") or {} for n in names}
+    with_extra = {n for n, c in configs.items() if any(e.get("extra_defaults") for e in c.values())}
+    assert with_extra == set(pre_switch.ACKERMANN_DEFAULTS) == {"pure_pursuit"}
 
 
 @pytest.mark.parametrize("flow", ["nav", "localization"])
 def test_ackermann_keys_tunable_through_the_assembler(flow):
     robot, site = load_profiles(REPO, "hunter_se", "area_3p2x4p6_20261127")
+    base = texts(assembled(copy.deepcopy(robot), site, REPO, flow), Layout(REPO))
+    _same(baseline_configs(_case_of("hunter_se", flow)), base)
     robot["modules"]["pure_pursuit"] = dict(robot["modules"].get("pure_pursuit") or {}, cusp_dwell_s=0.8,
                                             replan_at_cusp=False, final_heading_replans=1)
-    want, got = both(REPO, robot, site, flow)
-    _same(want, got)
+    got = assembled(copy.deepcopy(robot), site, REPO, flow)
+    assert not isinstance(got, ProfileError), got
     pp = got["pure_pursuit.json"]
     assert (pp["cusp_dwell_s"], pp["replan_at_cusp"], pp["final_heading_replans"], pp["publish_phase"]) == \
         (0.8, False, 1, True)
+    got = texts(got, Layout(REPO))       # and the files change exactly as the template renderer's did
+    assert {k: delta(base[k], got[k]) for k in sorted(base) if base[k] != got[k]} == \
+        pre_switch.CONFIG_DELTAS["hunter_se ackermann-tuning %s" % flow]
     robot["modules"]["pure_pursuit"]["cusp_latch"] = 1          # a number where the default is true/false
-    want, got = both(REPO, robot, site, flow)
-    assert isinstance(got, ProfileError) and str(got) == str(want), (got, want)
+    got = assembled(robot, site, REPO, flow)
+    assert isinstance(got, ProfileError), got
+    assert str(got) == pre_switch.CONFIG_ERRORS["hunter_se ackermann key of another kind %s" % flow]
     assert "modules.pure_pursuit.cusp_latch: expected true/false" in str(got)
 
 
@@ -350,18 +388,17 @@ def test_ackermann_keys_tunable_through_the_assembler(flow):
 def test_differential_naming_an_ackermann_key_is_refused_by_the_assembler(key):
     robot, site = load_profiles(REPO, "tracer_mini", "garage_20261121")
     robot["modules"]["pure_pursuit"] = dict(robot["modules"].get("pure_pursuit") or {}, **{key: True})
-    want, got = both(REPO, robot, site, "nav")
+    got = assembled(robot, site, REPO, "nav")
     assert isinstance(got, ProfileError), sorted(got)
     assert str(got) == "%s: modules.pure_pursuit.%s: only an Ackermann robot (kinematics.type: ackermann) has this " \
                        "key" % ("robots/tracer_mini/robot.yaml", key)
-    assert str(got) == str(want)
+    assert str(got) == pre_switch.CONFIG_ERRORS["ackermann key on a differential robot %s" % key]
 
 
 def test_differential_configs_have_no_ackermann_keys():
-    from profile_lib.render_configs import ACKERMANN_DEFAULTS
     robot, site = load_profiles(REPO, "tracer_mini", "garage_20261121")
     pp = assemble_configs(robot, site, {}, REPO)["pure_pursuit.json"]
-    assert not set(ACKERMANN_DEFAULTS["pure_pursuit"]) & set(pp)
+    assert not set(pre_switch.ACKERMANN_DEFAULTS["pure_pursuit"]) & set(pp)
 
 
 def test_hunter_change_penalty_flows_through_modules_hybrid_astar():
@@ -376,11 +413,17 @@ SIM2D_REALISM = {"actuator": {"latency_s": 0.1, "steer_zero_at_stop": True, "v_g
 
 @pytest.mark.parametrize("robot,site", TREE)
 def test_sim2d_realism_equal_through_the_assembler(robot, site):
+    # the realism groups change sim2d.json exactly as the template renderer's render_configs did, nothing else
     r, s = load_profiles(REPO, robot, site)
+    base = texts(assembled(copy.deepcopy(r), s, REPO, "nav"), Layout(REPO))
+    _same(baseline_configs(_case_of(robot, "nav")), base)
     r["modules"]["sim2d"] = copy.deepcopy(SIM2D_REALISM)
-    want, got = both(REPO, r, s, "nav")
-    _same(want, got)
+    got = assembled(r, s, REPO, "nav")
+    assert not isinstance(got, ProfileError), got
     assert {k: got["sim2d.json"][k] for k in SIM2D_REALISM} == SIM2D_REALISM
+    got = texts(got, Layout(REPO))
+    assert {k: delta(base[k], got[k]) for k in sorted(base) if base[k] != got[k]} == \
+        pre_switch.CONFIG_DELTAS["%s sim2d-realism nav" % robot]
 
 
 def test_new_format_profile_keeps_its_sim2d_realism(tmp_path):
@@ -394,8 +437,7 @@ def test_new_format_profile_keeps_its_sim2d_realism(tmp_path):
     layout = make_pkg(tmp_path, None, {"localization": "lio3d_hdl", "mapper": "super_lio_map"}, robot="tracer_p",
                       patch=realism)
     robot, site = load_profiles(layout, "tracer_p", "garage_20261121")
-    from profile_lib.assemble import is_legacy_profile
-    assert not is_legacy_profile(robot, layout)
+    assert robot["pipeline"]                  # a profile with a pipeline:, not one of the baseline's
     sim = assemble_configs(robot, site, {}, layout)["sim2d.json"]
     assert {k: sim[k] for k in SIM2D_REALISM} == SIM2D_REALISM
     assert json.loads(render_files(layout, "tracer_p")["gen/sim2d.json"])["pose_error"] == SIM2D_REALISM["pose_error"]

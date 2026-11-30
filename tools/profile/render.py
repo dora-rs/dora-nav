@@ -4,8 +4,9 @@
 render.py --robot NAME --flow mapping --map-dir DIR [--map-origin X,Y,YAW_DEG] [--repo DIR] [--package DIR --workspace DIR]
 render.py --robot NAME --site NAME --flow localization [--log-dir DIR] [--repo DIR] [--package DIR --workspace DIR]
 
-Renders robots/<robot>/robot.yaml and sites/<site>/site.yaml (with robots/_drivers/, the module defaults and
-tools/profile/templates/) into apps/<apps_dir>/ of the repository:
+Renders robots/<robot>/robot.yaml and sites/<site>/site.yaml (with robots/_drivers/, the module descriptions
+modules/_catalog/ and their default configs, and tools/profile/templates/bridge.json) into apps/<apps_dir>/ of the
+repository, assembled from the descriptions (profile_lib/assemble.py):
   <dataflow_name>.gen.yml   the Dora dataflow; run it from apps/<apps_dir>/ with --name <dataflow_name>
   gen/<config>              every node's config (hdl.json, super_lio.yaml, ..., chassis.json, lidar.json)
   gen/bridge.json           the viz bridge config
@@ -13,14 +14,16 @@ tools/profile/templates/) into apps/<apps_dir>/ of the repository:
 All are generated files: git-ignored, never edited. The dataflow's banner ("# render id: <id>") and bringup.env
 (RENDER_ID=<id>) carry the same render id: 16 hex digits of a sha256 over every file of the render (without the id).
 
---flow          nav (the default: everything above), mapping or localization. Neither of the last two has a chassis, a
-                planner or a controller (the car is driven by its RC remote), and neither writes bringup.env:
+--flow          nav (the default: everything above), mapping or localization. Neither of the last two has a planner
+                or a controller (the car is driven by its RC remote), nor a chassis that can move (only a listening
+                one when a module there reads its odometry), and neither writes bringup.env:
   mapping       no --site (none exists before a map is made); needs --map-dir DIR, absolute: super_lio saves
                 DIR/map.pcd when dora stops the dataflow gracefully, nav_logger writes DIR/log. Writes
-                <dataflow_name>-mapping.gen.yml and gen/{lidar.json, imu.json (a separate IMU), super_lio_mapping.yaml}.
+                <dataflow_name>-mapping.gen.yml and the configs of the mapping flow's modules and sensors (with the
+                default modules: gen/{lidar.json, imu.json (a separate IMU), super_lio_mapping.yaml}).
   localization  needs --site; --log-dir DIR (absolute) is nav_logger's NAV_LOG_DIR (default: nav_logger's own).
-                Writes <dataflow_name>-localization.gen.yml and the node configs and bridge.json of the nav render.
-                Not with --configs-only.
+                Writes <dataflow_name>-localization.gen.yml, the node configs of the nav and localization flows'
+                modules (with the default modules: those of the nav render) and bridge.json. Not with --configs-only.
 --map-origin    --flow mapping only: X,Y,YAW_DEG (metres, degrees), the pose the mapping starts at in the map frame being made
                 (default 0,0,0); modules take it as @MAP_ORIGIN@ in their node environment.
 --configs-only  the node configs and bridge.json only (no dataflow, no bringup.env); a driver that is not
@@ -55,10 +58,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from profile_lib.render_configs import dumps_config, render_configs, render_mapping_configs  # noqa: E402
+from profile_lib.render_configs import dumps_config  # noqa: E402
 from profile_lib.render_dataflow import (DATAFLOW_SUFFIX, DECLARED_ENV, FLOWS, GEN_DIR, NAME_RE, check_names,  # noqa: E402
-                                         load_drivers, render_bridge, render_bringup_env, render_dataflow)
-from profile_lib.assemble import assemble_configs, is_legacy_profile, pin_site_for  # noqa: E402
+                                         load_drivers, render_bridge, render_bringup_env, with_render_id)
+from profile_lib.assemble import assemble_configs, assemble_dataflow, pin_site_for  # noqa: E402
 from profile_lib.layout import Layout, as_layout  # noqa: E402
 from profile_lib.schema import ProfileError, load_robot, load_site  # noqa: E402
 
@@ -146,8 +149,9 @@ def render_outputs(repo, robot_name, site_name, env, configs_only=False, out_dir
                    log_dir=None, map_origin=None):
     """One render, nothing written yet: (directory of the configs, [(path, text)] in the order write_outputs renames
     them, render id). ProfileError on any profile error. out_dir: configs-only output somewhere else than gen/.
-    flow "mapping" / "localization": see render_dataflow; no bringup.env, and mapping has no site (site_name None)
-    and writes only the configs it needs (render_mapping_configs)."""
+    The dataflow and the node configs are assembled from the module descriptions (assemble_dataflow, assemble_configs);
+    flow "mapping" / "localization": see render_dataflow.render_dataflow; no bringup.env, and mapping has no site
+    (site_name None) and writes only the configs its flow needs."""
     robot, site = load_profiles(repo, robot_name, site_name)
     check_names(robot)
     nav = flow == "nav"
@@ -156,13 +160,7 @@ def render_outputs(repo, robot_name, site_name, env, configs_only=False, out_dir
         site = pin_site_for(robot, site, repo, ["nav"] if nav else ["nav", flow])
     app = as_layout(repo).apps(robot["apps_dir"])     # the tree's apps/<apps_dir>/, or the workspace's
     gen = os.path.abspath(out_dir) if out_dir is not None else os.path.join(app, GEN_DIR)
-    if flow == "mapping":
-        if is_legacy_profile(robot, repo):
-            raw = render_mapping_configs(robot, repo, map_dir)
-        else:                                    # the assembler also takes the mapping origin
-            raw = assemble_configs(robot, None, {}, repo, flow="mapping", map_dir=map_dir, map_origin=map_origin)
-    else:
-        raw = render_configs(robot, site, env, repo)
+    raw = assemble_configs(robot, site, env, repo, flow=flow, map_dir=map_dir, map_origin=map_origin)
     configs = {name: dumps_config(name, value) for name, value in raw.items()}
     if flow != "mapping":
         configs["bridge.json"] = dumps_config("bridge.json", render_bridge(robot, site, env, repo))
@@ -170,13 +168,13 @@ def render_outputs(repo, robot_name, site_name, env, configs_only=False, out_dir
     kw = dict(flow=flow, map_dir=map_dir, log_dir=log_dir, map_origin=map_origin)
     named = {GEN_DIR + "/" + name: text for name, text in configs.items()}   # names relative to apps/<apps_dir>/
     if not configs_only:
-        named[dataflow] = render_dataflow(robot, site, repo, **kw)
+        named[dataflow] = assemble_dataflow(robot, site, repo, **kw)
         if nav:
             named[GEN_DIR + "/bringup.env"] = render_bringup_env(robot, repo)
     rid = compute_render_id(named)
     files = []
     if not configs_only:          # first and last: a set renamed only in part shows as two different ids
-        files.append((os.path.join(app, dataflow), render_dataflow(robot, site, repo, render_id=rid, **kw)))
+        files.append((os.path.join(app, dataflow), with_render_id(named[dataflow], rid)))
     files += [(os.path.join(gen, name), configs[name]) for name in sorted(configs)]
     if not configs_only and nav:
         files.append((os.path.join(gen, "bringup.env"), render_bringup_env(robot, repo, render_id=rid)))

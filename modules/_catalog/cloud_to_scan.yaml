@@ -1,4 +1,4 @@
-# Obstacle scan: the robot-frame point cloud cut into a 2D scan (tools/profile/templates/dataflow_common.yml).
+# Obstacle scan: the robot-frame point cloud cut into a 2D scan.
 module: cloud_to_scan
 role: obstacle
 contract: {sensor: 1}

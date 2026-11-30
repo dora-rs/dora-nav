@@ -172,9 +172,11 @@ def write_exe(path, text):
 
 
 def scratch_repo(root):
-    """What render.py reads, copied: the profiles, the drivers, tools/profile, every module's config/ directory."""
+    """What render.py reads, copied: the profiles, the drivers, tools/profile, the module descriptions and the port
+    types, every module's config/ directory."""
     ignore = shutil.ignore_patterns("__pycache__", ".pytest_cache")
-    for rel in ("robots", "sites", "contracts", os.path.join("tools", "profile")):   # contracts/: versions.yaml (R1)
+    for rel in ("robots", "sites", "contracts", os.path.join("tools", "profile"), os.path.join("modules", "_catalog"),
+                "types"):   # contracts/: versions.yaml (R1)
         shutil.copytree(REPO / rel, root / rel, ignore=ignore)
     for dirpath, dirnames, _ in os.walk(REPO / "modules"):
         if os.path.basename(dirpath) == "config":

@@ -158,7 +158,7 @@
   - 由档案拥有的物理参数不能调：凡是 `derive` 或 `from_profile` 写的键（车体轮廓、停车区、速度上限、外参、地图、网络……），调它就报错，信息是 `… is derived from the profile; set <字段> instead`。
 - 合并顺序：`default ← modules.<名字>（只有可调的键）← derive / from_profile（最后写，覆盖一切）`。
 - 单元测试：对每个核心模块描述，试着在 `modules.*` 里调它派生的每个键，都必须被拒绝。
-- `modules.sim2d` 不是模块的调参，是 2D 仿真的真实度（`schema.SIM2D_SPEC`），原样写进 `gen/sim2d.json`；装配器和 render_configs 一样跳过它。
+- `modules.sim2d` 不是模块的调参，是 2D 仿真的真实度（`schema.SIM2D_SPEC`），原样写进 `gen/sim2d.json`；装配器不把它当调参（`schema.NOT_MODULE_TUNINGS`）。
 
 ### 运动学条件（`when`）
 

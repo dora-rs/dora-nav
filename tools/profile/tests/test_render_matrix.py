@@ -1,8 +1,10 @@
-"""The render matrix and the baseline renders, tests/render_baseline/<BASELINE>/ (nav modules P1a, Task 1)."""
+"""The render matrix and the baseline renders, tests/render_baseline/<BASELINE>/ (nav modules P1a, Task 1; P1b Task 6:
+render.py assembles from the module descriptions and still renders the baseline, dataflows compared without comments)."""
 import os
 
 import pytest
 
+import render_matrix
 from profile_lib.matrix import (BASELINE, compare_dirs, normalize_text, package_cases, snapshot, strip_comments, tree_cases)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -23,9 +25,43 @@ def test_strip_comments():
     assert strip_comments("# a\n  x: 1   # note\n\n  y: \"1\"\n") == "  x: 1\n  y: \"1\"\n"
 
 
-def test_tree_renders_match_baseline(tmp_path):            # P1a changes no render
+def test_render_outputs_equal_baseline(tmp_path):
+    # every tree case through render.py's render_outputs (the assembler since P1b Task 6): the baseline's files, a
+    # dataflow's comments (its banner) aside
     snapshot(REPO, tree_cases(), str(tmp_path / "snap"), None, str(tmp_path / "ws"))
     assert compare_dirs(os.path.join(REPO, "tests", "render_baseline", BASELINE), str(tmp_path / "snap")) == []
+
+
+def _write(root, files):
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    return str(root)
+
+
+def test_compare_strips_comments_of_dataflows_only(tmp_path):
+    a = _write(tmp_path / "a", {"c/x.gen.yml": "# banner a\nnodes:\n  - id: x   # note\n",
+                                "c/gen/f.yaml": "# header a\nk: 1\n", "c/gen/same.json": "{}\n"})
+    b = _write(tmp_path / "b", {"c/x.gen.yml": "# banner b\n# render id: 0123456789abcdef\nnodes:\n  - id: x\n",
+                                "c/gen/f.yaml": "k: 1\n", "c/gen/same.json": "{}\n"})
+    assert compare_dirs(a, b) == ["differs: c/gen/f.yaml"]            # a config's bytes, comments included
+    (tmp_path / "b" / "c" / "x.gen.yml").write_text("nodes:\n  - id: y\n")
+    assert compare_dirs(a, b) == ["differs: c/gen/f.yaml", "differs: c/x.gen.yml"]
+
+
+def test_compare_refuses_missing_dirs(tmp_path, capsys):
+    good = _write(tmp_path / "good", {"c/gen/f.json": "{}\n"})
+    (tmp_path / "empty" / "c").mkdir(parents=True)            # a directory, but no file in it
+    missing, empty = str(tmp_path / "missing"), str(tmp_path / "empty")
+    for a, b, bad in ((good, missing, missing), (missing, good, missing), (good, empty, empty), (empty, good, empty)):
+        with pytest.raises(ValueError) as e:
+            compare_dirs(a, b)
+        assert bad in str(e.value), str(e.value)
+    assert render_matrix.main(["compare", good, missing]) == 2
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and missing in err and "render_matrix.py" in err, err
+    assert render_matrix.main(["compare", good, good]) == 0
 
 
 def test_package_renders_are_snapshotted(tmp_path):

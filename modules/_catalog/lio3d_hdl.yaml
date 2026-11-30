@@ -1,5 +1,5 @@
 # The 3D localization chain: LIO odometry (super_lio) + NDT map matching (hdl) + fusion, relocalization and trust.
-# Nodes are the blocks of tools/profile/templates/dataflow_common.yml / dataflow_localization.yml (ids, order, keys).
+# Its nodes are the nav and localization dataflows' localization nodes (ids, order, keys as the render baseline).
 module: lio3d_hdl
 role: localization
 contract: {localization: 1}

@@ -8,7 +8,7 @@ implemented: true
 config:                           # gen/imu.json = default <- sensors.imu.params
   default: modules/drivers/wit_imu_dora/config/hwt9073_default.json
   required_params: [port]         # a /dev/serial/by-id/ path
-node:                             # the dataflow node block; its id is @IMU@ in tools/profile/templates/dataflow_common.yml
+node:                             # the dataflow node block; its id is @IMU@ in the other drivers' blocks
   id: imu
   path: ../../build/modules/drivers/wit_imu_dora/wit_imu_dora_node
   args: "@GEN@/imu.json"

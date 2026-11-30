@@ -69,7 +69,8 @@ def run_cli(*args):
 
 
 def scratch_repo(root):
-    for rel in ("robots", "sites", "contracts", os.path.join("tools", "profile", "templates")):
+    for rel in ("robots", "sites", "contracts", os.path.join("tools", "profile", "templates"),
+                os.path.join("modules", "_catalog"), "types"):
         shutil.copytree(os.path.join(REPO, rel), os.path.join(root, rel))
     for dirpath, dirnames, _ in os.walk(os.path.join(REPO, "modules")):
         if os.path.basename(dirpath) == "config":

@@ -16,7 +16,7 @@ def by_id(results):
 def make_repo(tmp_path):
     dst = tmp_path / "repo"
     dst.mkdir()
-    for d in ("robots", "sites", "contracts"):
+    for d in ("robots", "sites", "contracts", os.path.join("modules", "_catalog"), "types"):
         shutil.copytree(os.path.join(REPO, d), str(dst / d))
     shutil.copytree(os.path.join(REPO, "tools", "profile"), str(dst / "tools" / "profile"),
                     ignore=shutil.ignore_patterns("__pycache__"))

@@ -1,6 +1,8 @@
-"""The dataflow assembled from module descriptions (profile_lib/assemble.py, nav modules P1a Task 8): for every robot,
-site and flow of the render matrix it equals today's template render (render_dataflow) once comments are stripped
-(decision 2), and where today's render refuses a case the assembler refuses it too."""
+"""The dataflow assembled from module descriptions (profile_lib/assemble.py, nav modules P1a Task 8, P1b Task 6): for
+every robot, site and flow of the render matrix it equals the render baseline tests/render_baseline/<BASELINE>/ (made by
+the template renderer at db066e4) once comments are stripped (decision 2); a profile variant outside the baseline
+differs from its baseline case exactly as the template renderer's did, and a refused case gets the template
+renderer's message (pre_switch.py)."""
 import builtins
 import copy
 import difflib
@@ -10,28 +12,37 @@ import shutil
 import pytest
 import yaml
 
+import pre_switch
 import test_golden_dataflow as golden
 from profile_lib.assemble import (FLOW_ROLES, LOGGER_ROLE_PORTS, ORDER, assemble_dataflow, default_pipeline,
-                                  legacy_ctx, legacy_instances)
+                                  legacy_ctx, legacy_instances, plan)
 from profile_lib.layout import Layout
-from profile_lib.matrix import MAP_DIR, package_cases, strip_comments, tree_cases
-from profile_lib.render_dataflow import render_dataflow
+from profile_lib.matrix import (BASELINE, MAP_DIR, case_dirname, normalize_text, package_cases, strip_comments,
+                                tree_cases)
+from profile_lib.render_dataflow import NAV_LOGGER_PATH, nav_logger_path
 from profile_lib.schema import ProfileError, load_robot, load_site
 from render import load_profiles
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 TREE_ROBOTS = sorted({c.robot for c in tree_cases()})
+BASELINE_DIR = os.path.join(REPO, "tests", "render_baseline", BASELINE)
+
+
+def _packages():
+    """(packages dir, snapshot dir holding their cases) when both NAV_TEST_PACKAGES_DIR and NAV_TEST_PACKAGES_BASELINE
+    (a render_matrix.py snapshot of the package cases made before the switch) are set, else (None, None): the package
+    cases have no baseline in the tree."""
+    d, b = os.environ.get("NAV_TEST_PACKAGES_DIR"), os.environ.get("NAV_TEST_PACKAGES_BASELINE")
+    return (os.path.expanduser(d), os.path.expanduser(b)) if d and b else (None, None)
 
 
 def _cases():
-    d = os.environ.get("NAV_TEST_PACKAGES_DIR")
-    return tree_cases() + (package_cases(d) if d else [])
+    return tree_cases() + package_cases(_packages()[0])
 
 
 def _layout(core, case, workspace):
     """The layout render_case builds (matrix.py): the case's package, a workspace; workspace None: the tree alone."""
-    d = os.environ.get("NAV_TEST_PACKAGES_DIR")
-    package = os.path.join(os.path.expanduser(d), case.package) if case.package else None
+    package = os.path.join(_packages()[0], case.package) if case.package else None
     return Layout(core, package, workspace)
 
 
@@ -42,28 +53,51 @@ def _call(fn, *args, **kw):
         return e
 
 
-def render_both(repo, case, tmp_path, workspace=True, robot_patch=None, **kw):
-    """(render_dataflow, assemble_dataflow) of one case on the same inputs: the text, or the ProfileError raised."""
-    layout = _layout(repo, case, str(tmp_path / "ws") if workspace else None)
+def baseline_dataflow(case):
+    """The dataflow of a case in the baseline (comments stripped; workspace paths as @CORE@ / @PKG@ / @WS@)."""
+    d = os.path.join(_packages()[1] if case.package else BASELINE_DIR, case_dirname(case))
+    (name,) = [f for f in os.listdir(d) if f.endswith(".gen.yml")]
+    with open(os.path.join(d, name)) as f:
+        return strip_comments(f.read())
+
+
+def in_tree(text, robot, flow):
+    """A workspace render's text as the render into the tree gives it: the tree's node paths relative to
+    apps/<apps_dir>/ (../../..., render_dataflow.node_path) and nav_logger as nav_logger_path / NAV_LOGGER_PATH."""
+    logger = nav_logger_path(robot) if flow == "nav" else NAV_LOGGER_PATH
+    return text.replace("    path: @CORE@/apps/common/nav_logger.py", "    path: " + logger) \
+        .replace("    path: @CORE@/", "    path: ../../")
+
+
+def assembled(repo, case, tmp_path, workspace=True, robot_patch=None, **kw):
+    """(robot, assemble_dataflow of one case, comments stripped, roots as matrix.normalize_text writes them), or
+    (robot, the ProfileError raised)."""
+    ws = str(tmp_path / "ws") if workspace else None
+    layout = _layout(repo, case, ws)
     robot, site = load_profiles(layout, case.robot, None if case.flow == "mapping" else case.site)
     if robot_patch:
         robot_patch(robot)
     kw = dict(dict(flow=case.flow, map_dir=MAP_DIR if case.flow == "mapping" else None), **kw)
-    return (_call(render_dataflow, copy.deepcopy(robot), copy.deepcopy(site), layout, **kw),
-            _call(assemble_dataflow, copy.deepcopy(robot), copy.deepcopy(site), layout, **kw))
+    got = _call(assemble_dataflow, copy.deepcopy(robot), copy.deepcopy(site), layout, **kw)
+    if isinstance(got, ProfileError):
+        return robot, got
+    roots = {"@CORE@": repo, "@PKG@": layout.package, "@WS@": ws}
+    return robot, strip_comments(normalize_text(got, roots))
 
 
 def _diff(want, got):
-    return "".join(difflib.unified_diff(strip_comments(want).splitlines(True), strip_comments(got).splitlines(True),
-                                        "render_dataflow", "assemble_dataflow"))
+    return "".join(difflib.unified_diff(want.splitlines(True), got.splitlines(True), "baseline", "assemble_dataflow"))
 
 
 def _same(want, got):
-    if isinstance(want, ProfileError):
-        assert isinstance(got, ProfileError), "today's render refuses (%s); the assembler gave:\n%s" % (want, got)
-    else:
-        assert not isinstance(got, ProfileError), "today's render works; the assembler refuses: %s" % got
-        assert strip_comments(got) == strip_comments(want), "\n" + _diff(want, got)
+    assert not isinstance(got, ProfileError), "the baseline renders; the assembler refuses: %s" % got
+    assert got == want, "\n" + _diff(want, got)
+
+
+def delta(a, b):
+    """The unified diff from text a to text b, no context lines, without the file header (pre_switch's deltas)."""
+    return [ln for ln in difflib.unified_diff(a.splitlines(), b.splitlines(), lineterm="", n=0)
+            if not ln.startswith(("---", "+++"))]
 
 
 def nodes(text):
@@ -83,22 +117,23 @@ def _assemble(robot, flow, **kw):
 # --- the matrix ---
 
 @pytest.mark.parametrize("case", _cases(), ids=str)
-def test_assembled_equals_template_render(case, tmp_path):
-    # into a workspace (as the matrix renders, absolute node paths); a tree robot also into the tree (relative paths)
+def test_assembled_equals_baseline(case, tmp_path):
+    # into a workspace (as the baseline was rendered: absolute node paths); a tree robot also into the tree (relative)
+    want = baseline_dataflow(case)
     for workspace in (True, False) if case.package is None else (True,):
-        want, got = render_both(REPO, case, tmp_path, workspace=workspace)
-        _same(want, got)
+        robot, got = assembled(REPO, case, tmp_path, workspace=workspace)
+        _same(want if workspace else in_tree(want, robot, case.flow), got)
 
 
 # --- single cases ---
 
-def test_lidar_without_imu_needs_separate_imu():
+def test_lidar_without_imu_needs_separate_imu(tmp_path):
     def no_imu(robot):
         robot["sensors"]["imu"] = None
     for flow in ("nav", "localization", "mapping"):
-        want, got = render_both(REPO, _case("sensor_rig_helios_wit", flow), None, workspace=False, robot_patch=no_imu)
-        assert isinstance(want, ProfileError) and isinstance(got, ProfileError), (want, got)
-        assert str(got) == str(want)
+        _, got = assembled(REPO, _case("sensor_rig_helios_wit", flow), tmp_path, workspace=False, robot_patch=no_imu)
+        assert isinstance(got, ProfileError), got
+        assert str(got) == pre_switch.DATAFLOW_ERRORS["rig without imu %s" % flow]
         assert "sensors.imu" in str(got) and "rslidar_helios16p" in str(got)
 
 
@@ -165,17 +200,31 @@ def _chassis_base(robot):
     robot["chassis"]["node_id"] = "base"
 
 
-@pytest.mark.parametrize("robot,flow,patch,kw", [
-    ("hunter_se", "nav", _zenoh, {}),
-    ("tracer_mini", "nav", _chassis_base, {}),
-    ("tracer_mini", "localization", None, {"log_dir": "/data/logs/loc"}),
-    ("sensor_rig_helios_wit", "localization", None, {"log_dir": "/data/logs/loc"}),
-    ("go2_mid360", "nav", None, {"log_dir": "/data/logs/nav"}),
-], ids=["gateway", "chassis-id", "tracer-log-dir", "rig-log-dir", "nav-log-dir"])
-def test_variants_equal_template_render(robot, flow, patch, kw, tmp_path):
+def same_variant(key, case, tmp_path, patch, **kw):
+    """The variant's render differs from its baseline case exactly by pre_switch.DATAFLOW_DELTAS[key] (in the tree:
+    with the tree's paths), and the unchanged profile renders as the baseline."""
+    want = baseline_dataflow(case)
     for workspace in (True, False):
-        want, got = render_both(REPO, _case(robot, flow), tmp_path, workspace=workspace, robot_patch=patch, **kw)
-        _same(want, got)
+        robot, base = assembled(REPO, case, tmp_path, workspace=workspace)
+        _, got = assembled(REPO, case, tmp_path, workspace=workspace, robot_patch=patch, **kw)
+        assert not isinstance(got, ProfileError), got
+        expect = pre_switch.DATAFLOW_DELTAS[key]
+        if not workspace:
+            want, expect = in_tree(want, robot, case.flow), [in_tree(ln, robot, case.flow) for ln in expect]
+        _same(want, base)
+        assert delta(base, got) == expect, (key, workspace)
+    return got
+
+
+@pytest.mark.parametrize("key,robot,flow,patch,kw", [
+    ("gateway", "hunter_se", "nav", _zenoh, {}),
+    ("chassis-id", "tracer_mini", "nav", _chassis_base, {}),
+    ("tracer-log-dir", "tracer_mini", "localization", None, {"log_dir": "/data/logs/loc"}),
+    ("rig-log-dir", "sensor_rig_helios_wit", "localization", None, {"log_dir": "/data/logs/loc"}),
+    ("nav-log-dir", "go2_mid360", "nav", None, {"log_dir": "/data/logs/nav"}),
+], ids=["gateway", "chassis-id", "tracer-log-dir", "rig-log-dir", "nav-log-dir"])
+def test_variants_differ_from_the_baseline_as_before(key, robot, flow, patch, kw, tmp_path):
+    same_variant(key, _case(robot, flow), tmp_path, patch, **kw)
 
 
 def test_gateway_block_is_todays_text():
@@ -204,39 +253,37 @@ def _params(test):
     return mark.args[1]
 
 
-def _both_refuse(robot, repo):
-    site = golden.site()
-    want = _call(render_dataflow, copy.deepcopy(robot), copy.deepcopy(site), str(repo))
-    got = _call(assemble_dataflow, copy.deepcopy(robot), copy.deepcopy(site), str(repo))
-    assert isinstance(want, ProfileError), want
+def _refuses_as_before(robot, repo, key):
+    got = _call(assemble_dataflow, copy.deepcopy(robot), golden.site(), str(repo))
     assert isinstance(got, ProfileError), got
-    assert str(got) == str(want)
+    assert str(got) == pre_switch.DATAFLOW_ERRORS[key]
 
 
 @pytest.mark.parametrize("name,path,value,field", _params(golden.test_bad_driver_node_block_names_file_and_field))
 def test_bad_driver_node_block_same_error(scratch, name, path, value, field):
     golden.edit_yaml(golden.driver_file(scratch, name), golden._set(path, value))
-    _both_refuse(golden.tracer(), scratch)
+    _refuses_as_before(golden.tracer(), scratch, "driver %s %s=%r" % (name, ".".join(path), value))
 
 
 @pytest.mark.parametrize("kind,name,field", _params(golden.test_unimplemented_driver_refuses_dataflow))
 def test_unimplemented_driver_same_error(scratch, kind, name, field):
     golden.edit_yaml(golden.driver_file(scratch, name), lambda d: d.update(implemented=False))
-    _both_refuse(golden.tracer(), scratch)
+    _refuses_as_before(golden.tracer(), scratch, "unimplemented %s" % name)
 
 
 @pytest.mark.parametrize("patch,field", _params(golden.test_bad_dataflow_names_are_errors))
 def test_bad_names_same_error(patch, field):
-    _both_refuse(golden.tracer_with(**patch), REPO)
+    _refuses_as_before(golden.tracer_with(**patch), REPO, "names %r" % sorted(patch.items()))
 
 
 def test_flow_and_dir_arguments_same_error():
     r, s = load_profiles(REPO, "tracer_mini", "garage_20261121")
-    for kw, site in (({"flow": "sim"}, s), ({"flow": "mapping", "map_dir": "rel/dir"}, None),
-                     ({"flow": "mapping", "map_dir": MAP_DIR}, s), ({"flow": "localization", "log_dir": "x"}, s)):
-        want = _call(render_dataflow, r, site, REPO, **kw)
+    for key, kw, site in (("flow sim", {"flow": "sim"}, s),
+                          ("mapping relative map_dir", {"flow": "mapping", "map_dir": "rel/dir"}, None),
+                          ("mapping with a site", {"flow": "mapping", "map_dir": MAP_DIR}, s),
+                          ("localization relative log_dir", {"flow": "localization", "log_dir": "x"}, s)):
         got = _call(assemble_dataflow, r, site, REPO, **kw)
-        assert isinstance(want, ProfileError) and str(got) == str(want), (kw, want, got)
+        assert isinstance(got, ProfileError) and str(got) == pre_switch.DATAFLOW_ERRORS[key], (kw, got)
 
 
 # --- descriptions other than the catalog's (scratch copies of the tree) ---
@@ -352,6 +399,28 @@ def test_legacy_ctx():
     assert m["flow"] == "mapping" and m["map_dir"] == MAP_DIR and m["site"] is None
 
 
+def test_plan_of_a_flow():
+    # what assemble_dataflow and assemble_configs both start from: the modules of the flow, the sensors, the ports
+    r, _ = load_profiles(REPO, "tracer_mini", None)
+    p = plan(r, Layout(REPO), "nav")
+    assert [(role, m["module"]) for role, m in p.chosen] == [
+        ("localization", "lio3d_hdl"), ("obstacle", "cloud_to_scan"), ("spine.navcmd", "navcmd"),
+        ("spine.resume", "goal_resume"), ("path_source", "astar_planner"), ("tracker", "pure_pursuit"),
+        ("spine.gate", "cmd_gate"), ("spine.logger", "nav_logger")]
+    assert list(p.sensors) == ["lidar"] and p.bindings == {"lidar3d": "lidar", "imu": "lidar"}
+    assert p.has_chassis and not p.listen and p.chassis_driver()[1] == "robots/_drivers/tracer_agilex.yaml"
+    assert [m["module"] for m in p.modules()][-1] == "tracer_agilex"          # the chassis, after the chosen modules
+    ports = p.ports()
+    assert ports["chassis.state"].source == "tracer/state"
+    assert ports["sensor.lidar3d.cloud"].source == "livox/pointcloud"
+    assert ports["localization.pose"].source == "pose_fuser/map_base"
+    loc = p.for_flow("localization")
+    assert loc.instances is p.instances and loc.bindings is p.bindings       # the sensors are worked out once
+    assert [m["module"] for _, m in loc.chosen] == ["lio3d_hdl", "navcmd", "nav_logger"]
+    assert not loc.has_chassis and loc.chassis_driver() is None and "chassis.state" not in loc.ports()
+    assert [m["module"] for _, m in plan(r, Layout(REPO), "mapping").chosen] == ["super_lio_map", "nav_logger"]
+
+
 def test_banner_names_the_descriptions():
     text = _assemble("tracer_mini", "nav")
     head = [ln for ln in text.splitlines() if ln.startswith("#")]
@@ -361,7 +430,7 @@ def test_banner_names_the_descriptions():
 
 def test_tracer_nav_equals_the_golden_render_parsed():
     r, s = load_profiles(REPO, "tracer_mini", "garage_20261121")
-    assert yaml.safe_load(assemble_dataflow(r, s, REPO)) == yaml.safe_load(render_dataflow(r, s, REPO))
+    assert yaml.safe_load(assemble_dataflow(r, s, REPO)) == {"nodes": golden.expected_nodes()}
 
 
 # --- the type / safety / single-producer / namespace checks run through assemble_dataflow ---
@@ -425,30 +494,26 @@ _ZENOH = {"token_file": "~/.config/dora-nav/nav_api_token", "max_goal_per_s": 2.
 
 
 @pytest.mark.parametrize("robot", ["tracer_mini", "hunter_se"])
-@pytest.mark.parametrize("patch", [
-    {"nav_api": {"operator_port": 19998, "app_port": 19999}},                        # @NAV_PORT_ENV@ two lines
-    {"nav_api": {"operator_port": 19998}},                                           # one line
-    {"nav_api": {"app_port": 19999, "zenoh": dict(_ZENOH, listen=["tcp/0.0.0.0:7460"])}},   # the gateway's NAV_API_PORT
-], ids=["both-ports", "operator-port", "gateway-app-port"])
-def test_plan4_dataflow_fields(robot, patch, tmp_path):
-    for workspace in (True, False):
-        want, got = render_both(REPO, _case(robot, "nav"), tmp_path, workspace=workspace,
-                                robot_patch=lambda r: _merge(r, patch))
-        assert not isinstance(want, ProfileError), want
-        _same(want, got)
-    assert "NAV_API_PORT" in want if "app_port" in patch["nav_api"] else "NAV_COMMAND_PORT" in want
+@pytest.mark.parametrize("pid,patch", [
+    ("both-ports", {"nav_api": {"operator_port": 19998, "app_port": 19999}}),        # navcmd's two port lines
+    ("operator-port", {"nav_api": {"operator_port": 19998}}),                        # one line
+    ("gateway-app-port", {"nav_api": {"app_port": 19999, "zenoh": dict(_ZENOH, listen=["tcp/0.0.0.0:7460"])}}),
+], ids=["both-ports", "operator-port", "gateway-app-port"])                           # (the gateway's NAV_API_PORT)
+def test_plan4_dataflow_fields(robot, pid, patch, tmp_path):
+    got = same_variant("plan4 %s %s" % (robot, pid), _case(robot, "nav"), tmp_path, lambda r: _merge(r, patch))
+    assert "NAV_API_PORT" in got if "app_port" in patch["nav_api"] else "NAV_COMMAND_PORT" in got
 
 
 def test_xyzi_lidar_is_refused_like_today(tmp_path):
     from test_point_formats import _xyzi_package
     layout, robot = _xyzi_package(tmp_path)
     site = load_site(os.path.join(REPO, "sites", "garage_20261121", "site.yaml"))
-    for kw in ({}, {"flow": "localization"}, {"flow": "mapping", "map_dir": MAP_DIR}):
-        s = None if kw.get("flow") == "mapping" else site
-        want = _call(render_dataflow, copy.deepcopy(robot), s, layout, **kw)
+    for key, kw in (("nav", {}), ("localization", {"flow": "localization"}),
+                    ("mapping", {"flow": "mapping", "map_dir": MAP_DIR})):
+        s = None if key == "mapping" else site
         got = _call(assemble_dataflow, copy.deepcopy(robot), s, layout, **kw)
-        assert isinstance(want, ProfileError) and "declares point_format XYZI" in str(want), want
-        assert isinstance(got, ProfileError) and str(got) == str(want), (kw, str(got), str(want))
+        assert isinstance(got, ProfileError) and "declares point_format XYZI" in str(got), got
+        assert str(got) == pre_switch.DATAFLOW_ERRORS["xyzi %s" % key], (kw, str(got))
 
 
 # --- the U-turn (db066e4): kinematics conditions (when:) and the black box's optional role-port inputs ---
@@ -497,14 +562,10 @@ def test_differential_robot_with_the_hybrid_planner_has_no_uturn_ports():
 
 
 def test_uturn_ports_wired_by_type():
-    from profile_lib.assemble import _flow_ports, instances_and_bindings
-    from profile_lib.types import load_types
-    types = load_types([REPO])
     got = {}
     for robot in ("hunter_se", "tracer_mini"):
         r, _ = load_profiles(REPO, robot, None)
-        instances, bindings = instances_and_bindings(r, Layout(REPO), types, {})
-        ports = _flow_ports(r, Layout(REPO), "nav", {}, bindings, types, instances)
+        ports = plan(r, Layout(REPO), "nav").ports()
         got[robot] = {p: (ports[p].source, ports[p].type) for p in
                       ("tracker.replan", "tracker.phase", "path_source.plan_info") if p in ports}
     assert got["hunter_se"] == {"tracker.replan": ("pure_pursuit/replan", "replan_request/v1"),
