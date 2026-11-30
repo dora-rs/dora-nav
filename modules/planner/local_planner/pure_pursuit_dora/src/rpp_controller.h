@@ -36,8 +36,16 @@
 //    past the last one, so it cannot jump to a later part of the path that runs beside the robot. The same path sent
 //    again keeps the place along it
 //  - collisionAhead follows the sign of v (reversing sweeps backwards); the stop zone all round is unchanged
+//  - U-turn keys (controller_params.h, default off): cusp_latch holds a reached cusp until the dwell is over;
+//    cusp_standstill_vel counts the dwell from the measured standstill; progress_heading_rad lets the heading error to
+//    the goal shrinking, and every cusp passed, count as progress; replan_at_cusp asks the planner for a path from the
+//    pose at every cusp once dwelt (Output::replan {goal_id, seq, reason "cusp"}) and holds (0, 0) ("replan_wait")
+//    until the path with that replan_seq comes, then drives it from its start; an error answer or none within
+//    replan_timeout_s: on along the current path (an error answer never ends the goal)
 // final_heading_in_place false: with the position latched, SUCCEEDED within yaw_goal_tolerance, else ABORTED
-// "final_heading" (no turn in place). max_curvature > 0 clamps kappa in the Ackermann mode only (the differential path
+// "final_heading" (no turn in place); with final_heading_replans N > 0 the first N times it stops instead
+// ("final_heading_stop", until dwelt) and asks for a path from there (reason "final_heading"), the goal check
+// starting over on it; an error answer, none in time, or N used up: ABORTED "final_heading". max_curvature > 0 clamps kappa in the Ackermann mode only (the differential path
 // never reads it; default 0 = off).
 #pragma once
 
@@ -55,6 +63,8 @@
 namespace pure_pursuit {
 
 struct GoalEvent { std::string id, state, reason; };
+// Ackermann: ask the planner for a new path from the current pose; its answer is the path carrying replan_seq == seq
+struct ReplanRequest { std::string goal_id; int seq = 0; std::string reason; };
 
 class RppController {
  public:
@@ -62,15 +72,16 @@ class RppController {
   void setGoal(double t, const std::string& id, double x, double y, std::optional<double> yaw);
   // dirs: per pose +1 forward / -1 reverse (the direction driven to reach it); empty = all forward
   void setPath(double t, const std::string& goal_id, const std::vector<std::array<double, 2>>& poses, bool error,
-               const std::string& reason, const std::vector<int>& dirs = {});
+               const std::string& reason, const std::vector<int>& dirs = {}, int replan_seq = -1);
   void cancel(double t, const std::string& reason);
   void onScan(double t, const nav_costmap::LaserScan& scan);
-  struct Output { double v = 0, w = 0; std::vector<GoalEvent> events; std::string why; };
+  struct Output { double v = 0, w = 0; std::vector<GoalEvent> events; std::string why; std::optional<ReplanRequest> replan; };
   // pose_t: when the pose was received (default t = fresh)
   Output update(double t, const nav_costmap::Pose2D& pose, double v_meas, std::optional<double> pose_t = std::nullopt);
   bool active() const { return state_ == "ACTIVE"; }
   bool xyReached() const { return xy_latched_; }
   const std::string& goalId() const { return id_; }
+  int replanRequests() const { return replan_seq_; }  // replan requests so far (all goals)
 
  private:
   void end(const std::string& state, const std::string& reason);
@@ -86,7 +97,10 @@ class RppController {
   bool goalCheckArmed(double v_meas) const;
   double lookahead(double v_meas) const;
   double hop(size_t i) const { return std::hypot(path_[i][0] - path_[i - 1][0], path_[i][1] - path_[i - 1][1]); }
-  bool dwelt(double t) const { return zero_since_ && t - *zero_since_ >= p_.cusp_dwell_s; }
+  bool dwelt(double t) const;
+  bool wantReplan(const nav_costmap::Pose2D& pose) const;
+  void requestReplan(double t, const char* reason);
+  void replanFailed();
   void noteCommand(double t, double v);
   ControllerParams p_;
   std::optional<nav_costmap::Footprint> footprint_, stop_zone_;
@@ -113,6 +127,18 @@ class RppController {
   size_t seg_ = 0;
   int last_dir_ = 0;                  // sign of the last non-zero v commanded (kept across paths and goals)
   std::optional<double> zero_since_;  // (0, 0) commanded since then
+  // U-turn keys
+  bool cusp_latched_ = false;
+  std::optional<double> still_since_;  // |v_meas| < cusp_standstill_vel since then
+  struct PendingReplan { int seq; double t; std::string reason; };
+  std::optional<PendingReplan> replan_;
+  std::optional<ReplanRequest> replan_out_;           // to go out with the next Output
+  int replan_seq_ = 0;                                 // the last request's number (never reused)
+  std::optional<nav_costmap::Pose2D> replan_pose_;     // where the last request was settled (answer or not)
+  int fh_replans_ = 0;
+  bool cusp_passed_ = false;                           // for the progress checker
+  double anchor_herr_ = 0;                             // the anchor's heading error to the goal
+  nav_costmap::Pose2D last_pose_{0, 0, 0};
 };
 
 }  // namespace pure_pursuit

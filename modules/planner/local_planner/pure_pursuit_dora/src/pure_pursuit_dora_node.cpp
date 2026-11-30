@@ -7,7 +7,12 @@
 //            when present is the measured speed), cancel {"reason"?} (cmd_gate), scan (LaserScan binary, base frame),
 //            tick (timer, 50 ms); legacy: timer (= tick), Odometry (twist.linear.x)
 //   outputs: cmd_vel {"linear":{"x"},"angular":{"z"}} every tick (zeros when idle / stopped),
-//            goal_status {"timestamp","id","state":"ACTIVE"|"SUCCEEDED"|"ABORTED"|"CANCELED","reason"} on changes
+//            goal_status {"timestamp","id","state":"ACTIVE"|"SUCCEEDED"|"ABORTED"|"CANCELED","reason"} on changes,
+//            replan {"timestamp","goal_id","seq","reason":"cusp"|"final_heading"} (Ackermann, only with replan_at_cusp
+//            or final_heading_replans: tools/profile wires it to the Hybrid-A* planner's replan input; the answer is
+//            the path carrying "replan_seq": seq),
+//            phase {"timestamp","goal_id","phase"} (only with publish_phase: the controller's phase -- follow,
+//            cusp_stop, replan_wait, collision_stop, ... -- when it changes during a goal; nav_logger records it)
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -65,11 +70,21 @@ int main(int argc, char** argv) {
         RppController::Output o;
         if (pose) o = ctl.update(t, *pose, v_meas, pose_t);
         send(ctx, "cmd_vel", json{{"linear", {{"x", o.v}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", o.w}}}}.dump());
+        if (o.replan) {
+          send(ctx, "replan", json{{"timestamp", wall()}, {"goal_id", o.replan->goal_id}, {"seq", o.replan->seq},
+                                   {"reason", o.replan->reason}}.dump());
+          std::cout << "[pure_pursuit] replan " << o.replan->seq << " (" << o.replan->reason << ") for goal "
+                    << o.replan->goal_id << std::endl;
+        }
         for (const auto& e : o.events) {
           send(ctx, "goal_status", json{{"timestamp", wall()}, {"id", e.id}, {"state", e.state}, {"reason", e.reason}}.dump());
           std::cout << "[pure_pursuit] goal " << e.id << " " << e.state << (e.reason.empty() ? "" : " (" + e.reason + ")") << std::endl;
         }
-        if (o.why != last_why && ctl.active()) { std::cout << "[pure_pursuit] " << o.why << std::endl; }
+        if (o.why != last_why && ctl.active()) {
+          std::cout << "[pure_pursuit] " << o.why << std::endl;
+          if (p.publish_phase)
+            send(ctx, "phase", json{{"timestamp", wall()}, {"goal_id", ctl.goalId()}, {"phase", o.why}}.dump());
+        }
         last_why = o.why;
       } else if (id == "scan") {
         nav_costmap::LaserScan s;
@@ -98,7 +113,8 @@ int main(int argc, char** argv) {
             dirs.push_back(q.contains("dir") && q["dir"].is_number() && q["dir"].get<double>() < 0 ? -1 : 1);
           }
           const std::string gid = j.contains("goal_id") ? j["goal_id"].get<std::string>() : ctl.goalId();
-          ctl.setPath(t, gid, poses, j.value("error", false), j.value("reason", std::string()), dirs);
+          const int rseq = j.contains("replan_seq") && j["replan_seq"].is_number_integer() ? j["replan_seq"].get<int>() : -1;
+          ctl.setPath(t, gid, poses, j.value("error", false), j.value("reason", std::string()), dirs, rseq);
         } else if (id == "cancel") {
           ctl.cancel(t, j.value("reason", std::string("cancel")));
         }

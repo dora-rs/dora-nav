@@ -28,6 +28,7 @@ void RppController::setGoal(double, const std::string& id, double x, double y, s
   events_.push_back({id_, "ACTIVE", ""});
   path_.clear(); nearest_ = 0; xy_latched_ = false; anchor_.reset();
   dirs_.clear(); segs_.clear(); seg_ = 0;
+  cusp_latched_ = false; replan_.reset(); replan_out_.reset(); replan_pose_.reset(); fh_replans_ = 0; cusp_passed_ = false;
   if (pending_path_ && pending_path_->id == id) {  // its path came first
     const PendingPath p = *pending_path_;
     pending_path_.reset();
@@ -36,16 +37,53 @@ void RppController::setGoal(double, const std::string& id, double x, double y, s
 }
 
 void RppController::setPath(double t, const std::string& goal_id, const std::vector<std::array<double, 2>>& poses,
-                            bool error, const std::string& reason, const std::vector<int>& dirs) {
+                            bool error, const std::string& reason, const std::vector<int>& dirs, int replan_seq) {
   if (goal_id != id_) {  // not the current goal: keep it in case its goal is still on the way
-    pending_path_ = PendingPath{goal_id, poses, error, reason, t, dirs};
+    if (replan_seq < 0) pending_path_ = PendingPath{goal_id, poses, error, reason, t, dirs};
     return;
   }
   if (state_ != "ACTIVE") return;
-  if (error) { end("ABORTED", reason.empty() ? "no_path" : reason); return; }
+  // an answer to a replan request: the one awaited, or a late one (its request was given up) that is ignored
+  const bool answer = replan_seq >= 0 && replan_ && replan_->seq == replan_seq;
+  if (replan_seq >= 0 && !answer) return;
+  if (error) {
+    if (answer) { replanFailed(); return; }  // a failed replan never ends the goal by itself
+    end("ABORTED", reason.empty() ? "no_path" : reason);
+    return;
+  }
+  if (answer) {  // drive the new path from its start
+    if (replan_->reason == "cusp") cusp_passed_ = true;
+    replan_.reset(); replan_pose_ = last_pose_;
+    path_ = poses; path_t_ = t; nearest_ = 0; cusp_latched_ = false;
+    buildSegments(dirs);
+    return;
+  }
   if (p_.allow_reversing && poses == path_ && dirs == dirs_) { path_t_ = t; return; }  // sent again: keep the place on it
-  path_ = poses; path_t_ = t; nearest_ = 0;
+  path_ = poses; path_t_ = t; nearest_ = 0; cusp_latched_ = false;
   if (p_.allow_reversing) buildSegments(dirs);
+}
+
+bool RppController::dwelt(double t) const {
+  if (!zero_since_) return false;
+  if (p_.cusp_standstill_vel <= 0) return t - *zero_since_ >= p_.cusp_dwell_s;
+  if (still_since_ && t - std::max(*zero_since_, *still_since_) >= p_.cusp_dwell_s) return true;
+  return t - *zero_since_ >= p_.cusp_dwell_s + p_.standstill_timeout_s;  // the twist never read still: dwelt anyway
+}
+
+bool RppController::wantReplan(const nav_costmap::Pose2D& pose) const {
+  return !replan_ && (!replan_pose_ || std::hypot(pose.x - replan_pose_->x, pose.y - replan_pose_->y) >= p_.replan_min_move_m);
+}
+
+void RppController::requestReplan(double t, const char* reason) {
+  replan_ = PendingReplan{++replan_seq_, t, reason};
+  replan_out_ = ReplanRequest{id_, replan_seq_, reason};
+}
+
+// No usable answer: at a cusp go on along the current path (not asking again from here); at the goal: ABORTED.
+void RppController::replanFailed() {
+  const bool at_goal = replan_ && replan_->reason == "final_heading";
+  replan_.reset(); replan_pose_ = last_pose_;
+  if (at_goal) end("ABORTED", "final_heading");
 }
 
 void RppController::buildSegments(const std::vector<int>& dirs) {
@@ -95,10 +133,13 @@ const char* RppController::trackSegments(double t, const nav_costmap::Pose2D& po
     const Segment& s = segs_[seg_];
     const bool past = pastSegmentEnd(pose);
     if (seg_ + 1 == segs_.size()) return past ? "overshot" : nullptr;  // the goal checker ends the last segment
-    if (!past && std::hypot(path_[s.end][0] - pose.x, path_[s.end][1] - pose.y) > p_.cusp_tolerance) return nullptr;
+    if (!past && !cusp_latched_ && std::hypot(path_[s.end][0] - pose.x, path_[s.end][1] - pose.y) > p_.cusp_tolerance)
+      return nullptr;
+    if (p_.cusp_latch) cusp_latched_ = true;
     if (!dwelt(t)) return "cusp_stop";
+    if (p_.replan_at_cusp && wantReplan(pose)) { requestReplan(t, "cusp"); return "replan_wait"; }
     // stopped long enough at the cusp: the next segment, or past it at once if the robot already is at its end
-    ++seg_; nearest_ = segs_[seg_].begin;
+    ++seg_; nearest_ = segs_[seg_].begin; cusp_latched_ = false; cusp_passed_ = true;
   }
 }
 
@@ -182,12 +223,22 @@ bool RppController::collisionAhead(double v, double w) const {
 
 RppController::Output RppController::update(double t, const nav_costmap::Pose2D& pose, double v_meas, std::optional<double> pose_t) {
   Output o;
-  auto finish = [&](const char* why) { o.v = 0; o.w = 0; o.why = why; o.events.insert(o.events.end(), events_.begin(), events_.end()); events_.clear(); noteCommand(t, 0.0); return o; };
+  auto finish = [&](const char* why) {
+    o.v = 0; o.w = 0; o.why = why; o.events.insert(o.events.end(), events_.begin(), events_.end()); events_.clear();
+    noteCommand(t, 0.0); o.replan = replan_out_; replan_out_.reset(); return o;
+  };
+  if (std::fabs(v_meas) < p_.cusp_standstill_vel) { if (!still_since_) still_since_ = t; } else still_since_.reset();
   if (state_ != "ACTIVE") return finish(state_ == "IDLE" ? "idle" : "done");
   if (p_.pose_timeout_s > 0 && pose_t && t - *pose_t > p_.pose_timeout_s) return finish("stale_pose");
-  // progress checker (Nav2 SimpleProgressChecker)
-  if (!anchor_ || std::hypot(pose.x - anchor_->x, pose.y - anchor_->y) >= p_.progress_required_movement_radius) {
-    anchor_ = pose; anchor_t_ = t;
+  last_pose_ = pose;
+  // progress checker (Nav2 SimpleProgressChecker); progress_heading_rad: also the heading error to the goal shrinking
+  // by that much, or a cusp passed
+  const double herr = gyaw_ ? std::fabs(wrap(*gyaw_ - pose.yaw)) : 0.0;
+  const bool turned = p_.progress_heading_rad > 0 && anchor_ &&
+                      (cusp_passed_ || (gyaw_ && anchor_herr_ - herr >= p_.progress_heading_rad));
+  cusp_passed_ = false;
+  if (!anchor_ || turned || std::hypot(pose.x - anchor_->x, pose.y - anchor_->y) >= p_.progress_required_movement_radius) {
+    anchor_ = pose; anchor_t_ = t; anchor_herr_ = herr;
   } else if (t - anchor_t_ > p_.progress_movement_time_allowance) {
     end("ABORTED", "no_progress");
     return finish("no_progress");
@@ -199,8 +250,15 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
     o.v = p_.allow_reversing ? v : std::max(0.0, v); o.w = std::clamp(w, -p_.max_angular_vel, p_.max_angular_vel); o.why = why;
     o.events.insert(o.events.end(), events_.begin(), events_.end()); events_.clear();
     noteCommand(t, o.v);
+    o.replan = replan_out_; replan_out_.reset();
     return o;
   };
+  // Ackermann: waiting for the planner's answer to a replan request, stopped
+  if (replan_) {
+    if (t - replan_->t <= p_.replan_timeout_s) return finish("replan_wait");
+    replanFailed();
+    if (state_ != "ACTIVE") return finish("final_heading");
+  }
   // Ackermann: the robot's place on its direction segment; at a cusp stop, dwell, then the next segment
   const char* hold = p_.allow_reversing ? trackSegments(t, pose) : nullptr;
   // stateful goal checker (Nav2 SimpleGoalChecker); Ackermann: armed near the end of the last segment only
@@ -211,7 +269,15 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
     if (!gyaw_) { end("SUCCEEDED", ""); return finish("succeeded"); }
     const double e = wrap(*gyaw_ - pose.yaw);
     if (std::fabs(e) <= p_.yaw_goal_tolerance) { end("SUCCEEDED", ""); return finish("succeeded"); }
-    if (!p_.final_heading_in_place) { end("ABORTED", "final_heading"); return finish("final_heading"); }
+    if (!p_.final_heading_in_place) {
+      if (fh_replans_ < p_.final_heading_replans) {  // stop, then a new path from here
+        if (!dwelt(t)) return finish("final_heading_stop");
+        ++fh_replans_; xy_latched_ = false;
+        requestReplan(t, "final_heading");
+        return finish("replan_wait");
+      }
+      end("ABORTED", "final_heading"); return finish("final_heading");
+    }
     return guarded(0.0, sgn(e) * std::min(p_.rotate_to_heading_angular_vel, std::max(p_.final_heading_min_angular_vel, p_.final_heading_gain * std::fabs(e))), "final_heading");
   }
   if (path_.size() < 2) return finish("no_path");

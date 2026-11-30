@@ -20,7 +20,9 @@ bool loadControllerParams(const std::string& path, ControllerParams& p, std::str
     GET(yaw_goal_tolerance); GET(progress_required_movement_radius); GET(progress_movement_time_allowance);
     GET(stop_zone_max_points); GET(path_timeout_s); GET(scan_timeout_s); GET(pose_timeout_s);
     GET(allow_reversing); GET(max_reverse_vel); GET(max_curvature); GET(cusp_dwell_s); GET(cusp_tolerance);
-    GET(final_heading_in_place);
+    GET(final_heading_in_place); GET(cusp_latch); GET(cusp_standstill_vel); GET(standstill_timeout_s);
+    GET(progress_heading_rad); GET(replan_at_cusp); GET(replan_timeout_s); GET(replan_min_move_m);
+    GET(final_heading_replans); GET(publish_phase);
 #undef GET
     for (const char* k : {"footprint", "stop_zone"}) {
       auto& dst = std::string(k) == "footprint" ? p.footprint : p.stop_zone;
@@ -29,6 +31,12 @@ bool loadControllerParams(const std::string& path, ControllerParams& p, std::str
       for (const auto& v : j[k]) dst.push_back({v.at(0).get<double>(), v.at(1).get<double>()});
     }
   } catch (const std::exception& e) { err = path + ": " + e.what(); return false; }
+  if (!(p.cusp_standstill_vel >= 0 && p.standstill_timeout_s >= 0 && p.progress_heading_rad >= 0 &&
+        p.replan_timeout_s > 0 && p.replan_min_move_m >= 0 && p.final_heading_replans >= 0)) {
+    err = path + ": cusp_standstill_vel, standstill_timeout_s, progress_heading_rad, replan_min_move_m and "
+                 "final_heading_replans must be >= 0, replan_timeout_s > 0";
+    return false;
+  }
   if (p.use_collision_detection && p.footprint.size() < 3) { err = path + ": use_collision_detection needs a footprint"; return false; }
   return true;
 }

@@ -41,6 +41,29 @@ struct ControllerParams {
   double max_reverse_vel = 0.0, max_curvature = 0.0;
   double cusp_dwell_s = 0.5, cusp_tolerance = 0.03;
   bool final_heading_in_place = true;
+  // Ackermann U-turn keys (docs/superpowers/plans/2026-11-29-uturn.md; tools/profile renders them for kinematics.type
+  // ackermann only; the defaults are the previous behaviour):
+  // cusp_latch: once the robot is at a cusp it stays stopped there until the dwell is over (pose noise cannot take it
+  //   back off the cusp into following, and the dwell does not restart)
+  // cusp_standstill_vel (m/s, 0 = off): the dwell counts only while the measured |v| (pose twist) is below this, not
+  //   from the first (0, 0) command; after cusp_dwell_s + standstill_timeout_s at (0, 0) without such a reading
+  //   (a noisy twist) the dwell counts as done anyway
+  // progress_heading_rad (rad, 0 = off): the progress checker also counts as progress the heading error to the goal
+  //   shrinking by this much since its anchor, and every cusp passed (a multi-point turn barely moves in xy)
+  // replan_at_cusp: at a cusp, once dwelt, ask the planner for a path from the current pose (Output::replan, the node's
+  //   replan output) and hold (0, 0) until it comes (a path with this replan_seq); no answer within replan_timeout_s,
+  //   or an error answer: go on along the current path. Not again before the robot has moved replan_min_move_m since
+  //   the last answer (a new path that starts with a cusp at the robot)
+  // final_heading_replans (0 = off): with final_heading_in_place false, xy reached but the heading off -> stop, ask for
+  //   a new path from there (up to this many times per goal) instead of ABORTED "final_heading" at once
+  // publish_phase (node only): send the phase (the Output's why: follow, cusp_stop, replan_wait, collision_stop ...)
+  //   on the phase output when it changes during a goal, for nav_logger (the dataflow must declare the output)
+  bool publish_phase = false;
+  bool cusp_latch = false;
+  double cusp_standstill_vel = 0.0, standstill_timeout_s = 2.0, progress_heading_rad = 0.0;
+  bool replan_at_cusp = false;
+  double replan_timeout_s = 3.0, replan_min_move_m = 0.05;
+  int final_heading_replans = 0;
   bool use_collision_detection = true;
   double max_allowed_time_to_collision = 1.0;
   double xy_goal_tolerance = 0.05, yaw_goal_tolerance = 0.1396;

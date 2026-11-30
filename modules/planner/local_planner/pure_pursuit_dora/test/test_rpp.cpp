@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -753,4 +754,254 @@ TEST(ControllerParams, AckermannKeysDefaultOffAndLoad) {
   EXPECT_TRUE(p.allow_reversing); EXPECT_DOUBLE_EQ(p.max_reverse_vel, 0.2); EXPECT_DOUBLE_EQ(p.max_curvature, 1.0 / 1.9);
   EXPECT_FALSE(p.use_rotate_to_heading); EXPECT_FALSE(p.final_heading_in_place);
   EXPECT_DOUBLE_EQ(p.cusp_dwell_s, 0.8); EXPECT_DOUBLE_EQ(p.cusp_tolerance, 0.05);
+}
+
+// --- Ackermann U-turn keys (docs/superpowers/plans/2026-11-29-uturn.md): cusp latch, measured standstill, heading
+// progress, replan at each cusp, bounded final-heading replans ---
+namespace {
+ControllerParams uturn() {
+  auto p = ackermann();
+  p.cusp_latch = true; p.cusp_standstill_vel = 0.02; p.progress_heading_rad = 0.17;
+  p.replan_at_cusp = true; p.final_heading_replans = 2;
+  return p;
+}
+// one update with a fresh empty scan
+RppController::Output step(RppController& c, double t, const Pose2D& pose, double v) {
+  c.onScan(t, scanOf({}));
+  return c.update(t, pose, v);
+}
+// forward to (1, 0), then back to (0.5, 0); the robot stands at the cusp
+const DirPath kFwdBack = legs(0, 0, {{1, 0, 1}, {0.5, 0, -1}});
+}  // namespace
+
+TEST(AckermannUturn, DefaultsOffAndLoad) {
+  const auto t = tracer();
+  EXPECT_FALSE(t.cusp_latch); EXPECT_DOUBLE_EQ(t.cusp_standstill_vel, 0.0); EXPECT_DOUBLE_EQ(t.progress_heading_rad, 0.0);
+  EXPECT_FALSE(t.replan_at_cusp); EXPECT_EQ(t.final_heading_replans, 0);
+  EXPECT_DOUBLE_EQ(t.replan_timeout_s, 3.0); EXPECT_DOUBLE_EQ(t.standstill_timeout_s, 2.0);
+  EXPECT_DOUBLE_EQ(t.replan_min_move_m, 0.05);
+  nlohmann::json j = {{"use_collision_detection", false}, {"cusp_latch", true}, {"cusp_standstill_vel", 0.03},
+                      {"progress_heading_rad", 0.17}, {"replan_at_cusp", true}, {"replan_timeout_s", 2.0},
+                      {"final_heading_replans", 3}, {"standstill_timeout_s", 1.5}, {"replan_min_move_m", 0.1}};
+  const std::string path = ::testing::TempDir() + "pure_pursuit_uturn_test.json";
+  { std::ofstream f(path); f << j.dump(); }
+  ControllerParams p; std::string err;
+  ASSERT_TRUE(loadControllerParams(path, p, err)) << err;
+  EXPECT_TRUE(p.cusp_latch); EXPECT_DOUBLE_EQ(p.cusp_standstill_vel, 0.03); EXPECT_DOUBLE_EQ(p.progress_heading_rad, 0.17);
+  EXPECT_TRUE(p.replan_at_cusp); EXPECT_DOUBLE_EQ(p.replan_timeout_s, 2.0); EXPECT_EQ(p.final_heading_replans, 3);
+  EXPECT_DOUBLE_EQ(p.standstill_timeout_s, 1.5); EXPECT_DOUBLE_EQ(p.replan_min_move_m, 0.1);
+  j["replan_timeout_s"] = 0.0;
+  { std::ofstream f(path); f << j.dump(); }
+  EXPECT_FALSE(loadControllerParams(path, p, err));
+  EXPECT_NE(err.find("replan_timeout_s"), std::string::npos) << err;
+  std::remove(path.c_str());
+}
+
+TEST(AckermannUturn, CuspLatchHoldsAgainstPoseNoise) {  // at the cusp, then the pose jumps 0.06 m back (noise)
+  for (const bool latch : {false, true}) {
+    auto p = ackermann(); p.cusp_latch = latch;
+    RppController c(p);
+    c.setGoal(0.0, "g", 0.5, 0.0, 0.0);
+    c.setPath(0.0, "g", kFwdBack.poses, false, "", kFwdBack.dirs);
+    EXPECT_GT(step(c, 0.0, {0.8, 0, 0}, 0.1).v, 0.0);
+    EXPECT_EQ(step(c, 0.05, {1.0, 0, 0}, 0.0).why, "cusp_stop");
+    const auto o = step(c, 0.10, {0.94, 0, 0}, 0.0);   // off the cusp by more than cusp_tolerance
+    if (latch) { EXPECT_EQ(o.why, "cusp_stop"); EXPECT_EQ(o.v, 0.0); }
+    else EXPECT_EQ(o.why, "follow");                    // the old behaviour: back into following forward
+  }
+}
+
+TEST(AckermannUturn, DwellCountsFromMeasuredStandstill) {
+  auto p = ackermann(); p.cusp_latch = true; p.cusp_standstill_vel = 0.02;
+  RppController c(p);
+  c.setGoal(0.0, "g", 0.5, 0.0, 0.0);
+  c.setPath(0.0, "g", kFwdBack.poses, false, "", kFwdBack.dirs);
+  // (0, 0) from t = 0 but the robot still rolls (v_meas 0.1) until t = 1.0
+  double first_rev = -1;
+  for (int k = 0; k <= 60 && first_rev < 0; ++k) {
+    const double t = k * 0.05;
+    const auto o = step(c, t, {1.0, 0, 0}, t < 1.0 ? 0.1 : 0.0);
+    if (o.v < 0) first_rev = t;
+  }
+  ASSERT_GT(first_rev, 0.0);
+  EXPECT_GE(first_rev, 1.0 + 0.5 - 1e-9);  // cusp_dwell_s from the standstill, not from the first zero command
+  EXPECT_LE(first_rev, 1.0 + 0.5 + 0.11);
+}
+
+TEST(AckermannUturn, NoisyTwistStillEndsDwell) {  // the twist never reads still: dwelt after cusp_dwell_s + 2 s
+  auto p = ackermann(); p.cusp_latch = true; p.cusp_standstill_vel = 0.02;
+  RppController c(p);
+  c.setGoal(0.0, "g", 0.5, 0.0, 0.0);
+  c.setPath(0.0, "g", kFwdBack.poses, false, "", kFwdBack.dirs);
+  double first_rev = -1;
+  for (int k = 0; k <= 80 && first_rev < 0; ++k) {
+    const double t = k * 0.05;
+    if (step(c, t, {1.0, 0, 0}, 0.03).v < 0) first_rev = t;
+  }
+  ASSERT_GT(first_rev, 0.0);
+  EXPECT_NEAR(first_rev, 2.5, 0.06);
+}
+
+TEST(AckermannUturn, HeadingTowardGoalCountsAsProgress) {  // xy within 0.3 m for 20 s, the heading error shrinking
+  for (const double ph : {0.0, 0.17}) {
+    auto p = ackermann(); p.progress_heading_rad = ph;
+    RppController c(p);
+    c.setGoal(0.0, "g", 3.0, 0.0, 0.0);
+    const auto path = legs(0, 0, {{3, 0, 1}});
+    bool aborted = false;
+    for (int k = 0; k <= 400 && !aborted; ++k) {  // 20 s, the yaw going from 3.0 rad toward 0 at 0.15 rad/s
+      const double t = k * 0.05;
+      if (k % 20 == 0) c.setPath(t, "g", path.poses, false, "", path.dirs);
+      for (const auto& e : step(c, t, {0.05 * std::sin(t), 0, 3.0 - 0.15 * t}, 0.0).events)
+        aborted |= e.state == "ABORTED" && e.reason == "no_progress";
+    }
+    EXPECT_EQ(aborted, ph == 0.0) << "progress_heading_rad " << ph;
+  }
+}
+
+TEST(AckermannUturn, HeadingAwayFromGoalIsNoProgress) {  // turning back and forth without nearing the goal heading
+  RppController c(uturn());
+  c.setGoal(0.0, "g", 3.0, 0.0, 0.0);
+  const auto path = legs(0, 0, {{3, 0, 1}});
+  bool aborted = false;  // the first swing down resets the anchor twice; then it never gains 0.17 on it again
+  for (int k = 0; k <= 600 && !aborted; ++k) {
+    const double t = k * 0.05;
+    if (k % 20 == 0) c.setPath(t, "g", path.poses, false, "", path.dirs);
+    for (const auto& e : step(c, t, {0, 0, 1.5 + 0.5 * std::sin(t)}, 0.0).events)
+      aborted |= e.state == "ABORTED" && e.reason == "no_progress";
+  }
+  EXPECT_TRUE(aborted);
+}
+
+TEST(AckermannUturn, ReplanAtCuspWaitsForAnswerAndDrivesIt) {
+  RppController c(uturn());
+  c.setGoal(0.0, "g", 0.5, 0.0, 0.0);
+  c.setPath(0.0, "g", kFwdBack.poses, false, "", kFwdBack.dirs);
+  std::optional<ReplanRequest> req;
+  double t = 0;
+  for (int k = 0; k <= 40 && !req; ++k) {
+    t = k * 0.05;
+    const auto o = step(c, t, {1.0, 0, 0}, 0.0);
+    EXPECT_EQ(o.v, 0.0);
+    if (o.replan) { req = o.replan; EXPECT_EQ(o.why, "replan_wait"); }
+    else EXPECT_EQ(o.why, "cusp_stop");
+  }
+  ASSERT_TRUE(req);
+  EXPECT_EQ(req->goal_id, "g"); EXPECT_EQ(req->reason, "cusp"); EXPECT_EQ(req->seq, 1);
+  EXPECT_NEAR(t, 0.5, 0.06);  // once dwelt
+  // waiting: the old path re-sent and a stale answer change nothing
+  c.setPath(t + 0.05, "g", kFwdBack.poses, false, "", kFwdBack.dirs);
+  c.setPath(t + 0.05, "g", legs(1.0, 0, {{3, 0, 1}}).poses, false, "", {}, 0);
+  auto o = step(c, t + 0.1, {1.0, 0, 0}, 0.0);
+  EXPECT_EQ(o.why, "replan_wait"); EXPECT_FALSE(o.replan);
+  // the answer: from the robot back to (0.5, 0.05)
+  const auto ans = legs(1.0, 0.0, {{0.5, 0.05, -1}});
+  c.setPath(t + 0.15, "g", ans.poses, false, "", ans.dirs, req->seq);
+  o = step(c, t + 0.2, {1.0, 0, 0}, 0.0);
+  EXPECT_LT(o.v, 0.0);
+  EXPECT_EQ(o.why, "follow");
+  // the answered path re-sent: the place on it kept; no second request right here
+  c.setPath(t + 0.25, "g", ans.poses, false, "", ans.dirs);
+  EXPECT_FALSE(step(c, t + 0.3, {0.98, 0.0, 0}, -0.1).replan);
+}
+
+TEST(AckermannUturn, ReplanErrorOrSilenceDrivesTheOldPath) {
+  for (const bool silent : {false, true}) {
+    RppController c(uturn());
+    c.setGoal(0.0, "g", 0.5, 0.0, 0.0);
+    c.setPath(0.0, "g", kFwdBack.poses, false, "", kFwdBack.dirs);
+    std::optional<ReplanRequest> req; double t = 0;
+    for (int k = 0; k <= 40 && !req; ++k) { t = k * 0.05; req = step(c, t, {1.0, 0, 0}, 0.0).replan; }
+    ASSERT_TRUE(req);
+    if (!silent) c.setPath(t + 0.05, "g", {}, true, "start_in_lethal", {}, req->seq);
+    double first_rev = -1;
+    for (int k = 1; k <= 100 && first_rev < 0; ++k) {
+      const double tk = t + k * 0.05;
+      if (k % 20 == 0) c.setPath(tk, "g", kFwdBack.poses, false, "", kFwdBack.dirs);
+      const auto o = step(c, tk, {1.0, 0, 0}, 0.0);
+      EXPECT_TRUE(o.events.empty() || o.events.back().state == "ACTIVE");
+      EXPECT_FALSE(o.replan);
+      if (o.v < 0) first_rev = tk - t;
+    }
+    ASSERT_GT(first_rev, 0.0) << (silent ? "silent" : "error");
+    if (silent) EXPECT_NEAR(first_rev, 3.0, 0.11);   // replan_timeout_s
+    else EXPECT_LE(first_rev, 0.11);
+    EXPECT_TRUE(c.active());
+  }
+}
+
+TEST(AckermannUturn, ReplannedUturnClosedLoop) {  // fwd-back path; every cusp answered with a fresh path from the pose
+  RppController c(uturn());
+  c.setGoal(0.0, "g", 0.5, 0.0, 0.0);
+  DirPath path = kFwdBack;
+  Pose2D pose{0, 0, 0}; double v = 0; int answers = 0; bool done = false;
+  for (int k = 0; k <= 800 && !done; ++k) {
+    const double t = k * 0.05;
+    if (k % 20 == 0) c.setPath(t, "g", path.poses, false, "", path.dirs);
+    const auto o = step(c, t, pose, v);
+    if (o.replan) {  // the planner: straight back to the goal from where the robot stands
+      path = legs(pose.x, pose.y, {{0.5, 0.0, -1}});
+      c.setPath(t, "g", path.poses, false, "", path.dirs, o.replan->seq);
+      ++answers;
+    }
+    for (const auto& e : o.events) done |= e.state == "SUCCEEDED";
+    v = o.v;
+    pose.x += o.v * 0.05 * std::cos(pose.yaw); pose.y += o.v * 0.05 * std::sin(pose.yaw);
+  }
+  EXPECT_TRUE(done);
+  EXPECT_EQ(answers, 1);
+  EXPECT_LE(std::hypot(pose.x - 0.5, pose.y), 0.1);
+}
+
+TEST(AckermannUturn, FinalHeadingReplansThenAborts) {  // xy reached with the yaw 0.3 off: stop, ask twice, then ABORTED
+  RppController c(uturn());
+  c.setGoal(0.0, "g", 1.0, 0.0, 0.3);
+  const auto path = legs(0, 0, {{1, 0, 1}});
+  c.setPath(0.0, "g", path.poses, false, "", path.dirs);
+  int requests = 0; std::string end;
+  double t = 0;
+  for (int k = 0; k <= 400 && end.empty(); ++k) {
+    t = k * 0.05;
+    const auto o = step(c, t, {1.0, 0, 0}, 0.0);
+    EXPECT_EQ(o.v, 0.0);
+    if (o.replan) {
+      ++requests;
+      EXPECT_EQ(o.replan->reason, "final_heading");
+      EXPECT_FALSE(c.xyReached());
+      c.setPath(t, "g", path.poses, false, "", path.dirs, o.replan->seq);  // the same path again (no better one)
+    }
+    for (const auto& e : o.events) if (e.state != "ACTIVE") end = e.state + ":" + e.reason;
+  }
+  EXPECT_EQ(requests, 2);
+  EXPECT_EQ(end, "ABORTED:final_heading");
+}
+
+TEST(AckermannUturn, FinalHeadingReplanErrorAborts) {
+  RppController c(uturn());
+  c.setGoal(0.0, "g", 1.0, 0.0, 0.3);
+  const auto path = legs(0, 0, {{1, 0, 1}});
+  c.setPath(0.0, "g", path.poses, false, "", path.dirs);
+  std::optional<ReplanRequest> req; double t = 0;
+  for (int k = 0; k <= 40 && !req; ++k) { t = k * 0.05; req = step(c, t, {1.0, 0, 0}, 0.0).replan; }
+  ASSERT_TRUE(req);
+  EXPECT_NEAR(t, 0.5, 0.06);  // stopped for cusp_dwell_s first
+  c.setPath(t, "g", {}, true, "no_path", {}, req->seq);
+  const auto o = step(c, t + 0.05, {1.0, 0, 0}, 0.0);
+  ASSERT_FALSE(o.events.empty());
+  EXPECT_EQ(o.events.back().state, "ABORTED"); EXPECT_EQ(o.events.back().reason, "final_heading");
+}
+
+TEST(AckermannUturn, FinalHeadingReplanAnswerReachesGoal) {  // the answer brings the robot to the goal's heading
+  RppController c(uturn());
+  c.setGoal(0.0, "g", 1.0, 0.0, 0.0);
+  const auto path = legs(0, 0, {{1, 0, 1}});
+  c.setPath(0.0, "g", path.poses, false, "", path.dirs);
+  std::optional<ReplanRequest> req; double t = 0;
+  for (int k = 0; k <= 40 && !req; ++k) { t = k * 0.05; req = step(c, t, {1.0, 0, 0.3}, 0.0).replan; }
+  ASSERT_TRUE(req);
+  c.setPath(t, "g", path.poses, false, "", path.dirs, req->seq);
+  std::string end;
+  for (int k = 1; k <= 20 && end.empty(); ++k)  // the robot now stands at the goal with the heading right
+    for (const auto& e : step(c, t + k * 0.05, {1.0, 0, 0.05}, 0.0).events) if (e.state != "ACTIVE") end = e.state;
+  EXPECT_EQ(end, "SUCCEEDED");
 }
