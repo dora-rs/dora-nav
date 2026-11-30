@@ -11,6 +11,7 @@ python3 tools/conformance/new_kit.py <车> [--new-driver <驱动>] [--repo DIR]
 python3 tools/conformance/run.py check --robot R --site S --level {0,1,2} [--work DIR] [--report FILE] [--repo DIR]
 python3 tools/conformance/run.py selftest [--site SITE] [--work DIR] [--report FILE] [--repo DIR]
 python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|report} [...]
+python3 tools/conformance/run.py scenario <场景文件> [--seeds N] [--ideal] [--require K] [--work DIR] [--repo DIR]
 ```
 
 | 命令 | 做什么 |
@@ -18,6 +19,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | `new_kit.py` | 生成 `robots/<车>/robot.yaml`（物理量是 `TODO`）和 `kit.yaml`（`claims: 0`）。带 `--new-driver` 再生成驱动描述（`implemented: false`）、`modules/chassis/<驱动>_dora/README.md` 和替身骨架 `double/fake_<驱动>.py`。目标已存在就什么也不写，退出码 2 |
 | `run.py check` | 跑到 `--level` 为止的所有等级，打印每个检查一行和 `level: L<n>`，报告写到 `<work>/report.json`（`--report` 可改）。工作目录默认 `$TMPDIR/conformance/<车>`，不许在仓库的 `apps/` 里。等级 4 在这里被拒绝，用 `live` |
 | `run.py selftest` | 25 个用例：`guard`、`guard_double_args`、`good`、`B1`–`B12`、`B16`–`B19`、`tracer_timeout_5s`、`good_ackermann`、`B13`–`B15`、`sim_robot_id`。证明检查抓得住 19 种坏驱动、不会误伤两个好驱动（`B13`–`B15` 和 `good_ackermann` 用阿克曼参考车 `ref_ackermann`，自编的测试协议）。约 20 分钟，报告 `<work>/selftest_report.json`。`--site` 是所有用例用的场地（阿克曼的 L1 用例也用它，L1 不在地图上开），默认 `garage_20261121`（Orin 的地图路径）；别的机器用自己的场地，比如 opt5 用 `garage_20261121_opt5` |
+| `run.py scenario` | 仿真场景（不是一致性等级，和 L2 分开）：一个目标、一个起点，在加了逼真度的仿真上跑 N 次，统计成功率、用时、最终朝向、各控制阶段的时间。见下面"场景" |
 | `run.py live` | L4 实车清单，一次一步，只在用户说 go 之后运行。参数见 `run.py live --help` 和 `live <步骤> --help` |
 
 `live` 的步骤：`preflight`（只读，查定位可信、重定位跟踪、底盘未武装无故障）、`arm`、`goal --x --y --yaw-deg [--id]`（一个目标，距离不超过 `kit.yaml` 的 `live.max_goal_dist_m`；被打断或目标 ABORTED / CANCELED 时先撤防）、`disarm`、`estop`（车要静止：`chassis_state` 未武装且 1 s 内收到，1 s 内 `map_base` 散布 < 5 cm、至少 2 个位姿；定位静止时也抖 2–3 cm）、`release`、`report --robot R --site S`（把 `live.json` 合进检查报告，写 `report_l4.json`）。每一步都必须给 `--robot`（不再默认 `tracer_mini`）。它们默认连 UDP 9998，读 `$NAV_LOG_DIR` 里的 `nav_logger` 记录；没设时读这台车自己的目录 `~/nvme/<robot_id>_nav/dora_logs`（和 `tools/profile` 给 `nav_logger` 渲染的一致，Tracer 仍是 `~/nvme/tracer_nav/dora_logs`）。
@@ -34,7 +36,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 
 - 顺序是 0、1、2、4。跑一个等级会连带跑所有更低的等级。
 - **SKIP 不算通过。** 没有 `approved_by` 的例外按 FAIL 处理（`kit.exception.<检查编号>`）。有 `approved_by` 的例外把 FAIL 或 SKIP 变成 `EXEMPT`，算通过。
-- 检查编号、证明的内容和对应的契约条款：`docs/ROBOT_KIT.md` 的"期望的结果"。代码在 `conflib/`：`static_checks.py`、`chassis_checks.py`（判定）、`chassis_suite.py`（L1 的运行）、`sim_checks.py` 和 `sim_suite.py`（L2）、`live.py`（L4）、`selftest.py`、`stop_signals.py`（清理期间推迟停止信号）。
+- 检查编号、证明的内容和对应的契约条款：`docs/ROBOT_KIT.md` 的"期望的结果"。代码在 `conflib/`：`static_checks.py`、`chassis_checks.py`（判定）、`chassis_suite.py`（L1 的运行）、`sim_checks.py` 和 `sim_suite.py`（L2）、`live.py`（L4）、`scenario_suite.py`（场景）、`selftest.py`、`stop_signals.py`（清理期间推迟停止信号）。
 
 ## 阿克曼
 
@@ -52,6 +54,22 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
   ```
 
   方盒子的地图是生成的，生成结果就放在场地目录里（`sites/sim_box_3p2x4p6/map.*`，`site.yaml` 用相对路径），所以任何检出都能直接跑。重新生成：`python3 tools/profile/make_box_site.py sites/sim_box_3p2x4p6`（在仓库根目录跑，每次逐字节相同；`tools/profile/tests/test_make_box_site.py` 核对仓库里的文件和生成器一致）。
+
+## 场景（`run.py scenario`）
+
+场景文件在 `scenarios/`，现在只有一个：`scenarios/hunter_uturn.yaml`，Hunter SE 的掉头。从起点标记（场地 `area_3p2x4p6_20261127` 的 `start_pose`）只发目标 D（0.31, 0.23, −177.1°），Hybrid-A* 的路径有 11–17 个换向点。仿真加了从 2026-11-28 实车记录标定的逼真度（`modules.sim2d` 的 `actuator` / `pose_error`，数值和来历写在场景文件里，`docs/superpowers/plans/2026-11-29-uturn.md` 有诊断）。它复现实车的失败：今天的代码 8 次都到不了 D；`--ideal`（理想仿真）从标记出发约 25 s 就 `ABORTED (no_progress)`。标准 L2 不受影响：它还是在理想仿真上按 A、B、C、D 的顺序跑。
+
+```bash
+python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_uturn.yaml                 # 8 个种子
+python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_uturn.yaml --seeds 3 --ideal
+python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_uturn.yaml --require 7     # 第 2 步的目标：>= 7/8
+```
+
+- 每次一个数据流 `conf-<robot_id>-scenario`，在 `<work>/run_<k>/` 下：L2 的仿真整链（sim2d、空闲的 `sim_mission`、`nav_command`（UDP 19997 / 19999）、`goal_resume`、按运动学选的规划器、`pure_pursuit`、`cmd_gate`），**不带 Studio 桥**，另加只记录的 `nodes/scenario_recorder.py`。第 k 次的 `sim2d.json` = 档案的生成结果 + 场景的 `sim2d`（`pose_error.seed = k`）。要 `dora` 和 `$DORA_NAV/build/` 里的节点，不要 Studio、不要 `vcan0`。
+- 一次的过程：`nav_command` 应答 → 武装（操作端口 19997）→ 发目标 → 收到这个目标的第一条路径，按路径定等待时间：`base_s + per_m_s × 长度 + per_cusp_s × 换向点数`，最多 `cap_s`（D：7.4 m、11 个换向点 → 133 s；不用 L2 固定的 60 s）→ 目标结束（SUCCEEDED / ABORTED / CANCELED）或等待到时（取消，记 `TIMEOUT`）→ 撤防、`dora stop`。每次开始前读 Jetson 的温度，超过 90 °C 就等降到 85 °C。
+- 输出：每次一行（像调查时的 `batch1.log`）：用时、结束状态和原因、最终朝向（仿真真值）、各控制阶段（`follow`、`cusp_stop`、`final_heading`、`collision_stop`……，取自 `pure_pursuit` 日志里阶段变化的时间戳）、路径的换向点数和长度、不同路径的条数、`slip`（发布位姿的运动方向和朝向之差的 RMS，0.2 s 间隔、移动 ≥ 1 cm 的样本；同一算法在 2026-11-28 实车 D 的两次记录上是 33° / 37°）；最后一行是汇总。文件：`<work>/summary.txt`、`<work>/scenario_report.json`、`<work>/run_<k>/result.json`（及 `recorder.jsonl`、节点日志）。工作目录默认 `$TMPDIR/conformance/scenario_<名字>[_ideal]`。
+- 退出码：至少 `--require` 次（默认全部）SUCCEEDED 为 0，否则 1；场景文件错、环境问题为 2（和 L2 一样：节点二进制缺、有残留 `conf-*` 数据流、端口被占、场地地图不在本机）。
+- 场景文件的键：`scenario`、`robot`、`site`、`goal`（场地的 `test_goals` 的 id）、`start`（`null` = 场地的 `start_pose`，或 `{x, y, yaw_deg}`）、`seeds`、`wait`（`base_s`、`per_m_s`、`per_cusp_s`、`cap_s`、`no_path_s`）、`sim2d`（和档案的 `modules.sim2d` 同一套校验）。
 
 ## 退出码
 
@@ -81,7 +99,7 @@ python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|r
 | L2 `nav_command` | UDP 19997 |
 | L4（实车） | UDP 9998，只有 `live` 用 |
 | 绝不使用 | TCP 7450、7451，UDP 19998 |
-| 数据流名 | `conf-<车>-chassis`（L1）、`conf-<robot_id>-sim`（L2）、`conf-selftest-<用例>-chassis`（自检） |
+| 数据流名 | `conf-<车>-chassis`（L1）、`conf-<robot_id>-sim`（L2）、`conf-<robot_id>-scenario`（场景）、`conf-selftest-<用例>-chassis`（自检） |
 
 测试里底盘配置的链路参数等于档案的真实值（Tracer 的 `port: can_usb`），或者替身的 `bind.params` 没有覆盖档案 `chassis.params` 的每一个键时，拒绝运行；数据流名和运行中的 `tracer-nav` 冲突、端口被占时也拒绝。Tracer 的替身 `fake_tracer_base.py` 自己也只接受 `vcan*` 接口。
 
@@ -110,8 +128,9 @@ sudo ip link set up vcan0
 | `run.py` | 入口 |
 | `new_kit.py` | 脚手架 |
 | `conflib/` | 检查、运行、报告、自检、L4 |
-| `nodes/` | L1 用的 Dora 测试节点：`contract_probe.py`（代替安全门发指令并记录 `state`）、`state_monitor.py` |
+| `nodes/` | L1 用的 Dora 测试节点：`contract_probe.py`（代替安全门发指令并记录 `state`）、`state_monitor.py`；场景用的 `scenario_recorder.py`（只记录） |
 | `selftest/minimal_tracer_driver.py` | 自检的参考驱动，带 12 种可以打开的错误（`BAD=B1`…`B12`；`B12` 收到后退指令时向前开） |
 | `selftest/minimal_ackermann_driver.py`、`fake_ackermann_base.py`、`ackermann_can.py`、`ref_ackermann_default.json` | 阿克曼参考车 `robots/ref_ackermann` 的驱动、替身、协议和默认配置。**协议是自编的测试协议，不对应任何真实硬件**。驱动带 3 种可以打开的错误（`BAD=B13` 不限转向角、`B14` 倒车不限到 `max_reverse`、`B15` 收到 v = 0、w ≠ 0 时往前挪着转） |
 | `templates/mission_idle.json` | L2 里空闲的定位任务 |
+| `scenarios/` | `run.py scenario` 的场景文件（`hunter_uturn.yaml`） |
 | `tests/` | 本工具的单元测试：`python3 -m pytest -q tools/conformance/tests tools/profile/tests` |

@@ -1,0 +1,147 @@
+"""conflib/scenario_suite.py: the scenario file, the pure analysis, the dataflow, run.py scenario's exit codes."""
+import math
+import os
+
+import pytest
+
+import run
+from conflib import scenario_suite as ss
+from conflib.report import EnvError
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+UTURN = os.path.join(REPO, "tools", "conformance", "scenarios", "hunter_uturn.yaml")
+
+
+def write(tmp_path, text):
+    p = tmp_path / "sc.yaml"
+    p.write_text(text)
+    return str(p)
+
+
+BASE = ("scenario: t\nrobot: hunter_se\nsite: area_3p2x4p6_20261127\ngoal: D\nstart: null\nseeds: 2\n"
+        "wait: {base_s: 30, per_m_s: 8, per_cusp_s: 4, cap_s: 180, no_path_s: 15}\n")
+
+
+def test_uturn_scenario_loads():
+    sc = ss.load_scenario(UTURN)
+    assert (sc["robot"], sc["site"], sc["goal"], sc["seeds"], sc["start"]) == \
+        ("hunter_se", "area_3p2x4p6_20261127", "D", 8, None)
+    assert sc["sim2d"]["actuator"] == {"latency_s": 0.1, "start_delay_s": 0.5, "accel": 0.5, "decel": 0.8,
+                                       "steer_rate": 0.4, "steer_zero_at_stop": True, "v_gain": 0.9}
+    assert sc["sim2d"]["pose_error"] == {"white_xy": 0.008, "white_yaw": 0.004, "drift_xy": 0.025,
+                                         "drift_yaw": 0.01, "tau_s": 1.0}
+    assert sc["wait"]["cap_s"] == 180
+
+
+def test_scenario_without_sim2d_and_with_start(tmp_path):
+    sc = ss.load_scenario(write(tmp_path, BASE.replace("start: null", "start: {x: 1, y: 2}")))
+    assert sc["sim2d"] == {} and sc["start"] == {"x": 1.0, "y": 2.0, "yaw_deg": 0.0}
+
+
+@pytest.mark.parametrize("text, match", [
+    (BASE + "extra: 1\n", "extra: unknown field"),
+    (BASE.replace("goal: D", "goal: 3"), "goal: expected a non-empty string"),
+    (BASE.replace("seeds: 2", "seeds: 0"), "seeds: expected an integer >= 1"),
+    (BASE.replace("start: null", "start: {x: 1}"), "start: expected null or"),
+    (BASE.replace("cap_s: 180", "cap_s: 0"), "cap_s: expected a number > 0"),
+    (BASE.replace(", no_path_s: 15", ""), "wait: expected"),
+    (BASE + "sim2d: {actuator: {latency: 1}}\n", r"sim2d.actuator.latency: unknown field"),
+    (BASE + "sim2d: {pose_error: {tau_s: -1}}\n", r"sim2d.pose_error.tau_s: expected a number > 0"),
+])
+def test_bad_scenario(tmp_path, text, match):
+    with pytest.raises(EnvError, match=match):
+        ss.load_scenario(write(tmp_path, text))
+
+
+def test_path_stats_and_wait():
+    poses = [{"x": 0, "y": 0, "dir": 1}, {"x": 1, "y": 0, "dir": 1}, {"x": 1, "y": 1, "dir": -1},
+             {"x": 0, "y": 1, "dir": -1}, {"x": 0, "y": 2, "dir": 1}]
+    st = ss.path_stats(poses)
+    assert st == {"poses": 5, "length_m": 4.0, "cusps": 2}
+    w = {"base_s": 30, "per_m_s": 8, "per_cusp_s": 4, "cap_s": 180, "no_path_s": 15}
+    assert ss.goal_wait(st, w) == 30 + 32 + 8
+    assert ss.goal_wait({"length_m": 50, "cusps": 20}, w) == 180
+    assert ss.goal_wait(None, w) == 180
+
+
+def test_first_path_skips_errors_and_other_goals():
+    recs = [{"id": "path", "t": 1, "msg": {"goal_id": "D_1", "poses": [], "error": "no path"}},
+            {"id": "path", "t": 2, "msg": {"goal_id": "X", "poses": [{"x": 0, "y": 0}]}},
+            {"id": "path", "t": 3, "msg": {"goal_id": "D_1-r1", "poses": [{"x": 0, "y": 0}]}}]
+    assert ss.first_path(recs, "D_1")["t"] == 3
+    assert ss.first_path(recs[:2], "D_1") is None
+
+
+def test_phases_until_terminal_line():
+    rec = lambda ts, m: {"ts": ts, "msg": "[pure_pursuit] " + m}   # noqa: E731
+    pp = [rec(5.0, "goal old SUCCEEDED"), rec(10.0, "goal D_1 ACTIVE"), rec(10.0, "follow"), rec(14.0, "cusp_stop"),
+          rec(15.5, "follow"), rec(20.0, "final_heading"), rec(23.0, "goal D_1 ABORTED (no_progress)"),
+          rec(23.0, "follow")]
+    ph, seq, end = ss.phases(pp, "D_1", 10.0, 23.2)
+    assert ph == {"follow": 8.5, "cusp_stop": 1.5, "final_heading": 3.0}
+    assert seq == ["follow", "cusp_stop", "follow", "final_heading"] and end == 23.0
+    ph, _, end = ss.phases(pp[:6], "D_1", 10.0, 22.0)        # no terminal line: until t1
+    assert ph["final_heading"] == 2.0 and end == 22.0
+
+
+def test_slip_rms():
+    straight = [(0.1 * i, 0.01 * i, 0.0, 0.0) for i in range(30)]          # 0.1 m/s along the heading
+    assert ss.slip_rms_deg(straight) == 0.0
+    back = [(0.1 * i, -0.01 * i, 0.0, 0.0) for i in range(30)]             # reversing: aligned too
+    assert ss.slip_rms_deg(back) == 0.0
+    crab = [(0.1 * i, 0.01 * i, 0.01 * i * math.tan(math.radians(20)), 0.0) for i in range(30)]
+    assert abs(ss.slip_rms_deg(crab) - 20.0) < 0.2
+    assert ss.slip_rms_deg([(0.1 * i, 0.0, 0.0, 0.0) for i in range(30)]) is None   # standing still
+
+
+def test_analyze_and_line():
+    goal = {"id": "D", "x": 0.31, "y": 0.23, "yaw_deg": -177.1}
+    recs = [{"id": "sim_state", "t": 9.0, "msg": {"x": 0, "y": 0, "yaw": 0, "collisions": 0, "min_clearance": 1}},
+            {"id": "path", "t": 10.5, "msg": {"goal_id": "D_1", "poses": [{"x": 0, "y": 0}]}},
+            {"id": "path", "t": 11.5, "msg": {"goal_id": "D_1", "poses": [{"x": 0, "y": 0}]}},
+            {"id": "path", "t": 12.5, "msg": {"goal_id": "D_1", "poses": [{"x": 1, "y": 0}]}},
+            {"id": "sim_state", "t": 30.0, "msg": {"x": 0.3, "y": 0.2, "yaw": math.radians(178.0),
+                                                   "collisions": 0, "min_clearance": 0.2}}]
+    pp = [{"ts": 10.1, "msg": "[pure_pursuit] follow"}, {"ts": 29.0, "msg": "[pure_pursuit] goal D_1 SUCCEEDED"}]
+    r = ss.analyze(recs, pp, goal, "D_1", 10.0, 29.5, "SUCCEEDED", "", {"poses": 1, "length_m": 7, "cusps": 11}, 130)
+    assert r["paths"] == 3 and r["plans"] == 2 and r["phases"] == {"follow": 18.9}
+    assert r["final"]["yaw_deg"] == 178.0 and r["final"]["yaw_err_deg"] == -4.9
+    assert r["time_s"] == 19.5
+    text = ss.line(1, r)
+    assert text.startswith("s1:   19.5s SUCCEEDED:") and "follow 19s" in text and "11 cusps" in text
+    t = ss.totals([r, dict(r, state="ABORTED", reason="no_progress", time_s=25.0)])
+    assert t["succeeded"] == 1 and t["runs"] == 2 and t["ends"] == {"SUCCEEDED:": 1, "ABORTED:no_progress": 1}
+    assert "1/2 SUCCEEDED" in ss.totals_text(t)
+
+
+def test_dataflow_has_no_bridge_and_records(tmp_path):
+    robot = {"robot_id": "hunter_se", "kinematics": {"type": "ackermann"}}
+    flow = ss.run_dataflow("/dn", REPO, "/gen", str(tmp_path), robot, "/run/sim2d.json")
+    ids = [n["id"] for n in flow["nodes"]]
+    assert "viz_bridge" not in ids and "scenario_recorder" in ids
+    sim = next(n for n in flow["nodes"] if n["id"] == "sim2d")
+    assert sim["args"] == "/run/sim2d.json"
+    planner = next(n for n in flow["nodes"] if n["id"] == "astar_planner")
+    assert "hybrid_astar" in planner["path"]
+    nc = next(n for n in flow["nodes"] if n["id"] == "nav_command")
+    assert nc["env"]["NAV_COMMAND_PORT"] == "19997"
+
+
+def _report(succeeded, runs=8):
+    return {"totals": {"succeeded": succeeded, "runs": runs}}
+
+
+def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ss, "run_scenario", lambda *a, **k: _report(0))
+    assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w")]) == 1
+    monkeypatch.setattr(ss, "run_scenario", lambda *a, **k: _report(7))
+    assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w"), "--require", "7"]) == 0
+    assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w")]) == 1
+    monkeypatch.setattr(ss, "run_scenario", lambda *a, **k: _report(8))
+    assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w")]) == 0
+    assert "8/8 SUCCEEDED" in capsys.readouterr().out
+
+
+def test_cli_bad_scenario_exit2(tmp_path, capsys):
+    assert run.main(["scenario", write(tmp_path, "scenario: x\n"), "--work", str(tmp_path / "w")]) == 2
+    assert "robot" in capsys.readouterr().err

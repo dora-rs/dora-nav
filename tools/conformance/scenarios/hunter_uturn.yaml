@@ -1,0 +1,32 @@
+# U-turn scenario for the Hunter SE (docs/superpowers/plans/2026-11-29-uturn.md). Run from the repository root:
+#   python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_uturn.yaml [--seeds N] [--ideal]
+# Goal D (the U-turn, a Hybrid-A* path with 11-17 cusps from here) alone, from the start marker, as on the car on
+# 2026-11-28, where D was never reached (two runs stopped at -99 / -127 deg). Not part of L2: the standard L2 drives
+# A-B-C-D on the ideal sim and stays as it is.
+#
+# sim2d below (modules.sim2d, tools/profile/profile_lib/schema.py SIM2D_SPEC; seed = the run number) was calibrated
+# from the real-car run of 2026-11-28 (hunter-nav logs of goals A'-D: commanded vs achieved speed and steering, pose
+# jitter; analysis in work/uturn on the Xavier):
+#   - actuator: ~0.1 s command latency; ~0.5 s from a non-zero command at rest (also after each reversal) until the
+#     wheels turn; accel 0.5 / decel 0.8 m/s^2; steering at ~0.4 rad/s and back to centre while v == 0 (the
+#     hunter_v2 driver sends steering 0 with speed 0); the achieved speed ~0.9 of the command;
+#   - pose_error: correlated localization drift, AR(1) with sigma 0.025 m / 0.01 rad and tau 1 s (advanced while the
+#     car moves), plus white noise 0.008 m / 0.004 rad per pose, fitted so that the direction of motion differs from
+#     the published heading as much as on the car (16-21 deg rms by the investigation's measure). slip_rms_deg in the
+#     report (scenario_suite.slip_rms_deg, a stricter measure) gives 33 / 37 deg on the car's two D runs of 2026-11-28
+#     and 38-44 deg on these runs.
+# With these values today's controller and planner fail D 8 of 8 times, like the car; with --ideal (no sim2d
+# realism) D from the marker ends ABORTED (no_progress) after ~25 s.
+scenario: hunter_uturn
+robot: hunter_se
+site: area_3p2x4p6_20261127
+goal: D                 # a test_goal id of the site (map frame)
+start: null             # null: the site's start_pose (the marker); or {x, y, yaw_deg}
+seeds: 8                # runs; run k uses pose_error seed k
+# the goal wait, from the first planned path: base_s + per_m_s * length + per_cusp_s * cusps, at most cap_s (D: 7.4 m
+# and 11 cusps -> 133 s); without a path within no_path_s, cap_s
+wait: {base_s: 30, per_m_s: 8, per_cusp_s: 4, cap_s: 180, no_path_s: 15}
+sim2d:
+  actuator: {latency_s: 0.1, start_delay_s: 0.5, accel: 0.5, decel: 0.8, steer_rate: 0.4, steer_zero_at_stop: true,
+             v_gain: 0.9}
+  pose_error: {white_xy: 0.008, white_yaw: 0.004, drift_xy: 0.025, drift_yaw: 0.01, tau_s: 1.0}

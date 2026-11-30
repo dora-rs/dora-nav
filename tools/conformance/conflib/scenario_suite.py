@@ -1,0 +1,495 @@
+"""Scenario runs in simulation (tools/conformance/scenarios/*.yaml): one goal from a start pose, repeated over N runs
+with seeded sim realism (sim2d actuator / pose_error, tools/profile/profile_lib/schema.py SIM2D_SPEC). Not a
+conformance level and separate from L2 (which stays as it is): it measures, per run, the goal's end, the time, the
+final pose and heading (the sim's truth), the time per controller phase and the planned path, and over the runs the
+success rate. First use: the Hunter's U-turn (scenarios/hunter_uturn.yaml, docs/superpowers/plans/2026-11-29-uturn.md).
+
+Each run is its own dataflow conf-<robot_id>-scenario in <work>/run_<k>: the L2 sim stack (sim_suite.sim_dataflow:
+sim2d, an idle sim_mission, nav_command on UDP 19997 / 19999, goal_resume, the robot's planner, pure_pursuit,
+cmd_gate) without the Studio bridge, plus nodes/scenario_recorder.py. sim2d gets <work>/run_<k>/sim2d.json: the
+profile's render plus the scenario's sim2d groups (pose_error.seed = k) and its start. A run: nav_command answers ->
+arm (operator port 19997) -> the goal -> the first path for it sets the wait (scenario wait) -> its terminal state or
+the wait's end (then cancel: TIMEOUT) -> disarm, dora stop. Between runs the Jetson's thermal zones are read and the
+next run waits while one is above THERMAL_PAUSE_MC.
+
+Files: <work>/gen (the render), <work>/run_<k>/{sim2d.json, conf_scenario.yml, recorder.jsonl, result.json,
+out/<uuid>/log_<node>.jsonl}, <work>/scenario_report.json, <work>/summary.txt (one line per run, like the
+investigation's batch1.log, and the totals).
+
+Refusals (EnvError, exit 2) as L2's: a stack binary missing, a conf-* dataflow running, a test port taken, the site's
+map missing; also a bad scenario file. Never touched: the car's dataflows, UDP 9998 / 9999."""
+import glob
+import json
+import math
+import os
+import re
+import shutil
+import sys
+import time
+
+import yaml
+
+from conflib import dora_util, stop_signals
+from conflib.report import EnvError
+from conflib.sim_suite import (BRIDGE_NODE, NAV_PORT, _profile, check_leftovers, check_stack, read_node_log,
+                               sim_dataflow)
+from conflib.static_checks import check_work_dir
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONF_DIR = os.path.dirname(HERE)
+RECORDER = os.path.join(CONF_DIR, "nodes", "scenario_recorder.py")
+
+READY_WITHIN_S = 30.0           # nav_command answers with a fresh gate state
+ARMED_WITHIN_S = 5.0
+POLL_S = 0.25
+FLUSH_S = 1.0                   # after the end: the last messages reach the recorder and the logs
+THERMAL_PAUSE_MC = 90000        # milli-degC: a run starts only below this (CLAUDE.md: stop above 90 C)
+THERMAL_RESUME_MC = 85000
+THERMAL_GLOB = "/sys/devices/virtual/thermal/thermal_zone*/temp"
+WHY_RE = re.compile(r"^\[pure_pursuit\] ([a-z_]+)$")
+TERMINAL = ("SUCCEEDED", "ABORTED", "CANCELED")
+WAIT_KEYS = ("base_s", "per_m_s", "per_cusp_s", "cap_s", "no_path_s")
+TOP_KEYS = ("scenario", "robot", "site", "goal", "start", "seeds", "wait", "sim2d")
+
+# monkeypatched by the unit tests
+_now = time.time
+_sleep = time.sleep
+
+
+def flow_name(robot_id):
+    return "conf-%s-scenario" % robot_id
+
+
+# --- the scenario file ----------------------------------------------------------------------------------------------
+
+def _need_num(d, key, where, positive=False):
+    v = d.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 or (positive and v <= 0):
+        raise EnvError("%s: %s: expected a number %s 0, got %r" % (where, key, ">" if positive else ">=", v))
+    return float(v)
+
+
+def load_scenario(path):
+    """The scenario file (scenarios/hunter_uturn.yaml documents the keys), validated; EnvError naming the field."""
+    from profile_lib.schema import ProfileError, validate_sim2d
+    try:
+        with open(path) as f:
+            d = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError) as e:
+        raise EnvError("scenario %s: cannot read: %s" % (path, e))
+    if not isinstance(d, dict):
+        raise EnvError("scenario %s: top level must be a mapping" % path)
+    for k in d:
+        if k not in TOP_KEYS:
+            raise EnvError("scenario %s: %s: unknown field (known: %s)" % (path, k, ", ".join(TOP_KEYS)))
+    for k in ("scenario", "robot", "site", "goal"):
+        if not isinstance(d.get(k), str) or not d[k]:
+            raise EnvError("scenario %s: %s: expected a non-empty string, got %r" % (path, k, d.get(k)))
+    start = d.get("start")
+    if start is not None:
+        if not isinstance(start, dict) or set(start) - {"x", "y", "yaw_deg"} or not {"x", "y"} <= set(start):
+            raise EnvError("scenario %s: start: expected null or {x, y, yaw_deg}, got %r" % (path, start))
+        start = {"x": _need_num_signed(start, "x", path), "y": _need_num_signed(start, "y", path),
+                 "yaw_deg": _need_num_signed(start, "yaw_deg", path) if "yaw_deg" in start else 0.0}
+    seeds = d.get("seeds", 8)
+    if isinstance(seeds, bool) or not isinstance(seeds, int) or seeds < 1:
+        raise EnvError("scenario %s: seeds: expected an integer >= 1, got %r" % (path, seeds))
+    w = d.get("wait")
+    if not isinstance(w, dict) or set(w) != set(WAIT_KEYS):
+        raise EnvError("scenario %s: wait: expected {%s}, got %r" % (path, ", ".join(WAIT_KEYS), w))
+    wait = {k: _need_num(w, k, "scenario %s: wait" % path, positive=k in ("cap_s", "no_path_s")) for k in WAIT_KEYS}
+
+    def fail(field, reason):
+        raise ProfileError("scenario %s: sim2d%s: %s" % (path, "." + field if field else "", reason))
+    try:
+        sim2d = validate_sim2d(d.get("sim2d") or {}, fail)
+    except ProfileError as e:
+        raise EnvError(str(e))
+    return {"scenario": d["scenario"], "robot": d["robot"], "site": d["site"], "goal": d["goal"], "start": start,
+            "seeds": seeds, "wait": wait, "sim2d": sim2d, "file": os.path.abspath(path)}
+
+
+def _need_num_signed(d, key, path):
+    v = d.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise EnvError("scenario %s: start.%s: expected a number, got %r" % (path, key, v))
+    return float(v)
+
+
+# --- pure analysis --------------------------------------------------------------------------------------------------
+
+def wrap_deg(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def path_stats(poses):
+    """{"poses", "length_m", "cusps"} of a planner path's poses [{"x","y","yaw","dir"}]; a cusp = a change of dir."""
+    length = cusps = 0
+    for a, b in zip(poses, poses[1:]):
+        length += math.hypot(b["x"] - a["x"], b["y"] - a["y"])
+        cusps += (a.get("dir", 1) < 0) != (b.get("dir", 1) < 0)
+    return {"poses": len(poses), "length_m": round(length, 3), "cusps": cusps}
+
+
+def goal_wait(stats, w):
+    """Seconds to wait for the goal: from the path (scenario wait), at most cap_s; cap_s without a path."""
+    if stats is None:
+        return w["cap_s"]
+    return round(min(w["cap_s"], w["base_s"] + w["per_m_s"] * stats["length_m"] + w["per_cusp_s"] * stats["cusps"]), 1)
+
+
+def _is_goal(gid, want):
+    return gid == want or (gid or "").startswith(want + "-r")
+
+
+def first_path(recs, gid):
+    """The first recorder path for goal gid with poses, or None."""
+    for r in recs:
+        m = r.get("msg")
+        if r.get("id") == "path" and isinstance(m, dict) and _is_goal(m.get("goal_id"), gid) and m.get("poses"):
+            return r
+    return None
+
+
+def phases(pp_records, gid, t0, t1):
+    """Controller phases of goal gid from pure_pursuit's log ("[pure_pursuit] <why>" on every change while active):
+    ({why: seconds}, [why in order], end time stamp). A phase lasts until the next change or the goal's terminal line
+    ("[pure_pursuit] goal <gid> <STATE>"), else t1. Records outside [t0, t1 + FLUSH_S] are ignored."""
+    seq, t_end = [], None
+    for r in pp_records or []:
+        ts = r.get("ts")
+        if ts is None or ts < t0 - 0.5 or ts > t1 + FLUSH_S + 1.0:
+            continue
+        m = WHY_RE.match(r["msg"].strip())
+        if m:
+            if t_end is None:
+                seq.append((ts, m.group(1)))
+            continue
+        parts = r["msg"].split()
+        if (len(parts) >= 4 and parts[0] == "[pure_pursuit]" and parts[1] == "goal" and _is_goal(parts[2], gid)
+                and parts[3] in TERMINAL and t_end is None):
+            t_end = ts
+    end = t_end if t_end is not None else t1
+    out = {}
+    for i, (ts, why) in enumerate(seq):
+        nxt = seq[i + 1][0] if i + 1 < len(seq) else end
+        out[why] = out.get(why, 0.0) + max(0.0, nxt - ts)
+    return {k: round(v, 2) for k, v in out.items()}, [w for _, w in seq], end
+
+
+def slip_rms_deg(poses, min_step=0.01):
+    """RMS (deg) of the angle between the direction of motion and the heading of the published poses
+    [(t, x, y, yaw)], taken over pairs about 0.2 s apart that moved >= min_step m; reversing counts as aligned
+    (the angle folded into [-90, 90]). None without such a pair."""
+    acc, n, j = 0.0, 0, 0
+    for i in range(len(poses)):
+        while j < len(poses) and poses[j][0] < poses[i][0] + 0.2:
+            j += 1
+        if j >= len(poses):
+            break
+        (_, x0, y0, a0), (_, x1, y1, a1) = poses[i], poses[j]
+        if math.hypot(x1 - x0, y1 - y0) < min_step:
+            continue
+        mid = math.atan2(math.sin(a0) + math.sin(a1), math.cos(a0) + math.cos(a1))
+        d = wrap_deg(math.degrees(math.atan2(y1 - y0, x1 - x0) - mid))
+        if d > 90:
+            d -= 180
+        elif d < -90:
+            d += 180
+        acc += d * d
+        n += 1
+    return round(math.sqrt(acc / n), 1) if n else None
+
+
+def analyze(recs, pp_records, goal, gid, t_goal, t_end, state, reason, plan_stats, wait_s):
+    """One run's result dict from the recorder lines, pure_pursuit's log and the run's marks."""
+    truth = [r for r in recs if r.get("id") == "sim_state" and isinstance(r.get("msg"), dict)]
+    in_run = [r for r in truth if t_goal <= r["t"] <= t_end + FLUSH_S] or truth[-1:]
+    final = in_run[-1]["msg"] if in_run else None
+    meas = [(r["t"], r["msg"]["x"], r["msg"]["y"], r["msg"]["yaw"]) for r in recs
+            if r.get("id") == "map_base" and isinstance(r.get("msg"), dict) and "yaw" in r["msg"]
+            and t_goal <= r["t"] <= t_end]
+    paths = [r for r in recs if r.get("id") == "path" and isinstance(r.get("msg"), dict)
+             and _is_goal(r["msg"].get("goal_id"), gid) and t_goal <= r["t"] <= t_end + FLUSH_S]
+    distinct, last = 0, None
+    for r in paths:
+        key = json.dumps(r["msg"].get("poses"), sort_keys=True)
+        distinct += key != last
+        last = key
+    ph, seq, _ = phases(pp_records, gid, t_goal, t_end)
+    out = {"state": state, "reason": reason, "time_s": round(t_end - t_goal, 1), "wait_s": wait_s,
+           "plan": plan_stats, "paths": len(paths), "plans": distinct, "phases": ph,
+           "cusp_stops": sum(1 for w in seq if w == "cusp_stop"), "slip_rms_deg": slip_rms_deg(meas)}
+    if final:
+        gyaw = goal.get("yaw_deg", 0.0)
+        out["final"] = {"x": round(final["x"], 3), "y": round(final["y"], 3),
+                        "yaw_deg": round(math.degrees(final["yaw"]), 1),
+                        "dist_m": round(math.hypot(final["x"] - goal["x"], final["y"] - goal["y"]), 3),
+                        "yaw_err_deg": round(wrap_deg(math.degrees(final["yaw"]) - gyaw), 1),
+                        "collisions": final.get("collisions"), "min_clearance": final.get("min_clearance")}
+    return out
+
+
+def line(k, r):
+    """One summary line, like the investigation's batch1.log."""
+    end = "%s:%s" % (r["state"], r.get("reason") or "")
+    yaw = r.get("final", {}).get("yaw_deg")
+    ph = sorted(r["phases"].items(), key=lambda kv: -kv[1])
+    plan = r.get("plan") or {}
+    return ("s%d: %6.1fs %-26s yaw %7s | %s | plan %s cusps, %s m, %d plans, slip %s deg"
+            % (k, r["time_s"], end, "%+.1f" % yaw if yaw is not None else "?",
+               ", ".join("%s %.0fs" % kv for kv in ph) or "-", plan.get("cusps", "?"), plan.get("length_m", "?"),
+               r.get("plans", 0), r.get("slip_rms_deg")))
+
+
+def totals(runs):
+    ok = [r for r in runs if r["state"] == "SUCCEEDED"]
+    times = [r["time_s"] for r in ok]
+    ends = {}
+    for r in runs:
+        key = "%s:%s" % (r["state"], r.get("reason") or "")
+        ends[key] = ends.get(key, 0) + 1
+    phase_sum = {}
+    for r in runs:
+        for k, v in r["phases"].items():
+            phase_sum[k] = phase_sum.get(k, 0.0) + v
+    slips = [r["slip_rms_deg"] for r in runs if r.get("slip_rms_deg") is not None]
+    return {"runs": len(runs), "succeeded": len(ok), "success_rate": round(len(ok) / len(runs), 3) if runs else None,
+            "ends": ends, "time_s_succeeded": {"min": min(times), "mean": round(sum(times) / len(times), 1),
+                                               "max": max(times)} if times else None,
+            "time_s_all_mean": round(sum(r["time_s"] for r in runs) / len(runs), 1) if runs else None,
+            "phase_s_mean": {k: round(v / len(runs), 1) for k, v in sorted(phase_sum.items())},
+            "final_yaw_deg": [r.get("final", {}).get("yaw_deg") for r in runs],
+            "slip_rms_deg_mean": round(sum(slips) / len(slips), 1) if slips else None}
+
+
+def totals_text(t):
+    s = "%d/%d SUCCEEDED" % (t["succeeded"], t["runs"])
+    if t["time_s_succeeded"]:
+        s += " (time %.1f / %.1f / %.1f s min / mean / max)" % (t["time_s_succeeded"]["min"],
+                                                               t["time_s_succeeded"]["mean"],
+                                                               t["time_s_succeeded"]["max"])
+    s += "; ends %s" % ", ".join("%s x%d" % kv for kv in sorted(t["ends"].items()))
+    s += "; mean time %s s; mean phase s: %s" % (t["time_s_all_mean"], ", ".join(
+        "%s %.1f" % kv for kv in sorted(t["phase_s_mean"].items(), key=lambda kv: -kv[1])))
+    s += "; slip rms %s deg" % t["slip_rms_deg_mean"]
+    return s
+
+
+# --- the runs -------------------------------------------------------------------------------------------------------
+
+def _max_temp():
+    vals = []
+    for p in glob.glob(THERMAL_GLOB):
+        try:
+            with open(p) as f:
+                vals.append(int(f.read().strip()))
+        except (OSError, ValueError):
+            pass
+    return max(vals) if vals else None
+
+
+def _thermal_wait(progress):
+    t = _max_temp()
+    if t is None or t < THERMAL_PAUSE_MC:
+        return
+    progress("thermal: %.1f C, pausing until below %.1f C" % (t / 1000, THERMAL_RESUME_MC / 1000))
+    while t is not None and t >= THERMAL_RESUME_MC:
+        _sleep(10)
+        t = _max_temp()
+
+
+def _read_jsonl(path):
+    out = []
+    try:
+        with open(path, errors="replace") as f:
+            for ln in f:
+                try:
+                    out.append(json.loads(ln))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def _client():
+    from conflib.sim_suite import _nav_client
+    return _nav_client().NavClient(NAV_PORT, timeout=1.0)
+
+
+def _request(cli, cmd, **f):
+    try:
+        return cli.request(cmd, **f)
+    except Exception as e:   # noqa: BLE001  (NavApiError: no reply)
+        return {"result": None, "error": str(e)}
+
+
+def _status(cli):
+    r = _request(cli, "status")
+    return r.get("status") if r.get("ok") else None
+
+
+def _wait_ready(cli):
+    t0 = _now()
+    while _now() - t0 < READY_WITHIN_S:
+        st = _status(cli)
+        if st and st.get("gate") and "gate" not in st.get("stale", []):
+            return st
+        _sleep(0.5)
+    raise EnvError("nav_command never answered with a fresh gate state within %g s" % READY_WITHIN_S)
+
+
+def run_dataflow(dora_nav, repo, gen, rundir, robot_d, sim2d_json):
+    """The scenario's dataflow dict: the L2 sim stack without the bridge, sim2d on sim2d_json, the recorder."""
+    flow = sim_dataflow(dora_nav, repo, gen, rundir, "/nonexistent-bridge", NAV_PORT, robot=robot_d)
+    nodes = [n for n in flow["nodes"] if n["id"] != BRIDGE_NODE]
+    for n in nodes:
+        if n["id"] == "sim2d":
+            n["args"] = sim2d_json
+    nodes.append({"id": "scenario_recorder", "path": RECORDER,
+                  "env": {"RECORDER_LOG": os.path.join(rundir, "recorder.jsonl")},
+                  "inputs": {"sim_state": "sim2d/sim_state", "map_base": "sim2d/map_base",
+                             "path": "astar_planner/path", "goal_status": "pure_pursuit/goal_status",
+                             "gate_cmd": "cmd_gate/cmd_vel"}})
+    return {"nodes": nodes}
+
+
+def run_one(k, sc, goal, robot_d, dora_nav, repo, gen, work, base_sim2d, ideal):
+    """One run (run_<k>): its result dict (result.json)."""
+    rundir = os.path.join(work, "run_%d" % k)
+    shutil.rmtree(rundir, ignore_errors=True)
+    os.makedirs(rundir)
+    doc = json.loads(json.dumps(base_sim2d))
+    for g in ("actuator", "pose_error"):
+        doc.pop(g, None)
+    if not ideal:
+        for g, keys in sc["sim2d"].items():
+            doc[g] = dict(keys)
+        if "pose_error" in doc:
+            doc["pose_error"]["seed"] = k
+    if sc["start"]:
+        doc["start"] = [sc["start"]["x"], sc["start"]["y"], sc["start"]["yaw_deg"]]
+    sim2d_json = os.path.join(rundir, "sim2d.json")
+    with open(sim2d_json, "w") as f:
+        json.dump(doc, f, indent=2)
+    yml = os.path.join(rundir, "conf_scenario.yml")
+    with open(yml, "w") as f:
+        f.write("# scenario %s run %d (tools/conformance/conflib/scenario_suite.py); generated, do not edit\n"
+                % (sc["scenario"], k))
+        yaml.safe_dump(run_dataflow(dora_nav, repo, gen, rundir, robot_d, sim2d_json), f, sort_keys=False,
+                       default_flow_style=False)
+    name = flow_name(robot_d["robot_id"])
+    rec_path = os.path.join(rundir, "recorder.jsonl")
+    marks = {"run": k, "uuid": None}
+    cli = _client()
+    try:
+        marks["uuid"] = dora_util.start(yml, name, rundir)
+        _wait_ready(cli)
+        marks["arm"] = _request(cli, "arm").get("result")
+        t0 = _now()
+        while _now() - t0 < ARMED_WITHIN_S:
+            st = _status(cli)
+            if st and (st.get("gate") or {}).get("armed"):
+                break
+            _sleep(POLL_S)
+        else:
+            raise EnvError("run %d: the gate did not arm within %g s (arm: %s)" % (k, ARMED_WITHIN_S, marks["arm"]))
+        t_goal = _now()
+        r = _request(cli, "goal", x=goal["x"], y=goal["y"], yaw=math.radians(goal.get("yaw_deg", 0.0)),
+                     goal_id="%s_%d" % (re.sub(r"[^A-Za-z0-9_]", "_", sc["goal"]), k))
+        if r.get("result") != "ok":
+            raise EnvError("run %d: the goal was refused: %s" % (k, r))
+        gid = r["goal_id"]
+        plan_stats, wait_s = None, sc["wait"]["cap_s"]
+        state = reason = None
+        while True:
+            el = _now() - t_goal
+            if plan_stats is None and el <= sc["wait"]["no_path_s"] + POLL_S:
+                p = first_path(_read_jsonl(rec_path), gid)
+                if p is not None:
+                    plan_stats = path_stats(p["msg"]["poses"])
+                    wait_s = goal_wait(plan_stats, sc["wait"])
+            st = _status(cli)
+            g = (st or {}).get("goal")
+            if g and _is_goal(g.get("id"), gid) and g.get("state") in TERMINAL:
+                state, reason = g["state"], g.get("reason") or ""
+                break
+            if el >= wait_s:
+                state, reason = "TIMEOUT", "%gs" % wait_s
+                _request(cli, "cancel")
+                break
+            _sleep(POLL_S)
+        t_end = _now()
+        _sleep(FLUSH_S)
+    finally:
+        with stop_signals.deferred():
+            if marks.get("uuid"):
+                marks["disarm"] = _request(cli, "disarm").get("result")
+            try:
+                dora_util.stop(name)
+            finally:
+                _write(os.path.join(rundir, "marks.json"), marks)
+    pp = read_node_log(os.path.join(dora_util.log_dir(rundir, marks["uuid"]), "log_pure_pursuit.jsonl"))
+    res = analyze(_read_jsonl(rec_path), pp, goal, gid, t_goal, t_end, state, reason, plan_stats, wait_s)
+    res.update(run=k, goal_id=gid, seed=None if ideal or "pose_error" not in doc else k)
+    _write(os.path.join(rundir, "result.json"), res)
+    return res
+
+
+def _write(path, obj):
+    with open(path, "w") as f:
+        json.dump(obj, f, indent=2, sort_keys=True, default=str)
+        f.write("\n")
+
+
+def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, progress=print):
+    """Every run of the scenario; the report dict (also <work>/scenario_report.json, <work>/summary.txt)."""
+    from profile_lib.layout import as_layout
+    from profile_lib.schema import ProfileError
+    sc = load_scenario(scenario_path)
+    n = seeds or sc["seeds"]
+    repo = as_layout(repo)
+    work = os.path.abspath(str(work))
+    check_work_dir(repo, work)
+    dora_nav = os.path.abspath(os.path.expanduser(os.environ.get("DORA_NAV") or repo))
+    check_stack(dora_nav, repo)
+    check_leftovers()
+    os.makedirs(work, exist_ok=True)
+    try:
+        robot_d, goals, _ = _profile(repo, sc["robot"], sc["site"], work)
+    except (ProfileError, ValueError) as e:
+        raise EnvError("scenario %s: the profile does not render: %s" % (sc["scenario"], e))
+    check_stack(dora_nav, repo, robot_d)
+    goal = next((g for g in goals if g["id"] == sc["goal"]), None)
+    if goal is None:
+        raise EnvError("scenario %s: site %s has no test_goal %r (it has %s)"
+                       % (sc["scenario"], sc["site"], sc["goal"], ", ".join(g["id"] for g in goals) or "none"))
+    gen = os.path.join(work, "gen")
+    with open(os.path.join(gen, "sim2d.json")) as f:
+        base_sim2d = json.load(f)
+    mode = "ideal sim (no sim2d realism)" if ideal else "realistic sim %s" % json.dumps(sc["sim2d"], sort_keys=True)
+    progress("scenario %s: %s on %s, goal %s (%g, %g, %g deg) from %s, %d runs, %s"
+             % (sc["scenario"], sc["robot"], sc["site"], goal["id"], goal["x"], goal["y"], goal.get("yaw_deg", 0.0),
+                "start %s" % sc["start"] if sc["start"] else "the site's start_pose", n, mode))
+    runs, lines = [], []
+    for k in range(1, n + 1):
+        _thermal_wait(progress)
+        r = run_one(k, sc, goal, robot_d, dora_nav, repo, gen, work, base_sim2d, ideal)
+        runs.append(r)
+        lines.append(line(k, r))
+        progress(lines[-1])
+    tot = totals(runs)
+    progress(totals_text(tot))
+    report = {"scenario": sc, "ideal": ideal, "goal": goal, "time": _now(), "runs": runs, "totals": tot,
+              "dora_nav": dora_nav}
+    _write(os.path.join(work, "scenario_report.json"), report)
+    with open(os.path.join(work, "summary.txt"), "w") as f:
+        f.write("# %s, %s\n" % (sc["scenario"], mode))
+        f.write("\n".join(lines) + "\n" + totals_text(tot) + "\n")
+    return report
+
+
+def main_progress(msg):
+    print(msg)
+    sys.stdout.flush()

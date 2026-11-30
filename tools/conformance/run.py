@@ -2,6 +2,7 @@
 """run.py check --robot R --site S --level N [--work DIR] [--report FILE] [--repo DIR]
    run.py selftest [--work DIR] [--report FILE] [--repo DIR]
    run.py live STEP [--work DIR] [--port 9998] ...   (L4 on the real robot; conflib/live.py; run.py live --help)
+   run.py scenario FILE [--seeds N] [--ideal] [--require K] [--work DIR] [--repo DIR]
 
 check exit status: 0 the requested level was reached; 1 a FAIL, or the level was not reached; 2 usage or environment
 error (one line on stderr).
@@ -12,6 +13,10 @@ live: one checklist step per call (preflight, arm, goal, disarm, estop, release,
 go; exit 0 PASS, 1 FAIL, 2 refused (nothing sent), an environment error or an internal error. A 2 can come after a
 command went out (conflib/live.py, "Exit 2"): after a goal went out, an internal error exits 2 only once the backstop
 has sent the one disarm and recorded L4.goal FAIL.
+scenario (conflib/scenario_suite.py; needs dora and the built sim stack, no Studio bridge): one goal from a start pose,
+N runs on the sim with the scenario's seeded sim2d realism (--ideal: without it), one line per run as it ends, the
+totals, <work>/scenario_report.json and summary.txt. Not a conformance level. Exit 0 at least --require runs (default:
+every run) SUCCEEDED, 1 fewer, 2 usage or environment error.
 Every command: an internal error (a bug in the tool, an unexpected OSError...) prints "internal error (not a
 verdict): <type>: <message>" and the traceback on stderr and exits 2, never 1 (1 is a verdict: FAIL).
 check / selftest: Ctrl-C, SIGTERM and SIGHUP raise KeyboardInterrupt (the first one counts, later ones are ignored
@@ -55,7 +60,8 @@ GROUPS = {
     2: run_sim,
 }
 LEVEL_CHOICES = (0, 1, 2, 4)
-INTERRUPTIBLE = ("check", "selftest")   # Ctrl-C / SIGTERM / SIGHUP end them through their finally blocks, exit 2
+# Ctrl-C / SIGTERM / SIGHUP end them through their finally blocks, exit 2
+INTERRUPTIBLE = ("check", "selftest", "scenario")
 
 
 def layout_of(args):
@@ -134,6 +140,24 @@ def cmd_selftest(args):
     return 0 if results and n_pass == len(results) else 1
 
 
+def cmd_scenario(args):
+    from conflib.scenario_suite import load_scenario, main_progress, run_scenario
+    repo = os.path.abspath(args.repo)
+    if not os.path.isdir(os.path.join(repo, "robots")):
+        raise EnvError("--repo %s: no robots/ directory, not a DORA_NAV tree" % repo)
+    sc = load_scenario(args.file)
+    if args.seeds is not None and args.seeds < 1:
+        raise EnvError("--seeds: expected >= 1, got %d" % args.seeds)
+    work = os.path.abspath(args.work or os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance",
+                                                     "scenario_" + sc["scenario"] + ("_ideal" if args.ideal else "")))
+    report = run_scenario(repo, args.file, work, seeds=args.seeds, ideal=args.ideal, progress=main_progress)
+    t = report["totals"]
+    need = t["runs"] if args.require is None else args.require
+    print("scenario %s: %d/%d SUCCEEDED (required %d); report %s"
+          % (sc["scenario"], t["succeeded"], t["runs"], need, os.path.join(work, "scenario_report.json")))
+    return 0 if t["succeeded"] >= need else 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="run.py", description="Robot-kit conformance runner.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -158,6 +182,15 @@ def main(argv=None):
     s.add_argument("--report", help="report file (default: <work>/selftest_report.json)")
     s.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
     s.set_defaults(fn=cmd_selftest)
+    sc = sub.add_parser("scenario", help="one goal from a start pose over N seeded runs on the realistic sim "
+                        "(tools/conformance/scenarios/*.yaml; not a conformance level)")
+    sc.add_argument("file", help="the scenario file, e.g. tools/conformance/scenarios/hunter_uturn.yaml")
+    sc.add_argument("--seeds", type=int, help="runs (default: the scenario's seeds); run k uses pose_error seed k")
+    sc.add_argument("--ideal", action="store_true", help="without the scenario's sim2d realism (the ideal L2 sim)")
+    sc.add_argument("--require", type=int, help="exit 0 when at least this many runs SUCCEEDED (default: all)")
+    sc.add_argument("--work", help="work directory (default: $TMPDIR/conformance/scenario_<name>[_ideal])")
+    sc.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
+    sc.set_defaults(fn=cmd_scenario)
     add_live_parser(sub, REPO)
     args = ap.parse_args(argv)
     saved = []
