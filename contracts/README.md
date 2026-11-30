@@ -3,7 +3,8 @@
 `contracts/` 放核心和外面（车型包、传感器驱动、上层应用、Studio）之间的接口约定。现在有：
 - `versions.yaml`：每个接口的版本、负责方、文档、字段指纹。核心只在这一处声明版本；
 - `CHANGELOG.md`：每个接口的版本变化，以及"1.0 之前"的清点；
-- `sensor_formats.md`：传感器输出格式（雷达点云、IMU JSON）。
+- `sensor_formats.md`：传感器输出格式（雷达点云、IMU JSON）；
+- `cpp/include/dora_nav/chassis_contract.hpp`：底盘约定的 C++ 帮助头文件（R2，只有头文件，C++17 + nlohmann-json）：`cmd_vel` / `arm` / `estop` 的解析、阿克曼和差速的换算与限幅、`state` 的必填字段和节奏，头部的 `DORA_NAV_CHASSIS_CONTRACT_MAJOR/MINOR` 等于 `versions.yaml` 的 `chassis_contract`（`tools/conformance/tests/test_new_kit_package.py` 核对）。C++ 车型包拷一份进去（`new_kit.py --package --lang cpp`），所以不需要 Dora Nav 源码就能构建；`contracts/cpp/test/` 是它的 ctest。它只是帮助代码，不改约定本身，不单独记版本。
 
 以后的 Protobuf / gRPC 定义、一致性用例也放这里（总纲第 9 节的目标布局）。R1 只定版本，没改任何接口的编码。
 

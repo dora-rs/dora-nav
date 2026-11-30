@@ -8,6 +8,7 @@
 
 ```bash
 python3 tools/conformance/new_kit.py <车> [--new-driver <驱动>] [--repo DIR]
+python3 tools/conformance/new_kit.py <车> --package <包目录> [--lang python|cpp] [--new-driver <驱动> | --driver <驱动>] [--site <场地>]
 python3 tools/conformance/run.py check --robot R --site S --level {0,1,2} [--work DIR] [--report FILE] [--repo DIR]
 python3 tools/conformance/run.py selftest [--site SITE] [--work DIR] [--report FILE] [--repo DIR]
 python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|report} [...]
@@ -16,7 +17,7 @@ python3 tools/conformance/run.py scenario <场景文件> [--seeds N] [--ideal] [
 
 | 命令 | 做什么 |
 |---|---|
-| `new_kit.py` | 生成 `robots/<车>/robot.yaml`（物理量是 `TODO`）和 `kit.yaml`（`claims: 0`）。带 `--new-driver` 再生成驱动描述（`implemented: false`）、`modules/chassis/<驱动>_dora/README.md` 和替身骨架 `double/fake_<驱动>.py`。目标已存在就什么也不写，退出码 2 |
+| `new_kit.py` | 生成 `robots/<车>/robot.yaml`（物理量是 `TODO`）和 `kit.yaml`（`claims: 0`）。带 `--new-driver` 再生成驱动描述（`implemented: false`）、`modules/chassis/<驱动>_dora/README.md` 和替身骨架 `double/fake_<驱动>.py`。目标已存在就什么也不写，退出码 2。带 `--package` 时改为在树外写一个车型包（`new_kit_package.py`，模板 `templates/package/`：清单 1.0、档案、驱动描述、场地、Python 或 C++ 适配器、替身、测试；`docs/INTEGRATION.md` 第 9 节），树不被写 |
 | `run.py check` | 跑到 `--level` 为止的所有等级，打印每个检查一行和 `level: L<n>`，报告写到 `<work>/report.json`（`--report` 可改）。工作目录默认 `$TMPDIR/conformance/<车>`，不许在仓库的 `apps/` 里。等级 4 在这里被拒绝，用 `live` |
 | `run.py selftest` | 25 个用例：`guard`、`guard_double_args`、`good`、`B1`–`B12`、`B16`–`B19`、`tracer_timeout_5s`、`good_ackermann`、`B13`–`B15`、`sim_robot_id`。证明检查抓得住 19 种坏驱动、不会误伤两个好驱动（`B13`–`B15` 和 `good_ackermann` 用阿克曼参考车 `ref_ackermann`，自编的测试协议）。约 20 分钟，报告 `<work>/selftest_report.json`。`--site` 是所有用例用的场地（阿克曼的 L1 用例也用它，L1 不在地图上开），默认 `garage_20261121`（Orin 的地图路径）；别的机器用自己的场地，比如 opt5 用 `garage_20261121_opt5` |
 | `run.py scenario` | 仿真场景（不是一致性等级，和 L2 分开）：一个目标（或一串目标）、一个起点，在加了逼真度的仿真上跑 N 次，统计成功率、用时、最终朝向、各控制阶段的时间。见下面"场景" |

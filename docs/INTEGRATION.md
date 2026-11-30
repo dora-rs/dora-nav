@@ -29,7 +29,7 @@
 
 已验证的环境：Orin（Ubuntu 20.04，原生）和 Xavier（Ubuntu 22.04 容器，没有 ROS）。
 
-- **dora 1.1.0**：命令行和 Python 包 `dora-rs`（同一个 venv，`dora up` 的守护进程用它跑 Python 节点），以及 C 节点 API（`libdora_node_api_c.a` + `node_api.h`，C++ 节点要链接）。三者版本要一致。`docs/INSTALL_*.md` 写的还是 1.0.0，按 1.1.0 装。
+- **dora 1.1.0**：命令行和 Python 包 `dora-rs`（同一个 venv，`dora up` 的守护进程用它跑 Python 节点），以及 C 节点 API（`libdora_node_api_c.a` + `node_api.h`，C++ 节点要链接）。三者版本要一致（`docs/INSTALL_*.md`，2026-11-30 已改成 1.1.0）。
 - 系统库：PCL、Eigen、yaml-cpp、nlohmann-json、Boost、OpenCV、Ceres、TBB、spdlog、fmt、gflags/glog、googletest（Ubuntu 22.04 用 apt 装）。
 - 第三方库（装进一个前缀目录，构建时给 `CMAKE_PREFIX_PATH`）：仓库 `third_party/` 里的 Livox-SDK2、ndt_omp、serial，以及 libpcap 1.10.5、g2o（20241228_git）、Rerun C++ SDK 0.31.2、small_gicp、kiss_matcher。
 - Python 3.11 venv：`dora-rs`、`numpy`、`pyarrow`、`pyyaml`、`pytest`。
@@ -133,7 +133,7 @@ python3 tools/conformance/run.py live goal --robot <车> --x X --y Y --yaw-deg A
 python3 tools/conformance/run.py live disarm --robot <车> --work <工作目录>
 ```
 
-`live` 读这台车的 `nav_logger` 日志（`~/nvme/<robot_id>_nav/dora_logs`，或 `$NAV_LOG_DIR`）。开机自启用 `apps/common/`（`ROBOT`、`SITE`、`NAV_APPS_DIR`，见 `apps/common/README.md`）。
+`live` 读这台车的 `nav_logger` 日志（`~/nvme/<robot_id>_nav/dora_logs`，或 `$NAV_LOG_DIR`）。开机自启用 `apps/common/`（`ROBOT`、`SITE`、`NAV_APPS_DIR`，见 `apps/common/README.md`）；车型包从工作区启动再加 `NAV_WORKSPACE`、`NAV_PACKAGE`（第 9 节）。
 
 ## 8. 能直接照着跑的例子
 
@@ -173,6 +173,7 @@ python3 tools/conformance/run.py check --robot ref_ackermann --site sim_box_3p2x
   sites/<场地>/site.yaml
   <python 包>/                    # 厂商 SDK 封装（client）、底盘适配器节点、替身
   nodes/                          # dora 和一致性工具启动用的入口脚本
+  # 或者 C++ 适配器：CMakeLists.txt、src/、tests/、double/、config/、third_party/dora_nav/（下面"C++ 车型包"）
 ```
 
 ### 清单 `dora_nav_package.yaml`
@@ -237,10 +238,55 @@ python3 tools/conformance/run.py live preflight --robot <车> --package <包> --
 - `double/`：替身；
 - 档案、驱动描述 `agilex_hunter_v2`、场地。
 
-还没做：
-- `new_kit.py --package`；
-- C++ 适配器包的构建模板；
-- 用 `apps/common/` 的开机自启脚本从工作区启动。
+### 新建一个包：`new_kit.py --package`
+
+```bash
+python3 tools/conformance/new_kit.py <车> --package <包目录> [--lang python|cpp] [--kinematics differential|ackermann] \
+    [--lidar <雷达驱动>] [--imu <IMU 驱动>] [--new-driver <驱动名> | --driver <已有驱动>] [--site <场地>] [--package-name <名>]
+```
+
+- 目录不存在或为空：写一个完整的包（模板在 `tools/conformance/templates/package/`）：
+  - 清单 1.0：`requires` 按这个 Dora Nav 的 `contracts/versions.yaml` 填（`">=X.Y,<X+1"`，`sensor_formats` 取所选雷达的点云格式和 `IMU_JSON`），`verified: []`，`provides`；
+  - `robots/<车>/robot.yaml`、`kit.yaml`（和树内的 `new_kit.py` 一样，物理量都是 `TODO`）；
+  - `robots/_drivers/<驱动>.yaml`：路径相对包根，`implemented: false`，`double.bind` 是 `TODO`；
+  - `sites/<场地>/site.yaml`（`TODO`）；
+  - 底盘适配器分三块：**约定逻辑**（撤防启动、武装条件、急停、命令超时、上游断开、停止序列、`state` 节奏，模板里已经写完）、**硬件链路**（厂商协议，`TODO`）、**dora 节点外壳**（写完）；
+  - 替身（stdin/stdout 协议写完，硬件模型 `TODO`）、测试、README、`.gitignore`。
+- `--lang python`（默认）：`<py 包>/core.py`、`link.py`、`chassis_node.py`、`double/`、`config/`、`nodes/chassis.py`、`nodes/fake_base.py`、`pyproject.toml`、`tests/`。
+- `--lang cpp`：见下一节。
+- 目录已经是包（有清单）：只加这台车（和场地），底盘驱动要用 `--driver` 指已有的（包里的或 Dora Nav 的）；一个包只脚手架一个适配器。之后自己把新车写进清单的 `provides`。
+- 什么都不覆盖：有任何目标已存在就一个都不写，退出码 2。Dora Nav 树不会被写。
+- 填完 `TODO`、写完链路和替身、`implemented: true` 以后，按上面的命令生成、跑 L0 → L1 → L2。
+
+### C++ 车型包
+
+`new_kit.py <车> --package <包> --lang cpp` 写出的包有自己的 `CMakeLists.txt`，在 Dora Nav 树外构建：
+
+```bash
+cmake -S <包> -B <包>/build -DDORA_ROOT=<dora C 节点 API 1.1.0> && cmake --build <包>/build -j4 && (cd <包>/build && ctest)
+```
+
+- 节点是 `build/<驱动>_node`（驱动描述的 `node.path`，相对包根）。`src/<驱动>_core.{h,cpp}` 是约定逻辑（不碰硬件、单元测试），`src/<驱动>_link.cpp` 是硬件链路（`TODO`），`src/<驱动>_node.cpp` 是 dora 外壳；`tests/test_<驱动>_core.cpp` 不依赖 gtest。
+- **C++ 适配器需要核心的什么：** 构建时什么都不需要核心的内部文件。只要 dora C 节点 API（第三方，`DORA_ROOT`）、nlohmann-json、C++17，以及底盘约定的**帮助头文件** `contracts/cpp/include/dora_nav/chassis_contract.hpp`（只有头文件：`cmd_vel` / `arm` / `estop` 的解析，坏的急停消息当急停；阿克曼和差速的换算、限幅；`state` 的必填字段和节奏；约定版本号）。`new_kit` 把它拷进包（`third_party/dora_nav/`，头部写明来源），所以包不需要 Dora Nav 源码就能构建；`-DDORA_NAV_ROOT=<Dora Nav 检出>` 改用那份（拿到新版本）。头文件只是帮助代码，兼容靠清单的 `requires.chassis_contract`，检查靠 L1。
+- 例子：R2 的演示包 `demo-cpp-dora-node`（Xavier 上 `/home/demo/dora_nav_x/work/r2/demo-cpp-dora-node`，本地 git）：用上面的命令生成，链路填成自编的 `ref_ackermann` 测试协议（只认 vcan），替身是 `fake_ackermann_base.py` 的拷贝。树外构建，L0–L2 67 项全过（`plans/2026-11-30-r2-package-tooling.md`）。
+
+### 从工作区开机自启和停止
+
+`apps/common/` 的开机脚本（`apps/common/README.md`）认两个可选变量：
+
+| 变量 | 意思 |
+|---|---|
+| `NAV_WORKSPACE` | 工作区（绝对路径）。`autostart.sh` 用 `render.py --workspace` 生成到 `<工作区>/apps/<apps_dir>/`，从那里启动；`autostop.sh` 读那里的 `.started_name` |
+| `NAV_PACKAGE` | 车型包（绝对路径，要和 `NAV_WORKSPACE` 一起给）：`render.py --package`，清单先比版本，不合就不启动 |
+
+```bash
+ROBOT=<车> SITE=<场地> NAV_APPS_DIR=<apps_dir> NAV_WORKSPACE=<工作区> NAV_PACKAGE=<包> bash apps/common/autostart.sh
+NAV_APPS_DIR=<apps_dir> NAV_WORKSPACE=<工作区> bash apps/common/autostop.sh
+bash apps/common/install_autostart.sh <apps_dir> --workspace <工作区> --package <包> [--enable]   # systemd 用户单元
+```
+
+- 两个变量都不给时和以前完全一样（Tracer 的 `apps/tracer/` 包装、Orin 上已装的单元不受影响；不带 `--workspace` 装出来的单元和以前逐字节相同）。
+- **回滚到树内入口：** 先 `systemctl --user stop dora-nav`（单元按工作区停），再不带 `--workspace` 重装单元（`install_autostart.sh <apps_dir>`），确认 `~/.config/dora-nav/env` 里没有 `NAV_WORKSPACE` / `NAV_PACKAGE`（那里的值优先于单元里的），再 `systemctl --user start dora-nav`。树内要有这台车的档案（`robots/<车>`）。数据流名来自档案，两边一样，所以顺序弄错时树内的 `autostop.sh` 停的也是同一个名字。
 
 ## 10. 上层应用：导航接口
 
