@@ -22,7 +22,7 @@ bool loadControllerParams(const std::string& path, ControllerParams& p, std::str
     GET(allow_reversing); GET(max_reverse_vel); GET(max_curvature); GET(cusp_dwell_s); GET(cusp_tolerance);
     GET(final_heading_in_place); GET(cusp_latch); GET(cusp_standstill_vel); GET(standstill_timeout_s);
     GET(progress_heading_rad); GET(replan_at_cusp); GET(replan_timeout_s); GET(replan_min_move_m);
-    GET(final_heading_replans); GET(publish_phase);
+    GET(final_heading_replans); GET(publish_phase); GET(carrot_extend);
 #undef GET
     for (const char* k : {"footprint", "stop_zone", "self_filter"}) {
       auto& dst = std::string(k) == "footprint" ? p.footprint : std::string(k) == "stop_zone" ? p.stop_zone : p.self_filter;

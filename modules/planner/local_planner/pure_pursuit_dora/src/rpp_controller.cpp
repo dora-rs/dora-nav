@@ -203,10 +203,13 @@ RppController::Command RppController::followSegment(double t, const nav_costmap:
   const double best = nearestOnSegment(pose);
   const double L = lookahead(v_meas);
   size_t ci = seg.end;  // the carrot stops at the cusp
+  bool inside = true;
   for (size_t i = nearest_; i <= seg.end; ++i)
-    if (std::hypot(path_[i][0] - pose.x, path_[i][1] - pose.y) >= L) { ci = i; break; }
+    if (std::hypot(path_[i][0] - pose.x, path_[i][1] - pose.y) >= L) { ci = i; inside = false; break; }
+  std::array<double, 2> carrot = path_[ci];
+  if (inside && p_.carrot_extend) carrot = extendedCarrot(seg, pose, L);
   const double c = std::cos(pose.yaw), s = std::sin(pose.yaw);
-  const double dx = path_[ci][0] - pose.x, dy = path_[ci][1] - pose.y;
+  const double dx = carrot[0] - pose.x, dy = carrot[1] - pose.y;
   const double cx = c * dx + s * dy, cy = -s * dx + c * dy;
   const double d2 = cx * cx + cy * cy;
   const double kappa = d2 > 1e-12 ? 2.0 * cy / d2 : 0.0;  // the same arc for either direction
@@ -228,6 +231,26 @@ RppController::Command RppController::followSegment(double t, const nav_costmap:
     v *= f; w *= f;
   }
   return {v, w, "follow", true};
+}
+
+// The whole rest of the segment lies within the lookahead: the carrot goes on past the segment's end along the path's
+// direction into it, to where that line leaves the lookahead circle (Nav2 RPP: interpolate past the goal). The
+// curvature then steers onto the end's heading instead of at the end point, and stays bounded as the robot nears it
+// (2 * lateral / d^2 with d -> 0 made pose noise of a few cm swing the steering from lock to lock).
+std::array<double, 2> RppController::extendedCarrot(const Segment& seg, const nav_costmap::Pose2D& pose, double L) const {
+  const auto& e = path_[seg.end];
+  for (size_t j = seg.end; j-- > seg.begin;) {
+    double ux = e[0] - path_[j][0], uy = e[1] - path_[j][1];
+    const double n = std::hypot(ux, uy);
+    if (n <= 1e-6) continue;
+    ux /= n; uy /= n;
+    const double rx = e[0] - pose.x, ry = e[1] - pose.y;
+    const double b = ux * rx + uy * ry, c = rx * rx + ry * ry - L * L;
+    if (c >= 0) return e;  // the end is not inside the circle
+    const double t = -b + std::sqrt(b * b - c);
+    return {e[0] + t * ux, e[1] + t * uy};
+  }
+  return e;
 }
 
 bool RppController::collisionAhead(double v, double w) const {

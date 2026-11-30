@@ -1092,3 +1092,80 @@ TEST(Ackermann, SelfFilterIgnoresBodyPoints) {  // Hunter SE 2026-11-29: the sca
   ASSERT_TRUE(loadControllerParams(f, r, err)) << err;
   EXPECT_EQ(r.self_filter.size(), 3u);
 }
+
+// --- carrot_extend (docs/superpowers/plans/2026-11-29-uturn.md "近目标短动作"): the carrot past a segment's end ---
+namespace {
+// one update 0.1 m before the cusp of kFwdBack-like legs (forward to (1, 0), back to (0.5, 0)), `lat` m to the left
+RppController::Output nearCusp(bool extend, double lat, double yaw = 0.0) {
+  auto p = ackermann();
+  p.carrot_extend = extend;
+  RppController c(p);
+  c.setGoal(0.0, "g1", 0.5, 0.0, 0.0);
+  const auto path = legs(0, 0, {{1, 0, 1}, {0.5, 0, -1}});
+  c.setPath(0.0, "g1", path.poses, false, "", path.dirs);
+  c.onScan(0.0, scanOf({}));
+  return c.update(0.0, {0.9, lat, yaw}, 0.0);
+}
+}  // namespace
+
+TEST(AckermannNearGoal, CarrotExtendDefaultOffAndLoads) {
+  EXPECT_FALSE(tracer().carrot_extend);
+  EXPECT_FALSE(ackermann().carrot_extend);
+  const std::string f = ::testing::TempDir() + "/rpp_carrot_extend.json";
+  { std::ofstream(f) << R"({"use_collision_detection": false, "carrot_extend": true})"; }
+  ControllerParams p; std::string err;
+  ASSERT_TRUE(loadControllerParams(f, p, err)) << err;
+  EXPECT_TRUE(p.carrot_extend);
+  std::remove(f.c_str());
+}
+
+TEST(AckermannNearGoal, CarrotAtCuspTurnsCmNoiseIntoFullLock) {  // the old behaviour, kept with the key off
+  const auto o = nearCusp(false, 0.01);    // 1 cm left of the path, 0.1 m before the cusp: 2 * -0.01 / 0.0101 = -2
+  ASSERT_EQ(o.why, "follow");
+  EXPECT_NEAR(o.w / o.v, -1.0 / 1.9, 1e-9);  // clamped to the curvature limit: full lock to the right
+  const auto o2 = nearCusp(false, -0.01);
+  EXPECT_NEAR(o2.w / o2.v, 1.0 / 1.9, 1e-9);  // and 2 cm further over, full lock to the left
+}
+
+TEST(AckermannNearGoal, ExtendedCarrotKeepsCurvatureBounded) {
+  // the carrot on the line y = 0 past the cusp, 0.3 m (min lookahead) from the robot: 2 * -0.01 / 0.09 = -0.22
+  const auto o = nearCusp(true, 0.01);
+  ASSERT_EQ(o.why, "follow");
+  EXPECT_GT(o.v, 0.0);
+  EXPECT_NEAR(o.w / o.v, -2.0 * 0.01 / 0.09, 1e-3);
+  const auto o2 = nearCusp(true, -0.01);
+  EXPECT_NEAR(o2.w / o2.v, 2.0 * 0.01 / 0.09, 1e-3);
+  // on the path but 0.1 rad off its heading: it turns back toward the end's heading (right)
+  const auto o3 = nearCusp(true, 0.0, 0.1);
+  EXPECT_LT(o3.w / o3.v, -0.5);
+}
+
+TEST(AckermannNearGoal, ExtendedCarrotReverseSegment) {  // a reverse segment: the carrot goes on behind the robot
+  auto p = ackermann();
+  p.carrot_extend = true;
+  RppController c(p);
+  c.setGoal(0.0, "g1", -1.0, 0.0, 0.0);
+  const auto path = legs(0, 0, {{-1, 0, -1}});
+  c.setPath(0.0, "g1", path.poses, false, "", path.dirs);
+  c.onScan(0.0, scanOf({}));
+  const auto o = c.update(0.0, {-0.9, 0.01, 0.0}, 0.0);   // 0.1 m before the goal, 1 cm left
+  ASSERT_EQ(o.why, "follow");
+  EXPECT_LT(o.v, 0.0);
+  EXPECT_NEAR(o.w / o.v, -2.0 * 0.01 / 0.09, 1e-3);  // carrot near (-1.2, 0): cy = -0.01 in the base frame
+}
+
+TEST(AckermannNearGoal, CuspAndGoalUnchangedWithExtend) {  // the stop at the cusp, the dwell and the goal still work
+  auto p = ackermann();
+  p.carrot_extend = true;
+  RppController c(p);
+  c.setGoal(0.0, "g1", 0.5, 0.0, 0.0);
+  const auto r = loopAck(c, {0, 0, 0}, legs(0, 0, {{1, 0, 1}, {0.5, 0, -1}}), "g1", 40);
+  size_t rev = 0;
+  while (rev < r.steps.size() && r.steps[rev].v >= 0.0) ++rev;
+  ASSERT_LT(rev, r.steps.size()) << "never reversed";
+  size_t stop = rev;
+  while (stop > 0 && r.steps[stop - 1].v == 0.0) --stop;
+  EXPECT_GE(r.steps[rev].t - r.steps[stop].t, 0.5);
+  EXPECT_TRUE(hasEvent(r, "SUCCEEDED"));
+  EXPECT_LE(std::hypot(r.pose.x - 0.5, r.pose.y), 0.05);
+}

@@ -51,7 +51,7 @@ ACKERMANN_DEFAULTS = {
     "pure_pursuit": {"cusp_dwell_s": 0.5, "cusp_tolerance": 0.03, "cusp_latch": True, "cusp_standstill_vel": 0.03,
                      "standstill_timeout_s": 2.0, "progress_heading_rad": 0.17, "replan_at_cusp": True,
                      "replan_timeout_s": 3.0, "replan_min_move_m": 0.05, "final_heading_replans": 3,
-                     "publish_phase": True},
+                     "publish_phase": True, "carrot_extend": True},
 }
 _SIM2D_DEFAULT = "modules/simulation/sim2d_dora/config/sim2d_default.json"
 _DRIVERS = {"chassis": "chassis.json", "lidar": "lidar.json", "imu": "imu.json"}   # driver kind -> file in gen/

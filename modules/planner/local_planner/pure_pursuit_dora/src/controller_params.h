@@ -67,6 +67,13 @@ struct ControllerParams {
   bool replan_at_cusp = false;
   double replan_timeout_s = 3.0, replan_min_move_m = 0.05;
   int final_heading_replans = 0;
+  // carrot_extend (Ackermann, default off; docs/superpowers/plans/2026-11-29-uturn.md "近目标短动作"): when the whole
+  //   rest of the current segment lies within the lookahead, the carrot is not the segment's end but the point where
+  //   the line through that end along the path's direction into it leaves the lookahead circle (Nav2 RPP's
+  //   interpolation past the goal). The curvature then aims at the end's heading and stays bounded near a cusp or the
+  //   goal; with the carrot on the end, 2 * lateral / d^2 with d -> 0 turned a few cm of pose noise into lock-to-lock
+  //   steering on the short segments 0.2-0.5 m from the goal. Cusp / goal detection and the slowdown still use the end
+  bool carrot_extend = false;
   bool use_collision_detection = true;
   double max_allowed_time_to_collision = 1.0;
   double xy_goal_tolerance = 0.05, yaw_goal_tolerance = 0.1396;

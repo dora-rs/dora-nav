@@ -15,6 +15,7 @@
   - `replan_at_cusp`（true）：在换向点停够以后发 `replan` 请求（`{"goal_id","seq","reason":"cusp"}`），停着（`replan_wait`）等规划器从当前位姿规划的、带 `"replan_seq": seq` 的路径，收到后从它的起点开；`replan_timeout_s`（3 s）内没收到，或收到的是错误路径，就沿原路径开下一段（重规划失败不会结束目标）；在这个目标以前请求过的位置（`replan_min_move_m` 0.05 m 以内、朝向差 0.1 rad 以内）不再请求，沿手上的路径开：新路径开头就是换向点时，以及 Hybrid-A* 从两个相近的位姿给出方向相反的第一步、每个换向点都重规划就会在两点之间来回开下去时（2026-11-29 Hunter L2 的 N1 在理想仿真里就这样开了 180 s）。停在换向点上、已经在到点容差内（xy 对路径终点、朝向对目标）时直接 `SUCCEEDED`（多点掉头会经过目标位姿）。不是定时重规划（调查里定时重规划会来回换路径）。
   - `final_heading_replans`（3）：`final_heading_in_place` 为假、位置到了朝向不在容差内时，先停稳（`final_heading_stop`，同上的停顿），再请求一次重规划（`reason: "final_heading"`），在新路径上重新做到点检查；最多这么多次，用完、错误路径或超时才 `ABORTED`（`final_heading`）。
   - `publish_phase`（true，只在节点里用）：控制阶段（`follow`、`cusp_stop`、`replan_wait`、`collision_stop`……，和日志里的 `[pure_pursuit] <阶段>` 一样）变化时发 `phase` 输出，nav_logger 记下来，实车跑完能分清是在哪里停的。
+  - `carrot_extend`（true，2026-11-30 加，`docs/superpowers/plans/2026-11-29-uturn.md` 的"近目标短动作"）：当前段剩下的部分全在前视距离以内时，前视点不停在段末（换向点或终点），而是沿"进入段末的路径方向"延伸到前视圆上（Nav2 RPP 越过终点插值的做法）。曲率于是对准段末的朝向，离段末越近也不会变大；原来前视点就是段末，曲率 2 × 横向偏差 / d²，d 趋于 0 时几厘米的定位噪声就让转向在左右打满之间来回（离目标 0.2–0.5 m 时路径是一串 0.2–0.5 m 的短段，车来回开却几乎不转，15 s 后 `no_progress`）。换向点 / 到点的判断和接近减速仍按段末，不变。
   - `cusp_dwell_s`（0.5 s）、`cusp_tolerance`（0.03 m）：原来只是代码默认值，现在阿克曼车的生成结果里写出来，能经档案调。
 
 ## 输入 / 输出

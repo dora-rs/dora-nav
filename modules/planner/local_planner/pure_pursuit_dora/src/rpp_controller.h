@@ -43,6 +43,8 @@
 //    goal tolerance (xy to the path's end, the goal heading) it is SUCCEEDED there (Output::replan {goal_id, seq, reason "cusp"}) and holds (0, 0) ("replan_wait")
 //    until the path with that replan_seq comes, then drives it from its start; an error answer or none within
 //    replan_timeout_s: on along the current path (an error answer never ends the goal)
+//  - carrot_extend (default off): the rest of the segment within the lookahead -> the carrot goes on past its end along
+//    the path's direction into the end, onto the lookahead circle (extendedCarrot); the cusp / goal checks do not change
 // final_heading_in_place false: with the position latched, SUCCEEDED within yaw_goal_tolerance, else ABORTED
 // "final_heading" (no turn in place); with final_heading_replans N > 0 the first N times it stops instead
 // ("final_heading_stop", until dwelt) and asks for a path from there (reason "final_heading"), the goal check
@@ -96,6 +98,7 @@ class RppController {
   const char* trackSegments(double t, const nav_costmap::Pose2D& pose);  // cusp stop / next segment; a hold reason
   Command followSegment(double t, const nav_costmap::Pose2D& pose, double v_meas);
   bool goalCheckArmed(double v_meas) const;
+  std::array<double, 2> extendedCarrot(const Segment& seg, const nav_costmap::Pose2D& pose, double L) const;
   double lookahead(double v_meas) const;
   double hop(size_t i) const { return std::hypot(path_[i][0] - path_[i - 1][0], path_[i][1] - path_[i - 1][1]); }
   bool dwelt(double t) const;
