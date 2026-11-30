@@ -11,7 +11,7 @@ python3 tools/conformance/new_kit.py <车> [--new-driver <驱动>] [--repo DIR]
 python3 tools/conformance/run.py check --robot R --site S --level {0,1,2} [--work DIR] [--report FILE] [--repo DIR]
 python3 tools/conformance/run.py selftest [--site SITE] [--work DIR] [--report FILE] [--repo DIR]
 python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|report} [...]
-python3 tools/conformance/run.py scenario <场景文件> [--seeds N] [--ideal] [--no-self-filter] [--no-start-escape] [--require K] [--work DIR] [--repo DIR]
+python3 tools/conformance/run.py scenario <场景文件> [--seeds N] [--ideal] [--no-self-filter] [--no-start-escape] [--no-carrot-extend] [--require K] [--work DIR] [--repo DIR]
 ```
 
 | 命令 | 做什么 |
@@ -57,7 +57,7 @@ python3 tools/conformance/run.py scenario <场景文件> [--seeds N] [--ideal] [
 
 ## 场景（`run.py scenario`）
 
-场景文件在 `scenarios/`：`hunter_uturn.yaml`（Hunter SE 的掉头，下面细说）、`hunter_c_from_b.yaml`（从 B 到 C，2026-11-29 实车在这里被车尾的自身点卡住）、`hunter_b_from_c.yaml`（从 C 的实车终点到 B）、`hunter_b_near_wall.yaml`（从 2026-11-30 实车卡住的位置 (2.05, 0.86, 25°) 到 B）和 `hunter_session_dcb.yaml`（像 2026-11-30 实车那样从标记连着跑 D、C、B）。后三个是 2026-11-30 实车 B 的 `start_in_lethal`（规划外廓压到左长墙的格）和规划器"起点脱困"的验收（`docs/superpowers/plans/2026-11-29-uturn.md` 的"起点脱困"）。`hunter_uturn.yaml` 是 Hunter SE 的掉头。从起点标记（场地 `area_3p2x4p6_20261127` 的 `start_pose`）只发目标 D（0.31, 0.23, −177.1°），Hybrid-A* 的路径有 11–17 个换向点。仿真加了从 2026-11-28 实车记录标定的逼真度（`modules.sim2d` 的 `actuator` / `pose_error`，数值和来历写在场景文件里，`docs/superpowers/plans/2026-11-29-uturn.md` 有诊断）。它复现了实车的失败：第 1 步时的代码 8 次都到不了 D，`--ideal`（理想仿真）从标记出发约 25 s 就 `ABORTED (no_progress)`；第 2 步（换向点重规划等，`docs/superpowers/plans/2026-11-29-uturn.md`）以后逼真仿真 8/8、理想仿真 3/3。标准 L2 不受影响：它还是在理想仿真上按 A、B、C、D 的顺序跑。
+场景文件在 `scenarios/`：`hunter_uturn.yaml`（Hunter SE 的掉头，下面细说）、`hunter_c_from_b.yaml`（从 B 到 C，2026-11-29 实车在这里被车尾的自身点卡住）、`hunter_b_from_c.yaml`（从 C 的实车终点到 B）、`hunter_b_near_wall.yaml`（从 2026-11-30 实车卡住的位置 (2.05, 0.86, 25°) 到 B）、`hunter_session_dcb.yaml`（像 2026-11-30 实车那样从标记连着跑 D、C、B）和 `hunter_near_goal.yaml`（从离 C 0.25–0.43 m、朝向差 17–28° 的四个位姿到 C，第 k 次用第 (k−1) mod 4 个起点；"近目标短动作"）。后三个是 2026-11-30 实车 B 的 `start_in_lethal`（规划外廓压到左长墙的格）和规划器"起点脱困"的验收（`docs/superpowers/plans/2026-11-29-uturn.md` 的"起点脱困"）。`hunter_uturn.yaml` 是 Hunter SE 的掉头。从起点标记（场地 `area_3p2x4p6_20261127` 的 `start_pose`）只发目标 D（0.31, 0.23, −177.1°），Hybrid-A* 的路径有 11–17 个换向点。仿真加了从 2026-11-28 实车记录标定的逼真度（`modules.sim2d` 的 `actuator` / `pose_error`，数值和来历写在场景文件里，`docs/superpowers/plans/2026-11-29-uturn.md` 有诊断）。它复现了实车的失败：第 1 步时的代码 8 次都到不了 D，`--ideal`（理想仿真）从标记出发约 25 s 就 `ABORTED (no_progress)`；第 2 步（换向点重规划等，`docs/superpowers/plans/2026-11-29-uturn.md`）以后逼真仿真 8/8、理想仿真 3/3。标准 L2 不受影响：它还是在理想仿真上按 A、B、C、D 的顺序跑。
 
 ```bash
 python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_uturn.yaml                 # 8 个种子
@@ -67,6 +67,8 @@ python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_utu
 
 - **自身点**（`docs/superpowers/plans/2026-11-29-uturn.md` 的"自身点"）：两个场景的 `sim2d` 都有 `self_points`（车尾边缘的 9 个点，每帧各以 0.7 的概率缺席，按 2026-11-29 静止时的实车激光取的）。档案的 `obstacles.self_filter_margin` 把它们滤掉；`--no-self-filter` 去掉档案的自身点过滤（仿真激光的 `scan.self_filter` 和 `pure_pursuit.json` 的 `self_filter`），复现实车的 `collision_stop` / `collision_ahead` 来回切和 `ABORTED (no_progress)`。工作目录默认名加 `_noself`。`--ideal` 连自身点一起去掉。
 - **起点脱困**：`--no-start-escape` 把生成的 `hybrid_astar.json` 的 `start_escape_m` 改成 0（规划器回到以前：起点外廓压到余量就 `start_in_lethal`），复现 2026-11-30 实车的 B。工作目录默认名加 `_noescape`。
+- **前视点越过段末**：`--no-carrot-extend` 把生成的 `pure_pursuit.json` 的 `carrot_extend` 改成 false（控制器回到以前：前视点停在换向点 / 终点上），复现离目标 0.2–0.5 m 时短动作来回开到 `no_progress`（`docs/superpowers/plans/2026-11-29-uturn.md` 的"近目标短动作"）。工作目录默认名加 `_noextend`。
+- **多个起点**：`start` 可以写成位姿列表，第 k 次从第 (k−1) mod n 个出发（`hunter_near_goal.yaml`）。
 - **一串目标**：`goal` 可以写成列表（`[D, C, B]`），同一个数据流里依次发，前一个 SUCCEEDED 才发下一个（每个目标的等待时间按它自己的第一条路径算），哪一个没成功这一次就到此为止。每次的汇总行是整串的（全部成功才算 SUCCEEDED，否则是失败那一个的状态和 `<目标>: <原因>`；时间、阶段、重规划相加；`dxy`、朝向是最后一个目标的），下面每个目标再一行（`s<k>.<目标>`）；`result.json` 里有 `legs`。
 - 每次一个数据流 `conf-<robot_id>-scenario`，在 `<work>/run_<k>/` 下：L2 的仿真整链（sim2d、空闲的 `sim_mission`、`nav_command`（UDP 19997 / 19999）、`goal_resume`、按运动学选的规划器、`pure_pursuit`、`cmd_gate`），**不带 Studio 桥**，另加只记录的 `nodes/scenario_recorder.py`。第 k 次的 `sim2d.json` = 档案的生成结果 + 场景的 `sim2d`（`pose_error.seed = k`）。要 `dora` 和 `$DORA_NAV/build/` 里的节点，不要 Studio、不要 `vcan0`。
 - 一次的过程：`nav_command` 应答 → 武装（操作端口 19997）→ 发目标 → 收到这个目标的第一条路径，按路径定等待时间：`base_s + per_m_s × 长度 + per_cusp_s × 换向点数`，最多 `cap_s`（D：7.4 m、11 个换向点 → 133 s；不用 L2 固定的 60 s）→ 目标结束（SUCCEEDED / ABORTED / CANCELED）或等待到时（取消，记 `TIMEOUT`）→ 撤防、`dora stop`。每次开始前读 Jetson 的温度，超过 90 °C 就等降到 85 °C。

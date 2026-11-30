@@ -65,6 +65,30 @@ def test_strip_start_escape(tmp_path):
     assert ss.strip_start_escape(str(tmp_path / "none")) is False   # no Hybrid-A* (a differential robot)
 
 
+def test_near_goal_scenario_start_list(tmp_path):
+    sc = ss.load_scenario(os.path.join(REPO, "tools", "conformance", "scenarios", "hunter_near_goal.yaml"))
+    assert sc["goals"] == ["C"] and len(sc["start"]) == 4
+    assert sc["sim2d"] == ss.load_scenario(UTURN)["sim2d"]
+    assert [ss.run_start(sc, k)["x"] for k in range(1, 9)] == [1.346, 1.45, 0.914, 1.5] * 2   # run k: start[(k-1) % 4]
+    one = ss.load_scenario(UTURN)
+    assert ss.run_start(one, 3) is None                                                     # the site's start_pose
+    for bad in ("start: []\n", "start: [{x: 1}]\n", "start: [{x: 1, y: 2, z: 3}]\n", "start: [5]\n"):
+        doc = open(UTURN).read().replace("start: null", bad.strip())
+        with pytest.raises(EnvError, match="start"):
+            ss.load_scenario(write(tmp_path, doc))
+
+
+def test_strip_carrot_extend(tmp_path):
+    import json
+    (tmp_path / "pure_pursuit.json").write_text(json.dumps({"carrot_extend": True, "allow_reversing": True}))
+    assert ss.strip_carrot_extend(str(tmp_path)) is True
+    assert json.loads((tmp_path / "pure_pursuit.json").read_text())["carrot_extend"] is False
+    assert ss.strip_carrot_extend(str(tmp_path)) is False            # off already
+    (tmp_path / "pure_pursuit.json").write_text(json.dumps({"allow_reversing": False}))
+    assert ss.strip_carrot_extend(str(tmp_path)) is False            # never on (a differential robot)
+    assert ss.strip_carrot_extend(str(tmp_path / "none")) is False
+
+
 def test_combine_sequence_legs():
     def leg(i, state="SUCCEEDED", reason="", t=10.0):
         return {"id": i, "state": state, "reason": reason, "time_s": t, "wait_s": 100, "plan": {"cusps": len(i)},
@@ -105,7 +129,7 @@ def test_scenario_without_sim2d_and_with_start(tmp_path):
     (BASE.replace("goal: D", "goal: []"), "goal: expected a non-empty string or a non-empty list"),
     (BASE.replace("goal: D", "goal: [D, 2]"), "goal: expected a non-empty string or a non-empty list"),
     (BASE.replace("seeds: 2", "seeds: 0"), "seeds: expected an integer >= 1"),
-    (BASE.replace("start: null", "start: {x: 1}"), "start: expected null or"),
+    (BASE.replace("start: null", "start: {x: 1}"), "start: expected null, {x, y, yaw_deg} or"),
     (BASE.replace("cap_s: 180", "cap_s: 0"), "cap_s: expected a number > 0"),
     (BASE.replace(", no_path_s: 15", ""), "wait: expected"),
     (BASE + "sim2d: {actuator: {latency: 1}}\n", r"sim2d.actuator.latency: unknown field"),
@@ -216,6 +240,8 @@ def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
     assert seen["no_self_filter"] is True
     assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w"), "--no-start-escape"]) == 0
     assert seen["no_start_escape"] is True
+    assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w"), "--no-carrot-extend"]) == 0
+    assert seen["no_carrot_extend"] is True
 
 
 def test_cli_bad_scenario_exit2(tmp_path, capsys):

@@ -94,11 +94,15 @@ def load_scenario(path):
         raise EnvError("scenario %s: goal: expected a non-empty string or a non-empty list of them, got %r"
                        % (path, goal))
     start = d.get("start")
-    if start is not None:
-        if not isinstance(start, dict) or set(start) - {"x", "y", "yaw_deg"} or not {"x", "y"} <= set(start):
-            raise EnvError("scenario %s: start: expected null or {x, y, yaw_deg}, got %r" % (path, start))
-        start = {"x": _need_num_signed(start, "x", path), "y": _need_num_signed(start, "y", path),
-                 "yaw_deg": _need_num_signed(start, "yaw_deg", path) if "yaw_deg" in start else 0.0}
+    if start is not None:   # one pose, or a list of them (run k starts from start[(k - 1) % len])
+        poses = start if isinstance(start, list) else [start]
+        if not poses or not all(isinstance(q, dict) and not set(q) - {"x", "y", "yaw_deg"} and {"x", "y"} <= set(q)
+                                for q in poses):
+            raise EnvError("scenario %s: start: expected null, {x, y, yaw_deg} or a non-empty list of them, got %r"
+                           % (path, start))
+        poses = [{"x": _need_num_signed(q, "x", path), "y": _need_num_signed(q, "y", path),
+                  "yaw_deg": _need_num_signed(q, "yaw_deg", path) if "yaw_deg" in q else 0.0} for q in poses]
+        start = poses if isinstance(start, list) else poses[0]
     seeds = d.get("seeds", 8)
     if isinstance(seeds, bool) or not isinstance(seeds, int) or seeds < 1:
         raise EnvError("scenario %s: seeds: expected an integer >= 1, got %r" % (path, seeds))
@@ -406,6 +410,12 @@ def run_dataflow(dora_nav, repo, gen, rundir, robot_d, sim2d_json):
     return {"nodes": nodes}
 
 
+def run_start(sc, k):
+    """Run k's start pose: the scenario's start, or start[(k - 1) % len] of a list; None = the site's start_pose."""
+    st = sc["start"]
+    return st[(k - 1) % len(st)] if isinstance(st, list) else st
+
+
 def run_one(k, sc, goals, robot_d, dora_nav, repo, gen, work, base_sim2d, ideal):
     """One run (run_<k>): its result dict (result.json). goals: the site's test_goal dicts, in order (one goal: the
     analyze() dict; a sequence: combine() of its legs, each sent once the previous one SUCCEEDED)."""
@@ -420,8 +430,9 @@ def run_one(k, sc, goals, robot_d, dora_nav, repo, gen, work, base_sim2d, ideal)
             doc[g] = dict(keys)
         if "pose_error" in doc:
             doc["pose_error"]["seed"] = k
-    if sc["start"]:
-        doc["start"] = [sc["start"]["x"], sc["start"]["y"], sc["start"]["yaw_deg"]]
+    st = run_start(sc, k)
+    if st:
+        doc["start"] = [st["x"], st["y"], st["yaw_deg"]]
     sim2d_json = os.path.join(rundir, "sim2d.json")
     with open(sim2d_json, "w") as f:
         json.dump(doc, f, indent=2)
@@ -549,11 +560,30 @@ def strip_start_escape(gen):
     return True
 
 
+def strip_carrot_extend(gen):
+    """--no-carrot-extend: the controller's carrot past a segment's end off (<gen>/pure_pursuit.json carrot_extend
+    false; the pure_pursuit README), so the carrot stops at a cusp / the goal as before 2026-11-30. True when it was
+    on."""
+    path = os.path.join(gen, "pure_pursuit.json")
+    if not os.path.exists(path):
+        return False
+    with open(path) as f:
+        doc = json.load(f)
+    if not doc.get("carrot_extend"):
+        return False
+    doc["carrot_extend"] = False
+    with open(path, "w") as f:
+        json.dump(doc, f, indent=2, sort_keys=True)
+        f.write("\n")
+    return True
+
+
 def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, no_self_filter=False, no_start_escape=False,
-                 progress=print):
+                 progress=print, no_carrot_extend=False):
     """Every run of the scenario; the report dict (also <work>/scenario_report.json, <work>/summary.txt).
     no_self_filter: without the profile's scan self-filter (strip_self_filter); no_start_escape: without the
-    planner's start escape (strip_start_escape)."""
+    planner's start escape (strip_start_escape); no_carrot_extend: without the controller's carrot past a segment's
+    end (strip_carrot_extend)."""
     from profile_lib.layout import as_layout
     from profile_lib.schema import ProfileError
     sc = load_scenario(scenario_path)
@@ -585,10 +615,13 @@ def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, no_self_fil
         mode += ", no self-filter" + ("" if strip_self_filter(gen, base_sim2d) else " (the profile has none)")
     if no_start_escape:
         mode += ", no start escape" + ("" if strip_start_escape(gen) else " (the planner has none)")
+    if no_carrot_extend:
+        mode += ", no carrot extend" + ("" if strip_carrot_extend(gen) else " (the controller has none)")
     progress("scenario %s: %s on %s, goal %s from %s, %d runs, %s"
              % (sc["scenario"], sc["robot"], sc["site"],
                 " then ".join("%s (%g, %g, %g deg)" % (g["id"], g["x"], g["y"], g.get("yaw_deg", 0.0)) for g in seq),
-                "start %s" % sc["start"] if sc["start"] else "the site's start_pose", n, mode))
+                ("starts %s (run k: (k - 1) mod %d)" % (sc["start"], len(sc["start"])) if isinstance(sc["start"], list)
+                 else "start %s" % sc["start"] if sc["start"] else "the site's start_pose"), n, mode))
     runs, lines = [], []
     for k in range(1, n + 1):
         _thermal_wait(progress)
@@ -602,6 +635,7 @@ def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, no_self_fil
     tot = totals(runs)
     progress(totals_text(tot))
     report = {"scenario": sc, "ideal": ideal, "no_self_filter": no_self_filter, "no_start_escape": no_start_escape,
+              "no_carrot_extend": no_carrot_extend,
               "goal": seq[0] if len(seq) == 1 else seq, "time": _now(), "runs": runs, "totals": tot,
               "dora_nav": dora_nav}
     _write(os.path.join(work, "scenario_report.json"), report)

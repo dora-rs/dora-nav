@@ -1,0 +1,29 @@
+# Goal C from four poses 0.25-0.5 m off it with 9-24 deg of heading error (run k starts from start[(k - 1) % 4]): the
+# near-goal short manoeuvres of the U-turn work (docs/superpowers/plans/2026-11-29-uturn.md "近目标短动作"). Near
+# the goal Hybrid-A* plans a string of 0.2-0.5 m direction segments; with the controller's carrot stopping on each
+# segment's end the curvature (2 * lateral / d^2, d -> 0) swung from lock to lock on a few cm of pose noise, the robot
+# shuttled without turning and ended ABORTED no_progress (the 2026-11-30 D->C->B session scenario: one C 0.37 m off
+# the goal). The poses come from an offline closed loop over 48 random starts 0.2-0.5 m off C and D (Xavier
+# work/ng/, gencases.py seed 7): the C starts that failed there. --no-carrot-extend turns the fix off. Run from the
+# repository root:
+#   python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_near_goal.yaml [--seeds N] [--no-carrot-extend]
+# sim2d: the realism and body points of hunter_uturn.yaml / hunter_c_from_b.yaml (values and origin there).
+scenario: hunter_near_goal
+robot: hunter_se
+site: area_3p2x4p6_20261127
+goal: C                 # (1.21, 0.27, 92.9 deg)
+start:
+  - {x: 1.346, y: 0.061, yaw_deg: 110.2}   # 0.25 m, +17 deg
+  - {x: 1.450, y: 0.000, yaw_deg: 64.9}    # 0.36 m, -28 deg
+  - {x: 0.914, y: -0.043, yaw_deg: 76.1}   # 0.43 m, -17 deg
+  - {x: 1.500, y: 0.261, yaw_deg: 116.9}   # 0.29 m, +24 deg
+seeds: 8
+wait: {base_s: 30, per_m_s: 8, per_cusp_s: 4, cap_s: 180, no_path_s: 15}
+sim2d:
+  actuator: {latency_s: 0.1, start_delay_s: 0.5, accel: 0.5, decel: 0.8, steer_rate: 0.4, steer_zero_at_stop: true,
+             v_gain: 0.9}
+  pose_error: {white_xy: 0.008, white_yaw: 0.004, drift_xy: 0.025, drift_yaw: 0.01, tau_s: 1.0}
+  self_points:
+    points: [[-0.189, -0.086], [-0.158, -0.075], [-0.145, -0.070], [-0.166, -0.082], [-0.144, -0.073],
+             [-0.161, -0.083], [-0.149, -0.078], [-0.143, -0.077], [-0.163, -0.090]]
+    dropout: 0.7

@@ -24,7 +24,7 @@ scenario: hunter_uturn
 robot: hunter_se
 site: area_3p2x4p6_20261127
 goal: D                 # a test_goal id of the site (map frame)
-start: null             # null: the site's start_pose (the marker); or {x, y, yaw_deg}
+start: null             # null: the site's start_pose (the marker); or {x, y, yaw_deg}, or a list of them (run k: (k-1) mod n)
 seeds: 8                # runs; run k uses pose_error seed k
 # the goal wait, from the first planned path: base_s + per_m_s * length + per_cusp_s * cusps, at most cap_s (D: 7.4 m
 # and 11 cusps -> 133 s); without a path within no_path_s, cap_s

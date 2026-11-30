@@ -2,7 +2,7 @@
 """run.py check --robot R --site S --level N [--work DIR] [--report FILE] [--repo DIR]
    run.py selftest [--work DIR] [--report FILE] [--repo DIR]
    run.py live STEP [--work DIR] [--port 9998] ...   (L4 on the real robot; conflib/live.py; run.py live --help)
-   run.py scenario FILE [--seeds N] [--ideal] [--no-self-filter] [--no-start-escape] [--require K] [--work DIR] [--repo DIR]
+   run.py scenario FILE [--seeds N] [--ideal] [--no-self-filter] [--no-start-escape] [--no-carrot-extend] [--require K] [--work DIR] [--repo DIR]
 
 check exit status: 0 the requested level was reached; 1 a FAIL, or the level was not reached; 2 usage or environment
 error (one line on stderr).
@@ -151,10 +151,11 @@ def cmd_scenario(args):
     work = os.path.abspath(args.work or os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance",
                                                      "scenario_" + sc["scenario"] + ("_ideal" if args.ideal else "")
                                                      + ("_noself" if args.no_self_filter else "")
-                                                     + ("_noescape" if args.no_start_escape else "")))
+                                                     + ("_noescape" if args.no_start_escape else "")
+                                                     + ("_noextend" if args.no_carrot_extend else "")))
     report = run_scenario(repo, args.file, work, seeds=args.seeds, ideal=args.ideal,
                           no_self_filter=args.no_self_filter, no_start_escape=args.no_start_escape,
-                          progress=main_progress)
+                          progress=main_progress, no_carrot_extend=args.no_carrot_extend)
     t = report["totals"]
     need = t["runs"] if args.require is None else args.require
     print("scenario %s: %d/%d SUCCEEDED (required %d); report %s"
@@ -196,6 +197,9 @@ def main(argv=None):
                     "self_points) reach the controller, as on the car before the filter")
     sc.add_argument("--no-start-escape", action="store_true", help="without the Hybrid-A* start escape "
                     "(hybrid_astar.json start_escape_m 0): a start in the planning margin is start_in_lethal, as "
+                    "before 2026-11-30")
+    sc.add_argument("--no-carrot-extend", action="store_true", help="without the controller's carrot past a "
+                    "segment's end (pure_pursuit.json carrot_extend false): the carrot stops at a cusp / the goal, as "
                     "before 2026-11-30")
     sc.add_argument("--require", type=int, help="exit 0 when at least this many runs SUCCEEDED (default: all)")
     sc.add_argument("--work", help="work directory (default: $TMPDIR/conformance/scenario_<name>[_ideal])")
