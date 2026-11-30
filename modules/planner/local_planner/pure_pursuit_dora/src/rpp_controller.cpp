@@ -28,7 +28,7 @@ void RppController::setGoal(double, const std::string& id, double x, double y, s
   events_.push_back({id_, "ACTIVE", ""});
   path_.clear(); nearest_ = 0; xy_latched_ = false; anchor_.reset();
   dirs_.clear(); segs_.clear(); seg_ = 0;
-  cusp_latched_ = false; replan_.reset(); replan_out_.reset(); replan_pose_.reset(); fh_replans_ = 0; cusp_passed_ = false;
+  cusp_latched_ = false; replan_.reset(); replan_out_.reset(); replan_poses_.clear(); fh_replans_ = 0;
   if (pending_path_ && pending_path_->id == id) {  // its path came first
     const PendingPath p = *pending_path_;
     pending_path_.reset();
@@ -52,8 +52,7 @@ void RppController::setPath(double t, const std::string& goal_id, const std::vec
     return;
   }
   if (answer) {  // drive the new path from its start
-    if (replan_->reason == "cusp") cusp_passed_ = true;
-    replan_.reset(); replan_pose_ = last_pose_;
+    replan_.reset();
     path_ = poses; path_t_ = t; nearest_ = 0; cusp_latched_ = false;
     buildSegments(dirs);
     return;
@@ -70,19 +69,27 @@ bool RppController::dwelt(double t) const {
   return t - *zero_since_ >= p_.cusp_dwell_s + p_.standstill_timeout_s;  // the twist never read still: dwelt anyway
 }
 
+// Not while a request is out, and not at the pose of an earlier one (within replan_min_move_m and 0.1 rad): a new path
+// starting with a cusp at the robot, or two plans whose first moves lead to each other's start.
 bool RppController::wantReplan(const nav_costmap::Pose2D& pose) const {
-  return !replan_ && (!replan_pose_ || std::hypot(pose.x - replan_pose_->x, pose.y - replan_pose_->y) >= p_.replan_min_move_m);
+  if (replan_) return false;
+  for (const auto& q : replan_poses_)
+    if (std::hypot(pose.x - q.x, pose.y - q.y) < p_.replan_min_move_m && std::fabs(wrap(pose.yaw - q.yaw)) < 0.1)
+      return false;
+  return true;
 }
+
 
 void RppController::requestReplan(double t, const char* reason) {
   replan_ = PendingReplan{++replan_seq_, t, reason};
+  replan_poses_.push_back(last_pose_);
   replan_out_ = ReplanRequest{id_, replan_seq_, reason};
 }
 
 // No usable answer: at a cusp go on along the current path (not asking again from here); at the goal: ABORTED.
 void RppController::replanFailed() {
   const bool at_goal = replan_ && replan_->reason == "final_heading";
-  replan_.reset(); replan_pose_ = last_pose_;
+  replan_.reset();
   if (at_goal) end("ABORTED", "final_heading");
 }
 
@@ -137,9 +144,17 @@ const char* RppController::trackSegments(double t, const nav_costmap::Pose2D& po
       return nullptr;
     if (p_.cusp_latch) cusp_latched_ = true;
     if (!dwelt(t)) return "cusp_stop";
-    if (p_.replan_at_cusp && wantReplan(pose)) { requestReplan(t, "cusp"); return "replan_wait"; }
+    if (p_.replan_at_cusp) {
+      // stopped at a cusp within the goal tolerance (xy to the path's end, the goal's heading): the goal is reached,
+      // even though the path would go on (a multi-point turn can pass through the goal pose)
+      const auto& g = path_.back();
+      if (std::hypot(g[0] - pose.x, g[1] - pose.y) <= p_.xy_goal_tolerance &&
+          (!gyaw_ || std::fabs(wrap(*gyaw_ - pose.yaw)) <= p_.yaw_goal_tolerance))
+        return "at_goal";
+      if (wantReplan(pose)) { requestReplan(t, "cusp"); return "replan_wait"; }
+    }
     // stopped long enough at the cusp: the next segment, or past it at once if the robot already is at its end
-    ++seg_; nearest_ = segs_[seg_].begin; cusp_latched_ = false; cusp_passed_ = true;
+    ++seg_; nearest_ = segs_[seg_].begin; cusp_latched_ = false;
   }
 }
 
@@ -232,11 +247,9 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
   if (p_.pose_timeout_s > 0 && pose_t && t - *pose_t > p_.pose_timeout_s) return finish("stale_pose");
   last_pose_ = pose;
   // progress checker (Nav2 SimpleProgressChecker); progress_heading_rad: also the heading error to the goal shrinking
-  // by that much, or a cusp passed
+  // by that much
   const double herr = gyaw_ ? std::fabs(wrap(*gyaw_ - pose.yaw)) : 0.0;
-  const bool turned = p_.progress_heading_rad > 0 && anchor_ &&
-                      (cusp_passed_ || (gyaw_ && anchor_herr_ - herr >= p_.progress_heading_rad));
-  cusp_passed_ = false;
+  const bool turned = p_.progress_heading_rad > 0 && anchor_ && gyaw_ && anchor_herr_ - herr >= p_.progress_heading_rad;
   if (!anchor_ || turned || std::hypot(pose.x - anchor_->x, pose.y - anchor_->y) >= p_.progress_required_movement_radius) {
     anchor_ = pose; anchor_t_ = t; anchor_herr_ = herr;
   } else if (t - anchor_t_ > p_.progress_movement_time_allowance) {
@@ -261,6 +274,7 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
   }
   // Ackermann: the robot's place on its direction segment; at a cusp stop, dwell, then the next segment
   const char* hold = p_.allow_reversing ? trackSegments(t, pose) : nullptr;
+  if (hold && std::string(hold) == "at_goal") { end("SUCCEEDED", ""); return finish("succeeded"); }
   // stateful goal checker (Nav2 SimpleGoalChecker); Ackermann: armed near the end of the last segment only
   const bool armed = !p_.allow_reversing || goalCheckArmed(v_meas);
   const double tx = path_.empty() ? gx_ : path_.back()[0], ty = path_.empty() ? gy_ : path_.back()[1];  // Nav2 end_pose_

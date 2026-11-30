@@ -49,11 +49,14 @@ struct ControllerParams {
   //   from the first (0, 0) command; after cusp_dwell_s + standstill_timeout_s at (0, 0) without such a reading
   //   (a noisy twist) the dwell counts as done anyway
   // progress_heading_rad (rad, 0 = off): the progress checker also counts as progress the heading error to the goal
-  //   shrinking by this much since its anchor, and every cusp passed (a multi-point turn barely moves in xy)
+  //   shrinking by this much since its anchor (a multi-point turn barely moves in xy; a cusp passed is not progress by
+  //   itself: shuttling between two cusps must still end in no_progress)
   // replan_at_cusp: at a cusp, once dwelt, ask the planner for a path from the current pose (Output::replan, the node's
   //   replan output) and hold (0, 0) until it comes (a path with this replan_seq); no answer within replan_timeout_s,
-  //   or an error answer: go on along the current path. Not again before the robot has moved replan_min_move_m since
-  //   the last answer (a new path that starts with a cusp at the robot)
+  //   or an error answer: go on along the current path. Not within replan_min_move_m of the pose of
+  //   any earlier request of this goal with a heading within 0.1 rad of it (a new path that starts with a cusp at the
+  //   robot; and Hybrid-A* from two nearby poses can pick opposite first moves, so replanning at every cusp could
+  //   shuttle between them for ever: back at such a pose the robot drives on along the path it has)
   // final_heading_replans (0 = off): with final_heading_in_place false, xy reached but the heading off -> stop, ask for
   //   a new path from there (up to this many times per goal) instead of ABORTED "final_heading" at once
   // publish_phase (node only): send the phase (the Output's why: follow, cusp_stop, replan_wait, collision_stop ...)

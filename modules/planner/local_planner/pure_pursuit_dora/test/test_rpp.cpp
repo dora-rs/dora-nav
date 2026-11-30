@@ -1005,3 +1005,54 @@ TEST(AckermannUturn, FinalHeadingReplanAnswerReachesGoal) {  // the answer bring
     for (const auto& e : step(c, t + k * 0.05, {1.0, 0, 0.05}, 0.0).events) if (e.state != "ACTIVE") end = e.state;
   EXPECT_EQ(end, "SUCCEEDED");
 }
+
+TEST(AckermannUturn, NoShuttleBetweenTwoPlans) {  // the plan from P1 leads to P2, the one from P2 back to P1: at P1 again
+  // the robot does not ask a third time but drives on along the path it has
+  RppController c(uturn());
+  c.setGoal(0.0, "g", 3.0, 0.0, 0.0);
+  const DirPath fwd = legs(0, 0, {{0.5, 0, 1}, {0.2, 0, -1}, {3.0, 0, 1}});  // P1 = (0.5, 0) is the first cusp
+  c.setPath(0.0, "g", fwd.poses, false, "", fwd.dirs);
+  auto request_at = [&](double& t, Pose2D at) -> std::optional<ReplanRequest> {
+    for (int k = 1; k <= 30; ++k) {
+      t += 0.05;
+      const auto o = step(c, t, at, 0.0);
+      if (o.replan) return o.replan;
+      if (o.v != 0.0) return std::nullopt;  // drove on without asking
+    }
+    return std::nullopt;
+  };
+  double t = 0;
+  auto r1 = request_at(t, {0.5, 0, 0});
+  ASSERT_TRUE(r1);
+  const DirPath to_p2 = legs(0.5, 0, {{0.8, 0, 1}, {0.5, 0, -1}, {3.0, 0, 1}});  // P2 = (0.8, 0)
+  c.setPath(t, "g", to_p2.poses, false, "", to_p2.dirs, r1->seq);
+  auto r2 = request_at(t, {0.8, 0, 0});
+  ASSERT_TRUE(r2);
+  const DirPath to_p1 = legs(0.8, 0, {{0.5, 0, -1}, {3.0, 0, 1}});  // back to P1, then on to the goal
+  c.setPath(t, "g", to_p1.poses, false, "", to_p1.dirs, r2->seq);
+  EXPECT_FALSE(request_at(t, {0.5, 0, 0}));  // P1 again: no third request
+  EXPECT_EQ(c.replanRequests(), 2);
+}
+
+TEST(AckermannUturn, StoppedAtCuspWithinGoalToleranceSucceeds) {  // the path would go on, but the robot is at the goal
+  RppController c(uturn());
+  c.setGoal(0.0, "g", 0.95, 0.0, 0.05);
+  const DirPath p = legs(0, 0, {{1.2, 0, 1}, {0.7, 0, -1}, {0.95, 0, 1}});
+  c.setPath(0.0, "g", p.poses, false, "", p.dirs);
+  std::string end;
+  for (int k = 0; k <= 40 && end.empty(); ++k)  // the robot stands at the first cusp (1.2, 0): 0.25 m off the goal
+    for (const auto& e : step(c, k * 0.05, {1.2, 0, 0}, 0.0).events) if (e.state != "ACTIVE") end = e.state;
+  EXPECT_TRUE(end.empty());
+  RppController d(uturn());
+  d.setGoal(0.0, "g", 1.17, 0.0, 0.05);  // (the test parameters: 0.05 m / 0.1396 rad)
+  const DirPath q = legs(0, 0, {{1.2, 0, 1}, {0.7, 0, -1}, {1.17, 0, 1}});
+  d.setPath(0.0, "g", q.poses, false, "", q.dirs);
+  bool replan = false;
+  for (int k = 0; k <= 40 && end.empty(); ++k) {  // now the goal is 0.03 m from the cusp, heading 0.05 rad off
+    const auto o = step(d, k * 0.05, {1.2, 0, 0}, 0.0);
+    replan |= o.replan.has_value();
+    for (const auto& e : o.events) if (e.state != "ACTIVE") end = e.state;
+  }
+  EXPECT_EQ(end, "SUCCEEDED");
+  EXPECT_FALSE(replan);
+}

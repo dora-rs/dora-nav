@@ -38,8 +38,9 @@
 //  - collisionAhead follows the sign of v (reversing sweeps backwards); the stop zone all round is unchanged
 //  - U-turn keys (controller_params.h, default off): cusp_latch holds a reached cusp until the dwell is over;
 //    cusp_standstill_vel counts the dwell from the measured standstill; progress_heading_rad lets the heading error to
-//    the goal shrinking, and every cusp passed, count as progress; replan_at_cusp asks the planner for a path from the
-//    pose at every cusp once dwelt (Output::replan {goal_id, seq, reason "cusp"}) and holds (0, 0) ("replan_wait")
+//    the goal shrinking count as progress; replan_at_cusp asks the planner for a path from the pose at a cusp once
+//    dwelt (not again at a pose of an earlier request: no shuttling between two plans); stopped at a cusp within the
+//    goal tolerance (xy to the path's end, the goal heading) it is SUCCEEDED there (Output::replan {goal_id, seq, reason "cusp"}) and holds (0, 0) ("replan_wait")
 //    until the path with that replan_seq comes, then drives it from its start; an error answer or none within
 //    replan_timeout_s: on along the current path (an error answer never ends the goal)
 // final_heading_in_place false: with the position latched, SUCCEEDED within yaw_goal_tolerance, else ABORTED
@@ -134,9 +135,8 @@ class RppController {
   std::optional<PendingReplan> replan_;
   std::optional<ReplanRequest> replan_out_;           // to go out with the next Output
   int replan_seq_ = 0;                                 // the last request's number (never reused)
-  std::optional<nav_costmap::Pose2D> replan_pose_;     // where the last request was settled (answer or not)
+  std::vector<nav_costmap::Pose2D> replan_poses_;     // where this goal's requests were made
   int fh_replans_ = 0;
-  bool cusp_passed_ = false;                           // for the progress checker
   double anchor_herr_ = 0;                             // the anchor's heading error to the goal
   nav_costmap::Pose2D last_pose_{0, 0, 0};
 };
