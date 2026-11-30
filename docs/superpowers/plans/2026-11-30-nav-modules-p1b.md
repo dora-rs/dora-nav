@@ -483,3 +483,14 @@ def test_logger_names_l4_reads(): ...                     # 装配出的 nav 和
 - Hunter 包 L2：未跑（用户本轮豁免）。
 - `git grep -il cartographer -- ':!docs/superpowers' ':!tools/profile/tests/test_contract_docs.py'` 为空。`tracer-nav` 全程 Running，没碰。
 
+
+## 追平 131b7fe（任务 C3）
+
+基座从 1bdb95d 移到 feature/hunter-se 1df5cae（新增 3 个提交：pure_pursuit 的 `carrot_extend`、近目标场景、`ROBOT_PROFILE.md` 修订），其后控制者裁定 R16：再追到 131b7fe。1df5cae..131b7fe 只有文档提交（`docs/superpowers/plans/2026-11-29-uturn.md` 的实车记录），无冲突；`private/feature/hunter-se` 在提交前又前进到 9e8d59d（也只有一个文档文件，`2026-11-30-hunter-se-l4-report.md`），按规则只报告，未并入。
+
+- 重建基线冲突（REBASE2）：只在 T6 提交（b84a035）冲突。`render_configs.py` 的 `ACKERMANN_DEFAULTS` 取 T6（已删除），所以 `carrot_extend` 丢了，由本任务补回；`ROBOT_PROFILE.md` 保留 Xavier 的 `carrot_extend` 一行，并把 "render_configs.ACKERMANN_DEFAULTS" 换成 T6 的 "`modules/_catalog/pure_pursuit.yaml` 的 `extra_defaults`"。`run.py`、`test_scenario_suite.py` 自动合并。
+- `4003d5d` 渲染基准换成 131b7fe 自己的渲染器生成的 `tests/render_baseline/131b7fe`（和 `-packages`、`-packages.json`），`matrix.BASELINE = "131b7fe"`；冻结的 oracle 对到 131b7fe（`legacy_derive` 的函数 131b7fe 没改，逐字检查通过；`pre_switch` 重新捕获，只有 Ackermann 的 pure_pursuit 增量的行号多 1，`ACKERMANN_DEFAULTS` 多 `carrot_extend`；新测试对 131b7fe 的 `ACKERMANN_DEFAULTS` 逐键核对）。与 1bdb95d 基线相比，只有 6 个 Ackermann 的 `pure_pursuit.json`（hunter_se、ref_ackermann、agilex_hunter_se 包，nav 和 localization）多了 `"carrot_extend": true`，Tracer 和差速车不变。
+- `9dc4a8f` 在 `pure_pursuit.yaml` 的 Ackermann `extra_defaults` 里加 `carrot_extend: true`；`docs/CHANGELOG.md` 一行。修改前新基线下 25 个失败，修改后全绿。
+- 数字（头 9dc4a8f）：tools/profile 843（带包）/ 823 + 3 跳过（不带包）；conformance 1077；apps/common 95；`render_matrix compare` 树和包都是 same；cartographer 检查为空。
+- 编译：`pure_pursuit_lib`（controller_params.cpp、rpp_controller.cpp）、节点和测试重新编译。ctest 521/521，比 516 多 5 个，全是 Xavier 的 `AckermannNearGoal.*`（CarrotExtendDefaultOffAndLoads、CarrotAtCuspTurnsCmNoiseIntoFullLock、ExtendedCarrotKeepsCurvatureBounded、ExtendedCarrotReverseSegment、CuspAndGoalUnchangedWithExtend）。
+- L2（第一次就过）：Tracer 70 PASS / 0 FAIL / 0 SKIP，ref_ackermann 72 PASS / 0 FAIL / 0 SKIP。selftest 和包 L2 未跑（R15）。日志在 `~/nvme/dora-lab/tmp/validate_c3/`。
