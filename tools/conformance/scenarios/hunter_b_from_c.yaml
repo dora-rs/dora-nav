@@ -1,0 +1,23 @@
+# Goal B from goal C's end on the car, 2026-11-30 (hunter-nav log 20261130_073133, run 2 with the Helios on top): B
+# from (1.233, 0.312, 99.3 deg) ended ABORTED no_progress after 41 s. Its last two cusp replans, with the car at
+# (2.19, 0.89, 21 deg) and (1.97, 0.83, 28 deg) near the left long wall, were start_in_lethal: the planning footprint
+# (the body grown by stop_zone_margin + plan_clearance, 0.15 m) touched the wall's cells although the body plus the
+# stop zone (0.10 m) was clear; the controller then followed its old path until no_progress. Since the planner's start
+# escape (hybrid_astar_dora README) such a start is planned from. Run from the repository root:
+#   python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_b_from_c.yaml [--seeds N] [--no-start-escape]
+# sim2d: the realism and body points of hunter_uturn.yaml / hunter_c_from_b.yaml (values and origin there).
+scenario: hunter_b_from_c
+robot: hunter_se
+site: area_3p2x4p6_20261127
+goal: B                 # (2.39, 0.83, 2.9 deg): along the left long wall
+start: {x: 1.233, y: 0.312, yaw_deg: 99.3}   # C's end on the car (map_base when B was sent)
+seeds: 8
+wait: {base_s: 30, per_m_s: 8, per_cusp_s: 4, cap_s: 180, no_path_s: 15}
+sim2d:
+  actuator: {latency_s: 0.1, start_delay_s: 0.5, accel: 0.5, decel: 0.8, steer_rate: 0.4, steer_zero_at_stop: true,
+             v_gain: 0.9}
+  pose_error: {white_xy: 0.008, white_yaw: 0.004, drift_xy: 0.025, drift_yaw: 0.01, tau_s: 1.0}
+  self_points:
+    points: [[-0.189, -0.086], [-0.158, -0.075], [-0.145, -0.070], [-0.166, -0.082], [-0.144, -0.073],
+             [-0.161, -0.083], [-0.149, -0.078], [-0.143, -0.077], [-0.163, -0.090]]
+    dropout: 0.7

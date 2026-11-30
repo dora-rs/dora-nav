@@ -41,6 +41,45 @@ def test_c_from_b_scenario_loads():
     assert sc["sim2d"] == ss.load_scenario(UTURN)["sim2d"]
 
 
+def test_start_escape_scenarios_load():
+    sc = os.path.join(REPO, "tools", "conformance", "scenarios")
+    b = ss.load_scenario(os.path.join(sc, "hunter_b_from_c.yaml"))
+    assert (b["goals"], b["start"]) == (["B"], {"x": 1.233, "y": 0.312, "yaw_deg": 99.3})
+    w = ss.load_scenario(os.path.join(sc, "hunter_b_near_wall.yaml"))
+    assert (w["goals"], w["start"]) == (["B"], {"x": 2.05, "y": 0.86, "yaw_deg": 25.0})
+    s = ss.load_scenario(os.path.join(sc, "hunter_session_dcb.yaml"))
+    assert (s["goal"], s["goals"], s["start"]) == (["D", "C", "B"], ["D", "C", "B"], None)
+    for x in (b, w, s):
+        assert x["sim2d"] == ss.load_scenario(UTURN)["sim2d"]
+
+
+def test_strip_start_escape(tmp_path):
+    import json
+    fp = [[0.77, 0.42], [0.77, -0.42], [-0.25, -0.42], [-0.25, 0.42]]
+    (tmp_path / "hybrid_astar.json").write_text(json.dumps({"start_escape_footprint": fp, "start_escape_m": 1.0}))
+    assert ss.strip_start_escape(str(tmp_path)) is True
+    assert json.loads((tmp_path / "hybrid_astar.json").read_text())["start_escape_m"] == 0.0
+    assert ss.strip_start_escape(str(tmp_path)) is False            # off already
+    (tmp_path / "hybrid_astar.json").write_text(json.dumps({"start_escape_footprint": [], "start_escape_m": 1.0}))
+    assert ss.strip_start_escape(str(tmp_path)) is False            # never on
+    assert ss.strip_start_escape(str(tmp_path / "none")) is False   # no Hybrid-A* (a differential robot)
+
+
+def test_combine_sequence_legs():
+    def leg(i, state="SUCCEEDED", reason="", t=10.0):
+        return {"id": i, "state": state, "reason": reason, "time_s": t, "wait_s": 100, "plan": {"cusps": len(i)},
+                "paths": 2, "plans": 1, "cusp_stops": 1, "phases": {"follow": t}, "replans": {"cusp": 1},
+                "slip_rms_deg": 30.0, "final": {"x": 1, "dist_m": 0.05}}
+    r = ss.combine([leg("D"), leg("C"), leg("B", t=5.0)], 3)
+    assert (r["state"], r["reason"], r["time_s"], r["phases"], r["replans"]) == \
+        ("SUCCEEDED", "", 25.0, {"follow": 25.0}, {"cusp": 3})
+    assert r["plan"] == {"cusps": 1} and r["final"]["dist_m"] == 0.05 and len(r["legs"]) == 3
+    r = ss.combine([leg("D"), leg("C", "ABORTED", "no_progress")], 3)
+    assert (r["state"], r["reason"]) == ("ABORTED", "C: no_progress")
+    assert ss.line(2, r).startswith("s2: ") and ss.line(2, r["legs"][1], label="s2.C").startswith("s2.C: ")
+    assert ss.combine([leg("D"), leg("C")], 3)["state"] == "INCOMPLETE"   # a leg missing without a failed one
+
+
 def test_strip_self_filter(tmp_path):
     import json
     poly = [[0.72, 0.37], [0.72, -0.37], [-0.2, -0.37], [-0.2, 0.37]]
@@ -63,6 +102,8 @@ def test_scenario_without_sim2d_and_with_start(tmp_path):
 @pytest.mark.parametrize("text, match", [
     (BASE + "extra: 1\n", "extra: unknown field"),
     (BASE.replace("goal: D", "goal: 3"), "goal: expected a non-empty string"),
+    (BASE.replace("goal: D", "goal: []"), "goal: expected a non-empty string or a non-empty list"),
+    (BASE.replace("goal: D", "goal: [D, 2]"), "goal: expected a non-empty string or a non-empty list"),
     (BASE.replace("seeds: 2", "seeds: 0"), "seeds: expected an integer >= 1"),
     (BASE.replace("start: null", "start: {x: 1}"), "start: expected null or"),
     (BASE.replace("cap_s: 180", "cap_s: 0"), "cap_s: expected a number > 0"),
@@ -173,6 +214,8 @@ def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(ss, "run_scenario", lambda *a, **k: seen.update(k) or _report(8))
     assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w"), "--no-self-filter"]) == 0
     assert seen["no_self_filter"] is True
+    assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w"), "--no-start-escape"]) == 0
+    assert seen["no_start_escape"] is True
 
 
 def test_cli_bad_scenario_exit2(tmp_path, capsys):

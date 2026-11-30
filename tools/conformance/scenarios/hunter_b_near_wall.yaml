@@ -1,0 +1,23 @@
+# Goal B from where the car got stuck on 2026-11-30 (hunter-nav log 20261130_073133, B from C's end): the car at about
+# (2.05, 0.86, 25 deg), between its last two cusp replans (2.19, 0.89, 21 deg) and (1.97, 0.83, 28 deg), both
+# start_in_lethal: the planning footprint (body + 0.15 m) touches the left long wall's cells, the body plus the stop
+# zone (+ 0.10 m) does not. Without the planner's start escape (--no-start-escape) the first plan is start_in_lethal
+# and the goal ends at once; with it the planner plans out of the margin (hybrid_astar_dora README). Run from the
+# repository root:
+#   python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_b_near_wall.yaml [--seeds N] [--no-start-escape]
+# sim2d: the realism and body points of hunter_uturn.yaml / hunter_c_from_b.yaml (values and origin there).
+scenario: hunter_b_near_wall
+robot: hunter_se
+site: area_3p2x4p6_20261127
+goal: B                 # (2.39, 0.83, 2.9 deg)
+start: {x: 2.05, y: 0.86, yaw_deg: 25.0}
+seeds: 8
+wait: {base_s: 30, per_m_s: 8, per_cusp_s: 4, cap_s: 180, no_path_s: 15}
+sim2d:
+  actuator: {latency_s: 0.1, start_delay_s: 0.5, accel: 0.5, decel: 0.8, steer_rate: 0.4, steer_zero_at_stop: true,
+             v_gain: 0.9}
+  pose_error: {white_xy: 0.008, white_yaw: 0.004, drift_xy: 0.025, drift_yaw: 0.01, tau_s: 1.0}
+  self_points:
+    points: [[-0.189, -0.086], [-0.158, -0.075], [-0.145, -0.070], [-0.166, -0.082], [-0.144, -0.073],
+             [-0.161, -0.083], [-0.149, -0.078], [-0.143, -0.077], [-0.163, -0.090]]
+    dropout: 0.7
