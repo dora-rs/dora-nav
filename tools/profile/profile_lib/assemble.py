@@ -984,6 +984,7 @@ def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=
         for key, e in (m.get("config") or {}).items():
             where = "%s: config.%s" % (m["_file"], key)
             add(*_entry_config(m, key, e, ctx, robot, site, where), where)
+    # in the mapping flow the listen-only chassis also writes its driver config (its node reads gen/chassis.json)
     drivers = [("chassis", robot["chassis"]["driver"], "chassis.driver")] if listen or not mapping else []
     drivers += [(inst, robot["sensors"][inst]["driver"], "sensors.%s.driver" % inst)
                 for inst, m in instances.items() if m.get("_legacy")]

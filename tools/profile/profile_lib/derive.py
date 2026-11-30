@@ -222,7 +222,7 @@ def _sensor_params(ctx, p, where):
 def _port_wired(ctx, p, where):
     """Whether the role port has a producer in the flow being rendered (ctx["ports"]): the module's switch for an
     optional input, e.g. use_odom for chassis.odom."""
-    port = p["port"]
+    port = p["port"]      # evaluated against the ports of the flow being rendered (ctx["ports"])
     if not isinstance(port, str) or not port:
         raise ProfileError("%s: port: expected a role port name, got %r" % (where, port))
     return [(_path(p["key"], where, "key"), port in ctx.get("ports", ()), "whether %s is wired in the %s flow"

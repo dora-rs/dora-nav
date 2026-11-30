@@ -5,6 +5,7 @@ port_wired derivation."""
 import copy
 import hashlib
 import os
+import shutil
 
 import pytest
 import yaml
@@ -14,7 +15,7 @@ from profile_lib import assemble as asm
 from profile_lib.assemble import assemble_configs, assemble_dataflow
 from profile_lib.matrix import MAP_DIR
 from profile_lib.schema import ProfileError
-from render import main as render_main
+from render import main as render_main, render_outputs
 from test_sensors_pipeline import FRONT, REPO, SITE, TEST_LOC, make_pkg, nodes, profiles, render_files
 
 ODOM_IN = {"port": "chassis.odom", "accepts": ["odom.wheel/v2"], "queue_size": 100, "optional": True}
@@ -219,61 +220,92 @@ def test_port_wired_through_the_assembler(tmp_path):
     assert assemble_configs(robot, site, {}, layout3, flow="nav")["test_loc.json"]["use_odom"] is True
 
 
-# --- the real outside description, three flows ---
+# --- the outside packages' own mapper / localization modules, three flows ---
 
-# the outside package's own description (read-only), found next to the other packages (NAV_TEST_PACKAGES_DIR); the
-# core's files carry no outside module's name, so the directory name is not spelled out
-PKGS = os.environ.get("NAV_TEST_PACKAGES_DIR", "/nonexistent")
-CARTO = os.path.join(PKGS, "dora-nav-" + "carto" + "grapher")
-CARTO_FILES = ["map.pbstream", "map.pgm", "map.yaml", "map.carto.yaml"]
+PKGS = os.environ.get("NAV_TEST_PACKAGES_DIR")
 
 
-def _carto_version(maps):
+def _outside_modules():
+    """[(package dir, module description dict)] of the modules the packages under NAV_TEST_PACKAGES_DIR provide
+    (dora_nav_package.yaml provides.modules) that localize or map and declare a map bundle, and need only a 2D lidar."""
+    out = []
+    for d in sorted(os.listdir(PKGS)) if PKGS and os.path.isdir(PKGS) else []:
+        manifest = os.path.join(PKGS, d, "dora_nav_package.yaml")
+        if not os.path.isfile(manifest):
+            continue
+        with open(manifest) as f:
+            names = ((yaml.safe_load(f) or {}).get("provides") or {}).get("modules") or []
+        for name in names:
+            path = os.path.join(PKGS, d, "modules", "_catalog", name + ".yaml")
+            if not os.path.isfile(path):
+                continue
+            with open(path) as f:
+                m = yaml.safe_load(f)
+            if (m.get("role") == "localization" or "mapper" in (m.get("also") or [])) and m.get("bundles") \
+                    and set(m.get("requires", {}).get("slots") or []) <= {"lidar2d"} \
+                    and {"nav", "localization", "mapping"} <= set(m["flows"]):
+                out.append((os.path.join(PKGS, d), m))
+    return out
+
+
+def _bundle_version(maps, rtype, spec):
     v = os.path.join(maps, "versions", "20261130T010203Z")
     os.makedirs(v)
     entries = []
-    for f in CARTO_FILES:
+    for f in spec["files"]:
         data = b"x" + f.encode()
         with open(os.path.join(v, f), "wb") as fh:
             fh.write(data)
         entries.append({"name": f, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
     with open(os.path.join(v, "manifest.yaml"), "w") as fh:
-        yaml.safe_dump({"bundle": "carto2d_map", "bundle_version": 1, "created_utc": "2026-11-30T01:02:03Z",
+        yaml.safe_dump({"bundle": rtype, "bundle_version": 1, "created_utc": "2026-11-30T01:02:03Z",
                         "files": entries, "extra": {}}, fh, sort_keys=False)
     os.symlink("versions/20261130T010203Z", os.path.join(maps, "current"))
     return v
 
 
-@pytest.mark.skipif(not os.path.exists(CARTO + "/modules/_catalog/carto2d.yaml"), reason="NAV_TEST_PACKAGES_DIR: the outside package is not on this machine's path")
-def test_carto2d_renders_in_three_flows(tmp_path):
-    with open(CARTO + "/modules/_catalog/carto2d.yaml") as f:
-        carto = yaml.safe_load(f)
-    layout = make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "carto2d", "mapper": "carto2d",
-                                                       "obstacle": "scan_obstacle"},
+@pytest.mark.skipif(not _outside_modules(), reason="NAV_TEST_PACKAGES_DIR not set, or no package under it provides a "
+                    "localization / mapper module with a map bundle that needs only a lidar2d")
+@pytest.mark.parametrize("pkg, mod", _outside_modules() or [(None, None)],
+                         ids=lambda v: v["module"] if isinstance(v, dict) else None)
+def test_outside_mapper_modules_render_in_three_flows(tmp_path, pkg, mod):
+    name = mod["module"]
+    pipeline = {"localization": name, "obstacle": "scan_obstacle"}
+    if mod["role"] == "mapper" or "mapper" in (mod.get("also") or []):
+        pipeline["mapper"] = name
+    layout = make_pkg(tmp_path, {"lidar2d": FRONT}, pipeline, modules=[(name, mod), ("scan_obstacle", SCAN_OBSTACLE)],
                       patch=lambda doc: doc["chassis"].update(driver="tracer_v2odom"),
-                      modules=[("carto2d", carto), ("scan_obstacle", SCAN_OBSTACLE)], drivers=[("tracer_v2odom", chassis_v2(tmp_path))])
-    with open(CARTO + "/config/carto2d_default.json") as src, \
-            open(os.path.join(layout.package, "config", "carto2d_default.json"), "w") as dst:
-        dst.write(src.read())
+                      drivers=[("tracer_v2odom", chassis_v2(tmp_path))])
+    for entry in (mod.get("config") or {}).values():          # the description's default files, from the package
+        if "default" in entry:
+            dst = os.path.join(layout.package, entry["default"])
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy(os.path.join(pkg, entry["default"]), dst)
+    (rtype, spec), = mod["bundles"].items()
     site_dir = os.path.join(layout.package, "sites", "box")
     os.makedirs(os.path.join(site_dir, "maps"))
     with open(os.path.join(site_dir, "site.yaml"), "w") as f:
-        f.write("site: box\nmap: {carto2d_map: maps/current}\nstart_pose: {x: 1.0, y: 1.0, yaw_deg: 0.0}\n")
-    vdir = _carto_version(os.path.join(site_dir, "maps"))
+        f.write("site: box\nmap: {%s: maps/current}\nstart_pose: {x: 1.0, y: 1.0, yaw_deg: 0.0}\n" % rtype)
+    vdir = _bundle_version(os.path.join(site_dir, "maps"), rtype, spec)
+    bundle_ph = "@MAP_%s@" % rtype.upper().replace(".", "_").replace("-", "_")
+    origin = (1.5, 0.5, 4.4)
 
-    def render(flow, site="box", **kw):
-        from render import render_outputs
-        _, files, _ = render_outputs(layout, "twod_bot", None if flow == "mapping" else site, {}, flow=flow,
-                                     map_dir=MAP_DIR if flow == "mapping" else None, **kw)
-        return {os.path.relpath(p, layout.apps("tracer")): t for p, t in files}
+    def env_of(flow):
+        _, files, _ = render_outputs(layout, "twod_bot", None if flow == "mapping" else "box", {}, flow=flow,
+                                     map_dir=MAP_DIR if flow == "mapping" else None,
+                                     map_origin=origin if flow == "mapping" else None)
+        by_name = {os.path.relpath(p, layout.apps("tracer")): t for p, t in files}
+        assert any(k.startswith("gen/") and k.endswith(".json") for k in by_name)
+        return nodes(by_name["tracer-nav%s.gen.yml" % ("" if flow == "nav" else "-" + flow)])[mod["nodes"][0]["id"]]
 
-    nav, loc = render("nav"), render("localization")
-    for files, name in ((nav, "tracer-nav.gen.yml"), (loc, "tracer-nav-localization.gen.yml")):
-        env = nodes(files[name])["carto"]["env"]
-        assert env == {"CARTO_MODE": name.split(".")[0].replace("tracer-nav-", "").replace("tracer-nav", "nav"),
-                       "NAV_MAP_OUT": "", "CARTO_MAP_ORIGIN": "0,0,0", "CARTO_MAP": vdir}
-        assert "gen/carto2d.json" in files
-    mp = render("mapping", map_origin=(1.5, 0.5, 4.4))
-    env = nodes(mp["tracer-nav-mapping.gen.yml"])["carto"]["env"]
-    assert env == {"CARTO_MODE": "mapping", "NAV_MAP_OUT": MAP_DIR, "CARTO_MAP_ORIGIN": "1.5,0.5,4.4", "CARTO_MAP": ""}
-    assert "gen/carto2d.json" in mp and "tracer" in nodes(mp["tracer-nav-mapping.gen.yml"])
+    for flow in ("nav", "localization", "mapping"):
+        env = env_of(flow).get("env") or {}
+        mapping = flow == "mapping"
+        want = {"@FLOW_MODE@": flow, "@MAP_OUT@": MAP_DIR if mapping else "",
+                "@MAP_ORIGIN@": "1.5,0.5,4.4" if mapping else "0,0,0", bundle_ph: "" if mapping else vdir}
+        checked = 0
+        for key, raw in (mod["nodes"][0].get("env") or {}).items():
+            if raw in want:
+                assert env[key] == want[raw], (flow, key, raw, env[key])
+                checked += 1
+        assert checked, "the description's node env uses none of the flow placeholders"
