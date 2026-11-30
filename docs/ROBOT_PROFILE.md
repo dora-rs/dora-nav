@@ -71,13 +71,14 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 
 ### `modules`：只放调参
 
-`modules.<模块>` 覆盖该模块中性默认配置里的键（Nav2 参数文件式的深合并）。模块名：`hdl`、`super_lio`、`loc_refine`、`loc_trust`、`goal_resume`、`astar_planner`、`hybrid_astar`、`pure_pursuit`、`cmd_gate`。
+`modules.<模块>` 覆盖该模块中性默认配置里的键（Nav2 参数文件式的深合并）。模块名：`hdl`、`super_lio`、`loc_refine`、`loc_trust`、`goal_resume`、`astar_planner`、`hybrid_astar`、`pure_pursuit`、`cmd_gate`；另有仿真用的 `sim2d`（不是深合并，见下）。
 
 **全局规划器按运动学二选一：** 差速车用 `astar_planner`，阿克曼车用 `hybrid_astar`（Hybrid-A*，会倒车，终点带朝向）。只能写自己那一个的调参：阿克曼车写 `modules.astar_planner`（或差速车写 `modules.hybrid_astar`）报错，并指出该写哪个。数据流里规划器的节点 id 不变，仍是 `astar_planner`，只有可执行文件和配置文件（`gen/hybrid_astar.json`，差速车是 `gen/astar_planner.json`）换了，下游接线不用动（生成器的 `planner_for(robot)` 决定）。键见 `modules/planner/global_planner/hybrid_astar_dora/README.md` 和 `config/hybrid_astar_default.json`，常调的有：`turning_radius_margin`（默认 0.2 m：规划按 `min_turning_radius + 这个余量` 转弯，给控制器的曲率限幅留余地）、`resend_period_s`（默认 1 s：没有重规划时每隔这么久把同一条路径重发一次，让控制器的 `path_timeout_s` 检查通过，所以档案的 `modules.pure_pursuit.path_timeout_s`（2.5 s）要大于它）、`reverse_penalty` / `change_penalty` / `non_straight_penalty` / `cost_penalty`（搜索代价）、`max_iterations` / `max_planning_time_s`（搜索上限，到了发 `search_limit`）、`inflation_radius`、`goal_tolerance_xy` / `goal_tolerance_yaw`。`allow_reverse` 不能写，它由 `max_reverse` 派生。已知限制：`max_reverse` 为 0（`allow_reverse` 为假）时，需要倒车才能到的目标，规划器直接报 `no_path`，没有只前进的搜索。
 
 - 只能写默认配置里已有的键，值的类型要相同（拼错键名会报错）。要加新的可调参数，先把它按代码默认值加进模块的默认配置。
 - **物理量不许写在这里。** 下面"派生值"里的键由档案的物理字段决定，写了就报错，并告诉你该改哪个字段，比如 `modules.pure_pursuit.max_angular_vel: is derived from the profile; set kinematics.max_angular instead`。这样同一个量不会有两处来源。
 - 阿克曼车的控制器 `modules.pure_pursuit` 照常写（安全项、前视距离等）。**目标容差要放宽**：Hybrid-A* 的路径终点是一段按转弯半径走的动作，差速车的 0.05 m / 0.1396 rad 太紧，会让掉头类目标以 `ABORTED` 结束；`robots/ref_ackermann/robot.yaml` 用 `xy_goal_tolerance: 0.10`、`yaw_goal_tolerance: 0.20`，在它的仿真里直行、横移、90° 转、掉头四种都能到，新的阿克曼车从这两个值起步再按实车调。`cusp_dwell_s`（换向点停多久，默认 0.5 s）、`cusp_tolerance`（离换向点多近算到，默认 0.03 m）是控制器代码里的默认值，不在默认配置文件里，不能经 `modules.pure_pursuit` 调。
+- **`modules.sim2d`（可选）不是调参，是仿真的逼真度**：只影响 L2 / 场景用的 `sim2d`，车上什么也不变。两组都可不写（= 理想仿真：位姿是真值、执行器瞬时响应，所有车原来都这样）。`actuator`：`latency_s`（指令到底盘的延迟）、`start_delay_s`（静止起步、包括每次换向后要多久才动）、`accel` / `decel`（加速 / 减速上限 m/s²，0 = 瞬时）、`steer_rate`（阿克曼转向速率 rad/s，0 = 瞬时）、`steer_zero_at_stop`（v = 0 时转向回正）、`v_gain`（实际 / 指令速度）。`pose_error`：发布的 `map_base` = 真值 + AR(1) 漂移（`drift_xy` m / `drift_yaw` rad 的稳态标准差，时间常数 `tau_s`，只在车动时推进）+ 白噪声（`white_xy` / `white_yaw`），`seed` 是随机种子；`sim_state` 和碰撞仍用真值。键写错、负数、`v_gain` / `tau_s` 不大于 0 都报错（`profile_lib/schema.py` 的 `SIM2D_SPEC`）。Hunter 的标定值不写在它的档案里（标准 L2 保持理想仿真），在掉头场景 `tools/conformance/scenarios/hunter_uturn.yaml` 里。
 - Tracer 的 `modules` 只有 `pure_pursuit` 和 `astar_planner` 的调参。规划器的 `clearance_radius`（0.35 m）属于调参：停车区伸到车侧 0.30 m（半宽 0.20 + 外扩 0.10），再加一个栅格 0.05 m。改了轮廓要按这个规则重算。
 
 ### 派生值（生成器算，不许手写第二份）
@@ -105,7 +106,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `chassis.json` | 驱动描述 `config.from_profile` 列的键 | Tracer：`max_v`、`max_w` ← `kinematics`；`port` ← `chassis.params`。阿克曼参考驱动：`max_v`、`max_reverse`、`wheelbase`、`max_steering_angle` ← `kinematics` |
 | `imu.json`（有 `sensors.imu` 时） | 驱动的默认配置，并入 `sensors.imu.params` | `sensors.imu.params`；`accel_unit` 不进这个文件，进 `hdl.json` |
 | `lidar.json` | 主机和雷达 IP | `sensors.lidar.network`。默认配置的 `_comment` 不写进去：解析它的是预编译的 Livox SDK2，没核对过它怎么对待未知成员 |
-| `sim2d.json` | `map_yaml`、`start`、`footprint`、`sensor_xy`、`cmd_timeout_s`，阿克曼车还有 `kinematics: {type, wheelbase, max_steering_angle}`（仿真按单车模型积分，δ = atan(L·w / v) 限幅到最大转向角，v ≈ 0 时不动） | 场地 `map.grid_yaml`；场地 `start_pose`（`[x, y, yaw_deg]`，仿真从冷启动位姿出发，不是手写文件的 P5 原点）；`base.footprint`；`sensors.lidar.mount` 的 xy；`chassis.json` 的 `cmd_timeout_s`（没有就用默认 0.5）。sim2d 不接受调参（没有 `modules.sim2d`） |
+| `sim2d.json` | `map_yaml`、`start`、`footprint`、`sensor_xy`、`cmd_timeout_s`，阿克曼车还有 `kinematics: {type, wheelbase, max_steering_angle}`（仿真按单车模型积分，δ = atan(L·w / v) 限幅到最大转向角，v ≈ 0 时不动） | 场地 `map.grid_yaml`；场地 `start_pose`（`[x, y, yaw_deg]`，仿真从冷启动位姿出发，不是手写文件的 P5 原点）；`base.footprint`；`sensors.lidar.mount` 的 xy；`chassis.json` 的 `cmd_timeout_s`（没有就用默认 0.5）。可选的 `modules.sim2d`（`actuator`、`pose_error` 两组，见下）原样写进 `sim2d.json`；不写时文件和以前逐字节相同 |
 | `bridge.json` | `robot_id`、`map_yaml`、`map_pcd`、`footprint`、`robot_model*` | 档案和场地；模型的 sha256 由生成器算 |
 | | `cmd.goal_enabled` | 只有环境里 `NAV_VIZ_CMD_GOAL_ENABLED=1` 时为 true |
 

@@ -1,6 +1,10 @@
 // Sim2D: unicycle kinematics, command timeout, grid ray-cast scan (binned like cloud_to_scan, base frame), collision
 // counting against the world = map occupied cells - clear polygons + active boxes.
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -223,4 +227,188 @@ TEST(SimConfig, BadKinematicsIsAnError) {
   EXPECT_NE(err.find("max_steering_angle"), std::string::npos) << err;
   EXPECT_FALSE(load(R"({"type":"tricycle"})", err));
   EXPECT_NE(err.find("type"), std::string::npos) << err;
+}
+
+// --- optional realism: actuator, pose_error (absent = ideal) ---
+
+namespace {
+SimConfig withActuator(SimConfig c, double latency, double start_delay, double accel, double decel, double steer_rate,
+                       bool zero_at_stop = false, double v_gain = 1.0) {
+  c.actuator.latency_s = latency; c.actuator.start_delay_s = start_delay; c.actuator.accel = accel; c.actuator.decel = decel;
+  c.actuator.steer_rate = steer_rate; c.actuator.steer_zero_at_stop = zero_at_stop; c.actuator.v_gain = v_gain;
+  return c;
+}
+std::string writeTmp(const char* name, const std::string& text) {
+  const char* t = std::getenv("TMPDIR");
+  const std::string path = std::string(t ? t : "/tmp") + "/" + name;
+  FILE* f = std::fopen(path.c_str(), "w");
+  std::fputs(text.c_str(), f);
+  std::fclose(f);
+  return path;
+}
+const char* kFp = R"("map_yaml":"/x/map.yaml","footprint":[[0.1,0.1],[0.1,-0.1],[-0.1,-0.1],[-0.1,0.1]])";
+}  // namespace
+
+TEST(Sim2DRealism, AbsentIsIdeal) {
+  SimConfig c; std::string err;
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_ideal_test.json", std::string("{") + kFp + "}"), c, err)) << err;
+  EXPECT_FALSE(c.actuator.active()); EXPECT_FALSE(c.pose_error.active());
+  c.start = {0, 0, 0};
+  Sim2D s(c, freeMap());
+  drive(s, 0.0, 1.0, 0.2, 0.3);
+  const auto p = s.pose(), m = s.measuredPose();
+  EXPECT_EQ(p.x, m.x); EXPECT_EQ(p.y, m.y); EXPECT_EQ(p.yaw, m.yaw);
+  EXPECT_EQ(s.v(), 0.2); EXPECT_EQ(s.w(), 0.3);
+}
+
+TEST(Sim2DRealism, Latency) {  // the command reaches the base 0.1 s later
+  Sim2D s(withActuator(cfg(), 0.1, 0, 0, 0, 0), freeMap());
+  drive(s, 0.0, 0.05, 0.2, 0.0);
+  EXPECT_EQ(s.v(), 0.0);
+  drive(s, 0.10, 1.0, 0.2, 0.0);
+  EXPECT_NEAR(s.v(), 0.2, 1e-12);
+  EXPECT_NEAR(s.pose().x, 0.19, 1e-6);  // 19 of the 20 steps (0.05..1.0) at 0.2 m/s
+}
+
+TEST(Sim2DRealism, StartDelayFromRest) {
+  Sim2D s(withActuator(cfg(), 0, 0.5, 0, 0, 0), freeMap());
+  drive(s, 0.0, 0.45, 0.2, 0.0);
+  EXPECT_EQ(s.pose().x, 0.0);
+  drive(s, 0.50, 1.0, 0.2, 0.0);
+  EXPECT_NEAR(s.pose().x, 0.11, 1e-6);  // moving from the step at 0.5 s on
+}
+
+TEST(Sim2DRealism, AccelAndDecelLimits) {
+  Sim2D s(withActuator(cfg(), 0, 0, 0.5, 0.8, 0), freeMap());
+  drive(s, 0.0, 0.2, 0.2, 0.0);
+  EXPECT_NEAR(s.v(), 0.1, 1e-9);  // 4 steps of 0.5 * 0.05
+  drive(s, 0.25, 1.0, 0.2, 0.0);
+  EXPECT_NEAR(s.v(), 0.2, 1e-9);
+  drive(s, 1.05, 1.10, 0.0, 0.0);
+  EXPECT_NEAR(s.v(), 0.2 - 2 * 0.8 * 0.05, 1e-9);
+  drive(s, 1.15, 1.5, 0.0, 0.0);
+  EXPECT_EQ(s.v(), 0.0);
+}
+
+TEST(Sim2DRealism, ReversalStopsThenWaitsTheStartDelay) {
+  Sim2D s(withActuator(cfg(), 0, 0.3, 0, 0, 0), freeMap());
+  drive(s, 0.0, 1.0, 0.2, 0.0);
+  EXPECT_NEAR(s.v(), 0.2, 1e-12);
+  drive(s, 1.05, 1.05, -0.2, 0.0);
+  EXPECT_EQ(s.v(), 0.0);           // through 0 first
+  drive(s, 1.10, 1.30, -0.2, 0.0);
+  EXPECT_EQ(s.v(), 0.0);           // then the start delay
+  drive(s, 1.35, 1.6, -0.2, 0.0);
+  EXPECT_NEAR(s.v(), -0.2, 1e-12);
+}
+
+TEST(Sim2DRealism, VGain) {
+  Sim2D s(withActuator(cfg(), 0, 0, 0, 0, 0, false, 0.9), freeMap());
+  drive(s, 0.0, 1.0, 0.2, 0.4);
+  EXPECT_NEAR(s.v(), 0.18, 1e-12);
+  EXPECT_NEAR(s.w(), 0.36, 1e-12);  // differential: the commanded curvature w / v
+}
+
+TEST(Sim2DRealism, AckermannSteerRateAndZeroAtStop) {
+  const double L = 0.6, d = 0.2, w = 0.2 * std::tan(d) / L;
+  Sim2D s(withActuator(ackCfg(), 0, 0, 0, 0, 0.4, true), freeMap());
+  drive(s, 0.0, 0.25, 0.2, w);
+  EXPECT_NEAR(s.steering(), 0.1, 1e-9);  // 5 steps of 0.4 rad/s
+  EXPECT_NEAR(s.w(), 0.2 * std::tan(0.1) / L, 1e-9);
+  drive(s, 0.30, 1.0, 0.2, w);
+  EXPECT_NEAR(s.steering(), d, 1e-9);
+  drive(s, 1.05, 1.25, 0.0, 0.0);        // v 0: the wheels go back to centre at the steering rate
+  EXPECT_NEAR(s.steering(), d - 0.1, 1e-9);
+  EXPECT_EQ(s.w(), 0.0);
+  Sim2D k(withActuator(ackCfg(), 0, 0, 0, 0, 0.4, false), freeMap());  // without: the angle stays at a stop
+  drive(k, 0.0, 1.0, 0.2, w);
+  drive(k, 1.05, 2.0, 0.0, 0.0);
+  EXPECT_NEAR(k.steering(), d, 1e-9);
+}
+
+TEST(Sim2DRealism, PoseErrorLeavesTheTruth) {
+  SimConfig e = cfg(); e.pose_error.drift_xy = 0.03; e.pose_error.drift_yaw = 0.01; e.pose_error.white_xy = 0.01;
+  e.pose_error.white_yaw = 0.005;
+  Sim2D a(cfg(), freeMap()), b(e, freeMap());
+  double dmax = 0;
+  for (double t = 0; t <= 5.0 + 1e-9; t += 0.05) {
+    a.setCmd(t, 0.2, 0.3); b.setCmd(t, 0.2, 0.3); a.step(t); b.step(t);
+    const auto m = b.measuredPose();
+    dmax = std::max(dmax, std::hypot(m.x - b.pose().x, m.y - b.pose().y));
+    ASSERT_EQ(a.pose().x, b.pose().x); ASSERT_EQ(a.pose().y, b.pose().y); ASSERT_EQ(a.pose().yaw, b.pose().yaw);
+  }
+  EXPECT_GT(dmax, 0.005);
+}
+
+TEST(Sim2DRealism, PoseErrorSeeded) {
+  SimConfig e = cfg(); e.pose_error.drift_xy = 0.03; e.pose_error.white_yaw = 0.01; e.pose_error.seed = 7;
+  SimConfig o = e; o.pose_error.seed = 8;
+  Sim2D a(e, freeMap()), b(e, freeMap()), c(o, freeMap());
+  bool differs = false;
+  for (double t = 0; t <= 2.0 + 1e-9; t += 0.05) {
+    for (Sim2D* s : {&a, &b, &c}) { s->setCmd(t, 0.2, 0.0); s->step(t); }
+    const auto ma = a.measuredPose(), mb = b.measuredPose(), mc = c.measuredPose();
+    ASSERT_EQ(ma.x, mb.x); ASSERT_EQ(ma.yaw, mb.yaw);
+    differs = differs || ma.x != mc.x;
+  }
+  EXPECT_TRUE(differs);
+}
+
+TEST(Sim2DRealism, DriftHeldAtRestAndStationarySigma) {
+  SimConfig e = cfg(); e.pose_error.drift_xy = 0.025; e.pose_error.drift_yaw = 0.01; e.pose_error.tau_s = 1.0;
+  Sim2D s(e, freeMap());
+  double sx = 0, sxx = 0, syaw = 0; int n = 0;
+  double t = 0;
+  for (; t <= 400.0; t += 0.05) {  // a circle (radius 0.4 m) for 400 s: ~400 time constants
+    s.setCmd(t, 0.2, 0.5); s.step(t);
+    if (t < 5) continue;
+    const auto m = s.measuredPose(), p = s.pose();
+    const double ex = m.x - p.x, ey = std::remainder(m.yaw - p.yaw, 2 * M_PI);
+    sx += ex; sxx += ex * ex; syaw += ey * ey; ++n;
+  }
+  const double sd = std::sqrt(sxx / n - (sx / n) * (sx / n));
+  EXPECT_NEAR(sd, 0.025, 0.025 * 0.2);
+  EXPECT_NEAR(std::sqrt(syaw / n), 0.01, 0.01 * 0.2);
+  for (; t <= 401.0; t += 0.05) { s.setCmd(t, 0.0, 0.0); s.step(t); }  // stop
+  const auto m0 = s.measuredPose();
+  for (; t <= 405.0; t += 0.05) { s.setCmd(t, 0.0, 0.0); s.step(t); }
+  const auto m1 = s.measuredPose();
+  EXPECT_EQ(m0.x, m1.x); EXPECT_EQ(m0.yaw, m1.yaw);  // no white noise: the held drift, the pose does not move
+}
+
+TEST(SimConfig, LoadsRealism) {
+  SimConfig c; std::string err;
+  const std::string p = writeTmp("sim2d_realism_test.json", std::string("{") + kFp + R"(,
+    "actuator":{"latency_s":0.1,"start_delay_s":0.5,"accel":0.5,"decel":0.8,"steer_rate":0.4,"steer_zero_at_stop":true,"v_gain":0.9},
+    "pose_error":{"white_xy":0.008,"white_yaw":0.004,"drift_xy":0.025,"drift_yaw":0.01,"tau_s":1.5,"seed":3}})");
+  ASSERT_TRUE(loadSimConfig(p, c, err)) << err;
+  EXPECT_DOUBLE_EQ(c.actuator.latency_s, 0.1); EXPECT_DOUBLE_EQ(c.actuator.start_delay_s, 0.5);
+  EXPECT_DOUBLE_EQ(c.actuator.accel, 0.5); EXPECT_DOUBLE_EQ(c.actuator.decel, 0.8);
+  EXPECT_DOUBLE_EQ(c.actuator.steer_rate, 0.4); EXPECT_TRUE(c.actuator.steer_zero_at_stop);
+  EXPECT_DOUBLE_EQ(c.actuator.v_gain, 0.9);
+  EXPECT_DOUBLE_EQ(c.pose_error.white_xy, 0.008); EXPECT_DOUBLE_EQ(c.pose_error.white_yaw, 0.004);
+  EXPECT_DOUBLE_EQ(c.pose_error.drift_xy, 0.025); EXPECT_DOUBLE_EQ(c.pose_error.drift_yaw, 0.01);
+  EXPECT_DOUBLE_EQ(c.pose_error.tau_s, 1.5); EXPECT_EQ(c.pose_error.seed, 3u);
+  EXPECT_TRUE(c.actuator.active()); EXPECT_TRUE(c.pose_error.active());
+  SimConfig d;  // decel without accel: each its own value
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_realism_test2.json", std::string("{") + kFp + R"(,"actuator":{"accel":0.5}})"), d, err)) << err;
+  EXPECT_DOUBLE_EQ(d.actuator.decel, 0.0);
+}
+
+TEST(SimConfig, BadRealismIsAnError) {
+  auto load = [&](const std::string& extra, std::string& err) {
+    SimConfig c;
+    return loadSimConfig(writeTmp("sim2d_badrealism_test.json", std::string("{") + kFp + "," + extra + "}"), c, err);
+  };
+  std::string err;
+  EXPECT_FALSE(load(R"("actuator":{"latency":0.1})", err));
+  EXPECT_NE(err.find("actuator.latency"), std::string::npos) << err;
+  EXPECT_FALSE(load(R"("pose_error":{"noise_xy":0.1})", err));
+  EXPECT_NE(err.find("pose_error.noise_xy"), std::string::npos) << err;
+  EXPECT_FALSE(load(R"("actuator":{"accel":-1})", err));
+  EXPECT_NE(err.find("actuator"), std::string::npos) << err;
+  EXPECT_FALSE(load(R"("actuator":{"v_gain":0})", err));
+  EXPECT_FALSE(load(R"("pose_error":{"tau_s":0})", err));
+  EXPECT_NE(err.find("pose_error"), std::string::npos) << err;
+  EXPECT_FALSE(load(R"("pose_error":[1])", err));
 }

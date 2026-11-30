@@ -6,6 +6,8 @@
 #pragma once
 
 #include <array>
+#include <deque>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -33,6 +35,27 @@ struct SimConfig {
   nav_costmap::ScanParams scan;
   // "differential" (default: unicycle) or "ackermann" (bicycle model: steering angle from (v, w), clamped, no turn in place)
   struct Kinematics { std::string type = "differential"; double wheelbase = 0, max_steering_angle = 0; } kinematics;
+  // Optional realism (both groups absent = the ideal sim, exactly as before). Calibrated values for the Hunter SE:
+  // tools/conformance/scenarios/hunter_uturn.yaml.
+  // actuator: the base gets each command latency_s later; from rest it needs start_delay_s of a non-zero command
+  // before it moves (also after every reversal: the speed goes through 0 first); |dv/dt| <= accel while speeding up,
+  // <= decel while slowing down (0 = instant); the achieved speed is v_gain * the command. Ackermann only: the
+  // steering angle moves at <= steer_rate rad/s (0 = instant) and, with steer_zero_at_stop, is commanded to 0 while
+  // the command is v == 0 (as the Hunter driver does); a differential base keeps w / v of the command.
+  struct Actuator {
+    double latency_s = 0, start_delay_s = 0, accel = 0, decel = 0, steer_rate = 0, v_gain = 1.0;
+    bool steer_zero_at_stop = false;
+    bool active() const;  // any value away from the ideal default
+  } actuator;
+  // pose_error: the published pose (map_base) = truth + an AR(1) drift (stationary sigma drift_xy m per axis /
+  // drift_yaw rad, time constant tau_s s, advanced only while the base moves: |v| / 0.1 m/s, at most 1) + white noise
+  // (sigma white_xy / white_yaw) drawn per published pose; sim_state and collisions keep the truth. seed: the
+  // generator's seed (the same seed and command sequence = the same error sequence).
+  struct PoseError {
+    double white_xy = 0, white_yaw = 0, drift_xy = 0, drift_yaw = 0, tau_s = 1.0;
+    unsigned seed = 1;
+    bool active() const;
+  } pose_error;
 };
 
 // JSON: {"map_yaml", "start":[x,y,yaw_deg], "footprint":[[x,y]..], "sensor_xy":[x,y], "cmd_timeout_s", "dt",
@@ -40,7 +63,10 @@ struct SimConfig {
 //        "clear_discs":[{"x","y","r"}],
 //        "boxes":[{"x","y","w","h","yaw_deg","t_on","t_off","trigger_dist"}], "scan":{ScanParams keys},
 //        "kinematics":{"type":"differential"|"ackermann", "wheelbase":L, "max_steering_angle":rad} (absent = differential;
-//        ackermann needs wheelbase > 0 and 0 < max_steering_angle < pi/2, else a load error naming the field)}
+//        ackermann needs wheelbase > 0 and 0 < max_steering_angle < pi/2, else a load error naming the field),
+//        "actuator":{"latency_s","start_delay_s","accel","decel","steer_rate","steer_zero_at_stop","v_gain"},
+//        "pose_error":{"white_xy","white_yaw","drift_xy","drift_yaw","tau_s","seed"} (optional, every key optional;
+//        an unknown key, a negative value, v_gain <= 0 or tau_s <= 0 is a load error)}
 bool loadSimConfig(const std::string& path, SimConfig& out, std::string& err);
 
 class Sim2D {
@@ -49,6 +75,8 @@ class Sim2D {
   void setCmd(double t, double v, double w);
   void step(double t);  // integrate up to t with the last command (zero once it is older than cmd_timeout_s)
   nav_costmap::Pose2D pose() const { return pose_; }
+  nav_costmap::Pose2D measuredPose();  // pose() + pose_error (== pose() without it); draws the white noise
+  double steering() const { return delta_; }  // the steering angle of the actuator model (0 without it)
   double v() const { return v_; }
   double w() const { return w_; }
   nav_costmap::LaserScan scan(double t) const;
@@ -67,6 +95,10 @@ class Sim2D {
   nav_costmap::Pose2D pose_;
   double v_ = 0, w_ = 0, cmd_v_ = 0, cmd_w_ = 0, cmd_t_ = -1e18, last_t_ = 0;
   bool started_ = false;
+  std::deque<std::array<double, 3>> cmd_q_;  // (t, v, w) for actuator.latency_s
+  double delta_ = 0, moving_req_since_ = -1, ex_ = 0, ey_ = 0, eyaw_ = 0;  // steering, start delay, drift
+  std::mt19937 rng_;
+  std::normal_distribution<double> n01_{0.0, 1.0};
   int collisions_ = 0;
   double min_clearance_ = 1e9, clearance_ = 1e9;
   std::vector<bool> box_on_, triggered_;

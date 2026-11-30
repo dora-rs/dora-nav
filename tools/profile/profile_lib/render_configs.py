@@ -482,7 +482,8 @@ def _render_cloud_to_scan(robot, site):
 
 
 def _render_sim2d(robot, site, chassis_doc, repo):
-    """sim2d takes no tuning (no modules.sim2d): the default, then the physical fields. The sim starts at the
+    """The default, then the physical fields, then the optional realism of modules.sim2d (schema.SIM2D_SPEC: the
+    actuator / pose_error keys given, as they are; absent = the ideal sim, the file as before). The sim starts at the
     site's cold-start pose (start_pose), not at the hand-written P5 origin of sim2d_garage.json."""
     doc = _read(repo, _SIM2D_DEFAULT, "module sim2d")
     sp = site["start_pose"]
@@ -496,6 +497,8 @@ def _render_sim2d(robot, site, chassis_doc, repo):
     doc["sensor_xy"] = [_r(v) for v in robot["sensors"]["lidar"]["mount"]["xyz"][:2]]
     if chassis_doc and "cmd_timeout_s" in chassis_doc:
         doc["cmd_timeout_s"] = chassis_doc["cmd_timeout_s"]
+    for group, keys in sorted(robot["modules"].get("sim2d", {}).items()):
+        doc[group] = dict(keys)
     doc["_comment"] = _comment(robot, site, _SIM2D_DEFAULT)
     return doc
 
@@ -508,6 +511,8 @@ def render_configs(robot, site, env, repo):
     (NAV_VIZ_*); no node config depends on it, and nothing here reads os.environ."""
     mine = _PLANNERS[robot["kinematics"]["type"]][0]
     for name in sorted(robot["modules"]):
+        if name == "sim2d":            # the simulator's realism (schema.SIM2D_SPEC), read by _render_sim2d only
+            continue
         if name not in _MODULES:
             raise ProfileError("%s: modules.%s: unknown module (known: %s)"
                                % (_robot_file(robot), name, ", ".join(sorted(_MODULES))))

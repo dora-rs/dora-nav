@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <initializer_list>
 
 #include <nlohmann/json.hpp>
 
@@ -68,13 +69,50 @@ bool loadSimConfig(const std::string& path, SimConfig& c, std::string& err) {
         err = path + ": kinematics.type must be \"differential\" or \"ackermann\", got \"" + c.kinematics.type + "\""; return false;
       }
     }
+    auto known = [&](const nlohmann::json& g, const char* group, std::initializer_list<const char*> keys) {
+      if (!g.is_object()) { err = path + ": " + group + " must be an object"; return false; }
+      for (auto it = g.begin(); it != g.end(); ++it) {
+        if (std::find_if(keys.begin(), keys.end(), [&](const char* k) { return it.key() == k; }) == keys.end()) {
+          err = path + ": " + group + "." + it.key() + ": unknown key"; return false;
+        }
+      }
+      return true;
+    };
+    if (j.contains("actuator")) {
+      const auto& a = j["actuator"];
+      if (!known(a, "actuator", {"latency_s", "start_delay_s", "accel", "decel", "steer_rate", "steer_zero_at_stop", "v_gain"})) return false;
+      auto& o = c.actuator;
+      o.latency_s = a.value("latency_s", o.latency_s); o.start_delay_s = a.value("start_delay_s", o.start_delay_s);
+      o.accel = a.value("accel", o.accel); o.decel = a.value("decel", o.decel); o.steer_rate = a.value("steer_rate", o.steer_rate);
+      o.v_gain = a.value("v_gain", o.v_gain); o.steer_zero_at_stop = a.value("steer_zero_at_stop", o.steer_zero_at_stop);
+      if (!(o.latency_s >= 0 && o.start_delay_s >= 0 && o.accel >= 0 && o.decel >= 0 && o.steer_rate >= 0 && o.v_gain > 0)) {
+        err = path + ": actuator: values must be >= 0 and v_gain > 0"; return false;
+      }
+    }
+    if (j.contains("pose_error")) {
+      const auto& a = j["pose_error"];
+      if (!known(a, "pose_error", {"white_xy", "white_yaw", "drift_xy", "drift_yaw", "tau_s", "seed"})) return false;
+      auto& o = c.pose_error;
+      o.white_xy = a.value("white_xy", o.white_xy); o.white_yaw = a.value("white_yaw", o.white_yaw);
+      o.drift_xy = a.value("drift_xy", o.drift_xy); o.drift_yaw = a.value("drift_yaw", o.drift_yaw);
+      o.tau_s = a.value("tau_s", o.tau_s); o.seed = a.value("seed", o.seed);
+      if (!(o.white_xy >= 0 && o.white_yaw >= 0 && o.drift_xy >= 0 && o.drift_yaw >= 0 && o.tau_s > 0)) {
+        err = path + ": pose_error: values must be >= 0 and tau_s > 0"; return false;
+      }
+    }
   } catch (const std::exception& e) { err = path + ": " + e.what(); return false; }
   if (c.footprint.size() < 3) { err = path + ": footprint needs >= 3 vertices"; return false; }
   return true;
 }
 
+bool SimConfig::Actuator::active() const {
+  return latency_s > 0 || start_delay_s > 0 || accel > 0 || decel > 0 || steer_rate > 0 || v_gain != 1.0 || steer_zero_at_stop;
+}
+
+bool SimConfig::PoseError::active() const { return white_xy > 0 || white_yaw > 0 || drift_xy > 0 || drift_yaw > 0; }
+
 Sim2D::Sim2D(SimConfig cfg, const nav_costmap::OccupancyGrid& map)
-    : cfg_(std::move(cfg)), grid_(map), fp_(cfg_.footprint), pose_(cfg_.start) {
+    : cfg_(std::move(cfg)), grid_(map), fp_(cfg_.footprint), pose_(cfg_.start), rng_(cfg_.pose_error.seed) {
   const size_t n = static_cast<size_t>(grid_.width) * grid_.height;
   static_.assign(n, 0); box_.assign(n, 0); box_on_.assign(cfg_.boxes.size(), false); triggered_.assign(cfg_.boxes.size(), false);
   std::vector<Footprint> clear;
@@ -142,7 +180,18 @@ void Sim2D::checkCollision() {
   min_clearance_ = std::min(min_clearance_, clearance_);
 }
 
-void Sim2D::setCmd(double t, double v, double w) { cmd_t_ = t; cmd_v_ = v; cmd_w_ = w; }
+void Sim2D::setCmd(double t, double v, double w) {
+  cmd_t_ = t; cmd_v_ = v; cmd_w_ = w;
+  if (cfg_.actuator.latency_s > 0) cmd_q_.push_back({t, v, w});
+}
+
+nav_costmap::Pose2D Sim2D::measuredPose() {
+  const auto& e = cfg_.pose_error;
+  if (!e.active()) return pose_;
+  const double x = pose_.x + ex_ + e.white_xy * n01_(rng_), y = pose_.y + ey_ + e.white_xy * n01_(rng_);
+  const double yaw = pose_.yaw + eyaw_ + e.white_yaw * n01_(rng_);
+  return {x, y, std::atan2(std::sin(yaw), std::cos(yaw))};
+}
 
 void Sim2D::step(double t) {
   if (!started_) {
@@ -153,15 +202,53 @@ void Sim2D::step(double t) {
   const double dt = t - last_t_;
   if (dt <= 0) return;
   last_t_ = t;
-  const bool fresh = t - cmd_t_ <= cfg_.cmd_timeout_s + 1e-9;
-  v_ = fresh ? cmd_v_ : 0.0; w_ = fresh ? cmd_w_ : 0.0;
-  if (cfg_.kinematics.type == "ackermann") {  // bicycle: steering angle from (v, w), clamped; no turn in place
-    if (std::fabs(v_) < 1e-6) { w_ = 0.0; }
-    else {
-      const double L = cfg_.kinematics.wheelbase, dmax = cfg_.kinematics.max_steering_angle;
-      const double delta = std::clamp(std::atan(L * w_ / v_), -dmax, dmax);
-      w_ = v_ * std::tan(delta) / L;
+  const auto& A = cfg_.actuator;
+  double cv = cmd_v_, cw = cmd_w_, ct = cmd_t_;
+  if (A.latency_s > 0) {  // the command in force latency_s ago
+    while (cmd_q_.size() > 1 && cmd_q_[1][0] <= t - A.latency_s) cmd_q_.pop_front();
+    if (!cmd_q_.empty() && cmd_q_[0][0] <= t - A.latency_s) { ct = cmd_q_[0][0] + A.latency_s; cv = cmd_q_[0][1]; cw = cmd_q_[0][2]; }
+    else { ct = -1e18; cv = cw = 0.0; }
+  }
+  const bool fresh = t - ct <= cfg_.cmd_timeout_s + 1e-9;
+  const bool ack = cfg_.kinematics.type == "ackermann";
+  if (!A.active()) {
+    v_ = fresh ? cv : 0.0; w_ = fresh ? cw : 0.0;
+    if (ack) {  // bicycle: steering angle from (v, w), clamped; no turn in place
+      if (std::fabs(v_) < 1e-6) { w_ = 0.0; }
+      else {
+        const double L = cfg_.kinematics.wheelbase, dmax = cfg_.kinematics.max_steering_angle;
+        const double delta = std::clamp(std::atan(L * w_ / v_), -dmax, dmax);
+        w_ = v_ * std::tan(delta) / L;
+      }
     }
+  } else {  // the actuator model (SimConfig::Actuator)
+    if (!fresh) cv = cw = 0.0;
+    if (std::fabs(cv) < 1e-6) cv = 0.0;
+    double vt = cv * A.v_gain;
+    if (ack) {
+      const double L = cfg_.kinematics.wheelbase, dmax = cfg_.kinematics.max_steering_angle;
+      double target = delta_;
+      if (cv != 0.0) target = std::clamp(std::atan(L * cw / cv), -dmax, dmax);
+      else if (A.steer_zero_at_stop) target = 0.0;
+      delta_ = A.steer_rate > 0 ? delta_ + std::clamp(target - delta_, -A.steer_rate * dt, A.steer_rate * dt) : target;
+    }
+    const bool at_rest = std::fabs(v_) < 1e-4;
+    if (vt == 0.0 || !at_rest) moving_req_since_ = -1;
+    else if (moving_req_since_ < 0) moving_req_since_ = t - dt;  // at rest, asked to move: the start delay runs
+    double vg = vt;
+    if (at_rest && vt != 0.0 && t - moving_req_since_ < A.start_delay_s - 1e-9) vg = 0.0;  // from rest: start delay
+    if (v_ * vg < 0) vg = 0.0;                                                               // through 0 before reversing
+    const double lim = std::fabs(vg) > std::fabs(v_) ? A.accel : A.decel;
+    v_ = lim > 0 ? v_ + std::clamp(vg - v_, -lim * dt, lim * dt) : vg;
+    if (std::fabs(v_) < 1e-4 && vg == 0.0) v_ = 0.0;
+    if (ack) w_ = v_ * std::tan(delta_) / cfg_.kinematics.wheelbase;
+    else w_ = cv != 0.0 ? v_ * cw / cv : cw;  // differential: the commanded curvature (a turn in place as commanded)
+  }
+  const auto& e = cfg_.pose_error;
+  if (e.drift_xy > 0 || e.drift_yaw > 0) {  // AR(1) localisation drift, advanced only while the base moves
+    const double m = std::min(1.0, std::fabs(v_) / 0.1), k = std::sqrt(2 * dt / e.tau_s) * m, f = 1 - m * dt / e.tau_s;
+    ex_ = f * ex_ + e.drift_xy * k * n01_(rng_); ey_ = f * ey_ + e.drift_xy * k * n01_(rng_);
+    eyaw_ = f * eyaw_ + e.drift_yaw * k * n01_(rng_);
   }
   if (std::fabs(w_) < 1e-9) {
     pose_.x += v_ * dt * std::cos(pose_.yaw); pose_.y += v_ * dt * std::sin(pose_.yaw);

@@ -1,5 +1,7 @@
 // sim2d_dora_node (Plan 7 M4): 2D kinematic simulator for closed-loop navigation tests (sim2d.h). One integration step
-// per tick on this node's monotonic clock; the pose is ground truth in the map frame (perfect localization).
+// per tick on this node's monotonic clock; the pose is ground truth in the map frame (perfect localization), unless
+// the config has the optional realism groups (sim2d.h SimConfig: actuator, pose_error; then map_base carries the
+// pose error and sim_state stays the truth).
 //   argv[1] or env SIM2D_CONFIG: JSON config (default <module>/config/sim2d_default.json: robot-neutral, no map, so the
 //            node refuses to start without a config or SIM2D_MAP); env SIM2D_MAP overrides map_yaml
 //   inputs : cmd_vel {"linear":{"x"},"angular":{"z"}}, tick (dora/timer/millis/50)
@@ -46,6 +48,17 @@ int main(int argc, char** argv) {
   std::cout << "[sim2d] " << cfg_path << ": map " << cfg.map_yaml << " (" << map.width << "x" << map.height << "), start ("
             << cfg.start.x << ", " << cfg.start.y << ", " << cfg.start.yaw * 180 / M_PI << " deg), "
             << cfg.clear_polygons.size() << " clear polygons, " << cfg.clear_discs.size() << " clear discs, " << cfg.boxes.size() << " boxes" << std::endl;
+  if (cfg.actuator.active()) {
+    const auto& a = cfg.actuator;
+    std::cout << "[sim2d] actuator: latency " << a.latency_s << " s, start delay " << a.start_delay_s << " s, accel " << a.accel
+              << ", decel " << a.decel << ", steer rate " << a.steer_rate << " rad/s" << (a.steer_zero_at_stop ? " (0 at stop)" : "")
+              << ", v gain " << a.v_gain << std::endl;
+  }
+  if (cfg.pose_error.active()) {
+    const auto& e = cfg.pose_error;
+    std::cout << "[sim2d] pose error: white " << e.white_xy << " m / " << e.white_yaw << " rad, drift " << e.drift_xy << " m / "
+              << e.drift_yaw << " rad, tau " << e.tau_s << " s, seed " << e.seed << std::endl;
+  }
   Sim2D sim(cfg, map);
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[sim2d] no dora context\n"; return 1; }
@@ -68,18 +81,19 @@ int main(int argc, char** argv) {
         sim.setCmd(t, j.at("linear").at("x").get<double>(), j.at("angular").at("z").get<double>());
       } else if (id == "tick") {
         sim.step(t);
-        const auto p = sim.pose();
+        const auto truth = sim.pose();
+        const auto p = sim.measuredPose();  // == truth without pose_error
         ++seq;
         send(ctx, "map_base", json{{"header", {{"timestamp", t}, {"seq", seq}, {"frame_id", "map"}, {"child_frame_id", "base_footprint"}}},
                                    {"pose", {{"position", {{"x", p.x}, {"y", p.y}, {"z", 0.0}}},
                                              {"orientation", {{"x", 0.0}, {"y", 0.0}, {"z", std::sin(p.yaw / 2)}, {"w", std::cos(p.yaw / 2)}}}}},
                                    {"twist", {{"linear", {{"x", sim.v()}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", sim.w()}}}}}}.dump());
         if (seq % 2 == 0) send(ctx, "scan", nav_costmap::serializeScan(sim.scan(t)));
-        send(ctx, "sim_state", json{{"timestamp", t}, {"x", p.x}, {"y", p.y}, {"yaw", p.yaw}, {"v", sim.v()}, {"w", sim.w()},
+        send(ctx, "sim_state", json{{"timestamp", t}, {"x", truth.x}, {"y", truth.y}, {"yaw", truth.yaw}, {"v", sim.v()}, {"w", sim.w()},
                                     {"collisions", sim.collisions()}, {"clearance", sim.clearance()}, {"min_clearance", sim.minClearance()}}.dump());
         if (sim.collisions() != last_coll) {
           last_coll = sim.collisions();
-          std::cout << "[sim2d] COLLISION at (" << p.x << ", " << p.y << "), total steps in collision " << last_coll << std::endl;
+          std::cout << "[sim2d] COLLISION at (" << truth.x << ", " << truth.y << "), total steps in collision " << last_coll << std::endl;
         }
       }
     } catch (const std::exception& e) {

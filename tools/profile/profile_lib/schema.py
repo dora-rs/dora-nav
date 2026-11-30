@@ -255,6 +255,60 @@ ROBOT_SPEC = {
     },
 }
 
+def _nonneg(v):
+    v = _num(v)
+    if v < 0:
+        raise _Fail("expected a number >= 0, got %g" % v)
+    return v
+
+
+def _positive(v):
+    v = _num(v)
+    if v <= 0:
+        raise _Fail("expected a number > 0, got %g" % v)
+    return v
+
+
+def _seed(v):
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v < 2 ** 32:
+        raise _Fail("expected an integer 0 .. 2^32-1, got %r" % (v,))
+    return v
+
+
+# modules.sim2d (optional): realism of the 2D simulator used by L2 (sim2d_dora, SimConfig in sim2d.h). Both groups
+# absent = the ideal sim (exact pose, instant actuators), as every robot had before; only the keys given are written
+# into gen/sim2d.json. Not a tuning of anything on the robot: it only makes the simulated base and localization
+# behave more like a measured one (the Hunter's calibrated values: tools/conformance/scenarios/hunter_uturn.yaml).
+SIM2D_SPEC = {
+    "actuator": _Optional({
+        "latency_s": Field(_nonneg, default=_MISSING),        # command -> base
+        "start_delay_s": Field(_nonneg, default=_MISSING),    # from rest (and after a reversal) until it moves
+        "accel": Field(_nonneg, default=_MISSING),            # m/s^2 speeding up, 0 = instant
+        "decel": Field(_nonneg, default=_MISSING),            # m/s^2 slowing down, 0 = instant
+        "steer_rate": Field(_nonneg, default=_MISSING),       # rad/s (Ackermann), 0 = instant
+        "steer_zero_at_stop": Field(boolean, default=_MISSING),
+        "v_gain": Field(_positive, default=_MISSING),         # achieved / commanded speed
+    }),
+    "pose_error": _Optional({
+        "white_xy": Field(_nonneg, default=_MISSING),         # m, sigma per published pose
+        "white_yaw": Field(_nonneg, default=_MISSING),        # rad
+        "drift_xy": Field(_nonneg, default=_MISSING),         # m, stationary sigma of the AR(1) drift
+        "drift_yaw": Field(_nonneg, default=_MISSING),        # rad
+        "tau_s": Field(_positive, default=_MISSING),          # s, the drift's time constant (while moving)
+        "seed": Field(_seed, default=_MISSING),
+    }),
+}
+
+
+def validate_sim2d(value, fail):
+    """modules.sim2d (SIM2D_SPEC) -> {group: {given keys}} without the absent groups; fail(field, reason) as _load's,
+    the field relative to modules.sim2d."""
+    if not isinstance(value, dict):
+        fail("", "expected a mapping, got %r" % (value,))
+    out = _validate(SIM2D_SPEC, value, "", fail)
+    return {k: v for k, v in out.items() if v is not None}
+
+
 # studio.model is validated by its own sub-spec, applied only when present
 STUDIO_MODEL_SPEC = {
     "file": Field(string, required=True),
@@ -460,6 +514,10 @@ def load_robot(path):
     if not -math.pi <= a_min < a_max <= math.pi:
         fail("obstacles.angle_min" if not -math.pi <= a_min else "obstacles.angle_max",
              "expected -pi <= angle_min < angle_max <= pi (rad), got angle_min %g, angle_max %g" % (a_min, a_max))
+    if "sim2d" in p["modules"]:
+        def sfail(field, reason):
+            fail("modules.sim2d" + ("." + field if field else ""), reason)
+        p["modules"]["sim2d"] = validate_sim2d(p["modules"]["sim2d"], sfail)
     model = p["studio"].get("model")
     if model is not None:
         def mfail(field, reason):
