@@ -6,10 +6,13 @@
 //   inputs : pose (pose_fuser map_base / hdl pose JSON: pose.position, pose.orientation), goal {"id"?,"x","y","yaw"?}
 //            (no yaw: facing from the robot to the goal), cancel (cmd_gate), goal_status {"id","state"} (controller; a
 //            terminal state stops replanning), scan (LaserScan binary, base_footprint: obstacle layer), tick (optional
-//            timer: replanning)
+//            timer: replanning), replan {"goal_id","seq"} (optional, the controller's request: a plan from the current
+//            pose now, answered with "replan_seq": seq in the path)
 //   outputs: costmap (nav_costmap/costmap_wire.h: 32-byte header + Nav2 cost bytes; on change <= 1 Hz, resent every 5 s)
 //            path {"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y","yaw","dir"}],"error",
-//            ("reason")} -- dir +1 forward / -1 reverse (hybrid_planner.h)
+//            ("reason"), ("replan_seq")} -- dir +1 forward / -1 reverse (hybrid_planner.h);
+//            plan_info {"timestamp","goal_id","ok","poses","cusps","length_m",("reason"),("replan_seq")} once per plan
+//            (not on re-sends; hybrid_core.h planInfo; nav_logger records it, live sizes the goal's time limit)
 // A plan is attempted after every input event when one is due (so dataflows without a tick still plan on goal / pose).
 #include <chrono>
 #include <cmath>
@@ -53,6 +56,7 @@ int main(int argc, char** argv) {
   auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
   std::optional<nav_costmap::Pose2D> pose;
   unsigned long bad = 0, goals = 0;
+  bool info_warned = false;
   astar_planner::CostmapThrottle cm_throttle;
   astar_planner::CostmapTiming cm_timing;  // costmap-check time, reported at most once per 60 s
   while (true) {
@@ -86,6 +90,10 @@ int main(int argc, char** argv) {
         } else if (id == "cancel") {
           core.onCancel(t);
           std::cout << "[hybrid_astar] cancelled" << std::endl;
+        } else if (id == "replan") {
+          core.onReplan(t, j.value("goal_id", std::string()), j.value("seq", -1));
+          std::cout << "[hybrid_astar] replan " << j.value("seq", -1) << " (" << j.value("reason", std::string("?"))
+                    << ") for " << j.value("goal_id", std::string("?")) << std::endl;
         } else if (id == "goal_status") {
           const std::string st = j.value("state", "");
           if (st == "SUCCEEDED" || st == "ABORTED" || st == "CANCELED") core.onGoalEnded(t, j.value("id", ""));
@@ -94,7 +102,17 @@ int main(int argc, char** argv) {
       if (auto path = core.tick(t)) {
         if (dora_send_output(ctx, "path", 4, path->data(), path->size()) != 0) std::cerr << "[hybrid_astar] send failed\n";
         const auto pj = json::parse(*path);
-        if (core.lastTickPlanned()) std::cout << "[hybrid_astar] " << hybrid_astar::describePlan(pj, core.lastPlanMs(), core.lastIterations()) << std::endl;
+        if (core.lastTickPlanned()) {
+          std::cout << "[hybrid_astar] " << hybrid_astar::describePlan(pj, core.lastPlanMs(), core.lastIterations()) << std::endl;
+          json info = hybrid_astar::planInfo(pj);
+          info["timestamp"] = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+          const std::string s = info.dump();
+          // an older dataflow may not declare the output: say so once
+          if (dora_send_output(ctx, "plan_info", 9, s.data(), s.size()) != 0 && !info_warned) {
+            std::cerr << "[hybrid_astar] cannot send plan_info (not declared in the dataflow?)\n";
+            info_warned = true;
+          }
+        }
       }
     } catch (const std::exception& e) {
       if (bad++ % 100 == 0) std::cerr << "[hybrid_astar] bad '" << id << "' message: " << e.what() << "\n";

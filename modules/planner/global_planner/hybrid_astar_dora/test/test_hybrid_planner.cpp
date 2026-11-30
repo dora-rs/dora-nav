@@ -580,6 +580,85 @@ TEST(HybridCore, NoResendAfterErrorOrCancel) {
   }
 }
 
+// The controller's replan request (at a cusp, or at the goal with the heading off): the next tick plans from the
+// current pose although replan_period_s is 0, and the answer carries replan_seq; re-sends then carry the new path.
+TEST(HybridCore, ReplanRequestPlansFromCurrentPose) {
+  HybridPlanner p(testCar(), box());
+  HybridCore c(p, 0.0, 1.0);
+  c.onPose(0.0, kStart);
+  c.onGoal(0.0, "g", kTurn90.x, kTurn90.y, kTurn90.yaw);
+  const auto first = c.tick(0.0);
+  ASSERT_TRUE(first);
+  EXPECT_FALSE(nlohmann::json::parse(*first).contains("replan_seq"));
+  const Pose2D moved{kStart.x + 0.3, kStart.y, kStart.yaw};
+  c.onPose(0.2, moved);
+  c.onReplan(0.3, "other", 7);  // another goal's request: ignored
+  EXPECT_FALSE(c.tick(0.3));
+  c.onReplan(0.4, "g", 7);
+  const auto ans = c.tick(0.4);
+  ASSERT_TRUE(ans);
+  const auto a = nlohmann::json::parse(*ans);
+  EXPECT_FALSE(a["error"].get<bool>()) << a.value("reason", "");
+  EXPECT_EQ(a["replan_seq"].get<int>(), 7);
+  EXPECT_NEAR(a["poses"][0]["x"].get<double>(), moved.x, 1e-9);  // planned from where the robot is now
+  EXPECT_NEAR(a["poses"][0]["y"].get<double>(), moved.y, 1e-9);
+  EXPECT_NE(describePlan(a, 1.0, 1).find("(replan 7)"), std::string::npos) << describePlan(a, 1.0, 1);
+  EXPECT_FALSE(c.tick(0.5));  // answered once
+  const auto again = c.tick(1.4);  // the re-send: the new path, no replan_seq
+  ASSERT_TRUE(again);
+  const auto b = nlohmann::json::parse(*again);
+  EXPECT_EQ(b["poses"], a["poses"]);
+  EXPECT_FALSE(b.contains("replan_seq"));
+}
+
+TEST(HybridCore, PlanInfoSummarisesPath) {
+  const nlohmann::json m = {{"goal_id", "g"}, {"error", false}, {"replan_seq", 3},
+                            {"poses", {{{"x", 0.0}, {"y", 0.0}, {"dir", 1}}, {{"x", 1.0}, {"y", 0.0}, {"dir", 1}},
+                                       {{"x", 0.5}, {"y", 0.0}, {"dir", -1}}, {{"x", 0.5}, {"y", 0.5}, {"dir", 1}}}}};
+  const auto j = planInfo(m);
+  EXPECT_EQ(j["goal_id"], "g"); EXPECT_TRUE(j["ok"].get<bool>());
+  EXPECT_EQ(j["poses"].get<int>(), 4); EXPECT_EQ(j["cusps"].get<int>(), 2);
+  EXPECT_NEAR(j["length_m"].get<double>(), 2.0, 1e-9); EXPECT_EQ(j["replan_seq"].get<int>(), 3);
+  const auto e = planInfo({{"goal_id", "g"}, {"error", true}, {"reason", "no_path"}, {"poses", nlohmann::json::array()}});
+  EXPECT_FALSE(e["ok"].get<bool>()); EXPECT_EQ(e["reason"], "no_path"); EXPECT_EQ(e["cusps"].get<int>(), 0);
+  EXPECT_FALSE(e.contains("replan_seq"));
+}
+
+TEST(HybridCore, FailedReplanKeepsLastPlan) {  // the robot's pose in the wall: an error answer, the old path re-sent
+  HybridPlanner p(testCar(), box());
+  HybridCore c(p, 0.0, 1.0);
+  c.onPose(0.0, kStart);
+  c.onGoal(0.0, "g", kTurn90.x, kTurn90.y, kTurn90.yaw);
+  const auto first = c.tick(0.0);
+  ASSERT_TRUE(first);
+  c.onPose(0.2, Pose2D{4.65, 1.6, 0.0});
+  c.onReplan(0.3, "g", 1);
+  const auto ans = c.tick(0.3);
+  ASSERT_TRUE(ans);
+  const auto a = nlohmann::json::parse(*ans);
+  EXPECT_TRUE(a["error"].get<bool>());
+  EXPECT_EQ(a["replan_seq"].get<int>(), 1);
+  const auto again = c.tick(1.3);
+  ASSERT_TRUE(again);
+  const auto b = nlohmann::json::parse(*again);
+  EXPECT_FALSE(b["error"].get<bool>());
+  EXPECT_EQ(b["poses"], nlohmann::json::parse(*first)["poses"]);
+}
+
+TEST(HybridCore, ReplanIgnoredBeforeFirstPlanOrAfterEnd) {
+  HybridPlanner p(testCar(), box());
+  HybridCore c(p, 0.0, 0.0);
+  c.onGoal(0.0, "g", kTurn90.x, kTurn90.y, kTurn90.yaw);
+  c.onReplan(0.0, "g", 1);  // no plan yet: the first plan is not an answer
+  c.onPose(0.1, kStart);
+  const auto first = c.tick(0.1);
+  ASSERT_TRUE(first);
+  EXPECT_FALSE(nlohmann::json::parse(*first).contains("replan_seq"));
+  c.onGoalEnded(0.2, "g");
+  c.onReplan(0.3, "g", 2);
+  EXPECT_FALSE(c.tick(0.3));
+}
+
 // --- HybridConfig ---
 
 namespace {

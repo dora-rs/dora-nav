@@ -7,8 +7,12 @@
 // With replan_period_s 0 and resend_period_s > 0, the last successful plan of an active goal is re-sent every
 // resend_period_s (same goal_id and poses, fresh timestamp, next seq): the controller treats an old path as a dead
 // planner. An error path, a cancelled or ended goal is never re-sent.
+// onReplan (the controller's replan request at a cusp or at the goal, rpp_controller.h): the next tick plans from the
+// current pose whatever replan_period_s says, and the path carries "replan_seq": seq (the controller waits for it). A
+// failed replan sends an error path with replan_seq (the controller drives on; it does not end the goal) and keeps the
+// last good plan for the re-sends. Requests for another goal, or before the first plan, are ignored.
 //   path JSON: {"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y","yaw","dir"}..],"error":bool,
-//               "reason"?}
+//               "reason"?, "replan_seq"? (an answer to onReplan)}
 #pragma once
 
 #include <optional>
@@ -25,6 +29,11 @@ namespace hybrid_astar {
 // A cusp is a change of `dir` between two consecutive poses.
 std::string describePlan(const nlohmann::json& path_msg, double plan_ms, int iterations);
 
+// The plan_info message for a plan's path JSON (not for re-sends): {"goal_id","ok","poses","cusps","length_m",
+// "reason"? (error), "replan_seq"?} -- small enough for nav_logger (live derives an Ackermann goal's time limit from
+// the first plan's length and cusps). timestamp is added by the node.
+nlohmann::json planInfo(const nlohmann::json& path_msg);
+
 class HybridCore {
  public:
   HybridCore(HybridPlanner& planner, double replan_period_s, double resend_period_s = 0);
@@ -32,6 +41,7 @@ class HybridCore {
   void onCancel(double t);
   void onGoalEnded(double t, const std::string& id);
   void onPose(double t, const nav_costmap::Pose2D& pose);
+  void onReplan(double t, const std::string& goal_id, int seq);
   std::optional<std::string> tick(double t);
   // The last tick that planned (not a re-send): its time around planner.plan() (steady_clock, both attempts of a
   // recovery) and the iterations of the plan sent. lastTickPlanned() is false when the last tick did not plan.
@@ -54,6 +64,7 @@ class HybridCore {
   bool planned_now_ = false;
   double plan_ms_ = 0;
   int iterations_ = 0;
+  std::optional<int> replan_seq_;  // a replan request to answer
 };
 
 }  // namespace hybrid_astar
