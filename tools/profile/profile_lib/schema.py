@@ -5,6 +5,7 @@ Errors read "<file>: <dotted.field.path>: <reason>".
 """
 import math
 import os
+import re
 
 import yaml
 
@@ -175,6 +176,44 @@ def _port(v):
     return v
 
 
+# the roles a profile's pipeline: chooses a module for (nav modules P1b; assemble.default_pipeline gives the rest)
+PIPELINE_ROLES = ("localization", "mapper", "obstacle", "path_source", "tracker")
+SENSOR_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")   # an instance name becomes a node id (@SELF@) and a file name
+
+
+def pipeline_map(v):
+    """pipeline: {<role>: <module>, bindings: {<module>.<slot>: <sensor>}} -- the shape; the modules, slots and
+    sensors are checked when a flow is assembled (assemble.py), in every flow."""
+    if not isinstance(v, dict):
+        raise _Fail("expected a mapping {<role>: <module>, bindings: {...}}, got %r" % (v,))
+    for k, x in v.items():
+        if k == "bindings":
+            if not isinstance(x, dict):
+                raise _Fail("expected a mapping {<module>.<slot>: <sensor>}, got %r" % (x,), ".bindings")
+            for bk, bv in x.items():
+                parts = bk.split(".") if isinstance(bk, str) else []
+                if len(parts) != 2 or not all(parts):
+                    raise _Fail("expected a key <module>.<slot> (e.g. lio3d_hdl.lidar3d)", ".bindings.%s" % (bk,))
+                if not isinstance(bv, str) or not bv:
+                    raise _Fail("expected a sensor name (a key of sensors), got %r" % (bv,), ".bindings.%s" % bk)
+        elif k in PIPELINE_ROLES:
+            if not isinstance(x, str) or not x:
+                raise _Fail("expected a module name, got %r" % (x,), ".%s" % k)
+        else:
+            raise _Fail("not a role a pipeline chooses (%s; the spine is fixed by the core, the sensors and the "
+                        "chassis come from sensors.* and chassis.driver), nor bindings" % ", ".join(PIPELINE_ROLES),
+                        ".%s" % (k,))
+    return v
+
+
+class _SensorsTable:
+    """sensors: the robot's sensor instances by name (nav modules P1b, decision 2). The keys lidar and imu keep
+    today's entries (their fields below; None when left out), every other key is a generic {driver, mount, params}.
+    Normalized: lidar, imu first, then the other keys in the profile's order."""
+    def __init__(self, named, generic):
+        self.named, self.generic = named, generic
+
+
 ROBOT_SPEC = {
     "robot": Field(string, required=True),
     "robot_id": Field(string, required=True),
@@ -212,14 +251,15 @@ ROBOT_SPEC = {
         "node_id": Field(string, required=True),
         "params": Field(mapping, default={}),
     },
-    "sensors": {
-        "lidar": {
+    "sensors": _SensorsTable({
+        # the 3D lidar of today's profiles (an old-format lidar driver, or a new-format description)
+        "lidar": _Optional({
             "driver": Field(string, required=True),
             "mount": _pose(True, False),
             "imu_in_lidar": _pose(False, True),
             "imu_accel_unit": Field(string, default="g"),
             "network": Field(mapping, default={}),
-        },
+        }),
         # a separate IMU (not the lidar's built-in one); then sensors.lidar.imu_in_lidar must not be given
         "imu": _Optional({
             "driver": Field(string, required=True),
@@ -227,7 +267,15 @@ ROBOT_SPEC = {
             "accel_unit": Field(string, default="g"),
             "params": Field(mapping, default={}),       # merged into the IMU driver's config (like chassis.params)
         }),
-    },
+    }, {
+        # any other instance: a new-format description (robots/_drivers/<driver>.yaml with module:), which reads its
+        # own fields as self.mount / self.params.<p> (docs/NAV_MODULES.md)
+        "driver": Field(string, required=True),
+        "mount": _pose(True, False),                    # in base_footprint
+        "params": Field(mapping, default={}),
+    }),
+    # a module per role (roles left out: assemble.default_pipeline) and slot bindings; {} = today's dataflow
+    "pipeline": Field(pipeline_map, default={}),
     "obstacles": {
         "z_band": Field(num_list(2), default=[0.10, 0.60]),
         "range": Field(num_list(2), default=[0.15, 8.0]),
@@ -363,7 +411,11 @@ DRIVER_SPEC = {
     # lidar drivers (required there, refused elsewhere): the point cloud wire format of their pointcloud output;
     # rendered into hdl's scan_matching.input_format and super_lio's lio.dora.point_format
     "point_format": Field(lambda v: _one_of(v, POINT_FORMATS), default=_MISSING),
+    # chassis drivers (optional, refused elsewhere): the type of the odom output, the chassis.odom port
+    # (docs/SENSOR_CONTRACT.md); odom.wheel/v2 adds header.stamp_mono. Left out: odom.wheel/v1
+    "odom_type": Field(lambda v: _one_of(v, ODOM_TYPES), default=_MISSING),
 }
+ODOM_TYPES = ("odom.wheel/v1", "odom.wheel/v2")
 # The one list of point cloud wire formats a lidar driver may declare (DORA_NAV conventions):
 #   MID360  : Livox, 20-byte header + 24 B/point (x, y, z, intensity, u32 offset ns, tag, line)
 #   XYZITRR : FLIO v1 (rslidar_sdk), 40-byte header + 24 B/point (x, y, z, intensity, f32 time s, u16 ring)
@@ -403,6 +455,23 @@ def _validate(spec, value, path, fail, open_ended=False):
             if sub is None:
                 sub = {}
             out[key] = _validate(node, sub, p, fail)
+        elif isinstance(node, _SensorsTable):
+            sub = value.get(key) if present else None
+            if sub is None:
+                sub = {}
+            if not isinstance(sub, dict):
+                fail(p, "expected a mapping of sensors by name, got %r" % (sub,))
+            out[key] = _validate(node.named, {k: x for k, x in sub.items() if k in node.named}, p, fail)
+            for name, entry in sub.items():
+                q = _join(p, str(name))
+                if name in node.named:
+                    continue
+                if not isinstance(name, str) or not SENSOR_NAME_RE.fullmatch(name):
+                    fail(q, "not a sensor name: letters, digits, _ and -, not starting with a digit or - (it becomes "
+                            "a node id and a file name)")
+                if not isinstance(entry, dict):
+                    fail(q, "expected a mapping {driver, mount, params}, got %r" % (entry,))
+                out[key][name] = _validate(node.generic, entry, q, fail)
         elif isinstance(node, _Optional):
             if not present or value[key] is None:
                 out[key] = None
@@ -585,4 +654,17 @@ def load_driver_file(path):
                              "output: one of %s, see docs/ROBOT_PROFILE.md)" % list(POINT_FORMATS))
     if d["kind"] != "lidar" and "point_format" in d:
         fail("point_format", "only lidar drivers have one (this is a %s driver)" % d["kind"])
+    if d["kind"] != "chassis" and "odom_type" in d:
+        fail("odom_type", "only chassis drivers have one (this is a %s driver)" % d["kind"])
     return d
+
+
+def is_module_description(path):
+    """True when the file at path is a new-format description (a mapping with a top-level `module:` key, nav modules
+    P1b decision 3); False otherwise, also when it cannot be read (the old-format loader then names the problem)."""
+    try:
+        with open(str(path)) as f:
+            doc = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError):
+        return False
+    return isinstance(doc, dict) and "module" in doc

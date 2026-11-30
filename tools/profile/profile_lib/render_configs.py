@@ -8,7 +8,9 @@ An override may only name keys the default file has, with a value of the same ki
 key: that would be a second source for a physical value ("... is derived from the profile; set <field> instead").
 
 render_configs returns {file name in gen/: dict}; write_configs writes them deterministically: JSON with sorted
-keys, YAML (ROS parameter files) with sorted keys and lists in flow style, floats as Python repr.
+keys, YAML (ROS parameter files) with sorted keys and lists in flow style, floats as Python repr. A profile the legacy
+renderer cannot render (assemble.is_legacy_profile: a pipeline:, another sensor, no sensors.lidar) gets its configs
+from the assembler (assemble.assemble_configs).
 """
 import copy
 import json
@@ -519,10 +521,23 @@ def _self_filter(robot):
     return None if m is None else _grow(robot["base"]["footprint"], m)
 
 
-def _render_sim2d(robot, site, chassis_doc, repo):
+def _sensor_xy(robot, bindings):
+    """sim2d's sensor_xy: the mount (x, y) of the sensor bound to slot lidar3d, else to lidar2d, else [0, 0].
+    bindings None: a legacy profile's (lidar3d = sensors.lidar)."""
+    if bindings is None:
+        bindings = {"lidar3d": "lidar"}
+    for slot in ("lidar3d", "lidar2d"):
+        s = robot["sensors"].get(bindings.get(slot)) if bindings.get(slot) else None
+        if s is not None:
+            return [_r(v) for v in s["mount"]["xyz"][:2]]
+    return [0.0, 0.0]
+
+
+def _render_sim2d(robot, site, chassis_doc, repo, bindings=None):
     """The default, then the physical fields, then the optional realism of modules.sim2d (schema.SIM2D_SPEC: the
     actuator / pose_error keys given, as they are; absent = the ideal sim, the file as before). The sim starts at the
-    site's cold-start pose (start_pose), not at the hand-written P5 origin of sim2d_garage.json."""
+    site's cold-start pose (start_pose), not at the hand-written P5 origin of sim2d_garage.json. bindings: slot ->
+    sensor instance (assemble.instances_and_bindings), for sensor_xy."""
     doc = _read(repo, _SIM2D_DEFAULT, "module sim2d")
     sp = site["start_pose"]
     doc["map_yaml"] = site["map"]["grid_yaml"]
@@ -532,7 +547,7 @@ def _render_sim2d(robot, site, chassis_doc, repo):
     if k["type"] == "ackermann":
         doc["kinematics"] = {"type": "ackermann", "wheelbase": k["wheelbase"],
                              "max_steering_angle": k["max_steering_angle"]}
-    doc["sensor_xy"] = [_r(v) for v in robot["sensors"]["lidar"]["mount"]["xyz"][:2]]
+    doc["sensor_xy"] = _sensor_xy(robot, bindings)
     if chassis_doc and "cmd_timeout_s" in chassis_doc:
         doc["cmd_timeout_s"] = chassis_doc["cmd_timeout_s"]
     if _self_filter(robot) is not None:   # the sim's scan drops the body points (sim2d self_points) like cloud_to_scan
@@ -549,6 +564,9 @@ def render_configs(robot, site, env, repo):
     """Node configs for (robot, site): {file name in gen/: dict}. robot / site as loaded by schema.load_robot /
     load_site; repo = the repository root (module defaults, robots/_drivers). env is the declared environment
     (NAV_VIZ_*); no node config depends on it, and nothing here reads os.environ."""
+    from .assemble import assemble_configs, is_legacy_profile    # assemble imports this module
+    if not is_legacy_profile(robot, repo):
+        return assemble_configs(robot, site, env, repo)
     mine = _PLANNERS[robot["kinematics"]["type"]][0]
     for name in sorted(robot["modules"]):
         if name == "sim2d":            # the simulator's realism (schema.SIM2D_SPEC), read by _render_sim2d only
@@ -599,6 +617,9 @@ def render_mapping_configs(robot, repo, map_dir):
     super_lio.yaml with lio.map.save_map on and lio.map.save_map_dir = map_dir (super_lio writes <map_dir>/map.pcd on a
     graceful stop); lidar.json and, with a separate IMU, imu.json as the nav render writes them. No site is needed:
     none of these depends on one."""
+    from .assemble import assemble_configs, is_legacy_profile    # assemble imports this module
+    if not is_legacy_profile(robot, repo):
+        return assemble_configs(robot, None, {}, repo, flow="mapping", map_dir=map_dir)
     check_abs_dir(map_dir, "--map-dir")
     ctx = {"lidar_driver": _load_driver(repo, robot["sensors"]["lidar"]["driver"])[0]}
     check_imu_source(robot, ctx["lidar_driver"])

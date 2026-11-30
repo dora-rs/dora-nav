@@ -1,8 +1,9 @@
 """Named derivations: the per-module _DERIVE functions of render_configs split into entries a module description
 references (config.<key>.derive: [name | {name: {params}}]; docs/NAV_MODULES.md). Each entry gives
 (path in the node's parameters, value, the profile field that is its source -- used in errors, owned); values and source
-fields are exactly what render_configs._derive_* give today. P1a: legacy profiles (sensors.lidar / sensors.imu), the slot
--> instance binding is ctx["bindings"].
+fields are exactly what render_configs._derive_* give today. The slot -> instance binding is ctx["bindings"] (the
+module's own, assemble.instances_and_bindings / pipeline.bindings); a slot bound to no sensor, a sensor the profile
+lacks or a field its entry does not have is a ProfileError naming the field, never a KeyError.
 
 Ctx = {"robot", "site", "flow", "bindings": {slot: instance}, "drivers": {instance: driver dict}, "map_dir"}.
 `owned` False: the key is overwritten at render time, not protected from modules.* (mapping_save)."""
@@ -33,7 +34,19 @@ def _instance(ctx, slot, where):
 
 def _sensor(ctx, slot, where):
     inst = _instance(ctx, slot, where)
-    return inst, ctx["robot"]["sensors"][inst]
+    s = (ctx["robot"].get("sensors") or {}).get(inst)
+    if not isinstance(s, dict):
+        raise ProfileError("%s: sensors.%s: missing -- slot %s is bound to it (%s)"
+                           % (rc._robot_file(ctx["robot"]), inst, slot, where))
+    return inst, s
+
+
+def _field(ctx, inst, s, key, where, why=""):
+    """sensors.<inst>.<key> of the bound sensor's entry; missing: a ProfileError naming the field."""
+    if key not in s:
+        raise ProfileError("%s: sensors.%s.%s: missing (%s needs it%s)"
+                           % (rc._robot_file(ctx["robot"]), inst, key, where, why))
+    return s[key]
 
 
 def _map_pcd(ctx, p, where):
@@ -42,7 +55,7 @@ def _map_pcd(ctx, p, where):
 
 def _lidar_initial_pose(ctx, p, where):
     inst, s = _sensor(ctx, p["slot"], where)
-    mount = rc._pose(s["mount"])
+    mount = rc._pose(_field(ctx, inst, s, "mount", where))
     lidar_in_map = compose(rc._site_pose(ctx["site"]), mount)      # hdl's initial pose is the lidar's pose
     q = quat(lidar_in_map[1])
     return [(_path(p["key"], where, "key"), {
@@ -53,7 +66,7 @@ def _lidar_initial_pose(ctx, p, where):
 
 def _lidar_to_base(ctx, p, where):
     inst, s = _sensor(ctx, p["slot"], where)
-    l2b = inverse(rc._pose(s["mount"]))
+    l2b = inverse(rc._pose(_field(ctx, inst, s, "mount", where)))
     return [(_path(p["key"], where, "key"), dict(
         zip(("x", "y", "z", "roll", "pitch", "yaw"), (rc._r(c) for c in l2b[0] + l2b[1]))),
         "sensors.%s.mount" % inst, True)]
@@ -61,8 +74,9 @@ def _lidar_to_base(ctx, p, where):
 
 def _imu_accel_unit(ctx, p, where):
     inst, s = _sensor(ctx, p["slot"], where)
-    key = "accel_unit" if "accel_unit" in s else "imu_accel_unit"   # a separate IMU, or the lidar's built-in one
-    unit, field = s[key], "sensors.%s.%s" % (inst, key)
+    key = "imu_accel_unit" if "imu_accel_unit" in s else "accel_unit"   # the lidar's built-in IMU, or a separate one
+    unit = _field(ctx, inst, s, key, where, "; only sensors.imu and sensors.lidar have an accel unit")
+    field = "sensors.%s.%s" % (inst, key)
     if unit not in rc.IMU_ACCEL_UNITS:
         raise ProfileError("%s: %s: expected one of %s, got %r"
                            % (rc._robot_file(ctx["robot"]), field, list(rc.IMU_ACCEL_UNITS), unit))
@@ -79,8 +93,8 @@ def _point_format(ctx, p, where):
 
 def _super_lio_point_format(ctx, p, where):
     """super_lio's lio.dora.point_format: MID360 is the node's default, so it is left out (_DELETE)."""
-    d = ctx.get("drivers", {}).get(ctx.get("bindings", {}).get("lidar3d", "lidar"))
-    if d is None:
+    d = ctx.get("drivers", {}).get(ctx.get("bindings", {}).get("lidar3d"))
+    if d is None or "point_format" not in d:
         return []
     value = rc._DELETE if d["point_format"] == "MID360" else d["point_format"]
     return [(_path(p["key"], where, "key"), value, "the lidar driver's point_format (%s)" % d["name"], True)]
@@ -89,15 +103,18 @@ def _super_lio_point_format(ctx, p, where):
 def _lio_imu_extrinsics(ctx, p, where):
     li_name, lidar = _sensor(ctx, p["lidar_slot"], where)
     im_name, imu_s = _sensor(ctx, p["imu_slot"], where)
+    mount = rc._pose(_field(ctx, li_name, lidar, "mount", where))
     if im_name == li_name:        # the lidar's built-in IMU
-        imu, imu_field = rc._pose(lidar["imu_in_lidar"]), "sensors.%s.imu_in_lidar" % li_name
+        imu = rc._pose(_field(ctx, li_name, lidar, "imu_in_lidar", where,
+                              "; the imu slot is this lidar's built-in IMU, whose pose only sensors.lidar gives"))
+        imu_field = "sensors.%s.imu_in_lidar" % li_name
     else:                         # a separate IMU (pose in base_footprint) seen from the lidar
-        imu = compose(inverse(rc._pose(lidar["mount"])), rc._pose(imu_s["mount"]))
+        imu = compose(inverse(mount), rc._pose(_field(ctx, im_name, imu_s, "mount", where)))
         imu_field = "sensors.%s.mount / sensors.%s.mount" % (li_name, im_name)
     li = inverse(imu)                 # the lidar in the IMU frame: maps lidar points into the IMU frame
     R = rot(li[1])
     col_major = [R[i][j] for j in range(3) for i in range(3)]   # Eigen M3(ptr) reads column-major (param_loader.cpp)
-    imu_in_base = compose(rc._pose(lidar["mount"]), imu)
+    imu_in_base = compose(mount, imu)
     return [(_path(p["lidar_imu_key"], where, "lidar_imu_key"),
              [rc._r(c) for c in list(li[0]) + col_major], imu_field, True),
             # IMU pose in base_footprint; angles in degrees, R = Rz(yaw) Ry(pitch) Rx(roll), as param_loader.cpp:82-86
@@ -188,7 +205,7 @@ def _mapping_save(ctx, p, where):
 
 def _sensor_mount(ctx, p, where):
     inst, s = _sensor(ctx, p["slot"], where)
-    m = s["mount"]
+    m = _field(ctx, inst, s, "mount", where)
     return [(_path(p["key"], where, "key"), {"xyz": list(m["xyz"]), "rpy": list(m["rpy"])},
              "sensors.%s.mount" % inst, True)]
 

@@ -9,6 +9,10 @@ render_bridge: tools/profile/templates/bridge.json (Studio's defaults) with the 
   only with NAV_VIZ_CMD_GOAL_ENABLED=1 in the declared environment.
 render_bringup_env: KEY=VALUE lines that autostart.sh sources (one shell word each).
 
+A profile the templates cannot render -- one with a pipeline:, a sensor other than sensors.lidar / sensors.imu, a
+new-format sensor description, or no sensors.lidar (nav modules P1b, decisions 2-3) -- is rendered by the assembler
+(assemble.assemble_dataflow); every legacy profile renders from the templates as before (assemble.is_legacy_profile).
+
 Nothing here reads os.environ; equal inputs give equal bytes.
 """
 import copy
@@ -23,7 +27,7 @@ import yaml
 from .layout import as_layout
 from .render_configs import (DRIVERS_DIR, _robot_file, check_abs_dir, check_imu_source, check_point_format,
                              planner_for)
-from .schema import ProfileError, load_driver_file
+from .schema import ProfileError, is_module_description, load_driver_file
 from .versions import load_versions
 
 TEMPLATES = "tools/profile/templates"
@@ -90,7 +94,8 @@ PLACEHOLDER_RE = re.compile(r"@[A-Z_]+@")
 DRIVER_KEYS = ("name", "kind", "implemented", "config", "node", "bringup_link_param",
                "double",   # double: conformance kit only (tools/conformance/conflib/kit.py), ignored here
                "point_format",   # lidar drivers: their pointcloud wire format (render_configs: hdl input_format)
-               "chassis_contract_version")   # chassis drivers: the docs/CHASSIS_CONTRACT.md version they keep
+               "chassis_contract_version",   # chassis drivers: the docs/CHASSIS_CONTRACT.md version they keep
+               "odom_type")      # chassis drivers: the type of their odom output (chassis.odom), default odom.wheel/v1
 CHASSIS_CONTRACT_VERSIONS = (1,)   # known versions; a chassis driver that does not declare one is read as 1
 NODE_KEYS = ("id", "path", "restart_policy", "restart_delay", "max_restart_delay", "args", "env", "inputs", "outputs")
 RESTART_POLICIES = ("never", "on-failure", "always")
@@ -114,10 +119,9 @@ def check_names(robot):
              ("apps_dir", robot["apps_dir"], NAME_RE),
              ("dataflow_name", robot["dataflow_name"], NAME_RE),
              ("chassis.node_id", robot["chassis"]["node_id"], ID_RE),
-             ("chassis.driver", robot["chassis"]["driver"], NAME_RE),
-             ("sensors.lidar.driver", robot["sensors"]["lidar"]["driver"], NAME_RE)]
-    if robot["sensors"]["imu"] is not None:
-        names.append(("sensors.imu.driver", robot["sensors"]["imu"]["driver"], NAME_RE))
+             ("chassis.driver", robot["chassis"]["driver"], NAME_RE)]
+    # every sensor's driver (the table's order: sensors.lidar, sensors.imu, then the others)
+    names += [("sensors.%s.driver" % k, v["driver"], NAME_RE) for k, v in robot["sensors"].items() if v is not None]
     for field, value, what in names:
         if not what.fullmatch(value):
             raise ProfileError("%s: %s: %r: only letters, digits and %s, not starting with %s"
@@ -168,10 +172,18 @@ def chassis_contract_version(d, dfile):
 
 
 def load_drivers(robot, repo, chassis=True):
-    """The robot's drivers, checked as _driver does: {"lidar": (descriptor, file), "chassis": (...)}, and "imu" when
-    the robot has a separate IMU (sensors.imu). chassis=False: no chassis driver (the mapping and localization flows
-    have no chassis)."""
-    kinds = ("lidar",) + (("chassis",) if chassis else ()) + (("imu",) if robot["sensors"]["imu"] is not None else ())
+    """The robot's old-format drivers, checked as _driver does: {"lidar": (descriptor, file), "chassis": (...)}, and
+    "imu" when the robot has a separate IMU (sensors.imu). sensors.lidar / sensors.imu left out or naming a new-format
+    description (assemble.instances_and_bindings loads those) are not in it. chassis=False: no chassis driver (the
+    mapping and localization flows have no chassis)."""
+    layout = as_layout(repo)
+
+    def old_format(kind):
+        s = robot["sensors"].get(kind)
+        return s is not None and not is_module_description(layout.driver(s["driver"])[0])
+
+    kinds = (("lidar",) if old_format("lidar") else ()) + (("chassis",) if chassis else ()) + \
+        (("imu",) if old_format("imu") else ())
     return {kind: _driver(kind, robot, repo) for kind in kinds}
 
 
@@ -435,6 +447,13 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
     nav_log_dir(robot)."""
     if flow not in FLOWS:
         raise ProfileError("--flow: expected one of %s, got %r" % (", ".join(FLOWS), flow))
+    from .assemble import assemble_dataflow, is_legacy_profile     # assemble imports this module
+    if not is_legacy_profile(robot, repo):
+        text = assemble_dataflow(robot, site, repo, flow=flow, map_dir=map_dir, log_dir=log_dir)
+        if render_id is None:
+            return text
+        head, sep, rest = text.partition("\nnodes:\n")     # the render id closes the banner, as below
+        return "%s\n# render id: %s%s%s" % (head, _render_id(render_id), sep, rest)
     nav = flow == "nav"
     check_names(robot)
     rfile = _robot_file(robot)
@@ -633,11 +652,13 @@ def _token(value, rfile, field):
 def bringup_waits(robot, driver, dfile):
     """(hosts to ping, links to wait for) before the dataflow starts (ruling R7).
 
-    Derived: a ping of sensors.lidar.network.lidar_ip, and the link chassis.params.<p> when the chassis driver
-    declares `bringup_link_param: <p>`. A given bringup.wait_for replaces that, but may not hold a second, different
-    copy of either: each ping must be the lidar_ip and each link_up the chassis link, when the profile has them."""
+    Derived: a ping of sensors.lidar.network.lidar_ip (none without sensors.lidar), and the link chassis.params.<p>
+    when the chassis driver declares `bringup_link_param: <p>`. A given bringup.wait_for replaces that, but may not
+    hold a second, different copy of either: each ping must be the lidar_ip and each link_up the chassis link, when
+    the profile has them."""
     rfile = _robot_file(robot)
-    lidar_ip = robot["sensors"]["lidar"]["network"].get("lidar_ip")
+    lidar = robot["sensors"].get("lidar")
+    lidar_ip = lidar["network"].get("lidar_ip") if lidar is not None else None
     if lidar_ip is not None:
         _token(lidar_ip, rfile, "sensors.lidar.network.lidar_ip")
     param, link = driver.get("bringup_link_param"), None

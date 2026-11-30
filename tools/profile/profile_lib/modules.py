@@ -2,8 +2,10 @@
 docs/NAV_MODULES.md). Errors read "<file>: <dotted field>: <reason>" (ProfileError).
 
 The check is by field, like render_dataflow._node_block. A `derive` name and its parameters must exist in
-derive.DERIVES. Not done here: the expansion of `self.*` / `@SELF@` (it needs the profile's sensors table); here only
-where they may be written."""
+derive.DERIVES. check_module checks only where `self.*` / `@SELF@` may be written; expand_self fills them for one sensor
+instance of the profile's sensors table (nav modules P1b, decision 3). New-format sensor driver descriptions
+(robots/_drivers/<name>.yaml with a top-level module:) load with load_driver_module; the old ones become modules with
+module_from_driver."""
 import copy
 import json
 import re
@@ -11,6 +13,7 @@ import re
 import yaml
 
 from .derive import check_entry
+from .render_configs import _robot_file
 from .render_dataflow import ID_RE, NODE_KEYS, PLACEHOLDER_RE, RESTART_POLICIES, SOURCE_RE, _node_block
 from .schema import ProfileError
 
@@ -67,15 +70,13 @@ def _walk_strings(v):
 
 # --- loading ---
 
-def load_module(layout, name, types):
-    """The checked description of module <name>, found in the package first, then in the tree."""
-    path, root = layout.module(name)
+def _load_file(layout, path, root, name, types, rel):
     shown = layout.display(path)
     try:
         with open(path) as f:
             m = yaml.safe_load(f)
     except OSError:
-        raise ProfileError("%s: no such module description (modules/_catalog/%s.yaml)" % (shown, name))
+        raise ProfileError("%s: no such module description (%s)" % (shown, rel))
     except yaml.YAMLError as e:
         raise ProfileError("%s: not valid YAML: %s" % (shown, e))
     if not isinstance(m, dict):
@@ -87,6 +88,62 @@ def load_module(layout, name, types):
         _fail(shown, reserved[0], "reserved field: names starting with _ are the loader's markers, not for a file")
     m["_file"], m["_root"], m["_core"] = shown, root, root == layout.core
     return check_module(m, shown, types)
+
+
+def load_module(layout, name, types):
+    """The checked description of module <name>, found in the package first, then in the tree."""
+    path, root = layout.module(name)
+    return _load_file(layout, path, root, name, types, "modules/_catalog/%s.yaml" % name)
+
+
+def load_driver_module(layout, name, types):
+    """A new-format driver description robots/_drivers/<name>.yaml (top-level module:, docs/NAV_MODULES.md), checked
+    as any module description; `module` must be the file's name. Marked _driver_desc: its node paths follow the driver
+    convention (render_dataflow.node_path)."""
+    path, root = layout.driver(name)
+    m = _load_file(layout, path, root, name, types, "robots/_drivers/%s.yaml" % name)
+    m["_driver_desc"] = True
+    return m
+
+
+def _fill_self(v, instance):
+    if isinstance(v, str):
+        return v.replace("@SELF@", instance)
+    if isinstance(v, dict):
+        return {k: _fill_self(x, instance) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_fill_self(x, instance) for x in v]
+    return v
+
+
+def _self_field(v, instance):
+    """self.<field> (a field of the instance's own entry) as the profile path sensors.<instance>.<field>."""
+    if isinstance(v, str) and (v == "self" or v.startswith("self.")):
+        return "sensors.%s%s" % (instance, v[len("self"):])
+    if isinstance(v, dict):
+        return {k: _self_field(x, instance) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_self_field(x, instance) for x in v]
+    return v
+
+
+def expand_self(m, instance, robot):
+    """A copy of the checked sensor description m for the profile's sensor instance <instance>: every @SELF@ becomes
+    the instance's name (node ids, args, env, provides, config node / gen), and in the config entries' from_profile
+    and derive parameters every self.<field> becomes sensors.<instance>.<field>. Marked _instance; _raw_ids keeps
+    the node ids as written (an id made from @SELF@ is set by the profile, sensors.<instance>)."""
+    if not isinstance((robot.get("sensors") or {}).get(instance), dict):
+        raise ProfileError("%s: sensors.%s: no such sensor (%s describes one of its instances)"
+                           % (_robot_file(robot), instance, m.get("_file")))
+    out = {k: (v if str(k).startswith("_") else _fill_self(copy.deepcopy(v), instance)) for k, v in m.items()}
+    for e in (out.get("config") or {}).values():
+        if isinstance(e, dict):
+            for k in ("from_profile", "derive"):
+                if k in e:
+                    e[k] = _self_field(e[k], instance)
+    out["_raw_ids"] = [n.get("id") for n in m.get("nodes") or []]
+    out["_instance"] = instance
+    return out
 
 
 # --- the format check ---
@@ -421,8 +478,11 @@ def module_from_driver(d, dfile, root, instance, node_id):
     if kind == "chassis":
         need("state")
         provides = {"chassis.state": {"from": "%s/state" % node_id, "type": "chassis.state/v1"}}
-        if "odom" in outs:
-            provides["chassis.odom"] = {"from": "%s/odom" % node_id, "type": "odom.wheel/v1"}
+        if "odom" in outs:   # its type: the driver's odom_type (schema.ODOM_TYPES), odom.wheel/v1 when left out
+            provides["chassis.odom"] = {"from": "%s/odom" % node_id, "type": d.get("odom_type", "odom.wheel/v1")}
+        elif "odom_type" in d:
+            _fail(dfile, "odom_type", "%s: the driver's node has no odom output (node.outputs: %r)"
+                  % (d["odom_type"], outs))
         head = {"role": "chassis", "contract": {"chassis": int(d.get("chassis_contract_version", 1))}}
     elif kind == "lidar":
         need("pointcloud")
@@ -447,7 +507,7 @@ def module_from_driver(d, dfile, root, instance, node_id):
         m["config"] = {kind: e}
     if "double" in d:
         m["double"] = copy.deepcopy(d["double"])
-    m.update(_file=dfile, _root=root, _legacy=True, _instance=instance)
+    m.update(_file=dfile, _root=root, _legacy=True, _instance=instance, _driver=d)
     return m
 
 
