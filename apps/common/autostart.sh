@@ -162,13 +162,23 @@ if [ "${DORA_DRYRUN:-}" != 1 ]; then
   # shellcheck source=/dev/null
   source "$SCRIPTS/wait_clock.sh"
   wait_clock
+  # Without ping (a container image without iputils, e.g. the Xavier's dnx) the lidar wait is skipped, said on stderr:
+  # the lidar driver waits for its packets itself. Without ip the link's IFF_UP flag is read from /sys/class/net.
   for host in ${WAIT_PING:-}; do
+    if ! command -v ping >/dev/null 2>&1; then
+      echo "dora-nav: no ping here -- not waiting for the lidar $host" >&2; continue
+    fi
     echo "dora-nav: waiting for the lidar $host"
     until ping -c1 -W1 "$host" >/dev/null 2>&1; do sleep 2; done
   done
+  link_up() {
+    if command -v ip >/dev/null 2>&1; then ip -br link show "$1" 2>/dev/null | grep -qw UP; return; fi
+    local flags
+    flags=$(cat "/sys/class/net/$1/flags" 2>/dev/null) && [[ $flags =~ ^0x[0-9a-fA-F]+$ ]] && (( flags & 1 ))
+  }
   for link in ${WAIT_LINK:-}; do
     echo "dora-nav: waiting for $link"
-    until ip -br link show "$link" 2>/dev/null | grep -qw UP; do sleep 2; done
+    until link_up "$link"; do sleep 2; done
   done
   source "${NAV_ENV_SH:-$HOME/dora-lab/env.sh}" >/dev/null 2>&1
   export TMPDIR=${TMPDIR:-$HOME/nvme/dora-lab/tmp}
