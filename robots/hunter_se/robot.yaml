@@ -37,6 +37,11 @@ sensors:
 obstacles:
   z_band: [0.10, 0.60]
   range: [0.15, 8.0]
+  # the scan sees the car's own rear edge (2026-11-29, standing still: 1-6 points per scan at x -0.13..-0.19,
+  # y -0.07..-0.10, up to 0.041 m behind the footprint): drop points inside the footprint grown by 0.05 m, so the
+  # stop zone (0.10 m) and the collision sweep no longer stop the car on its own body. A real obstacle 0.05-0.10 m
+  # from the body still stops it (docs/superpowers/plans/2026-11-29-uturn.md, "自身点")
+  self_filter_margin: 0.05
 
 modules:
   pure_pursuit:                   # as ref_ackermann (closed-loop tested on the A-D box manoeuvres)

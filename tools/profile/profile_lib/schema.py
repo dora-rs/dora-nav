@@ -74,11 +74,11 @@ def color(v):
     return list(v)
 
 
-def points(v):
+def points(v, min_len=3):
     if not isinstance(v, list):
         raise _Fail("expected a list of [x, y] points, got %r" % (v,))
-    if len(v) < 3:
-        raise _Fail("need at least 3 points, got %d" % len(v))
+    if len(v) < min_len:
+        raise _Fail("need at least %d point%s, got %d" % (min_len, "" if min_len == 1 else "s", len(v)))
     out = []
     for i, p in enumerate(v):
         try:
@@ -230,6 +230,10 @@ ROBOT_SPEC = {
         # rad, in base_footprint (x forward, CCW): the sector cloud_to_scan keeps; left out = +-pi (and not written)
         "angle_min": Field(_num, default=_MISSING),
         "angle_max": Field(_num, default=_MISSING),
+        # m, >= 0 and < base.stop_zone_margin: cloud_to_scan (and sim2d's scan, and the controller as a second line)
+        # drops points inside the footprint grown by this -- the robot's own body seen by its lidar (the Hunter SE's
+        # rear edge, 2026-11-29). Left out = no self-filter (and nothing written)
+        "self_filter_margin": Field(_num, default=_MISSING),
     },
     "modules": Field(module_map, default={}),
     "bringup": {
@@ -269,6 +273,17 @@ def _positive(v):
     return v
 
 
+def _probability(v):
+    v = _num(v)
+    if not 0 <= v < 1:
+        raise _Fail("expected a probability 0 <= p < 1, got %g" % v)
+    return v
+
+
+def _point_list(v):
+    return points(v, min_len=1)
+
+
 def _seed(v):
     if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v < 2 ** 32:
         raise _Fail("expected an integer 0 .. 2^32-1, got %r" % (v,))
@@ -296,6 +311,12 @@ SIM2D_SPEC = {
         "drift_yaw": Field(_nonneg, default=_MISSING),        # rad
         "tau_s": Field(_positive, default=_MISSING),          # s, the drift's time constant (while moving)
         "seed": Field(_seed, default=_MISSING),
+    }),
+    # the robot's own body in the scan (base_footprint [x, y]; the Hunter's rear edge: hunter_uturn.yaml), each point
+    # left out of a scan with probability dropout; the scan's self-filter (obstacles.self_filter_margin) drops them
+    "self_points": _Optional({
+        "points": Field(_point_list, required=True),
+        "dropout": Field(_probability, default=_MISSING),
     }),
 }
 
@@ -514,6 +535,13 @@ def load_robot(path):
     if not -math.pi <= a_min < a_max <= math.pi:
         fail("obstacles.angle_min" if not -math.pi <= a_min else "obstacles.angle_max",
              "expected -pi <= angle_min < angle_max <= pi (rad), got angle_min %g, angle_max %g" % (a_min, a_max))
+    if "self_filter_margin" in o:
+        m, zone = o["self_filter_margin"], p["base"]["stop_zone_margin"]
+        if not 0 <= m < zone:
+            # the self-filter must leave a ring of the stop zone (stop_zone_margin - self_filter_margin wide) where a
+            # real obstacle next to the body still stops the robot
+            fail("obstacles.self_filter_margin", "expected 0 <= self_filter_margin < base.stop_zone_margin (%g m), got %g"
+                 % (zone, m))
     if "sim2d" in p["modules"]:
         def sfail(field, reason):
             fail("modules.sim2d" + ("." + field if field else ""), reason)

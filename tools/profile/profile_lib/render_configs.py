@@ -257,9 +257,14 @@ def _derive_pure_pursuit(robot, site, ctx=None):
             (("use_rotate_to_heading",), False, "kinematics.type"),
             (("final_heading_in_place",), False, "kinematics.type"),
         ]
+    # obstacles.self_filter_margin: the scan points of the robot's own body count for neither the stop zone nor the
+    # collision sweep (cloud_to_scan already drops them; this covers a scan that did not come through it)
+    own = ([(("self_filter",), _self_filter(robot), "base.footprint / obstacles.self_filter_margin")]
+           if _self_filter(robot) is not None else [])
     return ackermann + [
         (("footprint",), copy.deepcopy(fp), "base.footprint"),
         (("stop_zone",), _grow(fp, robot["base"]["stop_zone_margin"]), "base.footprint / base.stop_zone_margin"),
+    ] + own + [
         (("desired_linear_vel",), k["max_linear"], "kinematics.max_linear"),
         (("max_angular_vel",), k["max_angular"], "kinematics.max_angular"),
         (("min_linear_vel",), k["min_linear"], "kinematics.min_linear"),
@@ -496,7 +501,16 @@ def _render_cloud_to_scan(robot, site):
     out = {"_comment": _comment(robot, site, "the node's code defaults (cloud_to_scan.h)"),
            "z_min": o["z_band"][0], "z_max": o["z_band"][1], "range_min": o["range"][0], "range_max": o["range"][1]}
     out.update({k: o[k] for k in ("angle_min", "angle_max") if k in o})
+    if "self_filter_margin" in o:
+        out["self_filter"] = _self_filter(robot)
     return out
+
+
+def _self_filter(robot):
+    """obstacles.self_filter_margin given: the footprint grown by it (cloud_to_scan's, sim2d's scan's and the
+    controller's self_filter polygon); else None."""
+    m = robot["obstacles"].get("self_filter_margin")
+    return None if m is None else _grow(robot["base"]["footprint"], m)
 
 
 def _render_sim2d(robot, site, chassis_doc, repo):
@@ -515,6 +529,8 @@ def _render_sim2d(robot, site, chassis_doc, repo):
     doc["sensor_xy"] = [_r(v) for v in robot["sensors"]["lidar"]["mount"]["xyz"][:2]]
     if chassis_doc and "cmd_timeout_s" in chassis_doc:
         doc["cmd_timeout_s"] = chassis_doc["cmd_timeout_s"]
+    if _self_filter(robot) is not None:   # the sim's scan drops the body points (sim2d self_points) like cloud_to_scan
+        doc.setdefault("scan", {})["self_filter"] = _self_filter(robot)
     for group, keys in sorted(robot["modules"].get("sim2d", {}).items()):
         doc[group] = dict(keys)
     doc["_comment"] = _comment(robot, site, _SIM2D_DEFAULT)
