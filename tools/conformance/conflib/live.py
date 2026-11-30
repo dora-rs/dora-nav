@@ -69,6 +69,10 @@ FUTURE_TOL_S = 0.5            # a row "from the future" beyond this means the cl
 PREFLIGHT_MAX_AGE_S = 120.0
 CONFIRM_S = 2.0               # arm / disarm / estop / release: the state must follow within this
 GOAL_TIMEOUT_S = 60.0
+# An Ackermann robot's goal (its Hybrid-A* planner logs plan_info): the time limit follows the goal's first plan as in
+# run.py scenario -- base_s + per_m_s * length + per_cusp_s * cusps, never below GOAL_TIMEOUT_S, at most cap_s. No
+# plan_info (a differential robot: the grid A* planner): GOAL_TIMEOUT_S.
+GOAL_WAIT_PLAN = {"base_s": 30.0, "per_m_s": 8.0, "per_cusp_s": 4.0, "cap_s": 180.0}
 ARRIVE_WINDOW_S = (0.5, 1.0)  # map_base averaged over this window after the terminal goal_status (live_drive goto)
 STILL_WINDOW_S = 1.0
 STILL_SPREAD_M = 0.05         # R45: above map_base's ~2-3 cm jitter on a standing car, far below driving
@@ -429,6 +433,25 @@ def _goal_ends(run, gid, since):
             and (r["msg"]["id"] == gid or resend.fullmatch(r["msg"]["id"]))]
 
 
+def goal_timeout(info):
+    """The goal's time limit (s) from its first plan_info message, or GOAL_TIMEOUT_S without one."""
+    if not info or not info.get("ok"):
+        return GOAL_TIMEOUT_S
+    w = GOAL_WAIT_PLAN
+    t = w["base_s"] + w["per_m_s"] * float(info.get("length_m") or 0) + w["per_cusp_s"] * int(info.get("cusps") or 0)
+    return round(min(w["cap_s"], max(GOAL_TIMEOUT_S, t)), 1)
+
+
+def _first_plan(run, gid, since):
+    """The first successful plan_info row for gid (or a goal_resume resend of it) at or after since, or None."""
+    resend = re.compile(re.escape(gid) + r"-r\d+")
+    for r in rows_since(run, "plan_info", since):
+        g = r["msg"].get("goal_id")
+        if r["msg"].get("ok") and isinstance(g, str) and (g == gid or resend.fullmatch(g)):
+            return r
+    return None
+
+
 def _goal_run(run, port, msg, yaw_deg):
     """Send the goal, wait for its end, measure the arrival error (live_drive.py goto). Raises _Abort or
     KeyboardInterrupt, returns _Ended (both: disarm needed), else the L4.goal CheckResult."""
@@ -440,13 +463,23 @@ def _goal_run(run, port, msg, yaw_deg):
     base = {"id": gid, "goal": [x, y, yaw_deg]}
     if problem:
         return _r("L4.goal", False, dict(base, reply=problem))
+    limit, plan = GOAL_TIMEOUT_S, None
     while True:
         ends = _goal_ends(run, gid, t0)
         if ends:
             break
-        if _mono() >= m0 + GOAL_TIMEOUT_S:
-            raise _Abort("timeout")
+        if plan is None:
+            plan = _first_plan(run, gid, t0)
+            if plan is not None:
+                limit = goal_timeout(plan["msg"])
+                if limit != GOAL_TIMEOUT_S:
+                    _out("  plan: %s m, %s cusps -> waiting up to %g s" % (plan["msg"].get("length_m"),
+                                                                       plan["msg"].get("cusps"), limit))
+        if _mono() >= m0 + limit:
+            raise _Abort("timeout" if plan is None else "timeout (%g s, from the plan)" % limit)
         _sleep(GOAL_POLL_S)
+    if plan is not None:
+        base["timeout_s"] = limit
     end = ends[0]
     ts = end["recv"]
     base.update(state=end["msg"]["state"], reason=end["msg"].get("reason"), status_id=end["msg"]["id"],
@@ -556,8 +589,9 @@ def step_goal(a):
                       "(robots/%s/kit.yaml)" % (d, pose[0], pose[1], max_d, a.robot))
     msg = {"cmd": "goal", "x": a.x, "y": a.y, "yaw": math.radians(a.yaw_deg), "id": gid}
     _first_line("goal", a.port, run)
-    _out("  goal %s: (%.3f, %.3f, %.1f deg), %.2f m from the robot at (%.3f, %.3f, %.1f deg); waiting up to %g s, "
-         "Ctrl-C disarms" % (gid, a.x, a.y, a.yaw_deg, d, pose[0], pose[1], pose[2], GOAL_TIMEOUT_S))
+    _out("  goal %s: (%.3f, %.3f, %.1f deg), %.2f m from the robot at (%.3f, %.3f, %.1f deg); waiting up to %g s "
+         "(an Ackermann robot: from its first plan, up to %g s), Ctrl-C disarms"
+         % (gid, a.x, a.y, a.yaw_deg, d, pose[0], pose[1], pose[2], GOAL_TIMEOUT_S, GOAL_WAIT_PLAN["cap_s"]))
     # cmd_live saved the handlers and restores them; it also disarms if anything escapes from here with the goal out.
     try:
         for sig in _STOP_SIGNALS:

@@ -653,6 +653,36 @@ def test_goal_timeout_disarms_first(tmp_path, robot):
     assert results(tmp_path, "goal")[0]["evidence"] == "timeout"
 
 
+def test_goal_timeout_from_ackermann_plan(tmp_path, robot):
+    """An Ackermann robot's planner logs plan_info: the limit follows the first plan (7.4 m, 11 cusps -> 133.2 s)."""
+    armed_robot(tmp_path, robot)
+    robot.goal_end = None
+    seen = []
+    spy = _disarm_spy(tmp_path, seen)
+
+    def on_send(r, msg):
+        if msg["cmd"] == "goal":
+            r.later(0.3, lambda: r.write("plan_info", {"goal_id": msg["id"], "ok": True, "poses": 80, "cusps": 11,
+                                                       "length_m": 7.4}))
+            r.later(1.3, lambda: r.write("plan_info", {"goal_id": msg["id"], "ok": True, "poses": 9, "cusps": 1,
+                                                       "length_m": 0.5, "replan_seq": 1}))
+        return spy(r, msg)
+    robot.on_send = on_send
+    assert goal(tmp_path, 1.0, -0.2, 30) == 1
+    assert robot.cmds() == ["goal", "disarm"]
+    t_goal, t_disarm = robot.sent[0][2], robot.sent[1][2]
+    assert 133.2 <= t_disarm - t_goal < 134.2
+    assert results(tmp_path, "goal")[0]["evidence"] == "timeout (133.2 s, from the plan)"
+
+
+@pytest.mark.parametrize("info,want", [(None, 60.0), ({"ok": False, "cusps": 9, "length_m": 9.0}, 60.0),
+                                       ({"ok": True, "cusps": 0, "length_m": 1.0}, 60.0),
+                                       ({"ok": True, "cusps": 11, "length_m": 7.4}, 133.2),
+                                       ({"ok": True, "cusps": 30, "length_m": 12.0}, 180.0)])
+def test_goal_timeout_values(info, want):
+    assert live.goal_timeout(info) == want
+
+
 def test_goal_sigterm_is_ctrl_c(tmp_path, robot):
     armed_robot(tmp_path, robot)
     robot.goal_end = None

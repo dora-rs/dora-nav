@@ -47,6 +47,7 @@ THERMAL_PAUSE_MC = 90000        # milli-degC: a run starts only below this (CLAU
 THERMAL_RESUME_MC = 85000
 THERMAL_GLOB = "/sys/devices/virtual/thermal/thermal_zone*/temp"
 WHY_RE = re.compile(r"^\[pure_pursuit\] ([a-z_]+)$")
+REPLAN_RE = re.compile(r"^\[pure_pursuit\] replan \d+ \(([a-z_]+)\) for goal (\S+)$")   # Ackermann replan requests
 TERMINAL = ("SUCCEEDED", "ABORTED", "CANCELED")
 WAIT_KEYS = ("base_s", "per_m_s", "per_cusp_s", "cap_s", "no_path_s")
 TOP_KEYS = ("scenario", "robot", "site", "goal", "start", "seeds", "wait", "sim2d")
@@ -177,6 +178,18 @@ def phases(pp_records, gid, t0, t1):
     return {k: round(v, 2) for k, v in out.items()}, [w for _, w in seq], end
 
 
+def replans(pp_records, gid, t0, t1):
+    """{reason: count} of the controller's replan requests for goal gid ("[pure_pursuit] replan <seq> (<reason>) for
+    goal <gid>") within [t0, t1 + FLUSH_S]."""
+    out = {}
+    for r in pp_records or []:
+        ts = r.get("ts")
+        m = REPLAN_RE.match((r.get("msg") or "").strip())
+        if m and ts is not None and t0 - 0.5 <= ts <= t1 + FLUSH_S + 1.0 and _is_goal(m.group(2), gid):
+            out[m.group(1)] = out.get(m.group(1), 0) + 1
+    return out
+
+
 def slip_rms_deg(poses, min_step=0.01):
     """RMS (deg) of the angle between the direction of motion and the heading of the published poses
     [(t, x, y, yaw)], taken over pairs about 0.2 s apart that moved >= min_step m; reversing counts as aligned
@@ -219,7 +232,8 @@ def analyze(recs, pp_records, goal, gid, t_goal, t_end, state, reason, plan_stat
     ph, seq, _ = phases(pp_records, gid, t_goal, t_end)
     out = {"state": state, "reason": reason, "time_s": round(t_end - t_goal, 1), "wait_s": wait_s,
            "plan": plan_stats, "paths": len(paths), "plans": distinct, "phases": ph,
-           "cusp_stops": sum(1 for w in seq if w == "cusp_stop"), "slip_rms_deg": slip_rms_deg(meas)}
+           "cusp_stops": sum(1 for w in seq if w == "cusp_stop"), "slip_rms_deg": slip_rms_deg(meas),
+           "replans": replans(pp_records, gid, t_goal, t_end)}
     if final:
         gyaw = goal.get("yaw_deg", 0.0)
         out["final"] = {"x": round(final["x"], 3), "y": round(final["y"], 3),
@@ -236,10 +250,13 @@ def line(k, r):
     yaw = r.get("final", {}).get("yaw_deg")
     ph = sorted(r["phases"].items(), key=lambda kv: -kv[1])
     plan = r.get("plan") or {}
-    return ("s%d: %6.1fs %-26s yaw %7s | %s | plan %s cusps, %s m, %d plans, slip %s deg"
-            % (k, r["time_s"], end, "%+.1f" % yaw if yaw is not None else "?",
+    dxy = r.get("final", {}).get("dist_m")
+    rp = r.get("replans") or {}
+    return ("s%d: %6.1fs %-26s yaw %7s dxy %s | %s | plan %s cusps, %s m, %d plans, %s, slip %s deg"
+            % (k, r["time_s"], end, "%+.1f" % yaw if yaw is not None else "?", "%.3f" % dxy if dxy is not None else "?",
                ", ".join("%s %.0fs" % kv for kv in ph) or "-", plan.get("cusps", "?"), plan.get("length_m", "?"),
-               r.get("plans", 0), r.get("slip_rms_deg")))
+               r.get("plans", 0), "replans " + (" ".join("%s %d" % kv for kv in sorted(rp.items())) if rp else "0"),
+               r.get("slip_rms_deg")))
 
 
 def totals(runs):
@@ -260,6 +277,9 @@ def totals(runs):
             "time_s_all_mean": round(sum(r["time_s"] for r in runs) / len(runs), 1) if runs else None,
             "phase_s_mean": {k: round(v / len(runs), 1) for k, v in sorted(phase_sum.items())},
             "final_yaw_deg": [r.get("final", {}).get("yaw_deg") for r in runs],
+            "final_dist_m": [r.get("final", {}).get("dist_m") for r in runs],
+            "replans_mean": round(sum(sum((r.get("replans") or {}).values()) for r in runs) / len(runs), 1)
+            if runs else None,
             "slip_rms_deg_mean": round(sum(slips) / len(slips), 1) if slips else None}
 
 
@@ -272,7 +292,7 @@ def totals_text(t):
     s += "; ends %s" % ", ".join("%s x%d" % kv for kv in sorted(t["ends"].items()))
     s += "; mean time %s s; mean phase s: %s" % (t["time_s_all_mean"], ", ".join(
         "%s %.1f" % kv for kv in sorted(t["phase_s_mean"].items(), key=lambda kv: -kv[1])))
-    s += "; slip rms %s deg" % t["slip_rms_deg_mean"]
+    s += "; replans %s per run; slip rms %s deg" % (t.get("replans_mean"), t["slip_rms_deg_mean"])
     return s
 
 

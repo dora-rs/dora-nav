@@ -102,16 +102,22 @@ def test_analyze_and_line():
             {"id": "path", "t": 12.5, "msg": {"goal_id": "D_1", "poses": [{"x": 1, "y": 0}]}},
             {"id": "sim_state", "t": 30.0, "msg": {"x": 0.3, "y": 0.2, "yaw": math.radians(178.0),
                                                    "collisions": 0, "min_clearance": 0.2}}]
-    pp = [{"ts": 10.1, "msg": "[pure_pursuit] follow"}, {"ts": 29.0, "msg": "[pure_pursuit] goal D_1 SUCCEEDED"}]
+    pp = [{"ts": 10.1, "msg": "[pure_pursuit] follow"}, {"ts": 15.0, "msg": "[pure_pursuit] replan 1 (cusp) for goal D_1"},
+          {"ts": 25.0, "msg": "[pure_pursuit] replan 2 (cusp) for goal D_1"},
+          {"ts": 27.0, "msg": "[pure_pursuit] replan 3 (final_heading) for goal D_1"},
+          {"ts": 27.0, "msg": "[pure_pursuit] replan 9 (cusp) for goal other"},
+          {"ts": 29.0, "msg": "[pure_pursuit] goal D_1 SUCCEEDED"}]
     r = ss.analyze(recs, pp, goal, "D_1", 10.0, 29.5, "SUCCEEDED", "", {"poses": 1, "length_m": 7, "cusps": 11}, 130)
     assert r["paths"] == 3 and r["plans"] == 2 and r["phases"] == {"follow": 18.9}
     assert r["final"]["yaw_deg"] == 178.0 and r["final"]["yaw_err_deg"] == -4.9
     assert r["time_s"] == 19.5
     text = ss.line(1, r)
+    assert r["replans"] == {"cusp": 2, "final_heading": 1}
     assert text.startswith("s1:   19.5s SUCCEEDED:") and "follow 19s" in text and "11 cusps" in text
+    assert "dxy 0.032" in text and "replans cusp 2 final_heading 1" in text
     t = ss.totals([r, dict(r, state="ABORTED", reason="no_progress", time_s=25.0)])
     assert t["succeeded"] == 1 and t["runs"] == 2 and t["ends"] == {"SUCCEEDED:": 1, "ABORTED:no_progress": 1}
-    assert "1/2 SUCCEEDED" in ss.totals_text(t)
+    assert "1/2 SUCCEEDED" in ss.totals_text(t) and "replans 3.0 per run" in ss.totals_text(t)
 
 
 def test_dataflow_has_no_bridge_and_records(tmp_path):
