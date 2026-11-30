@@ -143,3 +143,47 @@ def test_tracer_configs_have_no_ackermann_keys():
         assert key not in files["pure_pursuit.json"]
     assert "min_vx" not in files["cmd_gate.json"]
     assert "kinematics" not in files["sim2d.json"]
+
+
+# --- U-turn keys (docs/superpowers/plans/2026-11-29-uturn.md): Ackermann-only pure_pursuit keys, the replan wiring ---
+
+UTURN_KEYS = {"cusp_dwell_s": 0.5, "cusp_tolerance": 0.03, "cusp_latch": True, "cusp_standstill_vel": 0.03,
+              "standstill_timeout_s": 2.0, "progress_heading_rad": 0.17, "replan_at_cusp": True,
+              "replan_timeout_s": 3.0, "replan_min_move_m": 0.05, "final_heading_replans": 3, "publish_phase": True}
+
+
+def test_ackermann_uturn_keys_rendered_and_tunable(tmp_path):
+    pp = render_configs(_load(tmp_path, _ackermann_doc()), load_site(SITE), {}, REPO)["pure_pursuit.json"]
+    assert {k: pp[k] for k in UTURN_KEYS} == UTURN_KEYS
+    doc = _ackermann_doc()
+    doc["modules"]["pure_pursuit"] = dict(doc["modules"].get("pure_pursuit") or {}, cusp_dwell_s=0.8,
+                                          replan_at_cusp=False, final_heading_replans=1)
+    pp = render_configs(_load(tmp_path / "b", doc), load_site(SITE), {}, REPO)["pure_pursuit.json"]
+    assert (pp["cusp_dwell_s"], pp["replan_at_cusp"], pp["final_heading_replans"]) == (0.8, False, 1)
+    doc["modules"]["pure_pursuit"]["cusp_latch"] = 1        # a number where the default is true/false
+    with pytest.raises(ProfileError, match=r"modules.pure_pursuit.cusp_latch: expected true/false"):
+        render_configs(_load(tmp_path / "c", doc), load_site(SITE), {}, REPO)
+
+
+def test_differential_rejects_uturn_keys(tmp_path):
+    files = render_configs(load_robot(TRACER), load_site(SITE), {}, REPO)
+    assert not set(UTURN_KEYS) & set(files["pure_pursuit.json"])
+    doc = _tracer_doc()
+    doc["modules"]["pure_pursuit"] = dict(doc["modules"].get("pure_pursuit") or {}, replan_at_cusp=True)
+    with pytest.raises(ProfileError, match=r"modules.pure_pursuit.replan_at_cusp: only an Ackermann robot"):
+        render_configs(_load(tmp_path, doc), load_site(SITE), {}, REPO)
+
+
+def test_replan_wiring_ackermann_only(tmp_path):
+    site = load_site(SITE)
+    ack = {n["id"]: n for n in yaml.safe_load(render_dataflow(_load(tmp_path, _ackermann_doc()), site, REPO))["nodes"]}
+    assert ack["astar_planner"]["inputs"]["replan"] == "pure_pursuit/replan"
+    assert ack["astar_planner"]["outputs"] == ["path", "costmap", "plan_info"]
+    assert ack["pure_pursuit"]["outputs"] == ["cmd_vel", "goal_status", "replan", "phase"]
+    log = ack["nav_logger"]["inputs"]
+    assert (log["replan"], log["controller_phase"], log["plan_info"]) == \
+        ("pure_pursuit/replan", "pure_pursuit/phase", "astar_planner/plan_info")
+    tr = {n["id"]: n for n in yaml.safe_load(render_dataflow(load_robot(TRACER), site, REPO))["nodes"]}
+    assert "replan" not in tr["astar_planner"]["inputs"] and tr["astar_planner"]["outputs"] == ["path", "costmap"]
+    assert tr["pure_pursuit"]["outputs"] == ["cmd_vel", "goal_status"]
+    assert not {"replan", "controller_phase", "plan_info"} & set(tr["nav_logger"]["inputs"])

@@ -483,11 +483,20 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
     }
     if nav:
         blocks["@NAV_API_NODE@"] = nav_api_node(robot, layout)
+        ackermann = robot["kinematics"]["type"] == "ackermann"
+        blocks["@PLANNER_REPLAN@"] = ("      replan: pure_pursuit/replan          # the controller's replan request "
+                                      "(at a cusp, at the goal)" if ackermann else "")
+        blocks["@NAV_LOGGER_ACKERMANN@"] = ("      replan: pure_pursuit/replan\n      controller_phase: pure_pursuit/phase\n"
+                                            "      plan_info: astar_planner/plan_info" if ackermann else "")
         chassis_d, chassis_file = drivers["chassis"]
         blocks["@CHASSIS_NODE@"] = _emit_node(_placed(layout, robot, chassis_d, _node_block(
             "chassis", chassis_d, chassis_file, chassis_id, subst)))
     inline = dict(subst)
     inline["@ROBOT_ID@"] = _scalar(robot["robot_id"])
+    if nav:
+        ackermann = robot["kinematics"]["type"] == "ackermann"
+        inline["@PP_OUTPUTS@"] = ", replan, phase" if ackermann else ""
+        inline["@PLANNER_OUTPUTS@"] = ", plan_info" if ackermann else ""
     # nav: the bare name for apps_dir tracer (its golden file), ../common/ otherwise; mapping / localization always
     # ../common/; into a workspace: absolute
     inline["@NAV_LOGGER@"] = nav_logger_path(robot) if nav else NAV_LOGGER_PATH

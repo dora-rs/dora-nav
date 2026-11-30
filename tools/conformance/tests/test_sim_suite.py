@@ -102,6 +102,28 @@ def checks(steps):
     return [s["check"] for s in steps if "check" in s]
 
 
+def test_goal_wait_by_kinematics():
+    assert ss.goal_wait_s(None) == ss.GOAL_WAIT_S == 60
+    assert ss.goal_wait_s({"kinematics": {"type": "differential"}}) == 60
+    assert ss.goal_wait_s({"kinematics": {"type": "ackermann"}}) == ss.GOAL_WAIT_ACKERMANN_S == 180
+    waits = {s["check"]: s["wait"] for s in ss.s2_steps(GARAGE, 180) if s.get("check", "").startswith("S2.goal.")}
+    assert waits == {"S2.goal.P": ("SUCCEEDED", 180), "S2.goal.P5": ("SUCCEEDED", 180)}
+    assert all(s["wait"][1] == 60 for s in ss.s2_steps(GARAGE) if s.get("check", "").startswith("S2.goal."))
+
+
+def test_sim_dataflow_replan_wiring_ackermann_only():
+    def nodes(robot):
+        return {n["id"]: n for n in ss.sim_dataflow("/dn", "/src", "/gen", "/w", "/bridge", 1, robot=robot)["nodes"]}
+    diff = nodes(None)
+    assert "replan" not in diff["astar_planner"]["inputs"]
+    assert diff["astar_planner"]["outputs"] == ["path", "costmap"]
+    assert diff["pure_pursuit"]["outputs"] == ["cmd_vel", "goal_status"]
+    ack = nodes({"robot_id": "r", "kinematics": {"type": "ackermann"}})
+    assert ack["astar_planner"]["inputs"]["replan"] == "pure_pursuit/replan"
+    assert ack["astar_planner"]["outputs"] == ["path", "costmap", "plan_info"]
+    assert ack["pure_pursuit"]["outputs"] == ["cmd_vel", "goal_status", "replan", "phase"]
+
+
 def test_step_table_two_goals():
     steps = ss.s2_steps(GARAGE)
     assert checks(steps) == ["S2.not_armed", "S2.goal.P", "S2.goal.P5", "S2.estop_cancels", "S2.arm_refused",

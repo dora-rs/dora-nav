@@ -43,6 +43,16 @@ _MODULES = {
                      "modules/planner/local_planner/pure_pursuit_dora/config/pure_pursuit_default.json"),
     "cmd_gate": ("cmd_gate.json", "modules/safety/cmd_gate_dora/config/cmd_gate_default.json"),
 }
+# Ackermann-only keys of a module: not in its robot-neutral default file (a differential robot's file stays as it
+# was), added with these values for kinematics.type ackermann before the profile's modules.<name> is merged, so an
+# Ackermann profile can tune them (a differential one naming them is an error). pure_pursuit: the cusp handling and the
+# replanning of the U-turn work (docs/superpowers/plans/2026-11-29-uturn.md; meanings in controller_params.h)
+ACKERMANN_DEFAULTS = {
+    "pure_pursuit": {"cusp_dwell_s": 0.5, "cusp_tolerance": 0.03, "cusp_latch": True, "cusp_standstill_vel": 0.03,
+                     "standstill_timeout_s": 2.0, "progress_heading_rad": 0.17, "replan_at_cusp": True,
+                     "replan_timeout_s": 3.0, "replan_min_move_m": 0.05, "final_heading_replans": 3,
+                     "publish_phase": True},
+}
 _SIM2D_DEFAULT = "modules/simulation/sim2d_dora/config/sim2d_default.json"
 _DRIVERS = {"chassis": "chassis.json", "lidar": "lidar.json", "imu": "imu.json"}   # driver kind -> file in gen/
 DRIVERS_DIR = os.path.join("robots", "_drivers")
@@ -360,6 +370,14 @@ def _render_module(name, robot, site, repo, ctx=None):
     params = _ros_params(doc, rel) if gen.endswith(".yaml") else doc
     derived = _DERIVE[name](robot, site, ctx)
     owned = [(path, field) for path, _, field in derived]
+    extra = ACKERMANN_DEFAULTS.get(name, {})
+    if robot["kinematics"]["type"] == "ackermann":
+        for key, value in extra.items():
+            params.setdefault(key, copy.deepcopy(value))
+    else:
+        for key in sorted(set(extra) & set(robot["modules"].get(name, {}))):
+            raise ProfileError("%s: modules.%s.%s: only an Ackermann robot (kinematics.type: ackermann) has this key"
+                               % (_robot_file(robot), name, key))
     _merge(params, robot["modules"].get(name, {}), owned, robot, "modules." + name, rel)
     _apply(params, derived)
     if "_comment" in doc:

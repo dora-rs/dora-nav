@@ -51,6 +51,9 @@ modules:
     path_timeout_s: 2.5
     scan_timeout_s: 1.0
     pose_timeout_s: 0.5
+  hybrid_astar:
+    change_penalty: 3.0           # fewer cusps in the 3.2 x 4.6 m site: the U-turn D from the marker 6-13 instead of
+                                  # 13-17 (docs/superpowers/plans/2026-11-29-uturn.md, step 2)
   hdl:
     ukf:
       measurement_noise:

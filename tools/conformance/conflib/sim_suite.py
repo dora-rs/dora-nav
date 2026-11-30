@@ -106,6 +106,9 @@ GATE_SETTLE_S = 2.0             # the first cmd_gate state reaches the bridge (c
 GATE_UNKNOWN_FOR_S = 10.0       # S2.not_armed: gate_unknown is tried again for this long
 ARM_SETTLE_S = 1.0              # nav_ctl arm -> the gate is armed (check_cmds.sh)
 GOAL_WAIT_S = 60                # every test_goal SUCCEEDED
+# an Ackermann robot's goal (multi-point turns, a replan at every cusp): run.py scenario's cap. dviz_cmd takes its wait
+# when the goal is sent, before the plan is known, so L2 cannot size it from the plan as scenario and live do
+GOAL_WAIT_ACKERMANN_S = 180
 CANCEL_WAIT_S = 20              # the e-stopped goal CANCELED
 ACK_WITHIN_S = 10.0             # e-stop goal: dviz_cmd started -> its ack line in sim_estop_goal.log
 ACK_POLL_S = 0.05
@@ -173,6 +176,10 @@ def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSIO
     s = lambda node: os.path.join(src, SCRIPTS[node])                      # noqa: E731
     g = lambda name: os.path.join(gen, name)                               # noqa: E731
     t50, t100 = "dora/timer/millis/50", "dora/timer/millis/100"
+    # Ackermann (as the profile's dataflow): pure_pursuit's replan requests go to the Hybrid-A* planner
+    ackermann = ((robot or {}).get("kinematics") or {}).get("type") == "ackermann"
+    replan_in = {"replan": "pure_pursuit/replan"} if ackermann else {}
+    pp_out = ["replan", "phase"] if ackermann else []
     return {"nodes": [
         {"id": "sim2d", "path": b("sim2d"), "args": g("sim2d.json"),
          "inputs": {"cmd_vel": "cmd_gate/cmd_vel", "tick": t50},
@@ -195,12 +202,12 @@ def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSIO
          "outputs": ["goal"]},
         {"id": "astar_planner", "path": b("astar_planner"), "args": g(planner_cfg),
          "inputs": {"pose": "sim2d/map_base", "goal": "goal_resume/goal", "cancel": "cmd_gate/cancel",
-                    "goal_status": "pure_pursuit/goal_status", "scan": "sim2d/scan", "tick": t100},
-         "outputs": ["path", "costmap"]},
+                    "goal_status": "pure_pursuit/goal_status", "scan": "sim2d/scan", "tick": t100, **replan_in},
+         "outputs": ["path", "costmap"] + (["plan_info"] if ackermann else [])},
         {"id": "pure_pursuit", "path": b("pure_pursuit"), "args": g("pure_pursuit.json"),
          "inputs": {"goal": "goal_resume/goal", "path": "astar_planner/path", "pose": "sim2d/map_base",
                     "cancel": "cmd_gate/cancel", "scan": "sim2d/scan", "tick": t50},
-         "outputs": ["cmd_vel", "goal_status"]},
+         "outputs": ["cmd_vel", "goal_status"] + pp_out},
         {"id": "cmd_gate", "path": b("cmd_gate"), "args": g("cmd_gate.json"),
          "inputs": {"cmd_vel": "pure_pursuit/cmd_vel", "status": "sim_mission/trust", "estop": "nav_command/estop",
                     "arm": "nav_command/arm", "cancel_request": "nav_command/cancel_request", "tick": t50},
@@ -243,7 +250,12 @@ def estop_goal(goals):
     return None
 
 
-def s2_steps(goals):
+def goal_wait_s(robot):
+    """The wait for each test_goal: GOAL_WAIT_S, GOAL_WAIT_ACKERMANN_S for an Ackermann robot."""
+    return GOAL_WAIT_ACKERMANN_S if ((robot or {}).get("kinematics") or {}).get("type") == "ackermann" else GOAL_WAIT_S
+
+
+def s2_steps(goals, goal_wait=GOAL_WAIT_S):
     """check_cmds.sh's command-safety sequence for the site's test_goals (R8); [] without goals (S2 is SKIP).
     A step: {"check", "cmd", "goal"?, "token", "want", "wait"?: (state, s), "retry_on"?, "retry_for_s"?,
     "background"?, "then"?}, {"ctl", "settle_s"}, or {"check", "fail"} (judged FAIL without sending)."""
@@ -255,7 +267,7 @@ def s2_steps(goals):
              {"ctl": "arm", "settle_s": ARM_SETTLE_S}]
     for g in goals:
         steps.append({"check": "S2.goal.%s" % g["id"], "cmd": "goal", "goal": g, "token": True, "want": "ok",
-                      "wait": ("SUCCEEDED", GOAL_WAIT_S)})
+                      "wait": ("SUCCEEDED", goal_wait)})
     eg = estop_goal(goals)
     if eg is None:
         steps.append({"check": "S2.estop_cancels",
@@ -735,7 +747,7 @@ def _rad(g):
     return math.radians(g.get("yaw_deg", 0.0))
 
 
-def _run_n1(s, goals):
+def _run_n1(s, goals, goal_wait=GOAL_WAIT_S):
     """N1 (docs/NAV_API.md) after S2, which leaves the gate e-stopped and disarmed: sends and records only."""
     rec = {"status": s.api("N1.status", "status"),
            "arm": s.api("N1.app_arm_refused", "arm"),
@@ -763,7 +775,7 @@ def _run_n1(s, goals):
     near = min(goals, key=lambda q: math.hypot(q["x"] - here.get("x", 0.0), q["y"] - here.get("y", 0.0)))
     rec["goal"] = s.api("N1.goal_status", "goal", x=near["x"], y=near["y"], yaw=_rad(near), goal_id="n1-goal")
     rec["goal_end"] = _poll(s, "N1.goal_status", lambda st: _goal_is(st, "n1-goal", ("SUCCEEDED", "ABORTED",
-                                                                                     "CANCELED")), GOAL_WAIT_S)
+                                                                                     "CANCELED")), goal_wait)
     t_estop = _now()
     rec["estop"] = s.api("N1.app_estop", "estop")
     rec["estopped"] = _poll(s, "N1.app_estop", lambda st: ((st or {}).get("gate") or {}).get("estop") is True,
@@ -859,7 +871,8 @@ def _session(s, yml, name, steps, goals=(), zenoh_token=None):
         if marks["robot_id"]["result"] is not None:
             _sleep(GATE_SETTLE_S)
             marks["s2"] = _run_s2(s, steps)
-            marks["n1"] = _run_n1(s, list(goals))
+            marks["n1"] = _run_n1(s, list(goals), max([st["wait"][1] for st in steps
+                                                       if st.get("check", "").startswith("S2.goal.")] or [GOAL_WAIT_S]))
             if zenoh_token:
                 marks["n2"] = _run_n2(s, s.robot_id, zenoh_token, list(goals))
         marks["probe"] = _finish_probe(probe)
@@ -1160,7 +1173,7 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
             cfg = mutate_bridge(cfg)
         guard_bridge(cfg)
         _write_json(os.path.join(work, "bridge_conf.json"), cfg)
-        steps = s2_steps(goals)
+        steps = s2_steps(goals, goal_wait_s(robot_d))
         # R25: the suite's own goals each add two nav/goal publishes to the 0.5 Hz resend (worker.rs on_goal /
         # on_goal_status); the replay golden had a single goal
         expect = allow_event_publishes(derive_expect(gen_cfg, SIM_WIRED), "nav/goal",
