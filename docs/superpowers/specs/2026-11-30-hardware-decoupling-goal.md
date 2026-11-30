@@ -1,6 +1,6 @@
 # Dora Nav 与硬件解耦：总目标、目标架构和验收（总纲）
 
-日期：2026-11-30。状态：**草稿第 2 版，待用户审**（第 1 版经 Codex 审查后改了：先验证外部包再移走树内、兼容范围和验收记录分开、SDK 无依赖定义成干净构建、加算法可插拔的后续里程碑）。
+日期：2026-11-30。状态：**用户已同意（第 3 版）**。第 2 版按 Codex 审查改了 R 的顺序、版本的两种用途、干净构建、算法可插拔；第 3 版加了目标目录布局（第 9 节）、车型包仓库、Tracer 包的现状。
 
 这份是重构的总纲：定义最终要达到什么、分哪几层、怎么验收、现在到哪了、还剩什么。各阶段的设计和计划（见第 7 节）都指回这里，每做完一个阶段更新第 6 节的进度表。
 
@@ -88,7 +88,7 @@
 | # | 状态 | 说明 |
 |---|---|---|
 | G1 | **部分** | 接入结构上成立（演示车、Hunter 包）。但 Hunter 上实车后核心改了 4 处（控制器、规划器、扫描自过滤、仿真），都是阿克曼类的通用能力，只对阿克曼车打开 |
-| G2 | **部分** | Hunter：用的是树内 `hunter_se`，L4 还差急停 / 解除急停；包本身只在旧核心上跑过 A′。Tracer：完整 L4 是 11-25 用树内档案做的，还不是包 |
+| G2 | **部分** | Tracer：**包 `tracer-mini-dora-node` 已在 Orin 上过完整实车 L4**（2026-11-29，核心 `fd24411`，71 PASS，`claims: 4`，Orin 会话做的），但 Orin 的部署还是树内的。Hunter：实车 D → C → B 用的是树内 `hunter_se`，L4 还差急停 / 解除急停；包本身只在旧核心 `aefa432` 上跑过 A′ |
 | G3 | **未做** | `modules/chassis/` 有 tracer、hunter、ranger、mickrobot、go2 的驱动；`robots/` 有 `tracer_mini`、`hunter_se`、`go2_mid360`、`sensor_rig_helios_wit`；Hunter 在树内和包里各一份 |
 | G4 | **部分** | 只有底盘约定和导航接口有版本。档案没有版本：Hunter 包加了 `self_filter_margin` 后，旧核心 `aefa432` 直接报 unknown field，包只能锁死一个核心提交 |
 | G5 | **未验证** | 顶层 CMake 已有 `BUILD_DRIVER`、`BUILD_CHASSIS` 开关（底盘驱动按目录发现，另有 `CHASSIS_EXCLUDE`）；没证明过的是在没有厂商 SDK、没有构建缓存的环境里关掉两项后核心能构建、参考车 L2 能过 |
@@ -128,9 +128,9 @@ G1–G8 证明的是"同一套导航栈接不同底盘"。接 Cartographer 2D、
 | 车型包（M2） | 大部分完成（C++ 模板、`new_kit --package`、工作区自启未做） | `plans/2026-11-29-robot-package-plan.md` |
 | 导航接口（M3） | 完成（C10 未定） | `plans/2026-11-29-m3-nav-api-design.md` |
 | 阿克曼实车能力（计划 5） | 完成到实车 D → C → B ×2；L4 差急停 / 解除急停（暂停） | `plans/2026-11-29-uturn.md`、`plans/2026-11-30-hunter-se-l4-report.md` |
-| R1 接口版本化 | 未开始 | — |
+| R1 接口版本化 | 进行中（2026-11-30 起） | `plans/2026-11-30-r1-interface-versioning.md` |
 | R2 包的工具链 | 部分（M2：Python 包结构已有；C++ 模板、`new_kit --package`、工作区自启未做） | — |
-| R3 导出车型包 | 部分（Hunter 包已有，配套 `1df5cae`；Tracer 未做） | — |
+| R3 导出车型包 | 大部分（Tracer 包 `tracer-mini-dora-node` 已有并过实车 L4，核心 `fd24411`；Hunter 包 `hunter-se-dora-node` 配套 `1df5cae`）；两个包都还没在同一个新核心上一起验 | — |
 | R4 外部包验收 | 未开始（Hunter 包只在旧核心 `aefa432` 上验收到 A′） | — |
 | R5 移走树内车型 | 未开始 | — |
 | R6 核心干净构建 | 未开始 | — |
@@ -151,3 +151,59 @@ G1–G8 证明的是"同一套导航栈接不同底盘"。接 Cartographer 2D、
 - 给接入者看的：`docs/INTEGRATION.md`（总入口）、`docs/ROBOT_PROFILE.md`、`docs/CHASSIS_CONTRACT.md`、`docs/ROBOT_KIT.md`、`docs/NAV_API.md`
 - Hunter：`specs/2026-11-26-hunter-se-ackermann-design.md`、`plans/2026-11-26-hunter-se-roadmap.md`、`plans/2026-11-26-hunter-se-progress.md`
 - 计划 4 和之后：`plans/2026-11-28-hunter-se-p4-boundary.md`、`plans/2026-11-29-p4-wrapup.md`、`plans/2026-11-29-robot-package-plan.md`、`plans/2026-11-29-m3-nav-api-design.md`、`plans/2026-11-29-uturn.md`、`plans/2026-11-30-hunter-se-l4-report.md`
+
+## 9. 车型包仓库和目标目录布局（用户 2026-11-30）
+
+**车型包仓库（都在 bobdingAI 下）：**
+
+| 车 | 仓库 | 现状 |
+|---|---|---|
+| Tracer Mini | `tracer-mini-dora-node`（私有） | 已有，实车 L4（Orin，`fd24411`） |
+| Hunter SE | `hunter-se-dora-node`（私有；原名 `agilex-hunter-dora-node`，已改名） | 已有，配套 `1df5cae` |
+| mickrobot | `mickrobot-nav-dora-node`（**公开**） | 空仓库；推上去的内容所有人可见，推之前和用户确认 |
+| Go2 | `go2-nav-dora-node`（私有） | 空仓库 |
+| Ranger Mini | `ranger-mini-dora-node`（私有） | 空仓库 |
+
+**时间：** Orin 上的 Tracer 部署切到包，等 R4（外部包验收）。
+
+**目标目录布局（用户给的，逐步迁移）：**
+
+```
+DORA_NAV/
+├── contracts/        # 接口版本（versions.yaml）、格式说明、一致性用例；以后放 automsgs Protobuf / gRPC
+├── modules/
+│   ├── slam/         # 2D 激光、3D 激光、视觉 SLAM
+│   ├── localization/ # 在线定位、重定位、定位健康状态
+│   ├── odometry/
+│   ├── mapping/      # Costmap2D、Grid Map 2.5D、ESDF、语义地图
+│   ├── planner/{global_planner, path_sources, local_planner}
+│   ├── perception/   # YOLO26，C++ ONNX / TensorRT
+│   ├── drivers/      # 传感器驱动（按需构建）
+│   ├── safety/       # cmd_gate、控制权、数据过期与失效处理
+│   └── interface/    # 导航接口、automsgs / gRPC 网关
+├── apps/{workflows, map_service, autoviz}
+├── profiles/{stacks, reference}
+├── integrations/{autolink, simulation, automanip}
+├── deploy/           # ARM64 / x86_64 Dockerfile 和启动入口
+├── tools/            # profile 生成器、conformance 工具
+└── docs/
+```
+
+车型代码放各自的车型包；主仓库保留参考配置和验收报告；YOLO26、NavDP、TensorRT、仿真器按需安装，基础 2D 导航可以独立部署。
+
+**现在的目录怎么对上（迁移时按这张表）：**
+
+| 现在 | 去处 | 说明 |
+|---|---|---|
+| `apps/<apps_dir>/`（生成的数据流）、`apps/common/`（开机脚本） | 生成结果进工作区（`--workspace`）；开机脚本进 `deploy/` | `apps/` 留给应用 |
+| `modules/mapping/`（hdl_graph_slam、lightning_lm、ndt） | `modules/slam/` | 名字的含义变了 |
+| `modules/planner/nav_costmap` | `modules/mapping/costmap` | |
+| `modules/simulation/sim2d_dora` | 留在核心（一致性 L2 必须用） | `integrations/simulation` 只放 Habitat、Isaac；`mujoco_mickrobot` 跟 mickrobot 包走 |
+| `modules/chassis/*` | 各自的车型包 | R5 |
+| `robots/_drivers/<传感器>.yaml` | 跟着驱动（`modules/drivers/<x>/`） | 底盘驱动描述进车型包 |
+| `robots/ref_ackermann`、`sites/sim_box_*` | `profiles/reference/` | 车型档案和场地进车型包 |
+| `msg/` | `contracts/` | |
+| `modules/visualization/rerun_*` | `apps/autoviz` 或工具 | 待定 |
+| `tests/golden`、`third_party/` | 待定 | |
+
+**迁移时机：** 新东西直接放新目录；`contracts/` 从 R1 开始用。现有模块等 R4 通过后按阶段挪，因为 Orin 上的 Tracer 开机自启、golden 和各种路径都指着现在的位置。换 Protobuf / gRPC 编码是单独的决定，不在 R1–R8 里。
