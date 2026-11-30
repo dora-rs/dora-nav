@@ -2,7 +2,7 @@
 
 本文是 Dora Nav 模块机制的总览，版本 **v1**，日期 2026-11-29。设计依据：`docs/superpowers/specs/2026-11-29-nav-modules-design.md`。
 
-核心是一个装配导航模块的运行时：核心管导航任务、模块之间的接线、控制权和安全；定位、障碍物、路径来源、跟踪器、传感器都是模块。每类模块实现一份契约，由机器人档案选择，由渲染器按描述接线。加一个新模块，是写一份描述、在档案里选它，不是改核心模板。模块可以放在核心里，也可以放在树外的包里，和底盘包一样。
+核心是一个装配导航模块的运行时：核心管导航任务、模块之间的接线、控制权和安全；定位、障碍物、路径来源、跟踪器、传感器都是模块。每类模块实现一份契约，由机器人档案选择，由渲染器按描述接线。加一个新模块，是写一份描述、在档案里选它：数据流和每个节点的配置都由渲染器按描述装配，没有核心模板可改。模块可以放在核心里，也可以放在树外的包里，和底盘包一样（可以同时用几个包，见 `docs/INTEGRATION.md` 第 9 节）。
 
 相关文档：
 
@@ -116,38 +116,41 @@
 
 ## 模块描述
 
-模块描述放在 `modules/_catalog/<模块名>.yaml`（核心），或者包里的同样位置，由 `dora_nav_package.yaml` 的 `provides: modules:` 列出。旧的 `robots/_drivers/<名字>.yaml` 照样作为模块描述读进来（"旧驱动描述的兼容"一节）。查找顺序：先包，后核心，同名报错。
+模块描述放在 `modules/_catalog/<模块名>.yaml`（核心），或者包里的同样位置，由 `dora_nav_package.yaml` 的 `provides: modules:` 列出（列了却没有这个文件报错，有文件没列警告）。旧的 `robots/_drivers/<名字>.yaml` 照样作为模块描述读进来（"旧驱动描述的兼容"一节），新格式的传感器描述也放在那里。查找顺序：按 `--package` 给出的顺序先查各个包，最后查核心；同一个名字出现在两个地方（两个包，或者包和核心）报错，列出全部位置，不会悄悄选一个。
 
 ### 字段
 
 | 字段 | 必填 | 含义 |
 |---|---|---|
 | `module` | 是 | 名字，包内唯一，不能和核心重名 |
-| `role` | 是 | 上面角色表里的一个；`also` 列出它还能当的角色 |
+| `role` | 是 | 上面角色表里的一个（骨干角色只有核心的描述能写） |
+| `also` | 否 | 它还能当的角色清单；`pipeline` 选它当那个角色时也认 |
+| `kind` | 只有 `sensor` | 传感器的种类，即槽位名：`lidar3d`、`lidar2d`、`imu`、`camera`。别的角色写了报错 |
 | `contract` | 按角色 | 实现的契约版本，键由角色定：`localization`、`mapper` 写 `{localization: N}`，`obstacle`、`sensor` 写 `{sensor: N}`，`chassis` 写 `{chassis: N}`，必填，键写错报错。`path_source`、`tracker`、`world_model` 还没有契约，不写或写 `{}`。骨干不写。版本要在核心支持的范围内 |
 | `flows` | 是 | 参与哪些流程（nav、mapping、localization） |
 | `requires` | 否 | 需要的传感器槽位（`slots`）、场地资源（`site`：列表对所有流程，或按流程写 `{nav: […], localization: […]}`，没写的流程不需要；资源是 `pcd`、`grid_yaml` 或某个 `bundles` 声明的类型） |
+| `writes_maps` | 否 | 建图器结束时写出的地图类型清单（`pcd`、`pbstream`、`grid_yaml`…），见 `LOCALIZATION_CONTRACT.md` 的"建图"一节 |
 | `bundles` | 否 | 版本化地图包：`{<资源类型>: {files: [文件名…], provides: {grid_yaml: <文件名>}}}`。场地写 `map: {<资源类型>: <地图目录>/current}`；渲染器解析一次 `current`、核对清单（`bundle`、`bundle_version: 1`、每个文件的 sha256 和大小），占位符 `@MAP_<类型大写，. 和 - 换成 _>@` 取版本目录的绝对路径。`provides.grid_yaml` 指的文件在场地没写 `map.grid_yaml` 时当作栅格地图。核心代码不认任何具体的类型名 |
 | `provides` | 是 | 角色端口 → `{from: 节点/输出, type: 具体类型}`；一个输出可以同时是好几个端口 |
 | `observe` | 否 | 黑匣子要额外记录的输出：`{<黑匣子的输入名>: <节点/输出或提供的端口>}`；带条件的写成 `{from: …, when: …}`（"运动学条件"一节） |
-| `nodes` | 是 | 节点块，键和模板里的节点块一样；外部输入写成 `{port: <角色端口或传感器槽位>, accepts: [具体类型…], queue_size?, optional?, flows?, when?}`；带条件的输出写成 `{name: <输出>, when: …}` |
-| `config` | 否 | 每个调参名字一项：`node`、`gen`、`default`、`from_profile`、`required_params`、`extra_defaults`（带条件的额外默认值，"运动学条件"一节），再加 `derive`（引用核心有名字的派生函数）。整个文件由核心生成的配置写 `build: <名字>` 代替 `default`（现有：`cloud_to_scan`，见 `derive.py` 的 `BUILDS`），不带参数 |
+| `nodes` | 是 | 节点块，键和数据流里的节点块一样：`id`、`path`、`restart_policy`、`restart_delay`、`max_restart_delay`、`args`、`env`、`inputs`、`outputs`。输入有三种写法：节点之间的连线写 `<节点>/<输出>`，或 `{source: <节点>/<输出>, queue_size?, when?}`；外部输入写成 `{port: <角色端口或传感器槽位>, accepts: [具体类型…], queue_size?, optional?, flows?, when?}`（`optional: true` 的端口没有生产者时这个输入不连；`flows` 限定在哪些流程里连）。带条件的输出写成 `{name: <输出>, when: …}` |
+| `config` | 否 | 每个调参名字一项：`node`（描述里的节点 id）、`gen`（写进 `gen/` 的文件名）、`default`（中性默认配置，相对提供它的根）、`from_profile`（`配置里的路径: 档案字段`）、`required_params`（传感器实例的 `params` 必须有的键）、`extra_defaults`（带条件的额外默认值，"运动学条件"一节），再加 `derive`（引用核心有名字的派生函数，见"派生函数"一节）。`default` 和 `build` 二选一：整个文件由核心生成的配置写 `build: <名字>`（现有：`cloud_to_scan`，见 `derive.py` 的 `BUILDS`），不带参数 |
 | `double` / `replay` | 按角色 | 一致性测试用的替身或回放数据 |
 | `fixed` | 否 | `true` / `false`；只有核心的骨干模块（`spine.*`）写 `fixed: true`，包里的模块不能写 |
 | `sim` | 否 | 在 L2 里能不能跑：`{slots: [lidar2d], odom: true}`；没有这一项就用 `sim_truth` |
 
-**占位符：** `@GEN@`、`@ROBOT_ID@`、`@MAP_<资源>@`、`@FLOW_MODE@`、`@MAP_OUT@`、`@MAP_ORIGIN@`，以及模板里已有的那些。由渲染器填写。
+**占位符：** 见下面"占位符"一节。
 
 **节点路径：** 树内的描述写相对 `apps/<apps_dir>/` 的路径；包里的描述写相对包根的路径，渲染时在工作区里写成绝对路径，规则和底盘包相同。
 
-**派生（`derive`）：** 有名字的、可以引用的函数，比如 `footprint_stop_zone`、`lio_imu_extrinsics`、`map_pcd`、`grid_yaml`、`lidar_initial_pose`、`lidar_to_base`、`sensor_mount`、`sensor_params`（全表见 `tools/profile/profile_lib/derive.py` 的 `DERIVES`）。包不能往核心里加 Python 派生代码，但可以引用核心提供的这些，也可以用 `from_profile` 直接取档案字段。
+**派生（`derive`）：** 有名字的、可以引用的函数，全表见下面"派生函数"一节（`tools/profile/profile_lib/derive.py` 的 `DERIVES`）。包不能往核心里加 Python 派生代码，但可以引用核心提供的这些，也可以用 `from_profile` 直接取档案字段。
 
 **按槽位取值：** 和传感器有关的值一律按槽位取。
 
 - 模块描述里不许直接写 `sensors.<实例名>.…` 这种路径。要外参、参数时，用按槽位的派生：`sensor_mount(slot)`、`sensor_params(slot)`、`lio_imu_extrinsics(lidar_slot, imu_slot)`、`lidar_initial_pose(slot)`、`lidar_to_base(slot)`。它们取的是这个槽位实际绑定的那个实例的值。
 - 所以槽位通过 `pipeline.bindings` 换绑到另一个实例时，扫描和外参一起换过去。
 
-**`self.*`：** 新格式的驱动描述引用自己实例的字段，写 `self.mount`、`self.params.port`。旧格式的驱动描述照今天写死 `sensors.lidar.…`，因为旧档案里那个实例就叫 `lidar`，仍然对。
+**`@SELF@` 和 `self.*`：** 新格式的传感器描述（`role: sensor`）可以被档案里的好几个实例用，所以它用 `@SELF@` 代表实例名，用 `self.<字段>` 引用自己实例在档案里的字段。渲染时 `@SELF@` 换成实例名（节点 id、`args`、`env`、`provides`、`config` 的 `node` 和 `gen`），`config` 里 `from_profile` 和 `derive` 参数中的 `self.mount`、`self.params.port` 换成 `sensors.<实例>.mount`、`sensors.<实例>.params.port`。别的角色写 `@SELF@` 报错；节点 id 由 `@SELF@` 构成时，由档案的实例名决定。旧格式的驱动描述照今天写死 `sensors.lidar.…`，因为旧档案里那个实例就叫 `lidar`，仍然对。
 
 **配置项的键（决定 4）：** `config` 的键是调参名字，每项写明 `node:` 和 `gen:`。比如 `hybrid_astar: {node: astar_planner, gen: hybrid_astar.json, ...}`：节点 id 照今天叫 `astar_planner`，档案里调参写 `modules.hybrid_astar`。
 
@@ -158,7 +161,59 @@
   - 由档案拥有的物理参数不能调：凡是 `derive` 或 `from_profile` 写的键（车体轮廓、停车区、速度上限、外参、地图、网络……），调它就报错，信息是 `… is derived from the profile; set <字段> instead`。
 - 合并顺序：`default ← modules.<名字>（只有可调的键）← derive / from_profile（最后写，覆盖一切）`。
 - 单元测试：对每个核心模块描述，试着在 `modules.*` 里调它派生的每个键，都必须被拒绝。
+- 调参名字是 `config` 的键（有 `default` 的那些）。写了一个既不是这个机器人选中的模块的调参名、也不是 `modules.sim2d` 的名字，报 `<档案>: modules.<名字>: unknown module (known: …)`，括号里只列这个机器人用得上的调参名（另一种运动学的规划器的名字，则指出该写哪个）。
+- **一个调参名对这个模块的所有实例都生效。** 同一份传感器描述被两个实例用时，`modules.<调参名>` 同时调两个实例的配置（配置文件按 `@SELF@` 各写一份，调参的部分一样）。要两个实例调得不同，写成两份描述。
 - `modules.sim2d` 不是模块的调参，是 2D 仿真的真实度（`schema.SIM2D_SPEC`），原样写进 `gen/sim2d.json`；装配器不把它当调参（`schema.NOT_MODULE_TUNINGS`）。
+
+### 占位符
+
+描述里的路径、`args`、`env` 和 `config.gen` 可以写下面这些占位符，由渲染器填写（`assemble.py`、`modules.py`）。
+
+| 占位符 | 值 |
+|---|---|
+| `@GEN@` | 配置目录 `gen`（相对数据流所在目录） |
+| `@ROBOT_ID@` | 档案的 `robot_id` |
+| `@NAV_LOGGER@` | 黑匣子脚本的路径（骨干的黑匣子用） |
+| `@FLOW_MODE@` | 正在渲染的流程名：`nav`、`mapping` 或 `localization` |
+| `@MAP_OUT@` | mapping 流程：`--map-dir` 的目录（建图器把地图写到这里）；别的流程是空串 |
+| `@MAP_ORIGIN@` | `x,y,yaw_deg`：建图开始的位姿在新地图坐标系里的值，来自 `render.py --flow mapping --map-origin X,Y,YAW_DEG`（米、度），不给就是 `0,0,0`。`--map-origin` 只给 mapping 流程；别的流程带它报错。描述里没有用 `@MAP_ORIGIN@` 的建图器（旧的建图描述就是）不理会它 |
+| `@MAP_PCD@` | 场地的 `map.pcd`（场地写了才有；mapping 流程没有场地） |
+| `@MAP_<类型>@` | 场地里 `bundles` 声明的资源类型的地图包：已核对过的版本目录的绝对路径。`<类型>` 是资源类型大写，`.` 和 `-` 换成 `_`（`bundles.py` 的 `placeholder`）。在这个模块不需要它的流程里（`requires.site` 对该流程没写它，以及 mapping 流程）是空串 |
+| `@SELF@` | 传感器实例的名字（只有 `role: sensor` 的描述能写，见上） |
+| `@LIDAR@`、`@IMU@`、`@CHASSIS@` | 旧格式驱动描述的节点块里：雷达、IMU（没有单独 IMU 时是雷达的 id）和底盘节点的 id |
+
+写了渲染器不认的占位符，报 `unknown placeholder @…@ (known: …)`，不会原样留在数据流里。`@PORT:<端口>@` 不是描述里的占位符，是 Studio 桥配置里的（"Studio 桥按角色端口取来源"一节）。
+
+### 派生函数
+
+`config.<调参名>.derive` 的每一项写一个名字，带参数时写成 `{名字: {参数…}}`；参数必须是下表列的，一个也不能少。`key`、`*_key` 是配置文件里的键路径（一个名字或名字的列表）。
+
+| 名字 | 参数 | 写进配置的值 |
+|---|---|---|
+| `map_pcd` | `key` | 场地的 `map.pcd` |
+| `grid_yaml` | `key` | 场地的 `map.grid_yaml`；没写时是地图包的 `provides.grid_yaml` 指的文件 |
+| `lidar_initial_pose` | `key`、`slot` | 槽位绑的传感器在地图里的初始位姿：场地 `start_pose` 复合它的 `mount` |
+| `lidar_to_base` | `key`、`slot` | 槽位绑的传感器到 `base_footprint` 的变换（`mount` 的逆） |
+| `imu_accel_unit` | `key`、`slot` | IMU 的加速度单位：槽位绑的是独立 IMU 时取它的 `accel_unit`，是雷达内置 IMU 时取雷达的 `imu_accel_unit` |
+| `point_format` | `key`、`slot` | 槽位绑的雷达驱动声明的 `point_format` |
+| `super_lio_point_format` | `key` | 同上，但 MID360 是节点的默认，所以去掉这个键 |
+| `lio_imu_extrinsics` | `lidar_imu_key`、`odom_robo_key`、`lidar_slot`、`imu_slot` | super_lio 要的两组外参：雷达到 IMU（平移加按列写的旋转）和 IMU 在 `base_footprint` 下的位姿（平移加度） |
+| `sensor_mount` | `slot`、`key` | 槽位绑的实例的 `mount` |
+| `sensor_params` | `slot`、`key` | 槽位绑的实例的 `params` |
+| `footprint` | `key` | `base.footprint` |
+| `footprint_stop_zone` | `key` | 轮廓外扩 `stop_zone_margin` |
+| `footprint_plan_zone` | `key` | 轮廓外扩 `stop_zone_margin + plan_clearance` |
+| `min_turning_radius` | `key` | `kinematics.min_turning_radius` |
+| `allow_reverse` | `key` | `kinematics.max_reverse > 0` |
+| `reverse_cap` | `key` | `-max_reverse`；差速车 `max_reverse` 为 0 时不写 |
+| `kinematics` | `key`、`from` | `kinematics.<from>` 的值（`from` 可以是 `rotate_to_heading.min_angle` 这样的路径） |
+| `ackermann_rpp` | 无 | 阿克曼车的跟踪器那一组键（倒车、最大曲率、不原地转）；差速车什么也不写 |
+| `mapping_save` | `dir_key` | mapping 流程：建图器保存地图的目录（`--map-dir`）和固定的保存选项 |
+| `owned` | `key`、`field` | 不写值，只把这个键标成"由档案的 `field` 决定"，档案里不许调它 |
+| `remove` | `key`、`field` | 从默认配置里去掉这个键，也标成由档案决定 |
+| `port_wired` | `port`、`key` | 真或假：这个角色端口在**正在渲染的流程**里有没有生产者。是模块给可选输入的开关，比如有 `chassis.odom` 才打开 `use_odom`。端口表是这个流程自己的：nav 渲染读 nav 流程的，localization 渲染读 localization 流程的，mapping 读 mapping 流程的。（localization 渲染的配置是 nav 和 localization 两个流程的模块的并集，端口表读的是 localization 流程的，所以只在 nav 流程里有生产者的端口，在那里算作没接。）核心目录里现在没有模块用它 |
+
+槽位没有绑传感器、或者传感器的条目里缺这个字段，渲染报错，写明哪个文件、哪个字段。
 
 ### 运动学条件（`when`）
 
@@ -198,7 +253,7 @@
 
 ### 例：`lio3d_hdl`
 
-今天的 3D 定位链写成一个多节点模块。节点 id、顺序、每个键都和今天的模板一样：
+今天的 3D 定位链写成一个多节点模块。节点 id、顺序、每个键都和以前模板渲染出的数据流一样：
 
 ```yaml
 module: lio3d_hdl
@@ -232,6 +287,27 @@ nodes:
     # ...
 ```
 
+## 只听的底盘
+
+localization 和 mapping 流程本来没有底盘（车由遥控器开）。选中的模块有一个输入读 `chassis.odom`（包括 `optional: true` 的）时，这个流程里多一个底盘节点，但只听：
+
+- 底盘节点只保留 `dora/` 开头的输入（定时器）；`cmd_vel`、`arm`、`estop` 都没有来源，没有谁给它命令，也没有谁武装它。输出不变，所以 `chassis.odom` 和 `chassis.state` 照常。
+- 底盘的配置 `chassis.json` 在 nav 和 localization 渲染里照常写；mapping 渲染平时只写建图器的配置，有只听的底盘时也写底盘的 `chassis.json`（节点读它）。
+- 没有模块读 `chassis.odom` 的流程（核心目录里的模块都不读）没有底盘节点，数据流和以前一样。
+- L0 `static.safety_wiring` 对这两个流程检查：底盘节点的输入除了定时器没有别的，没有 `cmd_vel`、`arm`、`estop` 的来源。
+
+## Studio 桥按角色端口取来源
+
+渲染 nav 流程时（不是 `--configs-only`）多写一个 `gen/ports.json`：
+
+```json
+{"ports": {"<角色端口>": "<节点>/<输出>", ...}, "chassis": "<底盘节点 id>"}
+```
+
+它是装配器接这个数据流用的端口表（角色端口和传感器槽位端口，`sensor.<槽位>.<输出>`），一个端口一个生产者。Studio 桥的叠加 `apps/common/viz_bridge.yml.in` 不写死节点名，输入的来源写成 `@PORT:<角色端口>@`；可选的写 `@PORT?:<角色端口>@`，没有生产者时整行去掉，`@PORT:…@` 没有生产者就拒绝（`apps/common/viz_overlay.py`）。`@CHASSIS@` 是 `gen/ports.json` 里的底盘节点 id。
+
+**升级注意：** 在这之前渲染出来的 `gen/` 没有 `ports.json`。`viz_overlay.py` 对它报错（"port table not found … run tools/profile/render.py again"），开机脚本 `autostart.sh` 就退回启动不带 Studio 桥的纯数据流。重新渲染一次就好。
+
 ## 旧驱动描述的兼容
 
 `robots/_drivers/*.yaml` 照样读，按下面的规则当成模块：
@@ -242,7 +318,31 @@ nodes:
 | lidar | `sensor`，种类 lidar3d | 实例的 `cloud`，类型 `cloud.<point_format>/v1`；输出里有 imu 的，再提供 `imu`（`imu/v1`），可以供 `imu` 槽位用 |
 | imu | `sensor`，种类 imu | 实例的 `imu`（`imu/v1`） |
 
-`node.id` 和占位符的规则照今天。所以 Hunter 包、Tracer 包一个字不改。新写的驱动用新格式，比如 `role: sensor`、`kind: lidar2d`。
+`node.id` 和占位符的规则照今天。所以 Hunter 包、Tracer 包一个字不改。新写的驱动用新格式，比如 `role: sensor`、`kind: lidar2d`（顶层有 `module:` 键的文件就是新格式，放在 `robots/_drivers/`，由档案的 `sensors.<名字>.driver` 选；旧格式只有 `sensors.lidar` 和 `sensors.imu` 能用）。
+
+旧格式的底盘描述有一个可选字段 `odom_type`：`odom.wheel/v1`（默认）或 `odom.wheel/v2`（多一个 `header.stamp_mono`），决定 `chassis.odom` 的类型。输出 odom 的 2D 变体底盘要声明 v2。
+
+新格式的传感器描述例子（2D 雷达，一个实例）：
+
+```yaml
+module: lidar2d_example
+role: sensor
+kind: lidar2d
+contract: {sensor: 1}
+flows: [nav, localization, mapping]
+provides:
+  scan: {from: "@SELF@/scan", type: scan.sensor/v1}
+nodes:
+  - id: "@SELF@"
+    path: build/example/lidar_node          # 相对提供它的包的根
+    args: "@GEN@/@SELF@.json"
+    outputs: [scan]
+config:
+  lidar: {node: "@SELF@", gen: "@SELF@.json", default: drivers/example/default.json,
+          from_profile: {port: self.params.port}, required_params: [port]}
+```
+
+档案里 `sensors: {front: {driver: lidar2d_example, mount: {…}, params: {port: /dev/ttyUSB0}}}`，节点 id 和配置文件就是 `front`、`front.json`。
 
 ## 传感器槽位和 IMU 规则
 
@@ -250,7 +350,7 @@ nodes:
 
 | 槽位 | 绑定规则 |
 |---|---|
-| `lidar3d`、`lidar2d`、`camera`… | 档案里这个种类只有一个，就绑它。有好几个时，必须在 `pipeline.bindings` 里写明：`{<模块>.<槽位>: <传感器名>}`。 |
+| `lidar3d`、`lidar2d`、`camera`… | 档案里这个种类只有一个，就绑它。有好几个时，必须在 `pipeline.bindings` 里写明：`{<模块>.<槽位>: <传感器名>}`；一条只对写的那个模块有效，不会绑到别的模块的槽位。 |
 | `imu` | 有单独的 IMU（档案里 kind 是 imu 的传感器）就用它；没有，就用已绑定的 3D 雷达的内置 IMU。外参随之而定：用单独 IMU 时取它的 `mount`，用内置 IMU 时取雷达的 `imu_in_lidar`。外参由核心派生函数交给消费者，比如 super_lio 的 `lio_imu_extrinsics`、hdl 的 `lidar_to_base`。 |
 
 - 旧的驱动描述按上一节变成实例：`lidar` 实例提供 `cloud`，输出里有 imu 的再提供 `imu`。
@@ -261,9 +361,10 @@ nodes:
 
 L0 对模块的新增检查（编号用于报告）：
 
-- `static.modules`：每个选中的模块描述合乎格式，`contract` 版本核心支持，`requires` 满足。
-- `static.types`：接线按类型对得上。
-- `static.safety_wiring`：上面的安全规则。
+- `static.modules`：每个选中的模块描述合乎格式，`contract` 版本核心支持，需要的槽位都绑了，场地给了 `requires.site` 要的资源（三个流程都查）。
+- `static.types`：三个流程里每个端口输入都接得上、输出的类型在输入的 `accepts` 里。
+- `static.safety_wiring`：上面的安全规则，三个流程都渲染一遍；localization 和 mapping 流程里的底盘（有的话）只听（"只听的底盘"一节）。
+- `static.map_bundle`：场地给了某个选中模块声明的资源类型的地图包时，`current` 能解析到一个版本，清单和每个文件的 sha256、大小都对得上；没有地图包就通过，写"没有地图包"。
 - `static.no_ros`：渲染出来的每个节点二进制的 `ldd` 结果和 RPATH / RUNPATH 里没有 `/opt/ros`；Python 节点不 import `rclpy` 或 `rospy`；节点环境里没有 `ROS_*` / `AMENT_*` 变量；包的编译缓存（`CMakeCache.txt`）不引用 `/opt/ros`。
 
 定位模块的回放检查见 `LOCALIZATION_CONTRACT.md`。
