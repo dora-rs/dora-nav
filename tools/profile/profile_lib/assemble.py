@@ -36,6 +36,7 @@ from .derive import BUILDS, run_derive
 from .render_configs import (_PLANNERS, _apply, _comment, _merge, _parse_cfg_path, _read,
                              _render_driver, _render_sim2d, _robot_file, _ros_params,
                              check_abs_dir, check_imu_source, check_point_format, planner_for)
+from .bundles import placeholder, resolve_site
 from .render_dataflow import (DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN_DIR, ID_RE, NAME_RE, NAV_LOGGER_PATH, NODE_KEYS,
                               _absolute_template_line, _check_graph, _driver, _emit_node, _fill, _node_block, _placed,
                               _scalar, _site_file, check_names, load_drivers, nav_api_node, nav_log_dir, nav_logger_env,
@@ -299,9 +300,11 @@ def _ctx_drivers(instances):
     return out
 
 
-def _ctx(robot, site, flow, map_dir, bindings, instances):
+def _ctx(robot, site, flow, map_dir, bindings, instances, res=None):
+    """res: bundles.resolve_site's result (the pinned map bundles; grid_yaml from the site or its bundle)."""
+    res = res or {}
     return {"robot": robot, "site": site, "flow": flow, "bindings": bindings, "drivers": _ctx_drivers(instances),
-            "map_dir": map_dir}
+            "map_dir": map_dir, "resources": res.get("resources", {}), "grid_yaml": res.get("grid_yaml")}
 
 
 def legacy_ctx(robot, site, layout, flow="nav", map_dir=None):
@@ -627,8 +630,8 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
             raise ProfileError("--site: a mapping render has no site")
         check_abs_dir(map_dir, "--map-dir")
     else:
-        pcd = site["map"]["pcd"]
-        if "\n" in pcd:
+        pcd = site["map"].get("pcd")        # only the modules that require it need one (checked below)
+        if pcd is not None and "\n" in pcd:
             raise ProfileError("%s: map.pcd: expected a one-line path" % _site_file(site))
         if log_dir is not None:
             check_abs_dir(log_dir, "--log-dir")
@@ -667,6 +670,7 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
         chassis_m = _chassis_module(layout, chassis_d, chassis_file, chassis_id, chosen, flow)
         modules.append(chassis_m)
     sensors = {k: m for k, m in instances.items() if flow in m["flows"]}
+    res = resolve_site(site, site and _site_file(site), modules + list(sensors.values()), flow)
     ports = collect_ports(modules, sensors, {s: i for s, i in bindings.items() if i in sensors})
 
     def ports_of(m):
@@ -685,7 +689,9 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
     if flow == "mapping":
         log_env = os.path.join(map_dir, "log")
     else:
-        dsubst["@MAP_PCD@"] = pcd
+        if pcd is not None:
+            dsubst["@MAP_PCD@"] = pcd
+        dsubst.update({placeholder(t): d for t, d in res["resources"].items()})     # the pinned map bundles
         d = log_dir or nav_log_dir(robot)
         log_env = d if nav_logger_env(d) else None
 
@@ -850,6 +856,7 @@ def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=
     cfg_flow = "mapping" if mapping else "nav"       # localization renders the nav flow's configs, as today
     chosen = _select(layout, robot, cfg_flow, pipeline, bindings, types, instances)
     sensors = [("sensor", m) for m in instances.values() if not m.get("_legacy") and cfg_flow in m["flows"]]
+    res = resolve_site(site, site and _site_file(site), [m for _, m in chosen + sensors], flow)
     if not mapping:          # the mapping render reads only the mapper's tuning, as today
         _check_tuning_names(robot, chosen + sensors)
     files, by = {}, {}
@@ -860,7 +867,7 @@ def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=
         files[gen], by[gen] = doc, where
 
     for _, m in chosen + sensors:
-        ctx = _ctx(robot, site, flow, map_dir, m.get("_bindings", bindings), instances)
+        ctx = _ctx(robot, site, flow, map_dir, m.get("_bindings", bindings), instances, res)
         for key, e in (m.get("config") or {}).items():
             where = "%s: config.%s" % (m["_file"], key)
             add(*_entry_config(m, key, e, ctx, robot, site, where), where)
@@ -872,9 +879,24 @@ def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=
         if gen:
             add(gen, doc, "%s: %s (%s)" % (_robot_file(robot), field, name))
     if not mapping:
-        sim = _render_sim2d(robot, site, files.get("chassis.json"), layout, _sim_bindings(bindings, chosen))
+        sim = _render_sim2d(robot, site, files.get("chassis.json"), layout, _sim_bindings(bindings, chosen),
+                            res["grid_yaml"])
         add("sim2d.json", sim, "sim2d")
     return files
+
+
+def site_grid_yaml(robot, site, repo, pipeline=None):
+    """The grid map's yaml file for the nav flow: the site's own map.grid_yaml, else the file a map bundle of the
+    chosen modules provides (the bundle is pinned in the site, bundles.resolve_site); None when neither."""
+    if site.get("map", {}).get("grid_yaml") is not None:
+        return site["map"]["grid_yaml"]
+    layout = as_layout(repo)
+    types = load_types(layout.roots())
+    pipeline = _pipeline_of(robot, pipeline)
+    instances, bindings = instances_and_bindings(robot, layout, types, pipeline)
+    chosen = _select(layout, robot, "nav", pipeline, bindings, types, instances)
+    mods = [m for _, m in chosen] + [m for m in instances.values() if not m.get("_legacy") and "nav" in m["flows"]]
+    return resolve_site(site, _site_file(site), mods, "nav")["grid_yaml"]
 
 
 def _sim_bindings(bindings, chosen):

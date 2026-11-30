@@ -164,6 +164,12 @@ class _PoseNode:
         self.required, self.default_identity = required, default_identity
 
 
+class _OpenTable:
+    """A table with named keys (validated by `named`) and any other key a resource type: a string value."""
+    def __init__(self, named):
+        self.named = named
+
+
 class _Optional:
     """A section that may be left out: None when absent, else validated against `spec`."""
     def __init__(self, spec):
@@ -178,6 +184,7 @@ def _port(v):
 
 # the roles a profile's pipeline: chooses a module for (nav modules P1b; assemble.default_pipeline gives the rest)
 PIPELINE_ROLES = ("localization", "mapper", "obstacle", "path_source", "tracker")
+MAP_TYPE_RE = re.compile(r"[a-z][a-z0-9_.-]*")      # a site resource type (map.<type>): becomes @MAP_<TYPE>@
 SENSOR_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")   # an instance name becomes a node id (@SELF@) and a file name
 
 
@@ -391,10 +398,12 @@ STUDIO_MODEL_SPEC = {
 
 SITE_SPEC = {
     "site": Field(string, required=True),
-    "map": {
-        "pcd": Field(string, required=True),
-        "grid_yaml": Field(string, required=True),
-    },
+    # the site's resource table: pcd / grid_yaml (the legacy files) and any resource type a module description
+    # declares (a versioned map bundle: <map dir>/current); each is needed only when a selected module requires it
+    "map": _OpenTable({
+        "pcd": Field(string),
+        "grid_yaml": Field(string),
+    }),
     "start_pose": {
         "x": Field(_num, required=True),
         "y": Field(_num, required=True),
@@ -472,6 +481,22 @@ def _validate(spec, value, path, fail, open_ended=False):
                 if not isinstance(entry, dict):
                     fail(q, "expected a mapping {driver, mount, params}, got %r" % (entry,))
                 out[key][name] = _validate(node.generic, entry, q, fail)
+        elif isinstance(node, _OpenTable):
+            sub = value.get(key) if present else None
+            if sub is None:
+                sub = {}
+            if not isinstance(sub, dict):
+                fail(p, "expected a mapping of resources by type, got %r" % (sub,))
+            out[key] = _validate(node.named, {k: x for k, x in sub.items() if k in node.named}, p, fail)
+            for name, entry in sub.items():
+                if name in node.named:
+                    continue
+                q = _join(p, str(name))
+                if not isinstance(name, str) or not MAP_TYPE_RE.fullmatch(name):
+                    fail(q, "not a resource type: lower-case letters, digits, _ . - (it becomes @MAP_<TYPE>@)")
+                if not isinstance(entry, str) or not entry:
+                    fail(q, "expected a path (a bundle's <map dir>/current), got %r" % (entry,))
+                out[key][name] = entry
         elif isinstance(node, _Optional):
             if not present or value[key] is None:
                 out[key] = None
@@ -628,13 +653,12 @@ def load_robot(path):
 
 
 def load_site(path):
-    """The site. map.pcd / map.grid_yaml: absolute, or relative to the site's own directory (sites/<site>/); a relative
+    """The site. map.<resource> (pcd, grid_yaml, a bundle's <dir>/current): absolute, or relative to the site's own directory (sites/<site>/); a relative
     one is made absolute here, so every consumer (renderer, conformance, Studio bridge) gets an absolute path (the
     nodes run in apps/<apps_dir>/, where a relative path would resolve to the wrong place)."""
     s, fail = _load(path, SITE_SPEC)
     here = os.path.dirname(os.path.abspath(str(path)))
-    for key in ("pcd", "grid_yaml"):
-        v = s["map"][key]
+    for key, v in list(s["map"].items()):
         if not os.path.isabs(v):
             if v.startswith("~") or "\n" in v:
                 fail("map." + key, "expected an absolute path or one relative to the site directory, got %r" % v)

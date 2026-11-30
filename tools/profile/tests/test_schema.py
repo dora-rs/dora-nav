@@ -146,9 +146,16 @@ start_pose: {x: -0.06, y: 0.015, yaw_deg: 4.4}
     s = load_site(p)
     assert s["start_pose"] == {"x": -0.06, "y": 0.015, "yaw_deg": 4.4}
     p2 = write(tmp_path, "site: g\nmap: {pcd: a}\nstart_pose: {x: 0, y: 0, yaw_deg: 0}\n", "s2.yaml")
-    with pytest.raises(ProfileError) as e:
-        load_site(p2)
-    assert "map.grid_yaml" in str(e.value)
+    # P1b Task 3: a site's map is a resource table; neither pcd nor grid_yaml is required at load (a module that
+    # needs one says so when it is rendered), any other key is a resource type with a path
+    assert load_site(p2)["map"] == {"pcd": os.path.join(str(tmp_path), "a")}
+    p3 = write(tmp_path, "site: g\nmap: {some.map-v2: maps/current}\nstart_pose: {x: 0, y: 0}\n", "s3.yaml")
+    assert load_site(p3)["map"] == {"some.map-v2": os.path.join(str(tmp_path), "maps", "current")}
+    for bad, field in (("{Bad: x}", "map.Bad"), ("{ok: 3}", "map.ok"), ("{pcd: 3}", "map.pcd"), ("[a]", "map")):
+        p4 = write(tmp_path, "site: g\nmap: %s\nstart_pose: {x: 0, y: 0}\n" % bad, "s4.yaml")
+        with pytest.raises(ProfileError) as e:
+            load_site(p4)
+        assert field in str(e.value) and str(p4) in str(e.value), str(e.value)
 
 
 def test_driver_not_implemented_flag(tmp_path):

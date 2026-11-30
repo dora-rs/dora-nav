@@ -5,7 +5,8 @@ fields are exactly what render_configs._derive_* give today. The slot -> instanc
 module's own, assemble.instances_and_bindings / pipeline.bindings); a slot bound to no sensor, a sensor the profile
 lacks or a field its entry does not have is a ProfileError naming the field, never a KeyError.
 
-Ctx = {"robot", "site", "flow", "bindings": {slot: instance}, "drivers": {instance: driver dict}, "map_dir"}.
+Ctx = {"robot", "site", "flow", "bindings": {slot: instance}, "drivers": {instance: driver dict}, "map_dir",
+"resources": {resource type: pinned map bundle dir}, "grid_yaml": the site's or its map bundle's}.
 `owned` False: the key is overwritten at render time, not protected from modules.* (mapping_save)."""
 import copy
 import math
@@ -50,7 +51,7 @@ def _field(ctx, inst, s, key, where, why=""):
 
 
 def _map_pcd(ctx, p, where):
-    return [(_path(p["key"], where, "key"), ctx["site"]["map"]["pcd"], "the site's map.pcd", True)]
+    return [(_path(p["key"], where, "key"), rc.site_map(ctx["site"], "pcd", where), "the site's map.pcd", True)]
 
 
 def _lidar_initial_pose(ctx, p, where):
@@ -130,7 +131,9 @@ def _owned(ctx, p, where):
 
 
 def _grid_yaml(ctx, p, where):
-    return [(_path(p["key"], where, "key"), ctx["site"]["map"]["grid_yaml"], "the site's map.grid_yaml", True)]
+    # the site's own grid_yaml, else the one a pinned map bundle provides (bundles.resolve_site; ctx["grid_yaml"])
+    return [(_path(p["key"], where, "key"), rc.site_map(ctx["site"], "grid_yaml", where, ctx.get("grid_yaml")),
+             "the site's map.grid_yaml", True)]
 
 
 def _footprint(ctx, p, where):

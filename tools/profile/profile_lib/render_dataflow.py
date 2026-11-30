@@ -26,7 +26,7 @@ import yaml
 
 from .layout import as_layout
 from .render_configs import (DRIVERS_DIR, _robot_file, check_abs_dir, check_imu_source, check_point_format,
-                             planner_for)
+                             planner_for, site_map)
 from .schema import ProfileError, is_module_description, load_driver_file
 from .versions import load_versions
 
@@ -89,7 +89,7 @@ ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")            # a Dora node id, outp
 ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:@+-]*")  # a bringup.env word: nothing the shell would expand
 SOURCE_RE = re.compile(r"dora/timer/(millis|secs)/[0-9]+|[A-Za-z_][A-Za-z0-9_-]*/[A-Za-z_][A-Za-z0-9_-]*")
-PLACEHOLDER_RE = re.compile(r"@[A-Z_]+@")
+PLACEHOLDER_RE = re.compile(r"@[A-Z_][A-Z0-9_]*@")
 
 DRIVER_KEYS = ("name", "kind", "implemented", "config", "node", "bringup_link_param",
                "double",   # double: conformance kit only (tools/conformance/conflib/kit.py), ignored here
@@ -470,7 +470,7 @@ def render_dataflow(robot, site, repo, render_id=None, flow="nav", map_dir=None,
             raise ProfileError("--site: a mapping render has no site")
         check_abs_dir(map_dir, "--map-dir")
     else:
-        pcd = site["map"]["pcd"]
+        pcd = site_map(site, "pcd", "the localization")
         if "\n" in pcd:
             raise ProfileError("%s: map.pcd: expected a one-line path" % _site_file(site))
         if log_dir is not None:
@@ -621,8 +621,9 @@ def render_bridge(robot, site, env, repo):
     # the file's format version (contracts/versions.yaml bridge_json): Studio's bridge refuses a major it does not read
     out["format"] = str(load_versions(as_layout(repo).core)["interfaces"]["bridge_json"]["version"])
     out["robot_id"] = robot["robot_id"]
-    out["map_yaml"] = site["map"]["grid_yaml"]
-    out["map_pcd"] = site["map"]["pcd"]
+    from .assemble import site_grid_yaml     # assemble imports this module
+    out["map_yaml"] = site_map(site, "grid_yaml", "the bridge", site_grid_yaml(robot, site, repo))
+    out["map_pcd"] = site["map"].get("pcd")      # null: no point-cloud map (a site whose modules need none)
     out["footprint"] = copy.deepcopy(robot["base"]["footprint"])
     out["cmd"]["goal_enabled"] = env.get("NAV_VIZ_CMD_GOAL_ENABLED") == "1"
     # Studio's commands go to nav_command's operator port: the same rendered value as the dataflow's NAV_COMMAND_PORT

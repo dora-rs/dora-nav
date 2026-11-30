@@ -178,7 +178,7 @@ def _derive_hdl(robot, site, ctx=None):
     lidar_in_map = compose(_site_pose(site), mount)      # hdl's initial pose is the lidar's pose
     q = quat(lidar_in_map[1])
     return [
-        (("map", "pcd_file"), site["map"]["pcd"], "the site's map.pcd"),
+        (("map", "pcd_file"), site_map(site, "pcd", "hdl"), "the site's map.pcd"),
         (("initial_pose",), {
             "position": dict(zip("xyz", (_r(c) for c in lidar_in_map[0]))),
             "orientation": dict(zip("xyzw", (_r(c) for c in q))),
@@ -228,7 +228,7 @@ def _derive_loc_refine(robot, site, ctx=None):
 
 def _derive_astar(robot, site, ctx=None):
     return [
-        (("map_yaml",), site["map"]["grid_yaml"], "the site's map.grid_yaml"),
+        (("map_yaml",), site_map(site, "grid_yaml", "the planner"), "the site's map.grid_yaml"),
         (("footprint",), copy.deepcopy(robot["base"]["footprint"]), "base.footprint"),
         # the planner prefers robot_radius (> 0) over the footprint; the profile's footprint is the robot's shape
         (("robot_radius",), _DELETE, "base.footprint"),
@@ -238,7 +238,7 @@ def _derive_astar(robot, site, ctx=None):
 def _derive_hybrid(robot, site, ctx=None):
     k = robot["kinematics"]
     return [
-        (("map_yaml",), site["map"]["grid_yaml"], "the site's map.grid_yaml"),
+        (("map_yaml",), site_map(site, "grid_yaml", "the planner"), "the site's map.grid_yaml"),
         # grown like the controller's stop zone (+ base.plan_clearance): the planner's collision check only rejects a
         # footprint on lethal cells, so a raw footprint could hug a wall the controller then stops in front of
         (("footprint",), _grow(robot["base"]["footprint"], robot["base"]["stop_zone_margin"]
@@ -308,6 +308,17 @@ _DERIVE = {
 
 def _robot_file(robot):
     return "robots/%s/robot.yaml" % robot["robot"]
+
+
+def site_map(site, key, need, value=None):
+    """The site's map.<key> file (pcd, grid_yaml), or `value` when the caller has one from elsewhere (a map bundle's
+    grid_yaml); neither: a ProfileError naming the field and what needs it."""
+    v = value if value is not None else (site.get("map") or {}).get(key)
+    if v is None:
+        raise ProfileError("sites/%s/site.yaml: map.%s: missing (%s needs it%s)"
+                           % (site["site"], key, need,
+                              "; a module's map bundle can provide it" if key == "grid_yaml" else ""))
+    return v
 
 
 def _merge(base, over, owned, robot, where, default_rel, path=()):
@@ -533,14 +544,14 @@ def _sensor_xy(robot, bindings):
     return [0.0, 0.0]
 
 
-def _render_sim2d(robot, site, chassis_doc, repo, bindings=None):
+def _render_sim2d(robot, site, chassis_doc, repo, bindings=None, grid_yaml=None):
     """The default, then the physical fields, then the optional realism of modules.sim2d (schema.SIM2D_SPEC: the
     actuator / pose_error keys given, as they are; absent = the ideal sim, the file as before). The sim starts at the
     site's cold-start pose (start_pose), not at the hand-written P5 origin of sim2d_garage.json. bindings: slot ->
-    sensor instance (assemble.instances_and_bindings), for sensor_xy."""
+    sensor instance (assemble.instances_and_bindings), for sensor_xy. grid_yaml: the map bundle's, when the site has none."""
     doc = _read(repo, _SIM2D_DEFAULT, "module sim2d")
     sp = site["start_pose"]
-    doc["map_yaml"] = site["map"]["grid_yaml"]
+    doc["map_yaml"] = site_map(site, "grid_yaml", "sim2d", grid_yaml)
     doc["start"] = [sp["x"], sp["y"], sp["yaw_deg"]]
     doc["footprint"] = [list(p) for p in robot["base"]["footprint"]]
     k = robot["kinematics"]

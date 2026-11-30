@@ -12,10 +12,11 @@ import re
 
 import yaml
 
+from .bundles import LEGACY_KEYS, check_spec
 from .derive import check_entry
 from .render_configs import _robot_file
 from .render_dataflow import ID_RE, NODE_KEYS, PLACEHOLDER_RE, RESTART_POLICIES, SOURCE_RE, _node_block
-from .schema import ProfileError
+from .schema import MAP_TYPE_RE, ProfileError
 
 ROLES = ("chassis", "sensor", "localization", "mapper", "obstacle", "world_model", "path_source", "tracker")
 SPINE_ROLES = ("spine.navcmd", "spine.resume", "spine.gate", "spine.logger")
@@ -27,12 +28,12 @@ ROLE_CONTRACT = {"localization": "localization", "mapper": "localization", "obst
                  "chassis": "chassis", "sensor": "sensor"}
 FLOWS = ("nav", "mapping", "localization")
 TOP_KEYS = ("module", "role", "also", "contract", "flows", "kind", "requires", "provides", "observe", "nodes",
-            "config", "writes_maps", "double", "replay", "sim", "fixed")
+            "config", "writes_maps", "bundles", "double", "replay", "sim", "fixed")
 CONFIG_KEYS = ("node", "gen", "default", "build", "derive", "from_profile", "required_params")
 INPUT_PORT_KEYS = ("port", "accepts", "queue_size", "optional", "flows")
 SAFETY_SUFFIXES = (".arm", ".estop", ".release")   # safety rule 2: only the spine (navcmd) makes or takes these
 _DRIVER_GEN = {"chassis": "chassis.json", "lidar": "lidar.json", "imu": "imu.json"}   # as render_configs._DRIVERS
-_PH = re.compile(r"__PH_([A-Z_]+)__")
+_PH = re.compile(r"__PH_([A-Z_][A-Z0-9_]*)__")
 
 Module = dict   # a checked description plus "_file" (the path errors name) and "_root" (the root providing it)
 
@@ -217,11 +218,25 @@ def check_module(m, mfile, types):
         _check_config(m["config"], mfile, nodes, sensor, legacy)
     if "writes_maps" in m:
         _str_list(mfile, "writes_maps", m["writes_maps"])
+    if "bundles" in m:
+        _check_bundles(m["bundles"], mfile)
     for k in ("double", "replay", "sim"):
         if k in m and not isinstance(m[k], dict):
             _fail(mfile, k, "expected a mapping, got %r" % (m[k],))
     m.setdefault("_file", mfile)
     return m
+
+
+def _check_bundles(b, mfile):
+    """bundles: {<resource type>: {files: [...], provides: {grid_yaml: <file>}}} (profile_lib/bundles.py): the versioned
+    map bundles the module reads or writes, as a site resource each."""
+    if not isinstance(b, dict) or not b:
+        _fail(mfile, "bundles", "expected a mapping {<resource type>: {files, provides?}}, got %r" % (b,))
+    for t, spec in b.items():
+        if not isinstance(t, str) or not MAP_TYPE_RE.fullmatch(t) or t in LEGACY_KEYS:
+            _fail(mfile, "bundles.%s" % (t,), "not a resource type: lower-case letters, digits, _ . - (and not %s, "
+                                              "which are the site's own files)" % " / ".join(LEGACY_KEYS))
+        check_spec(spec, "%s: bundles.%s" % (mfile, t))
 
 
 def _check_requires(r, mfile):

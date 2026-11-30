@@ -122,7 +122,8 @@
 | `role` | 是 | 上面角色表里的一个；`also` 列出它还能当的角色 |
 | `contract` | 按角色 | 实现的契约版本，键由角色定：`localization`、`mapper` 写 `{localization: N}`，`obstacle`、`sensor` 写 `{sensor: N}`，`chassis` 写 `{chassis: N}`，必填，键写错报错。`path_source`、`tracker`、`world_model` 还没有契约，不写或写 `{}`。骨干不写。版本要在核心支持的范围内 |
 | `flows` | 是 | 参与哪些流程（nav、mapping、localization） |
-| `requires` | 否 | 需要的传感器槽位（`slots`）、场地资源（可以按流程分开写） |
+| `requires` | 否 | 需要的传感器槽位（`slots`）、场地资源（`site`：列表对所有流程，或按流程写 `{nav: […], localization: […]}`，没写的流程不需要；资源是 `pcd`、`grid_yaml` 或某个 `bundles` 声明的类型） |
+| `bundles` | 否 | 版本化地图包：`{<资源类型>: {files: [文件名…], provides: {grid_yaml: <文件名>}}}`。场地写 `map: {<资源类型>: <地图目录>/current}`；渲染器解析一次 `current`、核对清单（`bundle`、`bundle_version: 1`、每个文件的 sha256 和大小），占位符 `@MAP_<类型大写，. 和 - 换成 _>@` 取版本目录的绝对路径。`provides.grid_yaml` 指的文件在场地没写 `map.grid_yaml` 时当作栅格地图。核心代码不认任何具体的类型名 |
 | `provides` | 是 | 角色端口 → `{from: 节点/输出, type: 具体类型}`；一个输出可以同时是好几个端口 |
 | `observe` | 否 | 黑匣子要额外记录的输出 |
 | `nodes` | 是 | 节点块，键和模板里的节点块一样；外部输入写成 `{port: <角色端口或传感器槽位>, accepts: [具体类型…], queue_size?, optional?, flows?}` |
