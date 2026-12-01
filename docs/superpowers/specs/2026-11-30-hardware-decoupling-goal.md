@@ -130,7 +130,7 @@ G1–G8 证明的是"同一套导航栈接不同底盘"。接 Cartographer 2D、
 | 阿克曼实车能力（计划 5） | 完成到实车 D → C → B ×2；L4 差急停 / 解除急停（暂停） | `plans/2026-11-29-uturn.md`、`plans/2026-11-30-hunter-se-l4-report.md` |
 | R1 接口版本化 | **完成**（2026-11-30）：`contracts/versions.yaml`（档案 1.0、驱动描述 1.0、底盘约定 1.1、传感器格式 1.0、导航接口 1.0、包清单 1.0、`bridge.json` 1.0、dviz 协议 1.0），包清单 1.0 在读档案之前比版本，字段指纹测试；两个包的清单改成 1.0（本地提交）；Studio 分支 `feat/r1-versions` | `plans/2026-11-30-r1-interface-versioning.md`（"进度"） |
 | R2 包的工具链 | **完成**（2026-11-30）：C++ 车型包模板（树外构建，只依赖 dora C API、nlohmann-json 和拷进包的 `contracts/cpp` 约定头文件）；`new_kit.py --package`（Python / C++，清单 1.0）；从工作区开机自启和停止（`NAV_WORKSPACE`、`NAV_PACKAGE`、`install_autostart.sh --workspace`），回滚到树内入口；`INSTALL_*` 改为 dora 1.1.0。演示 C++ 包 `demo-cpp-dora-node` L0–L2 67 PASS；Hunter 包的 vcan 拷贝在容器里从工作区真起真停 | `plans/2026-11-30-r2-package-tooling.md`（"进度"） |
-| R3 导出车型包 | 大部分（Tracer 包 `tracer-mini-dora-node` 已有并过实车 L4，核心 `fd24411`；Hunter 包 `hunter-se-dora-node` 配套 `1df5cae`）；两个包都还没在同一个新核心上一起验 | — |
+| R3 导出车型包 | **完成**（2026-11-30，核心 `f032f23`）：对齐清点（生成结果只差底盘节点路径和模型路径；Tracer 包补了约定 1.1 的 `rc` 和 3 个 `super_lio` 值，Hunter 包不用改）；`run.py scenario --package`；两个包从工作区 L0–L2（Hunter 67、Tracer 64 PASS），Hunter 场景和同一核心上的树内结果相当，vcan 拷贝从工作区真起真停，回滚到树内入口（桩 dora）再回来；清单记了 `verified`。树内车型没删。未完成：近目标场景两边都约 80% | `plans/2026-11-30-r3-export-packages.md`（"进度"） |
 | R4 外部包验收 | 未开始（Hunter 包只在旧核心 `aefa432` 上验收到 A′） | — |
 | R5 移走树内车型 | 未开始 | — |
 | R6 核心干净构建 | 未开始 | — |
