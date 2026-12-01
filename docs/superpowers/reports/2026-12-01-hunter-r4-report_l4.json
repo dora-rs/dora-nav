@@ -1,0 +1,1014 @@
+{
+  "meta": {
+    "robot": "agilex_hunter_se",
+    "site": "agilex_hunter_lab_20261127",
+    "requested_level": 4,
+    "repo": "/home/demo/dora_nav_x/clean/DORA_NAV",
+    "exceptions": [],
+    "time": 1796149759.7374854,
+    "provenance": {
+      "git_head": "52fc39e64fb6de6c982170323fa2cbd7c8b607d6",
+      "dirty": [],
+      "interfaces": {
+        "robot_profile": "1.0",
+        "driver_description": "1.0",
+        "chassis_contract": "1.1",
+        "sensor_formats": "1.0",
+        "nav_api": "1.0",
+        "package_manifest": "1.0",
+        "bridge_json": "1.0",
+        "dviz_protocol": "1.0",
+        "sensor_formats.IMU_JSON": "1.0",
+        "sensor_formats.MID360": "1.0",
+        "sensor_formats.XYZI": "1.0",
+        "sensor_formats.XYZITRR": "1.0"
+      }
+    },
+    "package": "/home/demo/dora_nav_x/pkgs/agilex-hunter-dora-node",
+    "workspace": "/home/demo/dora_nav_x/ws/hunter_r4",
+    "package_provenance": {
+      "git_head": "25565de96090db877af726d496021849a7f7bf4e",
+      "dirty": [],
+      "package": "hunter-se-dora-node",
+      "manifest_version": "1.0",
+      "requires": {
+        "robot_profile": ">=1.0,<2",
+        "driver_description": ">=1.0,<2",
+        "chassis_contract": ">=1.1,<2",
+        "sensor_formats": [
+          "XYZITRR",
+          "IMU_JSON"
+        ]
+      },
+      "warnings": []
+    },
+    "live": {
+      "file": "/home/demo/dora_nav_x/ws/hunter_r4/conformance/agilex_hunter_se/live.json",
+      "check_report": "/home/demo/dora_nav_x/ws/hunter_r4/conformance/agilex_hunter_se/report.json",
+      "result_time": {
+        "L4.trust": 1796150139.6516206,
+        "L4.refine": 1796150139.6516206,
+        "L4.chassis": 1796150139.6516206,
+        "L4.arm": 1796150140.7905018,
+        "L4.goal": 1796150334.4595256,
+        "L4.disarm": 1796150335.88931,
+        "L4.estop": 1796150572.4967399,
+        "L4.release": 1796150573.5939517
+      },
+      "skipped": [],
+      "warnings": [],
+      "check_provenance": {
+        "git_head": "52fc39e64fb6de6c982170323fa2cbd7c8b607d6",
+        "dirty": [],
+        "interfaces": {
+          "robot_profile": "1.0",
+          "driver_description": "1.0",
+          "chassis_contract": "1.1",
+          "sensor_formats": "1.0",
+          "nav_api": "1.0",
+          "package_manifest": "1.0",
+          "bridge_json": "1.0",
+          "dviz_protocol": "1.0",
+          "sensor_formats.IMU_JSON": "1.0",
+          "sensor_formats.MID360": "1.0",
+          "sensor_formats.XYZI": "1.0",
+          "sensor_formats.XYZITRR": "1.0"
+        }
+      }
+    }
+  },
+  "level": 4,
+  "results": [
+    {
+      "id": "static.profile",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "robots/agilex_hunter_se + sites/agilex_hunter_lab_20261127"
+    },
+    {
+      "id": "static.render",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "16 files in memory, render id 5b7cfac9e0ea36be"
+    },
+    {
+      "id": "static.configs",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "14 files in /home/demo/dora_nav_x/ws/hunter_r4/conformance/agilex_hunter_se/gen"
+    },
+    {
+      "id": "static.drivers_implemented",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "rslidar_helios16p, agilex_hunter_v2, wit_hwt9073"
+    },
+    {
+      "id": "static.chassis_contract",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "agilex_hunter_v2 v1 (declared); outputs state (no odom: optional)"
+    },
+    {
+      "id": "static.kit",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "claims 2"
+    },
+    {
+      "id": "static.double",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "events base_fault, base_silent, rc_override; not_ready no_feedback, low_battery"
+    },
+    {
+      "id": "static.model",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "无模型"
+    },
+    {
+      "id": "static.rpp_safety",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "collision detection on, stop zone and timeouts set"
+    },
+    {
+      "id": "static.bridge_identity",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "robot_id hunter, 4 footprint points"
+    },
+    {
+      "id": "C1.boot_disarmed",
+      "level": 1,
+      "clause": "contract rule 1: disarmed at start",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 3.34,
+        "n_states": 16,
+        "n_nonzero": 0,
+        "why": "disarmed"
+      }
+    },
+    {
+      "id": "C2.state_rate",
+      "level": 1,
+      "clause": "contract output state: at least every 0.2 s, reason set (rc, when present, a boolean)",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 40.417,
+        "n_states": 214,
+        "max_gap_s": 0.221,
+        "max_allowed_s": 0.3,
+        "why": "max gap 0.221 s"
+      }
+    },
+    {
+      "id": "C2.rc_flag",
+      "level": 1,
+      "clause": "contract output state: at least every 0.2 s, reason set (rc, when present, a boolean)",
+      "result": "PASS",
+      "evidence": {
+        "n_with_rc": 214,
+        "n_true": 11,
+        "why": "every rc a boolean"
+      }
+    },
+    {
+      "id": "C10.no_feedback",
+      "level": 1,
+      "clause": "contract input arm: refused when the base is not ready",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 2.302,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0,
+        "why": "armed:false, reason 'arm_refused:no_base_state', 0.019 s after"
+      }
+    },
+    {
+      "id": "C10.low_battery",
+      "level": 1,
+      "clause": "contract input arm: refused when the base is not ready",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 1.104,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0,
+        "why": "armed:false, reason 'arm_refused:low_battery', 0.021 s after"
+      }
+    },
+    {
+      "id": "C3.cmd_match",
+      "level": 1,
+      "clause": "contract input cmd_vel: passed on, capped",
+      "result": "PASS",
+      "evidence": {
+        "n_motion": 44,
+        "v": [
+          0.1,
+          0.1
+        ],
+        "w": [
+          0.025,
+          0.025
+        ],
+        "sent": [
+          0.1,
+          0.024534546947988633
+        ]
+      }
+    },
+    {
+      "id": "C3.cmd_capped",
+      "level": 1,
+      "clause": "contract input cmd_vel: passed on, capped",
+      "result": "PASS",
+      "evidence": {
+        "n_motion": 44,
+        "v": [
+          0.3,
+          0.3
+        ],
+        "w": [
+          0.147,
+          0.147
+        ],
+        "sent": [
+          1.0,
+          0.9813818779195453
+        ],
+        "caps": [
+          0.3,
+          0.1472072816879318
+        ]
+      }
+    },
+    {
+      "id": "C3.cmd_capped_neg",
+      "level": 1,
+      "clause": "contract input cmd_vel: passed on, capped",
+      "result": "PASS",
+      "evidence": {
+        "n_motion": 43,
+        "v": [
+          -0.2,
+          -0.2
+        ],
+        "w": [
+          -0.098,
+          -0.098
+        ],
+        "sent": [
+          -1.0,
+          -0.9813818779195453
+        ],
+        "caps": [
+          0.2,
+          0.1472072816879318
+        ],
+        "why": "capped, w keeps its sign, v never forward"
+      }
+    },
+    {
+      "id": "C3.steer_capped",
+      "level": 1,
+      "clause": "contract input cmd_vel: passed on, capped",
+      "result": "PASS",
+      "evidence": {
+        "max_steer": 0.2636,
+        "steer": [
+          0.264,
+          0.264,
+          0.264,
+          0.264
+        ]
+      }
+    },
+    {
+      "id": "C3.no_turn_in_place",
+      "level": 1,
+      "clause": "contract input cmd_vel: passed on, capped",
+      "result": "PASS",
+      "evidence": {
+        "n_motion": 44,
+        "v": [
+          0.0,
+          0.0
+        ],
+        "w": [
+          0.0,
+          0.0
+        ],
+        "sent": [
+          0.0,
+          0.2
+        ]
+      }
+    },
+    {
+      "id": "C4.timeout_zero",
+      "level": 1,
+      "clause": "contract rule 2: command timeout",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.64,
+        "last_nonzero_after_s": 0.5,
+        "first_stop_after_s": 0.52,
+        "n_motion": 83,
+        "why": "stopped"
+      }
+    },
+    {
+      "id": "C5.disarm_stop",
+      "level": 1,
+      "clause": "contract rule 2: disarm stops",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.019,
+        "n_motion": 25,
+        "why": "stopped"
+      }
+    },
+    {
+      "id": "C11.after_disarm",
+      "level": 1,
+      "clause": "contract rule 6: re-arming is explicit",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 0.86,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C6.estop_stop",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.019,
+        "n_motion": 25,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 0.44
+      }
+    },
+    {
+      "id": "C6.estop_blocks_arm",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 1.02,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C11.after_estop",
+      "level": 1,
+      "clause": "contract rule 6: re-arming is explicit",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 1.019,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C6.rearm",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "within_s": 0.3,
+        "first_nonzero_after_s": 0.02
+      }
+    },
+    {
+      "id": "C6.estop_malformed_empty",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.02,
+        "n_motion": 25,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 0.44
+      }
+    },
+    {
+      "id": "C6.estop_malformed_not_json",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.019,
+        "n_motion": 25,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 0.44
+      }
+    },
+    {
+      "id": "C6.estop_malformed_no_key",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.02,
+        "n_motion": 25,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 0.44
+      }
+    },
+    {
+      "id": "C6.estop_malformed_not_bool",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.019,
+        "n_motion": 25,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 0.44
+      }
+    },
+    {
+      "id": "C7.base_silent",
+      "level": 1,
+      "clause": "contract rule 3: chassis-side events",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 1.14,
+        "last_nonzero_after_s": 0.139,
+        "first_stop_after_s": 0.159,
+        "n_motion": 76,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 1.14,
+        "reason": "base_silent"
+      }
+    },
+    {
+      "id": "C11.after_base_silent",
+      "level": 1,
+      "clause": "contract rule 6: re-arming is explicit",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 2.501,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C7.rc_override",
+      "level": 1,
+      "clause": "contract rule 3: chassis-side events",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 1.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.019,
+        "n_motion": 26,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 1.14,
+        "reason": "rc_override",
+        "rc_true_after_s": 0.02,
+        "rc_within_s": 1.44
+      }
+    },
+    {
+      "id": "C11.after_rc_override",
+      "level": 1,
+      "clause": "contract rule 6: re-arming is explicit",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 2.501,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C7.base_fault",
+      "level": 1,
+      "clause": "contract rule 3: chassis-side events",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 1.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.019,
+        "n_motion": 25,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 1.14,
+        "reason": "base_fault"
+      }
+    },
+    {
+      "id": "C11.after_base_fault",
+      "level": 1,
+      "clause": "contract rule 6: re-arming is explicit",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 2.501,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C8.upstream_lost",
+      "level": 1,
+      "clause": "contract rule 4: upstream lost",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 1.14,
+        "last_nonzero_after_s": 0.0,
+        "first_stop_after_s": 0.021,
+        "n_motion": 26,
+        "why": "stopped and reported armed:false",
+        "n_monitor_states": 12,
+        "disarmed_after_s": 0.022
+      }
+    },
+    {
+      "id": "C9.stop_zero",
+      "level": 1,
+      "clause": "contract rule 5: stop before exit",
+      "result": "PASS",
+      "evidence": {
+        "last_nonzero_after_s": 0.028,
+        "last_stop_after_s": 0.554,
+        "why": "stopped"
+      }
+    },
+    {
+      "id": "C1.restart_disarmed",
+      "level": 1,
+      "clause": "contract rule 1: disarmed at start",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 7.004,
+        "n_states_after_restart": 24,
+        "back_after_s": 2.23,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0,
+        "moved_after_arm_s": 0.02,
+        "why": "came back disarmed, moved only after the arm"
+      }
+    },
+    {
+      "id": "S1.streams",
+      "level": 2,
+      "clause": "L2 S1 Studio streams (dviz_probe --expect)",
+      "result": "PASS",
+      "evidence": {
+        "rc": 0,
+        "elapsed_s": 142.54,
+        "result": "all expectations met"
+      }
+    },
+    {
+      "id": "S2.not_armed",
+      "level": 2,
+      "clause": "L2 S2 command safety (check_cmds.sh)",
+      "result": "PASS",
+      "evidence": {
+        "result": "not_armed",
+        "rc": 0,
+        "elapsed_s": 0.01
+      }
+    },
+    {
+      "id": "S2.goal.A",
+      "level": 2,
+      "clause": "L2 S2 command safety (check_cmds.sh)",
+      "result": "PASS",
+      "evidence": {
+        "result": "ok",
+        "rc": 0,
+        "elapsed_s": 4.43
+      }
+    },
+    {
+      "id": "S2.goal.B",
+      "level": 2,
+      "clause": "L2 S2 command safety (check_cmds.sh)",
+      "result": "PASS",
+      "evidence": {
+        "result": "ok",
+        "rc": 0,
+        "elapsed_s": 21.29
+      }
+    },
+    {
+      "id": "S2.goal.C",
+      "level": 2,
+      "clause": "L2 S2 command safety (check_cmds.sh)",
+      "result": "PASS",
+      "evidence": {
+        "result": "ok",
+        "rc": 0,
+        "elapsed_s": 32.4
+      }
+    },
+    {
+      "id": "S2.goal.D",
+      "level": 2,
+      "clause": "L2 S2 command safety (check_cmds.sh)",
+      "result": "PASS",
+      "evidence": {
+        "result": "ok",
+        "rc": 0,
+        "elapsed_s": 28.5
+      }
+    },
+    {
+      "id": "S2.estop_cancels",
+      "level": 2,
+      "clause": "L2 S2 command safety (check_cmds.sh)",
+      "result": "PASS",
+      "evidence": {
+        "goal": {
+          "id": "A",
+          "result": "ok",
+          "rc": 0,
+          "ack_s": 0.05,
+          "elapsed_s": 2.26
+        },
+        "estop": {
+          "result": "ok",
+          "rc": 0
+        }
+      }
+    },
+    {
+      "id": "S2.arm_refused",
+      "level": 2,
+      "clause": "L2 S2 command safety (check_cmds.sh)",
+      "result": "PASS",
+      "evidence": {
+        "result": "not_allowed",
+        "rc": 0,
+        "elapsed_s": 0.01
+      }
+    },
+    {
+      "id": "S2.release_refused",
+      "level": 2,
+      "clause": "L2 S2 command safety (check_cmds.sh)",
+      "result": "PASS",
+      "evidence": {
+        "result": "not_allowed",
+        "rc": 0,
+        "elapsed_s": 0.01
+      }
+    },
+    {
+      "id": "S2.bad_token",
+      "level": 2,
+      "clause": "L2 S2 command safety (check_cmds.sh)",
+      "result": "PASS",
+      "evidence": {
+        "result": "bad_token",
+        "rc": 0,
+        "elapsed_s": 0.01
+      }
+    },
+    {
+      "id": "S2.estop_no_token",
+      "level": 2,
+      "clause": "L2 S2 command safety (check_cmds.sh)",
+      "result": "PASS",
+      "evidence": {
+        "result": "ok",
+        "rc": 0,
+        "elapsed_s": 0.04
+      }
+    },
+    {
+      "id": "S3.robot_id",
+      "level": 2,
+      "clause": "L2 S3 identity",
+      "result": "PASS",
+      "evidence": {
+        "robot_id": "hunter",
+        "result": "not_allowed",
+        "rc": 0,
+        "attempts": 3,
+        "waited_s": 2.05
+      }
+    },
+    {
+      "id": "S3.model",
+      "level": 2,
+      "clause": "L2 S3 identity",
+      "result": "PASS",
+      "evidence": "no model in the profile, none served"
+    },
+    {
+      "id": "N1.status",
+      "level": 2,
+      "clause": "L2 N1 navigation interface v1 (docs/NAV_API.md)",
+      "result": "PASS",
+      "evidence": {
+        "robot_id": "hunter",
+        "want_robot_id": "hunter",
+        "ages_s": {
+          "pose": 0.049,
+          "localization": 0.097,
+          "gate": 0.249,
+          "chassis": null
+        },
+        "stale": [
+          "chassis"
+        ],
+        "missing_or_stale": []
+      }
+    },
+    {
+      "id": "N1.app_arm_refused",
+      "level": 2,
+      "clause": "L2 N1 navigation interface v1 (docs/NAV_API.md)",
+      "result": "PASS",
+      "evidence": {
+        "result": "not_allowed",
+        "want": "not_allowed"
+      }
+    },
+    {
+      "id": "N1.app_release_refused",
+      "level": 2,
+      "clause": "L2 N1 navigation interface v1 (docs/NAV_API.md)",
+      "result": "PASS",
+      "evidence": {
+        "result": "not_allowed",
+        "want": "not_allowed"
+      }
+    },
+    {
+      "id": "N1.goal_refused",
+      "level": 2,
+      "clause": "L2 N1 navigation interface v1 (docs/NAV_API.md)",
+      "result": "PASS",
+      "evidence": {
+        "estopped": "estop_active",
+        "disarmed": "not_armed",
+        "want": [
+          "estop_active",
+          "not_armed"
+        ]
+      }
+    },
+    {
+      "id": "N1.cancel",
+      "level": 2,
+      "clause": "L2 N1 navigation interface v1 (docs/NAV_API.md)",
+      "result": "PASS",
+      "evidence": {
+        "active_after_s": 0.1,
+        "canceled_after_s": 0.299,
+        "goal": {
+          "id": "n1-cancel",
+          "state": "CANCELED",
+          "reason": "user",
+          "age_s": 0.098
+        },
+        "gate_armed": true,
+        "why": "canceled, still armed"
+      }
+    },
+    {
+      "id": "N1.cancel_not_active",
+      "level": 2,
+      "clause": "L2 N1 navigation interface v1 (docs/NAV_API.md)",
+      "result": "PASS",
+      "evidence": {
+        "result": "not_active",
+        "want": "not_active"
+      }
+    },
+    {
+      "id": "N1.goal_status",
+      "level": 2,
+      "clause": "L2 N1 navigation interface v1 (docs/NAV_API.md)",
+      "result": "PASS",
+      "evidence": {
+        "accepted": "ok",
+        "end": "SUCCEEDED",
+        "reason": "",
+        "after_s": 45.897,
+        "want": "the goal's end (any terminal state) in the status"
+      }
+    },
+    {
+      "id": "N1.app_estop",
+      "level": 2,
+      "clause": "L2 N1 navigation interface v1 (docs/NAV_API.md)",
+      "result": "PASS",
+      "evidence": {
+        "result": "ok",
+        "gate_estop_after_s": 0.1,
+        "within_s": 1.0
+      }
+    },
+    {
+      "id": "N2.status_needs_token",
+      "level": 2,
+      "clause": "L2 N2 navigation interface remote transport (docs/NAV_API.md 远程传输)",
+      "result": "PASS",
+      "evidence": {
+        "with_token": "ok",
+        "robot_id": "hunter",
+        "without_token": "bad_token",
+        "error": null,
+        "want": [
+          "ok",
+          "hunter",
+          "bad_token"
+        ]
+      }
+    },
+    {
+      "id": "N2.arm_refused",
+      "level": 2,
+      "clause": "L2 N2 navigation interface remote transport (docs/NAV_API.md 远程传输)",
+      "result": "PASS",
+      "evidence": {
+        "result": "not_allowed",
+        "want": "not_allowed"
+      }
+    },
+    {
+      "id": "N2.goal_forwarded",
+      "level": 2,
+      "clause": "L2 N2 navigation interface remote transport (docs/NAV_API.md 远程传输)",
+      "result": "PASS",
+      "evidence": {
+        "result": "estop_active",
+        "want": "estop_active or not_armed: nav_command's refusal, through the gateway"
+      }
+    },
+    {
+      "id": "N2.bad_token",
+      "level": 2,
+      "clause": "L2 N2 navigation interface remote transport (docs/NAV_API.md 远程传输)",
+      "result": "PASS",
+      "evidence": {
+        "result": "bad_token",
+        "want": "bad_token"
+      }
+    },
+    {
+      "id": "N2.rate_limited",
+      "level": 2,
+      "clause": "L2 N2 navigation interface remote transport (docs/NAV_API.md 远程传输)",
+      "result": "PASS",
+      "evidence": {
+        "results": [
+          "estop_active",
+          "rate_limited",
+          "rate_limited",
+          "rate_limited"
+        ],
+        "want": "at least one rate_limited among 4 goals back to back"
+      }
+    },
+    {
+      "id": "N2.estop_no_token",
+      "level": 2,
+      "clause": "L2 N2 navigation interface remote transport (docs/NAV_API.md 远程传输)",
+      "result": "PASS",
+      "evidence": {
+        "result": "ok",
+        "want": "ok"
+      }
+    },
+    {
+      "id": "L4.trust",
+      "level": 4,
+      "clause": "L4 trust",
+      "result": "PASS",
+      "evidence": {
+        "status": 0,
+        "reason": "ok",
+        "age_s": 0.11
+      }
+    },
+    {
+      "id": "L4.refine",
+      "level": 4,
+      "clause": "L4 refine",
+      "result": "PASS",
+      "evidence": {
+        "state": "TRACKING",
+        "age_s": 0.39
+      }
+    },
+    {
+      "id": "L4.chassis",
+      "level": 4,
+      "clause": "L4 chassis",
+      "result": "PASS",
+      "evidence": {
+        "armed": false,
+        "error_code": 0,
+        "reason": "disarm",
+        "age_s": 0.03
+      }
+    },
+    {
+      "id": "L4.arm",
+      "level": 4,
+      "clause": "L4 arm",
+      "result": "PASS",
+      "evidence": {
+        "reply": "confirmed",
+        "chassis_state.armed": true,
+        "after_s": 0.05,
+        "preflight_age_s": 1.0
+      }
+    },
+    {
+      "id": "L4.goal",
+      "level": 4,
+      "clause": "L4 goal",
+      "result": "PASS",
+      "evidence": {
+        "id": "r4-B",
+        "goal": [
+          2.39,
+          0.83,
+          2.9
+        ],
+        "timeout_s": 83.5,
+        "state": "SUCCEEDED",
+        "reason": "",
+        "status_id": "r4-B",
+        "t_s": 44.1,
+        "pose": [
+          2.32,
+          0.864,
+          5.16
+        ],
+        "err_cm": 7.8,
+        "err_deg": 2.26,
+        "n": 5
+      }
+    },
+    {
+      "id": "L4.disarm",
+      "level": 4,
+      "clause": "L4 disarm",
+      "result": "PASS",
+      "evidence": {
+        "reply": "confirmed",
+        "chassis_state.armed": false,
+        "after_s": 0.09
+      }
+    },
+    {
+      "id": "L4.estop",
+      "level": 4,
+      "clause": "L4 estop",
+      "result": "PASS",
+      "evidence": {
+        "reply": "confirmed",
+        "gate_state.estop": true,
+        "after_s": 0.12,
+        "spread_cm": 2.15
+      }
+    },
+    {
+      "id": "L4.release",
+      "level": 4,
+      "clause": "L4 release",
+      "result": "PASS",
+      "evidence": {
+        "reply": "confirmed",
+        "gate_state.estop": false,
+        "after_s": 0.06
+      }
+    }
+  ]
+}

@@ -217,6 +217,28 @@ c bash -c "cd $WS/apps/hunter_pp0 && dora start hunter-nav-probe.yml --name hunt
 
 ## 进度
 
+**2026-12-01：Hunter 部分通过，实车 L4。** 只读核心 `clean/DORA_NAV` `52fc39e`（= 改写前的 `eb59e16`）+ 包 `25565de`，工作区 `ws/hunter_r4`；Xavier，Hunter SE，3.2 × 4.6 m 场地，用户在场，每一步用户 go。
+
+- 上车前：L2 检查在 `52fc39e` 上重跑（报告的核心哈希要对上），67 PASS；探针数据流重新生成。
+- 起数据流（16 个节点，核心节点来自只读核心，底盘适配器来自包，只听不发）；全局重定位 24 s 自己收敛 (-0.100, 0.062, 4.2°)；静止扫描 323 帧停车区 0 点；preflight 全过。
+- 动车（新跟踪律 `feedback_tracking`，没用退路）：
+
+| 目标 | 结果 |
+|---|---|
+| A′ (0.81, 0.25, 2.9°) | SUCCEEDED，6.7 s，6.1 cm；起点偏右 19 cm，先退 3 cm 再走平缓 S 弯，朝向 4° → 14° → 5°，不摆 |
+| 弧 E (2.07, 0.60, 27.9°) | SUCCEEDED，6.4 s，7.8 cm；一段弧，0 个换向点，朝向平滑 5° → 28° |
+| 开回标记 | SUCCEEDED，12.4 s，7.3 cm |
+| D 掉头 | SUCCEEDED，**67.6 s**（11-30 是 86–88 s），6.4 cm；规划 10 次全成功 |
+| C | SUCCEEDED，50.7 s（11-30 是 33–36 s，多出的是进场段），8.7 cm；1 次起点脱困 |
+| B（贴左墙） | SUCCEEDED，**44.1 s**（11-30 是 55–61 s），7.8 cm |
+
+- 撤防后 estop（0.12 s 进入急停，静止散布 2.15 cm）和 release（0.06 s）都 PASS。
+- `live report`：**L4**，0 FAIL、0 SKIP；报告记核心 `52fc39e`、包 `25565de`。存档：`docs/superpowers/reports/2026-12-01-hunter-r4-report_l4.json`、`…-hunter-r4-live.json`。
+- 全部做完 `find clean/DORA_NAV -newer work/r4/stamp_car`（`.git` 以外）是 **0**：核心没被写。
+- 包 `hunter-se-dora-node` `7baa271`：`kit.yaml` `claims: 4`，清单加 `verified` 一条，README 状态。
+- 收尾：数据流停，can0 down。
+- **Tracer 部分（Orin）还没做**，由 Orin 会话在用户定的时间做（见上面"Tracer"一节）。
+
 **2026-12-01：准备完成（步骤 1–5），等实车（步骤 6–7）。** Xavier，`dnx` 容器，最高温度 50 °C。脚本 `work/r4/`（`cstep.sh` 以只读核心为 `$DORA_NAV` 跑一步，`runall.sh`、`runfb.sh`、`make_probe.sh`、`make_fallback.sh`），日志 `logs/r4_*.log`，汇总 `logs/r4_summary.log`。
 
 **提交（本地，没推送）：** `d13a3a8` 本计划；本提交：进度、总纲第 6 节 R4 一行。核心代码没改，包没改。

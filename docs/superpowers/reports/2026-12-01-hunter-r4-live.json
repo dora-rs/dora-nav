@@ -1,0 +1,509 @@
+[
+  {
+    "step": "preflight",
+    "time": 1796149922.8725288,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "pose": [
+      -0.1,
+      0.062,
+      4.209
+    ],
+    "pose_age_s": 0.03,
+    "results": [
+      {
+        "id": "L4.trust",
+        "level": 4,
+        "clause": "L4 trust",
+        "result": "PASS",
+        "evidence": {
+          "status": 0,
+          "reason": "ok",
+          "age_s": 0.03
+        }
+      },
+      {
+        "id": "L4.refine",
+        "level": 4,
+        "clause": "L4 refine",
+        "result": "PASS",
+        "evidence": {
+          "state": "TRACKING",
+          "age_s": 0.31
+        }
+      },
+      {
+        "id": "L4.chassis",
+        "level": 4,
+        "clause": "L4 chassis",
+        "result": "PASS",
+        "evidence": {
+          "armed": false,
+          "error_code": 0,
+          "reason": "boot",
+          "age_s": 0.21
+        }
+      }
+    ]
+  },
+  {
+    "step": "preflight",
+    "time": 1796150029.3401048,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "pose": [
+      -0.098,
+      0.064,
+      4.35
+    ],
+    "pose_age_s": 0.09,
+    "results": [
+      {
+        "id": "L4.trust",
+        "level": 4,
+        "clause": "L4 trust",
+        "result": "PASS",
+        "evidence": {
+          "status": 0,
+          "reason": "ok",
+          "age_s": 0.09
+        }
+      },
+      {
+        "id": "L4.refine",
+        "level": 4,
+        "clause": "L4 refine",
+        "result": "PASS",
+        "evidence": {
+          "state": "TRACKING",
+          "age_s": 0.39
+        }
+      },
+      {
+        "id": "L4.chassis",
+        "level": 4,
+        "clause": "L4 chassis",
+        "result": "PASS",
+        "evidence": {
+          "armed": false,
+          "error_code": 0,
+          "reason": "boot",
+          "age_s": 0.06
+        }
+      }
+    ]
+  },
+  {
+    "step": "arm",
+    "time": 1796150030.6306963,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "results": [
+      {
+        "id": "L4.arm",
+        "level": 4,
+        "clause": "L4 arm",
+        "result": "PASS",
+        "evidence": {
+          "reply": "confirmed",
+          "chassis_state.armed": true,
+          "after_s": 0.22,
+          "preflight_age_s": 1.0
+        }
+      }
+    ]
+  },
+  {
+    "step": "goal",
+    "time": 1796150040.0080016,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "goal": [
+      0.81,
+      0.25,
+      2.9
+    ],
+    "id": "r4-ap",
+    "dist_m": 0.944,
+    "results": [
+      {
+        "id": "L4.goal",
+        "level": 4,
+        "clause": "L4 goal",
+        "result": "PASS",
+        "evidence": {
+          "id": "r4-ap",
+          "goal": [
+            0.81,
+            0.25,
+            2.9
+          ],
+          "timeout_s": 60.0,
+          "state": "SUCCEEDED",
+          "reason": "",
+          "status_id": "r4-ap",
+          "t_s": 6.7,
+          "pose": [
+            0.752,
+            0.27,
+            4.83
+          ],
+          "err_cm": 6.1,
+          "err_deg": 1.93,
+          "n": 5
+        }
+      }
+    ]
+  },
+  {
+    "step": "goal",
+    "time": 1796150074.3085093,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "goal": [
+      2.07,
+      0.6,
+      27.9
+    ],
+    "id": "r4-arc",
+    "dist_m": 1.35,
+    "results": [
+      {
+        "id": "L4.goal",
+        "level": 4,
+        "clause": "L4 goal",
+        "result": "PASS",
+        "evidence": {
+          "id": "r4-arc",
+          "goal": [
+            2.07,
+            0.6,
+            27.9
+          ],
+          "timeout_s": 60.0,
+          "state": "SUCCEEDED",
+          "reason": "",
+          "status_id": "r4-arc",
+          "t_s": 6.4,
+          "pose": [
+            1.994,
+            0.579,
+            27.85
+          ],
+          "err_cm": 7.8,
+          "err_deg": 0.05,
+          "n": 5
+        }
+      }
+    ]
+  },
+  {
+    "step": "disarm",
+    "time": 1796150075.3919995,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "results": [
+      {
+        "id": "L4.disarm",
+        "level": 4,
+        "clause": "L4 disarm",
+        "result": "PASS",
+        "evidence": {
+          "reply": "confirmed",
+          "chassis_state.armed": false,
+          "after_s": 0.03
+        }
+      }
+    ]
+  },
+  {
+    "step": "preflight",
+    "time": 1796150139.6516206,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "pose": [
+      1.982,
+      0.583,
+      28.41
+    ],
+    "pose_age_s": 0.11,
+    "results": [
+      {
+        "id": "L4.trust",
+        "level": 4,
+        "clause": "L4 trust",
+        "result": "PASS",
+        "evidence": {
+          "status": 0,
+          "reason": "ok",
+          "age_s": 0.11
+        }
+      },
+      {
+        "id": "L4.refine",
+        "level": 4,
+        "clause": "L4 refine",
+        "result": "PASS",
+        "evidence": {
+          "state": "TRACKING",
+          "age_s": 0.39
+        }
+      },
+      {
+        "id": "L4.chassis",
+        "level": 4,
+        "clause": "L4 chassis",
+        "result": "PASS",
+        "evidence": {
+          "armed": false,
+          "error_code": 0,
+          "reason": "disarm",
+          "age_s": 0.03
+        }
+      }
+    ]
+  },
+  {
+    "step": "arm",
+    "time": 1796150140.7905018,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "results": [
+      {
+        "id": "L4.arm",
+        "level": 4,
+        "clause": "L4 arm",
+        "result": "PASS",
+        "evidence": {
+          "reply": "confirmed",
+          "chassis_state.armed": true,
+          "after_s": 0.05,
+          "preflight_age_s": 1.0
+        }
+      }
+    ]
+  },
+  {
+    "step": "goal",
+    "time": 1796150155.8296335,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "goal": [
+      -0.086,
+      0.208,
+      2.87
+    ],
+    "id": "r4-home",
+    "dist_m": 2.111,
+    "results": [
+      {
+        "id": "L4.goal",
+        "level": 4,
+        "clause": "L4 goal",
+        "result": "PASS",
+        "evidence": {
+          "id": "r4-home",
+          "goal": [
+            -0.086,
+            0.208,
+            2.87
+          ],
+          "timeout_s": 60.0,
+          "state": "SUCCEEDED",
+          "reason": "",
+          "status_id": "r4-home",
+          "t_s": 12.4,
+          "pose": [
+            -0.033,
+            0.158,
+            3.25
+          ],
+          "err_cm": 7.3,
+          "err_deg": 0.38,
+          "n": 5
+        }
+      }
+    ]
+  },
+  {
+    "step": "goal",
+    "time": 1796150234.30306,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "goal": [
+      0.31,
+      0.23,
+      -177.1
+    ],
+    "id": "r4-D",
+    "dist_m": 0.353,
+    "results": [
+      {
+        "id": "L4.goal",
+        "level": 4,
+        "clause": "L4 goal",
+        "result": "PASS",
+        "evidence": {
+          "id": "r4-D",
+          "goal": [
+            0.31,
+            0.23,
+            -177.1
+          ],
+          "timeout_s": 128.6,
+          "state": "SUCCEEDED",
+          "reason": "",
+          "status_id": "r4-D",
+          "t_s": 67.6,
+          "pose": [
+            0.368,
+            0.257,
+            -174.12
+          ],
+          "err_cm": 6.4,
+          "err_deg": 2.98,
+          "n": 5
+        }
+      }
+    ]
+  },
+  {
+    "step": "goal",
+    "time": 1796150287.6786947,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "goal": [
+      1.21,
+      0.27,
+      92.9
+    ],
+    "id": "r4-C",
+    "dist_m": 0.853,
+    "results": [
+      {
+        "id": "L4.goal",
+        "level": 4,
+        "clause": "L4 goal",
+        "result": "PASS",
+        "evidence": {
+          "id": "r4-C",
+          "goal": [
+            1.21,
+            0.27,
+            92.9
+          ],
+          "timeout_s": 77.6,
+          "state": "SUCCEEDED",
+          "reason": "",
+          "status_id": "r4-C",
+          "t_s": 50.7,
+          "pose": [
+            1.21,
+            0.183,
+            93.99
+          ],
+          "err_cm": 8.7,
+          "err_deg": 1.09,
+          "n": 5
+        }
+      }
+    ]
+  },
+  {
+    "step": "goal",
+    "time": 1796150334.4595256,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "goal": [
+      2.39,
+      0.83,
+      2.9
+    ],
+    "id": "r4-B",
+    "dist_m": 1.353,
+    "results": [
+      {
+        "id": "L4.goal",
+        "level": 4,
+        "clause": "L4 goal",
+        "result": "PASS",
+        "evidence": {
+          "id": "r4-B",
+          "goal": [
+            2.39,
+            0.83,
+            2.9
+          ],
+          "timeout_s": 83.5,
+          "state": "SUCCEEDED",
+          "reason": "",
+          "status_id": "r4-B",
+          "t_s": 44.1,
+          "pose": [
+            2.32,
+            0.864,
+            5.16
+          ],
+          "err_cm": 7.8,
+          "err_deg": 2.26,
+          "n": 5
+        }
+      }
+    ]
+  },
+  {
+    "step": "disarm",
+    "time": 1796150335.88931,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "results": [
+      {
+        "id": "L4.disarm",
+        "level": 4,
+        "clause": "L4 disarm",
+        "result": "PASS",
+        "evidence": {
+          "reply": "confirmed",
+          "chassis_state.armed": false,
+          "after_s": 0.09
+        }
+      }
+    ]
+  },
+  {
+    "step": "estop",
+    "time": 1796150572.4967399,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "results": [
+      {
+        "id": "L4.estop",
+        "level": 4,
+        "clause": "L4 estop",
+        "result": "PASS",
+        "evidence": {
+          "reply": "confirmed",
+          "gate_state.estop": true,
+          "after_s": 0.12,
+          "spread_cm": 2.15
+        }
+      }
+    ]
+  },
+  {
+    "step": "release",
+    "time": 1796150573.5939517,
+    "run": "/home/demo/dora_nav_x/home/nvme/hunter_nav/dora_logs/20261201_183057",
+    "port": 9998,
+    "results": [
+      {
+        "id": "L4.release",
+        "level": 4,
+        "clause": "L4 release",
+        "result": "PASS",
+        "evidence": {
+          "reply": "confirmed",
+          "gate_state.estop": false,
+          "after_s": 0.06
+        }
+      }
+    ]
+  }
+]
