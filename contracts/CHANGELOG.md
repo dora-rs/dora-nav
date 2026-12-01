@@ -28,6 +28,7 @@
 | `bc25aed`、`49e1760` | 可选的 `modules.sim2d`（`actuator`、`pose_error`，仿真的逼真度；`self_points`，车体在扫描里的点） | 小 |
 | `49e1760` | 可选的 `obstacles.self_filter_margin`（扫描自过滤，必须小于 `base.stop_zone_margin`）。Hunter 包用了它，`aefa432` 读这个包就报 `unknown field`：R1 的起因 | 小 |
 | `1979550`、`bb6f329`、`c7292db` | 阿克曼车的 `modules.pure_pursuit` 多了掉头、换向点、`carrot_extend` 等键，`modules.hybrid_astar` 多了 `start_escape_m` 等（模块默认配置，只对阿克曼车加） | 小（模块内部键，指纹不覆盖） |
+| `2eed28c` | 阿克曼车的 `modules.pure_pursuit` 多了 `feedback_tracking`、`feedback_k_heading`、`feedback_k_lateral`、`feedback_preview_s`，`modules.hybrid_astar` 多了 `final_approach_m`（近目标短动作；模块默认配置，只对阿克曼车加） | 小（模块内部键，指纹不覆盖；机器人包的档案不用改） |
 | `8e7988d` | 档案用的雷达驱动的 `point_format` 也决定 super_lio 的输入格式；声明 XYZI 的雷达被拒绝（super_lio 要每点时间） | 收紧（XYZI 雷达的档案原来能生成，结果跑不起来） |
 
 场地档案（`site.yaml`）没有变化。

@@ -16,6 +16,7 @@
   - `final_heading_replans`（3）：`final_heading_in_place` 为假、位置到了朝向不在容差内时，先停稳（`final_heading_stop`，同上的停顿），再请求一次重规划（`reason: "final_heading"`），在新路径上重新做到点检查；最多这么多次，用完、错误路径或超时才 `ABORTED`（`final_heading`）。
   - `publish_phase`（true，只在节点里用）：控制阶段（`follow`、`cusp_stop`、`replan_wait`、`collision_stop`……，和日志里的 `[pure_pursuit] <阶段>` 一样）变化时发 `phase` 输出，nav_logger 记下来，实车跑完能分清是在哪里停的。
   - `carrot_extend`（true，2026-11-30 加，`docs/superpowers/plans/2026-11-29-uturn.md` 的"近目标短动作"）：当前段剩下的部分全在前视距离以内时，前视点不停在段末（换向点或终点），而是沿"进入段末的路径方向"延伸到前视圆上（Nav2 RPP 越过终点插值的做法）。曲率于是对准段末的朝向，离段末越近也不会变大；原来前视点就是段末，曲率 2 × 横向偏差 / d²，d 趋于 0 时几厘米的定位噪声就让转向在左右打满之间来回（离目标 0.2–0.5 m 时路径是一串 0.2–0.5 m 的短段，车来回开却几乎不转，15 s 后 `no_progress`）。换向点 / 到点的判断和接近减速仍按段末，不变。
+  - `feedback_tracking`（true，2026-12-01 加，`docs/superpowers/plans/2026-11-29-uturn.md` 的"近目标短动作二"）：每个方向段不再追前视点，改用后轮反馈（rear-wheel feedback，Samson；Paden 等 2016 综述 V.B.1）：曲率 = 路径曲率（前馈，取车在段上的投影往前 `feedback_preview_s`（0.4 s）× 车速处，至少 0）− `feedback_k_heading`（3.0 1/m）× 方向 × 朝向差 − `feedback_k_lateral`（4.0 1/m²）× 横向偏差；朝向差和横向偏差都对投影处的路径切线（倒车段切线转 π），越过段末沿最后一段切线直走。路径朝向和曲率由相邻点的 xy 算（每段内每个点的转角 / 弧长，消息不变）。它既跟位置也跟朝向；纯追踪只跟位置，近目标那串 0.1–0.5 m 的短段上只转出计划朝向变化的一半左右，0.3 m 的前视距离又把 3–4 cm 的定位噪声放大成左右打满（2 × 偏差 / L²）。打开时不再用前视点（含 `carrot_extend`），按曲率限速也用这个曲率；换向点、到点和接近减速照旧。需要 `allow_reversing`。
   - `cusp_dwell_s`（0.5 s）、`cusp_tolerance`（0.03 m）：原来只是代码默认值，现在阿克曼车的生成结果里写出来，能经档案调。
 
 ## 输入 / 输出
