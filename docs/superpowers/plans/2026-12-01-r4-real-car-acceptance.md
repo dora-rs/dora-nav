@@ -217,4 +217,39 @@ c bash -c "cd $WS/apps/hunter_pp0 && dora start hunter-nav-probe.yml --name hunt
 
 ## 进度
 
-（待填）
+**2026-12-01：准备完成（步骤 1–5），等实车（步骤 6–7）。** Xavier，`dnx` 容器，最高温度 50 °C。脚本 `work/r4/`（`cstep.sh` 以只读核心为 `$DORA_NAV` 跑一步，`runall.sh`、`runfb.sh`、`make_probe.sh`、`make_fallback.sh`），日志 `logs/r4_*.log`，汇总 `logs/r4_summary.log`。
+
+**提交（本地，没推送）：** `d13a3a8` 本计划；本提交：进度、总纲第 6 节 R4 一行。核心代码没改，包没改。
+
+**步骤 2，干净克隆：** `aefa432` → **`eb59e16`**（分离头，`git status` 干净）。`build/` 用 `scripts/build_nav.sh` 的配置在容器里 `-j6` 增量重编：122 s，0 错误。ctest **531/531**（和 `src/DORA_NAV` 同数；`loc_refine_provenance` 照常 SKIP：本机没有 superlio_stack 仓库，两边一样）。然后 `chmod -R a-w`：宿主机 `touch DORA_NAV/x`、`build/x`、往 `README.md` 追加都 Permission denied；容器（uid 1000）里 `touch` 也被拒；剩下唯一可写的是一个符号链接（`apps/tracer/nav_logger.py`，链接本身的权限，写不进去）。
+
+**步骤 3，只读核心 + 包 `25565de`，工作区 `ws/hunter_r4`：** 时间戳 `work/r4/stamp_core`（只读之后、生成之前）；每一步之后 `find clean/DORA_NAV -newer stamp_core` 都是 **0**，全部做完也是 0。
+
+| 项 | 结果 |
+|---|---|
+| 生成 | `render.py --package --workspace`：15 个文件 + `hunter-nav.gen.yml`，render id `5b7cfac9e0ea36be`；核心节点路径都指 `clean/DORA_NAV/build/...`，底盘是包的 `nodes/chassis.py` |
+| L0–L2 | **67 PASS**，0 FAIL / SKIP，`level: L2`（R3 同包 67）；L2 仿真 A 4.4 s、B 21.4 s、C 40.2 s、D 27.0 s；`provenance` 核心 `eb59e16`、包 `25565de`，`dirty` 都空。报告 `ws/hunter_r4/conformance/agilex_hunter_se/report.json`（实车 `live report` 合并进它） |
+| 近目标（`hunter_near_goal`） | **7/8**（种子 3 `no_progress`，离 C 0.18 m、朝向差 19°），14.0 / 33.7 / 65.9 s。"近目标短动作二"的包 16/16、树内 32/32 之后又一次失败：同一种子不可重复，比的是成功率 |
+| 掉头 D（`hunter_uturn`） | **8/8**，61.1 / 76.5 / 93.8 s，到点 4.6–9.8 cm |
+| 会话 D→C→B（`hunter_session_dcb`） | **8/8**，140.1 / 156.8 / 173.0 s |
+| 执行单的 A′（标记 → (0.81, 0.25, 2.9°)） | **8/8**，5.1–5.8 s；每次 1 条路径、0 个换向点、只有 `follow` |
+| 执行单的弧 E（A′ → (2.07, 0.60, 27.9°)） | **8/8**，6.4–7.4 s；每次 1 条路径（1.29–1.32 m）、0 个换向点、只有 `follow`；终点朝向 25.9–28.4° |
+
+A′、E 不在场地里，用包的拷贝 `work/r4/arcpkg`（只在场地加了两个目标 `AP`、`E`）和场景文件 `work/r4/scen_ap.yaml`、`scen_arc.yaml`（逼真度同 `hunter_near_goal`），工作区 `ws/r4_arccheck`。
+
+**退路配置（同一个只读核心、同一个包，`--no-feedback-tracking` 对应工作区拷贝 `apps/hunter_pp`，再加 `--no-final-approach` 对应 `apps/hunter_pp0`）：**
+
+| 场景 | `feedback_tracking` 关 | 两样都关（= `1df5cae` 的行为） |
+|---|---|---|
+| 近目标 | 8/8 | 7/8（1 次到时，离 C 0.11 m） |
+| 会话 D→C→B | 7/8（1 次 B `no_progress`，离 B 0.54 m） | 8/8 |
+
+两种退路都能用，新跟踪律在实车上不行时可以换。
+
+**步骤 4，执行单的验证（不碰 can0，不动车）：** `run.py live` 每一步的 `--help`（`--robot`、`--package`、`--workspace`、`--work`、`--port`，`goal` 的 `--x --y --yaw-deg --id`，`report` 的 `--site`）；容器助手 `c` 的空跑：`live preflight` 用临时 `--work work/r4/dryrun_live` 读旧的 nav_logger 记录（什么也不发，3 个 FAIL 是预期的），`live report` 也空跑过（写出的 `report_l4.json` 删了；**注意它写在检查报告旁边**，不在 `--work`）；`nav_ctl.py status` 没有数据流时退出 2（status 是只读命令）。`dora validate` 对 `hunter-nav.gen.yml`、`hunter-nav-probe.yml`、两个退路拷贝都 OK；`dora stop` 收数据流名作位置参数。日志里要看的三行（`disarmed (listening only)`、`final approach`、`self-filter polygon of N vertices`）对过源码。`nvpmodel -q` 现在是 MAXN；can0 一直 DOWN，eth0 现在 DOWN（车没接）。退路走包的档案（`modules.pure_pursuit.feedback_tracking: false`）的做法也试过：包的拷贝 `work/r4/pppkg` 生成后只有这一个值不同。
+
+**实车之前要用户定的：**
+1. 实车步骤每一步的 go（can0、起数据流、初始位姿、arm、每个目标、estop / release、can0 down）。
+2. 弧 E 这个目标（A′ 之后接着走，向左 25°，标记系 (0.9, 0, 0) 起半径 3 m）合不合适；场地右侧那排东西不在路上。
+3. 实车通过以后，包的 `kit.yaml` `claims` 改成 4、清单加一条 `verified`（包的提交），写不写；推送等用户说。
+4. 近目标在只读核心上这次 7/8，是"近目标短动作"剩下的问题（不可重复的时序）；实车上 B、C 离目标 0.8 m 以内时会用进场位姿。
