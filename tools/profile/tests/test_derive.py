@@ -260,25 +260,25 @@ def test_start_escape_footprint_is_the_stop_zone():
     assert [(p, v, f) for p, v, f in want if p == ("start_escape_footprint",)] == [got[:3]] and got[3] is True
 
 
-# --- the frozen oracles follow feature/hunter-se 131b7fe (C1: 1bdb95d, C3: 131b7fe) ---
+# --- the frozen oracles follow feature/hunter-se 90c80de (C1: 1bdb95d, C3: 131b7fe, C4: 90c80de) ---
 
-ORACLE_BASE = "131b7fe"
+ORACLE_BASE = "90c80de"
 # the lines legacy_derive had changed before the switch (P1b Task 3: site_map for the site's map files)
 _SITE_MAP = {'site["map"]["grid_yaml"]': 'site_map(site, "grid_yaml", "the planner")',
              'site["map"]["pcd"]': 'site_map(site, "pcd", "hdl")'}
 
 
-def test_the_oracles_say_131b7fe():
+def test_the_oracles_say_90c80de():
     import package_oracle
     import pre_switch
     from profile_lib.matrix import BASELINE
     assert BASELINE == ORACLE_BASE
     for mod in (legacy_derive, pre_switch, package_oracle):
         assert ORACLE_BASE in mod.__doc__ or "<BASELINE>" in mod.__doc__, mod.__name__
-    assert "feature/hunter-se 131b7fe" in legacy_derive.__doc__ and "feature/hunter-se 131b7fe" in pre_switch.__doc__
+    assert "feature/hunter-se 90c80de" in legacy_derive.__doc__ and "feature/hunter-se 90c80de" in pre_switch.__doc__
 
 
-def test_legacy_derive_is_131b7fe_verbatim():
+def test_legacy_derive_is_90c80de_verbatim():
     # every function of the oracle is ORACLE_BASE's render_configs text (the start escape and self filter included),
     # apart from the site_map lines it had before
     import inspect
@@ -301,9 +301,9 @@ def test_legacy_derive_is_131b7fe_verbatim():
     assert src[i:src.index("}\n", i) + 2] in inspect.getsource(legacy_derive)
 
 
-def test_pre_switch_ackermann_defaults_are_131b7fe_s():
+def test_pre_switch_ackermann_defaults_are_90c80de_s():
     # pre_switch.ACKERMANN_DEFAULTS (what pure_pursuit.yaml's extra_defaults are pinned to) equals ORACLE_BASE's own
-    # render_configs.ACKERMANN_DEFAULTS, carrot_extend included
+    # render_configs.ACKERMANN_DEFAULTS, carrot_extend and the near-goal feedback_* keys included
     import ast
     import subprocess
     import pre_switch
@@ -317,3 +317,5 @@ def test_pre_switch_ackermann_defaults_are_131b7fe_s():
     assert pre_switch.ACKERMANN_DEFAULTS == theirs
     assert list(pre_switch.ACKERMANN_DEFAULTS["pure_pursuit"]) == list(theirs["pure_pursuit"])
     assert pre_switch.ACKERMANN_DEFAULTS["pure_pursuit"]["carrot_extend"] is True
+    assert list(pre_switch.ACKERMANN_DEFAULTS["pure_pursuit"])[-4:] == [
+        "feedback_tracking", "feedback_k_heading", "feedback_k_lateral", "feedback_preview_s"]

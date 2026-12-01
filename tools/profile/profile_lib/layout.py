@@ -230,7 +230,7 @@ class Layout(str):
         that package (an error otherwise); a module file of the package that is not listed is a warning."""
         for p in self.packages:
             mf = os.path.join(p, PACKAGE_MANIFEST)
-            prov = self.manifest(p).get("provides")
+            prov = self.raw_manifest(p).get("provides")
             if not isinstance(prov, dict) or "modules" not in prov:
                 continue
             listed = prov["modules"] if prov["modules"] is not None else []

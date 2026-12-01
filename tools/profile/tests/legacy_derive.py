@@ -8,7 +8,9 @@ verbatim what 1bdb95d's render_configs changed in them: _derive_hybrid's start_e
 self_filter and the _self_filter helper they use. (The other lines differ from 1bdb95d's text only where the branch
 had changed them before the switch: site_map for the site's map files, P1b Task 3.)
 Brought on to feature/hunter-se 131b7fe (nav modules C3): 131b7fe's render_configs changed none of these functions
-(only ACKERMANN_DEFAULTS), so none was recopied."""
+(only ACKERMANN_DEFAULTS), so none was recopied. Brought on to feature/hunter-se 90c80de (nav modules C4): 90c80de's
+render_configs changed none of them either (ACKERMANN_DEFAULTS gained the near-goal feedback_* keys, _render_driver's
+config keys became DRIVER_CONFIG_KEYS), so none was recopied."""
 import copy
 import math
 
