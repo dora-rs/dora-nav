@@ -60,7 +60,19 @@ OUTPUT_KEYS = ("name", "when")                 # an outputs item with a conditio
 OBSERVE_KEYS = ("from", "when")                # an observe entry with a condition
 PROVIDES_KEYS = ("from", "type")               # a provides entry (both required)
 EXTRA_DEFAULTS_KEYS = ("when", "values")       # a config.<tuning>.extra_defaults block (both required)
-# (every key table above is in the module_description fingerprint, profile_lib/versions.py)
+# the keys each part must have (the check reads these tables; making a key required is a major change of
+# module_description, contracts/README.md). A role in ROLE_CONTRACT needs contract: {<its contract>: <version>} too
+TOP_REQUIRED = ("module", "role", "flows", "nodes")    # every description
+NOT_SPINE_REQUIRED = ("provides",)                     # every description but a spine module's
+SENSOR_REQUIRED = ("kind",)                            # role sensor
+NODE_REQUIRED = ("id", "path")                         # a nodes[] block (its keys: render_dataflow.NODE_KEYS)
+INPUT_PORT_REQUIRED = ("port", "accepts")              # a {port, ...} input
+INPUT_SOURCE_REQUIRED = ("source",)                    # a {source, ...} input
+OUTPUT_REQUIRED = ("name", "when")                     # an outputs item written as a mapping
+OBSERVE_REQUIRED = ("from", "when")                    # an observe entry written as a mapping
+CONFIG_REQUIRED = ("node", "gen")                      # a config.<tuning> entry (and exactly one of default, build)
+WHEN_REQUIRED = ("kinematics",)                        # a when: condition
+# (every key table above, and the required ones, are in the module_description fingerprint, profile_lib/versions.py)
 _KINEMATICS_ROBOT = {"differential": "a differential robot", "ackermann": "an Ackermann robot"}
 SAFETY_SUFFIXES = (".arm", ".estop", ".release")   # safety rule 2: only the spine (navcmd) makes or takes these
 _DRIVER_GEN = {"chassis": "chassis.json", "lidar": "lidar.json", "imu": "imu.json"}   # as render_configs._DRIVERS
@@ -86,6 +98,13 @@ def _str_list(mfile, field, v, allowed=None):
         if allowed is not None and i not in allowed:
             _fail(mfile, field, "unknown %r (known: %s)" % (i, ", ".join(allowed)))
     return v
+
+
+def _required(mfile, at, d, keys, why=""):
+    """Each of keys (a required-key table above) in the mapping d (at: its dotted field, "" for the top)."""
+    for k in keys:
+        if k not in d:
+            _fail(mfile, "%s.%s" % (at, k) if at else k, "missing required field" + why)
 
 
 def _walk_strings(v):
@@ -189,6 +208,7 @@ def check_module(m, mfile, types):
     for k in m:
         if k not in TOP_KEYS and not str(k).startswith("_"):
             _fail(mfile, k, "unknown field (known: %s)" % ", ".join(TOP_KEYS))
+    _required(mfile, "", m, TOP_REQUIRED)
     name = _str(mfile, "module", m.get("module"))
     if not ID_RE.fullmatch(name):
         _fail(mfile, "module", "not a module name: %r" % name)
@@ -197,6 +217,10 @@ def check_module(m, mfile, types):
         _fail(mfile, "role", "expected one of %s, got %r" % (", ".join(ROLES + SPINE_ROLES), role))
     spine = role in SPINE_ROLES
     sensor = role == "sensor"
+    if not spine:
+        _required(mfile, "", m, NOT_SPINE_REQUIRED)
+    if sensor:
+        _required(mfile, "", m, SENSOR_REQUIRED, " (role sensor)")
     if "also" in m:
         _str_list(mfile, "also", m["also"], ROLES)
     # spine: fixed, core only
@@ -236,8 +260,6 @@ def check_module(m, mfile, types):
             if v not in CONTRACTS[k] or isinstance(v, bool):
                 _fail(mfile, "contract.%s" % k, "version %r is not supported (core supports %s)"
                       % (v, ", ".join(str(i) for i in CONTRACTS[k])))
-    if "flows" not in m:
-        _fail(mfile, "flows", "missing required field")
     _str_list(mfile, "flows", m["flows"], FLOWS)
     if "requires" in m:
         _check_requires(m["requires"], mfile)
@@ -303,9 +325,7 @@ def _check_nodes(m, mfile, role, sensor, spine, legacy):
         for k in n:
             if k not in NODE_KEYS:
                 _fail(mfile, "%s.%s" % (at, k), "unknown field (known: %s)" % ", ".join(NODE_KEYS))
-        for k in ("id", "path"):
-            if k not in n:
-                _fail(mfile, "%s.%s" % (at, k), "missing required field")
+        _required(mfile, at, n, NODE_REQUIRED)
         _self_check(mfile, "%s.id" % at, n["id"], sensor)
         nid = _str(mfile, "%s.id" % at, n["id"])
         if not ID_RE.fullmatch(nid.replace("@SELF@", "x")):
@@ -345,10 +365,11 @@ def _check_output(mfile, w, o):
     for k in o:
         if k not in OUTPUT_KEYS:
             _fail(mfile, "%s.%s" % (w, k), "unknown field (known: %s)" % ", ".join(OUTPUT_KEYS))
-    if "when" not in o:
+    if any(k not in o for k in OUTPUT_REQUIRED):
         _fail(mfile, w, "a mapping is an output with a condition, {name: <output>, when: {kinematics: [...]}}; an "
                         "output without one is just its name, got %r" % (o,))
-    check_when(mfile, w + ".when", o["when"])
+    if "when" in o:
+        check_when(mfile, w + ".when", o["when"])
     return o.get("name")
 
 
@@ -360,7 +381,7 @@ def check_when(mfile, field, w):
     for k in w:
         if k not in WHEN_KEYS:
             _fail(mfile, "%s.%s" % (field, k), "unknown condition (known: %s)" % ", ".join(WHEN_KEYS))
-    if "kinematics" not in w:
+    if any(k not in w for k in WHEN_REQUIRED):
         _fail(mfile, field, "expected a condition {kinematics: [<type>, ...]}, got %r" % (w,))
     ks = w["kinematics"]
     if (not isinstance(ks, list) or not ks or any(not isinstance(k, str) for k in ks)
@@ -406,6 +427,7 @@ def _check_inputs(inputs, mfile, at, spine, sensor):
             for kk in v:
                 if kk not in INPUT_SOURCE_KEYS:
                     _fail(mfile, "%s.%s" % (w, kk), "unknown field (known: %s)" % ", ".join(INPUT_SOURCE_KEYS))
+            _required(mfile, w, v, INPUT_SOURCE_REQUIRED)
             if not isinstance(v["source"], str) or not SOURCE_RE.fullmatch(v["source"]):
                 _fail(mfile, "%s.source" % w, "expected <node>/<output> or dora/timer/millis/<n>, got %r" % (v["source"],))
             _queue(mfile, w, v)
@@ -415,6 +437,7 @@ def _check_inputs(inputs, mfile, at, spine, sensor):
             for kk in v:
                 if kk not in INPUT_PORT_KEYS:
                     _fail(mfile, "%s.%s" % (w, kk), "unknown field (known: %s)" % ", ".join(INPUT_PORT_KEYS))
+            _required(mfile, w, v, INPUT_PORT_REQUIRED)
             port = _str(mfile, "%s.port" % w, v["port"])
             if not spine and port.endswith(SAFETY_SUFFIXES):
                 _fail(mfile, "%s.port" % w, "%s: only the spine (navcmd) takes arm / estop / release (safety rule 2)" % port)
@@ -494,10 +517,11 @@ def _check_observe(o, mfile, nodes, provides):
             for kk in v:
                 if kk not in OBSERVE_KEYS:
                     _fail(mfile, "%s.%s" % (at, kk), "unknown field (known: %s)" % ", ".join(OBSERVE_KEYS))
-            if "when" not in v:
+            if any(kk not in v for kk in OBSERVE_REQUIRED):
                 _fail(mfile, at, "a mapping is an entry with a condition, {from: <source>, when: {kinematics: [...]}}; "
                                  "an entry without one is just its source, got %r" % (v,))
-            check_when(mfile, at + ".when", v["when"])
+            if "when" in v:
+                check_when(mfile, at + ".when", v["when"])
             v = v.get("from")
         _str(mfile, at, v)
         node, _, out = v.partition("/")
@@ -516,9 +540,7 @@ def _check_config(c, mfile, nodes, sensor, legacy):
         for k in e:
             if k not in CONFIG_KEYS:
                 _fail(mfile, "%s.%s" % (at, k), "unknown field (known: %s)" % ", ".join(CONFIG_KEYS))
-        for k in ("node", "gen"):
-            if k not in e:
-                _fail(mfile, "%s.%s" % (at, k), "missing required field")
+        _required(mfile, at, e, CONFIG_REQUIRED)
         if _str(mfile, at + ".node", e["node"]) not in nodes:
             _fail(mfile, at + ".node", "%r is not a node of this description (nodes: %s)" % (e["node"], ", ".join(nodes)))
         _str(mfile, at + ".gen", e["gen"])

@@ -30,7 +30,7 @@
    - **大版本 +1：** 删字段、改名、可选变必填、改含义或单位。
 2. **起点：** 1.0 = R1 完成时的核心（2026-11-30）。R1 以前的核心（比如 `aefa432`、`fd24411`、`1df5cae`）没有版本号，当作"无版本"；它们和 1.0 的差别见 `CHANGELOG.md` 的"1.0 之前"。
 3. **核心只支持当前大版本。** 车型包要的范围不包含核心的版本，就拒绝，报错里写明两边的版本和该换哪边。以后真有第二个大版本时，再定要不要同时支持两个。
-4. **防漏改：** `versions.yaml` 记每个接口的字段指纹（档案、驱动描述、`bridge.json`、包清单、模块描述的字段表和枚举值，端口类型注册表的条目格式和核心的类型，取哈希，`tools/profile/profile_lib/versions.py` 的 `field_tables`）。代码里的字段变了而 `versions.yaml` 没变，`tools/profile/tests/test_versions.py` 就失败。改法：按上面的规则升版本，在 `CHANGELOG.md` 记一条，再把新指纹写进 `versions.yaml`。
+4. **防漏改：** `versions.yaml` 记每个接口的字段指纹（档案、驱动描述、`bridge.json`、包清单、模块描述的字段表（包括哪些字段必填）、枚举值和名字规则，端口类型注册表的条目格式和核心的类型，取哈希，`tools/profile/profile_lib/versions.py` 的 `field_tables`）。代码里的字段变了而 `versions.yaml` 没变，`tools/profile/tests/test_versions.py` 就失败。改法：按上面的规则升版本，在 `CHANGELOG.md` 记一条，再把新指纹写进 `versions.yaml`。
    - 没有字段表的接口（底盘约定、导航接口、dviz 协议）指纹写 `null`，以文档为准，人工按同样的规则升版本。
    - 档案里 `modules.<模块>` 下的键由各模块的默认配置决定，指纹只覆盖模块名；模块内部的键变了，记在模块 README，并按同样的规则人工升 `robot_profile` 的小版本。
 5. **文档和 `versions.yaml` 一致：** 每份接口文档开头写"接口版本：`<接口>` X.Y"，`test_versions.py` 核对。

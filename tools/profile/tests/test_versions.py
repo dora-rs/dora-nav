@@ -93,7 +93,6 @@ def test_fingerprints_match_the_code(v):
     (lambda m: m.setattr(schema, "SITE_SPEC", dict(schema.SITE_SPEC, map=schema._OpenTable(
         dict(schema.SITE_SPEC["map"].named, pgm=schema.Field(schema.string))))), "robot_profile"),
     (lambda m: m.setattr(schema, "PIPELINE_ROLES", schema.PIPELINE_ROLES + ("planner",)), "robot_profile"),
-    (lambda m: m.setattr(schema, "RESERVED_MAP_TYPES", schema.RESERVED_MAP_TYPES + ("tmp",)), "robot_profile"),
     (lambda m: m.setattr(schema, "ODOM_TYPES", schema.ODOM_TYPES + ("odom.wheel/v3",)), "driver_description"),
     (lambda m: m.setitem(layout.MANIFEST_KEYS, "provides", layout.MANIFEST_KEYS["provides"] + ("maps",)),
      "package_manifest"),
@@ -142,6 +141,36 @@ def test_a_required_flag_change_is_seen(v, monkeypatch):
     obstacles = dict(schema.ROBOT_SPEC["obstacles"], z_band=schema.Field(schema.num_list(2), required=True))
     monkeypatch.setattr(schema, "ROBOT_SPEC", dict(schema.ROBOT_SPEC, obstacles=obstacles))
     assert [s[0] for s in versions.stale_fingerprints(v)] == ["robot_profile"]
+
+
+# nav modules C4 review I2: which keys a module description must have, and the name patterns a profile's sensor
+# instances and site resource types must match, are part of the interface: making a key required or narrowing a
+# pattern is a major change (contracts/README.md), so it must change the fingerprint as a new key does
+@pytest.mark.parametrize("change,stale", [
+    (lambda m: m.setattr(modules, "NODE_REQUIRED", modules.NODE_REQUIRED + ("outputs",)), ["module_description"]),
+    (lambda m: m.setattr(modules, "TOP_REQUIRED", modules.TOP_REQUIRED + ("requires",)), ["module_description"]),
+    (lambda m: m.setattr(modules, "NOT_SPINE_REQUIRED", modules.NOT_SPINE_REQUIRED + ("observe",)),
+     ["module_description"]),
+    (lambda m: m.setattr(modules, "SENSOR_REQUIRED", modules.SENSOR_REQUIRED + ("config",)), ["module_description"]),
+    (lambda m: m.setattr(modules, "INPUT_PORT_REQUIRED", modules.INPUT_PORT_REQUIRED + ("queue_size",)),
+     ["module_description"]),
+    (lambda m: m.setattr(modules, "INPUT_SOURCE_REQUIRED", modules.INPUT_SOURCE_REQUIRED + ("queue_size",)),
+     ["module_description"]),
+    (lambda m: m.setattr(modules, "OUTPUT_REQUIRED", modules.OUTPUT_REQUIRED[:1]), ["module_description"]),
+    (lambda m: m.setattr(modules, "OBSERVE_REQUIRED", modules.OBSERVE_REQUIRED[:1]), ["module_description"]),
+    (lambda m: m.setattr(modules, "CONFIG_REQUIRED", modules.CONFIG_REQUIRED + ("required_params",)),
+     ["module_description"]),
+    (lambda m: m.setattr(bundles, "SPEC_REQUIRED", bundles.SPEC_REQUIRED + ("provides",)), ["module_description"]),
+    # site.map.<type> in a profile, bundles.<type> in a description
+    (lambda m: m.setattr(schema, "MAP_TYPE_RE", re.compile(r"[a-z][a-z0-9_]*")),
+     ["module_description", "robot_profile"]),
+    (lambda m: m.setattr(schema, "RESERVED_MAP_TYPES", schema.RESERVED_MAP_TYPES + ("tmp",)),
+     ["module_description", "robot_profile"]),
+    (lambda m: m.setattr(schema, "SENSOR_NAME_RE", re.compile(r"[a-z_][a-z0-9_]*")), ["robot_profile"]),
+])
+def test_a_required_key_or_name_pattern_change_is_seen(v, monkeypatch, change, stale):
+    change(monkeypatch)
+    assert [s[0] for s in versions.stale_fingerprints(v)] == stale
 
 
 # --- versions and ranges ---

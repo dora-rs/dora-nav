@@ -16,7 +16,7 @@ interfaces:
     version: "1.1"
     owner: DORA_NAV
     doc: docs/ROBOT_PROFILE.md
-    fingerprint: "e988dc33728acba8"
+    fingerprint: "cf43e3f7d7d5acc5"
   driver_description:              # robots/_drivers/<driver>.yaml (1.1: odom_type; module: = a module description)
     version: "1.1"
     owner: DORA_NAV
@@ -52,7 +52,7 @@ interfaces:
     version: "1.0"
     owner: DORA_NAV
     doc: docs/NAV_MODULES.md
-    fingerprint: "5c9d5dac3a9e4d6e"
+    fingerprint: "b5014d0cc22014c0"
   port_types:                      # types/types.yaml: the registry's entry format and the core's types (a type's own
     version: "1.0"                 # version is the /vN of its name: an incompatible change is a new name)
     owner: DORA_NAV

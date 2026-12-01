@@ -399,3 +399,40 @@ def test_bad_conditional_entry_is_a_description_error(patch, field, words):
     with pytest.raises(ProfileError) as e:
         check_module(d, "pkg/m.yaml", TYPES)
     assert str(e.value).startswith("pkg/m.yaml: %s: " % field) and words in str(e.value), str(e.value)
+
+
+# --- the required-key tables are what the check enforces (nav modules C4 review I2): the module_description
+# fingerprint covers them (test_versions.test_a_required_key_or_name_pattern_change_is_seen), so a key the check makes
+# required changes the fingerprint ---
+
+@pytest.mark.parametrize("table,key,base,patch,field", [
+    ("TOP_REQUIRED", "requires", conditional, lambda d: d.pop("requires"), "requires"),
+    ("NOT_SPINE_REQUIRED", "writes_maps", conditional, None, "writes_maps"),
+    ("SENSOR_REQUIRED", "observe", sensor, None, "observe"),
+    ("NODE_REQUIRED", "outputs", conditional, lambda d: d["nodes"].append({"id": "b", "path": "bin/b"}),
+     "nodes[1].outputs"),
+    ("INPUT_PORT_REQUIRED", "optional", conditional, None, "nodes[0].inputs.cloud.optional"),
+    ("INPUT_SOURCE_REQUIRED", "queue_size", conditional, None, "nodes[0].inputs.raw.queue_size"),
+    ("CONFIG_REQUIRED", "required_params", conditional, None, "config.a.required_params"),
+])
+def test_a_key_made_required_in_its_table_is_required(monkeypatch, table, key, base, patch, field):
+    from profile_lib import modules
+    d = base()
+    if patch:
+        patch(d)
+    check_module(copy.deepcopy(d), "pkg/m.yaml", TYPES)                # loads as it is
+    monkeypatch.setattr(modules, table, getattr(modules, table) + (key,))
+    with pytest.raises(ProfileError) as e:
+        check_module(d, "pkg/m.yaml", TYPES)
+    assert str(e.value).startswith("pkg/m.yaml: %s: " % field) and "missing required field" in str(e.value), \
+        str(e.value)
+
+
+def test_a_bundle_key_made_required_in_its_table_is_required(monkeypatch):
+    from profile_lib import bundles
+    d = conditional()
+    d["bundles"] = {"x_map": {"files": ["m.bin"]}}
+    check_module(copy.deepcopy(d), "pkg/m.yaml", TYPES)
+    monkeypatch.setattr(bundles, "SPEC_REQUIRED", bundles.SPEC_REQUIRED + ("provides",))
+    with pytest.raises(ProfileError, match=r"^pkg/m\.yaml: bundles\.x_map: provides: missing required field"):
+        check_module(d, "pkg/m.yaml", TYPES)

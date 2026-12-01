@@ -22,6 +22,7 @@
 - `module_description` 1.0（新）：模块描述的格式，即 `modules/_catalog/*.yaml`（核心或包里）和新格式的传感器描述：字段、角色、传感器种类、契约版本、流程、各节的键、派生函数和整文件生成器的名字（`docs/NAV_MODULES.md`"模块描述"）。包里有模块描述时写 `module_description: ">=1.0,<2"`。
 - `port_types` 1.0（新）：端口类型注册表 `types/types.yaml` 的条目格式和核心的类型清单（`docs/NAV_MODULES.md`"端口命名"）。每个类型自己的版本仍然写在名字里（`/vN`）：不兼容的改动用新名字，和旧的并存（`odom.wheel/v1`、`odom.wheel/v2`）。`port_types` 管的是注册表：加类型、加时钟是小版本，删类型、改条目格式、原地改一个已发布类型的编码 / 时钟 / 坐标系 / 布局是大版本。包的模块用了核心的类型（比如 `scan.sensor/v1`、`scan.base/v1`、`odom.wheel/v2`）时写 `port_types: ">=1.0,<2"`。
 - 不变：`chassis_contract` 1.1、`sensor_formats` 1.0、`nav_api` 1.0、`dviz_protocol` 1.0、`bridge_json` 1.0（键不变，现有档案生成的 `bridge.json` 逐字不变；`map_pcd` 只在场地没有点云地图时是 `null`，那只可能是 `robot_profile` 1.1 的场地。Studio 的桥认不认 `null` 还没核实，是 P1b 决定 12 的待办）。
+- 指纹补全（C4 审查，2026-12-01，不改版本）：`module_description` 1.0 的指纹原来只有各节的键名，现在也包括各节哪些键必填（`tools/profile/profile_lib/modules.py` 的 `*_REQUIRED` 表和 `bundles.SPEC_REQUIRED`，检查读的就是这些表）和 `bundles` 资源类型的名字规则；`robot_profile` 1.1 的指纹加了 `site.map` 资源类型和 `sensors` 实例名的名字规则（`schema.MAP_TYPE_RE`、`schema.SENSOR_NAME_RE`）。接口本身没变，只是指纹覆盖得更全，所以 `versions.yaml` 里这两个指纹值换了，版本号不变。以后把一个键改成必填、收紧名字规则（都是大版本）不改版本号，`test_versions.py` 就会失败。
 
 ## 1.0（2026-11-30，R1）
 

@@ -212,17 +212,18 @@ def _digest(lines):
 
 
 def field_tables():
-    """{interface: [lines]}: what each fingerprint covers. The robot profile: robot.yaml's and site.yaml's field
-    tables (with the sensors table, the site's resource table, studio.model and modules.sim2d), the module names
-    modules: may tune (not their keys: those are each module's default config), the kinematics types, the pipeline's
-    roles and the reserved resource types. The driver description: its fields, node: keys, config: keys, restart
-    policies, kinds, odom types and the chassis contract majors. Sensor formats: the point formats and which super_lio
-    reads. bridge.json: its keys (the template's and the generated ones). Package manifest: its keys
-    (layout.MANIFEST_KEYS) and the format each later key needs (layout.MANIFEST_SINCE). Module description: its fields,
-    roles, sensor kinds, contracts, flows, the keys of each section, the derivations (with their parameters) and the
-    builds a description may name (not the placeholders: docs/NAV_MODULES.md is their contract). Port types: the
-    registry's entry format and the core's types (name, encoding, clock, frame, layout, stamp; a type's own version is
-    the /vN of its name)."""
+    """{interface: [lines]}: what each fingerprint covers. The robot profile: robot.yaml's and site.yaml's field tables
+    (with the sensors table, the site's resource table, studio.model and modules.sim2d), the module names modules: may
+    tune (not their keys: those are each module's default config), the kinematics types, the pipeline's roles, the
+    reserved resource types and the name patterns of a sensor instance and a resource type. The driver description: its
+    fields, node: keys, config: keys, restart policies, kinds, odom types and the chassis contract majors. Sensor
+    formats: the point formats and which super_lio reads. bridge.json: its keys (the template's and the generated ones).
+    Package manifest: its keys (layout.MANIFEST_KEYS) and the format each later key needs (layout.MANIFEST_SINCE).
+    Module description: its fields, roles, sensor kinds, contracts, flows, the keys of each section and which of them
+    are required (nav modules C4 review: making a key required is a major change, so it must change the fingerprint), a
+    bundle type's pattern, the derivations (with their parameters) and the builds a description may name (not the
+    placeholders: docs/NAV_MODULES.md is their contract). Port types: the registry's entry format and the core's types
+    (name, encoding, clock, frame, layout, stamp; a type's own version is the /vN of its name)."""
     from . import bundles, derive, layout, modules, render_configs, render_dataflow, schema, types
     tables = {}
     rp = _spec_lines(schema.ROBOT_SPEC, "robot", [])
@@ -234,6 +235,8 @@ def field_tables():
     rp.append("imu accel units: " + ",".join(render_configs.IMU_ACCEL_UNITS))
     rp.append("pipeline: " + ",".join(schema.PIPELINE_ROLES + ("bindings",)))
     rp.append("site.map reserved: " + ",".join(schema.RESERVED_MAP_TYPES))
+    rp.append("site.map type: " + schema.MAP_TYPE_RE.pattern)
+    rp.append("sensors name: " + schema.SENSOR_NAME_RE.pattern)
     tables["robot_profile"] = rp
     dd = _spec_lines(schema.DRIVER_SPEC, "driver", [])
     dd.append("keys: " + ",".join(render_dataflow.DRIVER_KEYS))
@@ -254,7 +257,12 @@ def field_tables():
                              "robot: " + ",".join(render_dataflow.BRIDGE_ROBOT_KEYS)]
     tables["package_manifest"] = ["%s: %s" % (k, ",".join(v)) for k, v in sorted(layout.MANIFEST_KEYS.items())]
     tables["package_manifest"] += ["since %s: %s" % kv for kv in sorted(layout.MANIFEST_SINCE.items())]
-    md = ["top: " + ",".join(modules.TOP_KEYS),
+
+    def req(keys):
+        return "; required: " + ",".join(keys)
+    md = ["top: " + ",".join(modules.TOP_KEYS) + req(modules.TOP_REQUIRED)
+          + "; unless spine: " + ",".join(modules.NOT_SPINE_REQUIRED)
+          + "; role sensor: " + ",".join(modules.SENSOR_REQUIRED),
           "role: " + ",".join(modules.ROLES),
           "spine role: " + ",".join(modules.SPINE_ROLES),
           "kind: " + ",".join(modules.SENSOR_KINDS),
@@ -262,17 +270,19 @@ def field_tables():
           "role contract: " + ",".join("%s=%s" % kv for kv in sorted(modules.ROLE_CONTRACT.items())),
           "flows: " + ",".join(modules.FLOWS),
           "requires: " + ",".join(modules.REQUIRES_KEYS),
-          "node: " + ",".join(render_dataflow.NODE_KEYS),
+          "node: " + ",".join(render_dataflow.NODE_KEYS) + req(modules.NODE_REQUIRED),
           "restart_policy: " + ",".join(render_dataflow.RESTART_POLICIES),
-          "output: " + ",".join(modules.OUTPUT_KEYS),
-          "input port: " + ",".join(modules.INPUT_PORT_KEYS),
-          "input source: " + ",".join(modules.INPUT_SOURCE_KEYS),
-          "provides: " + ",".join(modules.PROVIDES_KEYS),
-          "observe: " + ",".join(modules.OBSERVE_KEYS),
-          "config: " + ",".join(modules.CONFIG_KEYS),
-          "extra_defaults: " + ",".join(modules.EXTRA_DEFAULTS_KEYS),
-          "when: " + ",".join(modules.WHEN_KEYS),
-          "bundles: " + ",".join(bundles.SPEC_KEYS) + "; provides: " + ",".join(bundles.PROVIDES),
+          "output: " + ",".join(modules.OUTPUT_KEYS) + req(modules.OUTPUT_REQUIRED),
+          "input port: " + ",".join(modules.INPUT_PORT_KEYS) + req(modules.INPUT_PORT_REQUIRED),
+          "input source: " + ",".join(modules.INPUT_SOURCE_KEYS) + req(modules.INPUT_SOURCE_REQUIRED),
+          "provides: " + ",".join(modules.PROVIDES_KEYS) + req(modules.PROVIDES_KEYS),
+          "observe: " + ",".join(modules.OBSERVE_KEYS) + req(modules.OBSERVE_REQUIRED),
+          "config: " + ",".join(modules.CONFIG_KEYS) + req(modules.CONFIG_REQUIRED),
+          "extra_defaults: " + ",".join(modules.EXTRA_DEFAULTS_KEYS) + req(modules.EXTRA_DEFAULTS_KEYS),
+          "when: " + ",".join(modules.WHEN_KEYS) + req(modules.WHEN_REQUIRED),
+          "bundles: " + ",".join(bundles.SPEC_KEYS) + req(bundles.SPEC_REQUIRED) + "; provides: "
+          + ",".join(bundles.PROVIDES) + "; type: " + schema.MAP_TYPE_RE.pattern + " not "
+          + ",".join(bundles.LEGACY_KEYS + schema.RESERVED_MAP_TYPES),
           "build: " + ",".join(sorted(derive.BUILDS))]
     md += ["derive %s(%s)" % (n, ",".join(sorted(derive.DERIVES[n][1]))) for n in sorted(derive.DERIVES)]
     tables["module_description"] = md
