@@ -89,9 +89,9 @@
 |---|---|---|
 | G1 | **部分** | 接入结构上成立（演示车、Hunter 包）。但 Hunter 上实车后核心改了 4 处（控制器、规划器、扫描自过滤、仿真），都是阿克曼类的通用能力，只对阿克曼车打开 |
 | G2 | **达到**（2026-12-01，R4） | Hunter：只读核心 `52fc39e` + 包从工作区实车 L4（Xavier）。Tracer：只读核心 `90c80de` + 包 `tracer-mini-dora-node` `901c79c` 从工作区实车 L4（Orin，72 PASS，0 FAIL / SKIP），由 Orin 的 `dora-nav` 单元从工作区起；Orin 的部署已切到包 |
-| G3 | **未做** | `modules/chassis/` 有 tracer、hunter、ranger、mickrobot、go2 的驱动；`robots/` 有 `tracer_mini`、`hunter_se`、`go2_mid360`、`sensor_rig_helios_wit`；Hunter 在树内和包里各一份 |
+| G3 | **部分**（R6 后：边界检查完成，树内车型没移走） | 边界检查（R6，2026-12-01）：`tools/conformance/core_boundary.py` + pytest——核心目标的链接、实际包含的头文件、`ldd` 里没有厂商 SDK（干净构建和全量构建都 0 FAIL）；核心非测试源码里车型名 0 处（原 13 处注释已改），代码里的传感器名都登记了理由（格式名 `MID360`、上游枚举）；测试源码里 139 处车型名留给 R5。还差：`modules/chassis/` 有 tracer、hunter、ranger、mickrobot、go2 的驱动；`robots/` 有 `tracer_mini`、`hunter_se`、`go2_mid360`、`sensor_rig_helios_wit`；Hunter 在树内和包里各一份（R5） |
 | G4 | **部分**（R1 后：核心这边完成） | R1（2026-11-30）：第 2 节每个接口都有版本和负责方（`contracts/versions.yaml`），包声明兼容范围、另记验收提交，版本不合在解析字段之前报错。R1 以前的核心（`aefa432`、`fd24411`）改不了，碰到新包仍只报 unknown field |
-| G5 | **未验证** | 顶层 CMake 已有 `BUILD_DRIVER`、`BUILD_CHASSIS` 开关（底盘驱动按目录发现，另有 `CHASSIS_EXCLUDE`）；没证明过的是在没有厂商 SDK、没有构建缓存的环境里关掉两项后核心能构建、参考车 L2 能过 |
+| G5 | **达到**（R6，2026-12-01，核心 `529815c`） | 新克隆、新 `build/`、没有 Livox-SDK2 / libpcap / libserial 的依赖前缀（镜像里也没有 ugv_sdk、rs_driver、unitree、ROS），`BUILD_DRIVER=OFF`、`BUILD_CHASSIS=OFF`、其余开关默认：构建 0 错误（571 s），ctest 457/457，pytest 1539 + `apps/common` 100 过，selftest 25/25（`tracer_timeout_5s` 由参考驱动顶替），`ref_ackermann` L2 67 PASS。干净构建暴露并修掉两处依赖：ctest `super_lio_app_paths` 要 Livox 驱动二进制、selftest 要真的 `tracer_dora_node` |
 | G6 | **部分** | nav-base 只走接口（完成）；Studio nav 桥默认 `robot_id`、外廓、模型还是 Tracer 的；C10 `vendor_control` 没定 |
 | G7 | **部分** | 差速：Tracer 真车完整 L4（2026-11-25，含急停和解除，树内档案，`claims: 4`）；阿克曼：场景测试和 Hunter 实车都有了，但下一台阿克曼车零改动还没验证 |
 | G8 | **未做** | — |
@@ -134,7 +134,7 @@ G1–G8 证明的是"同一套导航栈接不同底盘"。接 Cartographer 2D、
 | 近目标短动作（R4 之前，用户定先修控制器） | **完成**（2026-12-01，核心 `2eed28c`）：诊断——纯追踪只跟位置，0.3 m 前视把 3–4 cm 定位漂移放大成左右打满，近目标那串 0.1–0.5 m 短段只转出计划朝向变化的一半；同一种子不可重复是 dora 时序（同周期定时器一个，指令和 tick 竞争约 1 ms、仿真用墙钟、规划用时），场景报告写明种子只固定噪声，确定性比较用离线闭环。修法（只对阿克曼车，差速车生成逐字节不变，没放宽容差、没动仿真逼真度）：控制器 `feedback_tracking`（后轮反馈：路径曲率前馈 + 朝向 + 横向），规划器 `final_approach_m` 0.8（离目标 0.8 m 内、最后一段太短时经进场位姿直线进场）。近目标 32/32（同一核心关掉两样 28/32；R3 13/16），包 16/16；掉头 8/8（包 8/8）、C 从 B 8/8、B 从 C 8/8、B 贴墙 7/8（再跑 16/16）、会话 8/8；回归 ctest 531、pytest 1529、selftest 25/25、Tracer / Hunter / `ref_ackermann` L2 全过 | `plans/2026-11-29-uturn.md`（"近目标短动作二"） |
 | R4 外部包验收 | **Hunter 部分通过（2026-12-01）**：只读核心 `52fc39e` + 包 `hunter-se-dora-node` `25565de`（从工作区）实车 **L4**，0 FAIL、0 SKIP，A′、弧、D、C、B 都到，急停 / 解除，核心没被写；包 `7baa271` `claims: 4`。**Tracer 部分通过（2026-12-01，Orin）**：只读核心 `90c80de`（干净克隆，`chmod -R a-w`）+ 包 `tracer-mini-dora-node` `901c79c`（从工作区）：L0–L2 64 PASS；`dora-nav` 单元切到工作区（`install_autostart.sh tracer --workspace --package`，env 的 `ROBOT` / `SITE` 换成包的名字），切换前在草稿目录演练回滚（两个单元只差 `NAV_WORKSPACE` / `NAV_PACKAGE`）；实车 **L4**，72 PASS、0 FAIL、0 SKIP（preflight、arm、0.51 m 目标 4.0 s 到、1.5 cm，disarm、急停 / 解除），核心没被写；包 `f403bb3` 记 `verified`，`claims: 4` 不变 | `plans/2026-12-01-r4-real-car-acceptance.md`、`reports/2026-12-01-hunter-r4-report_l4.json`、`reports/2026-12-01-tracer-r4-report_l4.json` |
 | R5 移走树内车型 | 未开始 | — |
-| R6 核心干净构建 | 未开始 | — |
+| R6 核心干净构建 | **完成**（2026-12-01，核心 `529815c`）：干净检出 + 不带厂商 SDK 的前缀，`BUILD_DRIVER=OFF`、`BUILD_CHASSIS=OFF`，构建 0 错误、ctest 457/457、pytest 1539、`apps/common` 100、selftest 25/25、`ref_ackermann` L2 67 PASS；边界检查 `core_boundary.py`（`links`：核心目标 0 个厂商 SDK，PCL io 带的 OpenNI / libusb / 系统 libpcap 列出；`names`：非测试源码车型名 0，代码里传感器名 33 处登记理由，测试源码 139 处车型名留 R5）；修了 `super_lio_app_paths`（只在 `BUILD_DRIVER` 时登记）和 selftest 没构建 Tracer 驱动时由参考驱动顶替；回归 ctest 531、pytest 1539、selftest 25/25、Tracer（重跑一次）/ Hunter / `ref_ackermann` L2 全过，四台车的生成逐字节不变 | `plans/2026-12-01-r6-clean-core-build.md`（"进度"） |
 | R7 Studio 去车型默认值 | 部分（W1、W11 已做） | — |
 | R8 第三台车 | 未开始 | — |
 | 后续：算法可插拔 | 不在范围 | — |
