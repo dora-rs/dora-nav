@@ -3,6 +3,7 @@ checked against contracts/versions.yaml when the Layout is made, before any prof
 package is parsed; the old format (dora_nav: {commit}) still read, with a warning."""
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -265,6 +266,26 @@ def test_old_manifest_render_works_and_warns(tmp_path):
                        universal_newlines=True)
     assert p.returncode == 0, p.stderr
     assert "render.py: warning:" in p.stderr and "declares no compatibility range" in p.stderr
+
+
+def test_the_old_manifest_warning_names_a_format_that_reads_it(tmp_path):
+    # nav modules C4 review: the warning said "Move it to manifest format 1.0", and an old manifest with
+    # provides.modules (the outside module packages) rewritten as 1.0 is refused ("provides.modules: needs manifest
+    # format 1.1"). It names the core's current format; following it loads
+    pkg = _module_package(tmp_path)
+    write_manifest(pkg, OLD + "  modules: [pkg_loc]\n")
+    lay = Layout(REPO, pkg, str(tmp_path / "ws"))
+    assert lay.manifest["provides"]["modules"] == ["pkg_loc"]
+    (warn,) = [w for w in lay.warnings if "no manifest_version" in w]
+    named = re.search(r"Move it to manifest format (\d+\.\d+)", warn)
+    assert named and named.group(1) == "1.1", warn
+    write_manifest(pkg, manifest(manifest_version=named.group(1),
+                                 provides={"robots": ["pkgbot"], "modules": ["pkg_loc"]},
+                                 requires={"robot_profile": ">=1.1,<2", "module_description": ">=1.0,<2",
+                                           "chassis_contract": ">=1.0,<2"}))
+    lay = Layout(REPO, pkg, str(tmp_path / "ws"))
+    assert lay.manifest["manifest_version"] == "1.1" and lay.manifest["provides"]["modules"] == ["pkg_loc"]
+    assert lay.warnings == []
 
 
 @pytest.mark.parametrize("text", ["package: x\ndora_nav: any\n", "name: xyzi_pkg\n", ""])

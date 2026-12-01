@@ -181,9 +181,11 @@ def _old_manifest(data, path, fail, versions):
             check_requires({"chassis_contract": rng}, versions, name, requires)
         except ProfileError as e:
             raise ProfileError("%s: %s" % (path, e))
+    # the format to move to is this core's: it reads everything an old manifest may hold (provides.modules needs 1.1)
+    current = versions["interfaces"]["package_manifest"]["version"]
     warn = ("%s: no manifest_version: %s declares no compatibility range (requires); it was checked only with the "
-            "Dora Nav commit it names (dora_nav.commit). Move it to manifest format 1.0 (docs/INTEGRATION.md "
-            "section 9)" % (path, name))
+            "Dora Nav commit it names (dora_nav.commit). Move it to manifest format %s (manifest_version: \"%s\" and "
+            "requires, docs/INTEGRATION.md section 9)" % (path, name, current, current))
     return {"manifest_version": None, "package": name, "requires": requires, "verified": verified,
             "provides": data.get("provides") or {}, "warnings": [warn]}
 
