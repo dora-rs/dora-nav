@@ -1,8 +1,8 @@
 project(pure_pursuit_dora)
 # Local controller: Regulated Pure Pursuit behaviour with a stateful goal checker, collision stop zone / collision-ahead
 # checks on the scan and the goal lifecycle (goal_status). Parameters from JSON (config/pure_pursuit_default.json = the
-# original node's numbers; a robot's file is rendered over it by tools/profile; the Tracer Mini's of Plan 7 M4 is in
-# tests/golden/tracer_mini/).
+# original node's numbers; a robot's file is rendered over it by tools/profile; tests/golden/ holds the rendered
+# files of the robots in the tree).
 add_library(pure_pursuit_lib STATIC src/controller_params.cpp src/rpp_controller.cpp)
 set_target_properties(pure_pursuit_lib PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_include_directories(pure_pursuit_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

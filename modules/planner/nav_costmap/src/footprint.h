@@ -1,4 +1,4 @@
-// Footprint -- the robot outline as a polygon in the base frame (base_footprint = the turning centre for the Tracer).
+// Footprint -- the robot outline as a polygon in the base frame (base_footprint = the robot's turning centre).
 #pragma once
 
 #include <array>

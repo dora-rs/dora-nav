@@ -7,7 +7,8 @@
 
 check exit status: 0 the requested level was reached; 1 a FAIL, or the level was not reached; 2 usage or environment
 error (one line on stderr).
-selftest (conflib/selftest.py; needs vcan0, dora, the built tracer_dora_node and the Studio bridge; about 15 min):
+selftest (conflib/selftest.py; needs vcan0, dora and the Studio bridge, and uses the built tracer_dora_node if there
+is one -- else the reference driver stands in for tracer_timeout_5s; about 15 min):
 one line per case as it ends, the report in <work>/selftest_report.json ("level": null: no conformance level); exit 0
 every selftest.* PASS, 1 otherwise, 2 usage or environment error (no report).
 live: one checklist step per call (preflight, arm, goal, disarm, estop, release, report), each only after the user's

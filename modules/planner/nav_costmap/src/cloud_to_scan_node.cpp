@@ -1,5 +1,5 @@
 // cloud_to_scan_dora_node (Plan 7 M4): point cloud -> 2D laser scan for the obstacle layer and the collision stop zone
-// (pointcloud_to_laserscan semantics; Tracer values from superlio_bringup scan_tracer.yaml are the defaults).
+// (pointcloud_to_laserscan semantics; the defaults are the original node's values).
 //   argv[1]: optional JSON {"z_min","z_max","range_min","range_max","angle_min","angle_max","increment",
 //            "self_filter":[[x,y]..]} (self_filter: the footprint grown by obstacles.self_filter_margin, rendered by
 //            tools/profile only when the profile sets it; points inside are the robot's own body and are dropped)

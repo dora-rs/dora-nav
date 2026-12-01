@@ -115,7 +115,7 @@ mid360ToPointCloud(const char* data, size_t len, double& timestamp)
 }
 
 /**
- * @brief Deserialize XYZITRR (FLIO v1, rslidar_sdk serializeXyzitrr, Hunter SE plan 1): "FLIO", version 1, header_size
+ * @brief Deserialize XYZITRR (FLIO v1, rslidar_sdk serializeXyzitrr): "FLIO", version 1, header_size
  *        40, stride 24, count and payload at bytes 24 and 28, f64 stamp at 16; per point f32 x, y, z, intensity, time,
  *        u16 ring, u16 reserved. Non-finite points are dropped.
  * @return the cloud (x, y, z, intensity), or nullptr on a malformed buffer.

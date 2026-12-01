@@ -204,17 +204,17 @@ class DoraSlamNode {
     }
 
     // ---------------------------------------------------------------------------
-    // ParseLivoxPointCloud
-    // 解析 Livox 驱动输出的二进制点云格式
+    // ParseXyziPointCloud
+    // 解析驱动输出的 XYZI 二进制点云格式
     // 格式: [0..7] double timestamp | [8..11] uint32 point_count | [12..] point_count×16 bytes (x,y,z,intensity)
     // ---------------------------------------------------------------------------
-    bool ParseLivoxPointCloud(const uint8_t* data, size_t len, double& timestamp, pcl::PointCloud<PointType>::Ptr& cloud) {
+    bool ParseXyziPointCloud(const uint8_t* data, size_t len, double& timestamp, pcl::PointCloud<PointType>::Ptr& cloud) {
         constexpr size_t HEADER_SIZE = sizeof(double) + sizeof(uint32_t);  // 12 bytes
         constexpr size_t POINT_SIZE = 4 * sizeof(float);                   // 16 bytes
 
         // 1. 验证最小头部长度
         if (len < HEADER_SIZE) {
-            std::cerr << "[lightning-lm] ParseLivoxPointCloud: buffer too small (" << len << " bytes)\n";
+            std::cerr << "[lightning-lm] ParseXyziPointCloud: buffer too small (" << len << " bytes)\n";
             return false;
         }
 
@@ -226,7 +226,7 @@ class DoraSlamNode {
         // 3. 验证数据完整性
         const size_t expected_len = HEADER_SIZE + point_count * POINT_SIZE;
         if (len != expected_len) {
-            std::cerr << "[lightning-lm] ParseLivoxPointCloud: data length mismatch. "
+            std::cerr << "[lightning-lm] ParseXyziPointCloud: data length mismatch. "
                       << "Expected: " << expected_len << ", Got: " << len << std::endl;
             return false;
         }
@@ -299,7 +299,7 @@ class DoraSlamNode {
         double timestamp = 0.0;
         pcl::PointCloud<PointType>::Ptr cloud(new pcl::PointCloud<PointType>());
 
-        if (ParseLivoxPointCloud(data, data_len, timestamp, cloud)) {
+        if (ParseXyziPointCloud(data, data_len, timestamp, cloud)) {
             // 送入 SLAM 系统处理
             slam_->ProcessLidar(cloud);
 

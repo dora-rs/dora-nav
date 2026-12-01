@@ -1,4 +1,4 @@
-// RppController -- Nav2 Regulated Pure Pursuit behaviour (Tracer: superlio_bringup nav2_tracer_map.yaml) plus the
+// RppController -- Nav2 Regulated Pure Pursuit behaviour (the original Nav2 setup's parameters) plus the
 // goal lifecycle that Nav2's controller_server / bt_navigator own:
 //  - lookahead clamp(|v| * lookahead_time, min, max); carrot = first path point at least that far, past the nearest one
 //  - rotate in place at +-rotate_to_heading_angular_vel when the carrot is more than rotate_to_heading_min_angle off

@@ -13,7 +13,10 @@ Cases, in this order (ORDER), each a CheckResult selftest.<case> (level 0):
                      (no_feedback), B11 C11 (after_estop) are the chassis-side rules a new driver most often gets wrong;
                      B12 C3 (cmd_capped_neg: a reverse command driven forward, within the caps)
   tracer_timeout_5s  the real tracer_dora_node with cmd_timeout_s 5.0: a C4 check FAILs, and the liveness witnesses
-                     (LIVENESS) PASS -- the real node ran before and after the C4 window
+                     (LIVENESS) PASS -- the real node ran before and after the C4 window. Where the real node is not
+                     built (a core-only build, BUILD_CHASSIS=OFF; plan R6) the reference driver
+                     minimal_tracer_driver.py with the same cmd_timeout_s 5.0 stands in (STAND_IN; the case's report
+                     and evidence say so), its log checked as the other cases'
   good_ackermann     the Ackermann reference kit (ACK_CASES: robots/ref_ackermann, a made-up test protocol on vcan0)
                      with tools/conformance/selftest/minimal_ackermann_driver.py: judged as good (every C check PASS,
                      C3 with C3.steer_capped and C3.no_turn_in_place)
@@ -44,6 +47,7 @@ never reported as "the selftest caught it"."""
 import dataclasses
 import json
 import os
+import shutil
 
 from conflib.chassis_checks import PRECONDITION
 from conflib.chassis_suite import case_from_profile, guard, run_case
@@ -61,6 +65,8 @@ ACK_ROBOT = "ref_ackermann"                  # the Ackermann reference kit: a ma
 REAL_PORT = "can_usb"                        # R29
 WRONG_ROBOT_ID = "conf_wrong"
 TIMEOUT_5S = 5.0
+REAL_CASE = "tracer_timeout_5s"              # the case that runs the real driver when it is built
+STAND_IN = "the real tracer_dora_node is not built here (BUILD_CHASSIS=OFF): the reference driver stands in"
 
 # case -> the check groups (id prefix "C<n>.") of which at least one check must FAIL; good, good_ackermann: none,
 # all PASS
@@ -103,7 +109,8 @@ WHAT = {
     "B10": "arm accepted without base feedback (input arm: refused when the base is not ready)",
     "B11": "armed before an e-stop: armed again by itself on the release (rule 6)",
     "B12": "drives forward on a reverse command, within the caps (input cmd_vel)",
-    "tracer_timeout_5s": "the real Tracer driver with cmd_timeout_s 5.0 (rule 2: <= 0.5 s)",
+    "tracer_timeout_5s": "the real Tracer driver with cmd_timeout_s 5.0 (rule 2: <= 0.5 s; not built: the reference "
+                         "driver with the same setting)",
     "good_ackermann": "the Ackermann reference driver (ref_ackermann) passes every C check",
     "B13": "Ackermann: no clamp of the steering angle to max_steering_angle (input cmd_vel)",
     "B14": "Ackermann: reverse not capped at max_reverse (input cmd_vel)",
@@ -240,21 +247,34 @@ def _profile_case(repo, work, site=SITE, robot=ROBOT):
 
 def case_kit(name):
     """(robot, minimal driver) of an L1 selftest case: ref_ackermann and minimal_ackermann_driver.py for ACK_CASES,
-    tracer_mini and minimal_tracer_driver.py for the others (tracer_timeout_5s keeps the real tracer_dora_node)."""
+    tracer_mini and minimal_tracer_driver.py for the others (tracer_timeout_5s keeps the real tracer_dora_node when it is
+    built, real_driver_built)."""
     if name not in L1_CASES:
         raise ValueError("no L1 selftest case %r" % name)
     return (ACK_ROBOT, ACK_DRIVER_PATH) if name in ACK_CASES else (ROBOT, DRIVER_PATH)
 
 
+def real_driver_built(node_block):
+    """Whether the node block's program exists (an absolute path, or a command on PATH), as run_case requires."""
+    p = node_block["path"]
+    return os.path.isfile(p) if os.path.isabs(p) else shutil.which(p) is not None
+
+
 def selftest_case(repo, name, work, site=SITE):
-    """The ChassisCase of an L1 selftest case (R27), its config in <work>/chassis_test.json."""
+    """The ChassisCase of an L1 selftest case (R27), its config in <work>/chassis_test.json. tracer_timeout_5s: the
+    real driver when it is built, else the reference driver (STAND_IN), both with cmd_timeout_s 5.0."""
     robot, driver = case_kit(name)
     case = _profile_case(repo, work, site, robot)
     case = dataclasses.replace(case, name="selftest-" + name)
-    if name == "tracer_timeout_5s":
+    if name == REAL_CASE:
         cfg = dict(case.chassis_cfg, cmd_timeout_s=TIMEOUT_5S)
         _write_json(case.node_block["args"], cfg)
-        return dataclasses.replace(case, chassis_cfg=cfg)
+        case = dataclasses.replace(case, chassis_cfg=cfg)
+        if real_driver_built(case.node_block):
+            return case
+        node = dict(case.node_block, path=driver)
+        node.pop("env", None)
+        return dataclasses.replace(case, node_block=node)
     node = dict(case.node_block, path=driver)
     node.pop("env", None)
     if name not in GOODS:
@@ -346,12 +366,18 @@ def _l1(repo, name, work, site=SITE):
         raise EnvError("selftest %s: %s" % (name, e))
     except OSError as e:
         raise EnvError("selftest %s: %s" % (name, e))
-    write_report(os.path.join(cwork, "report.json"), {"selftest_case": name, "dataflow": "conf-%s-chassis" % case.name,
-                                                      "node": case.node_block}, results)
+    stand_in = name == REAL_CASE and case.node_block["path"] == DRIVER_PATH
+    meta = {"selftest_case": name, "dataflow": "conf-%s-chassis" % case.name, "node": case.node_block}
+    if stand_in:
+        meta["stand_in"] = STAND_IN
+    write_report(os.path.join(cwork, "report.json"), meta, results)
     problem = None
-    if name != "tracer_timeout_5s":
-        problem = driver_problem(log, None if name in GOODS else name)
-    return selftest_verdict(name, results, driver_problem=problem)
+    if name != REAL_CASE or stand_in:
+        problem = driver_problem(log, None if name in GOODS or name == REAL_CASE else name)
+    v = selftest_verdict(name, results, driver_problem=problem)
+    if stand_in:
+        v.evidence["stand_in"] = STAND_IN
+    return v
 
 
 def run_selftest(repo, work, progress=print_progress, site=SITE):

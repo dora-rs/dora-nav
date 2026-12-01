@@ -35,13 +35,13 @@ struct SimConfig {
   nav_costmap::ScanParams scan;
   // "differential" (default: unicycle) or "ackermann" (bicycle model: steering angle from (v, w), clamped, no turn in place)
   struct Kinematics { std::string type = "differential"; double wheelbase = 0, max_steering_angle = 0; } kinematics;
-  // Optional realism (both groups absent = the ideal sim, exactly as before). Calibrated values for the Hunter SE:
-  // tools/conformance/scenarios/hunter_uturn.yaml.
+  // Optional realism (both groups absent = the ideal sim, exactly as before). Calibrated values for a
+  // real car: the scenario files in tools/conformance/scenarios/.
   // actuator: the base gets each command latency_s later; from rest it needs start_delay_s of a non-zero command
   // before it moves (also after every reversal: the speed goes through 0 first); |dv/dt| <= accel while speeding up,
   // <= decel while slowing down (0 = instant); the achieved speed is v_gain * the command. Ackermann only: the
   // steering angle moves at <= steer_rate rad/s (0 = instant) and, with steer_zero_at_stop, is commanded to 0 while
-  // the command is v == 0 (as the Hunter driver does); a differential base keeps w / v of the command.
+  // the command is v == 0 (as some Ackermann drivers do); a differential base keeps w / v of the command.
   struct Actuator {
     double latency_s = 0, start_delay_s = 0, accel = 0, decel = 0, steer_rate = 0, v_gain = 1.0;
     bool steer_zero_at_stop = false;
@@ -58,7 +58,7 @@ struct SimConfig {
   } pose_error;
   // self_points: fixed points of the robot's own body in base_footprint (x, y), added to every scan before the binning
   // (z inside the band), each left out of a scan with probability dropout (0 = always there) so their count flickers
-  // like the Hunter SE's rear edge seen by its front lidar (2026-11-29: 1-6 points per scan behind the rear edge).
+  // like a car's rear edge seen by its front lidar (measured 2026-11-29: 1-6 points per scan behind the rear edge).
   // The scan's self_filter (ScanParams, rendered from obstacles.self_filter_margin) drops them like cloud_to_scan
   // does on the car. Draws from its own generator (seed pose_error.seed): the pose error sequence stays the same.
   struct SelfPoints {

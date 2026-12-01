@@ -43,8 +43,8 @@ public:
     // IMU configuration
     bool isImuEnabled() const;
     bool shouldInvertAcceleration() const;
-    // Factor from the driver's IMU acceleration unit to m/s^2: imu.acceleration_unit "g" (default, 9.80665; Tracer
-    // behaviour unchanged) or "mps2" (1.0). Any other value throws std::runtime_error.
+    // Factor from the driver's IMU acceleration unit to m/s^2: imu.acceleration_unit "g" (default, 9.80665; the
+    // earlier behaviour unchanged) or "mps2" (1.0). Any other value throws std::runtime_error.
     double imuAccelerationScale() const;
     bool shouldInvertGyroscope() const;
     double getCoolTimeDuration() const;

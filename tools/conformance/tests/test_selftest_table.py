@@ -314,12 +314,25 @@ def test_case_for_an_ackermann_driver(tmp_path, name):
 
 def test_case_tracer_timeout_5s_is_the_real_driver(tmp_path, monkeypatch):
     monkeypatch.setenv("DORA_NAV", str(tmp_path / "dn"))
+    real = os.path.join(str(tmp_path / "dn"), "build", "modules", "chassis", "tracer_dora_node", "tracer_dora_node")
+    os.makedirs(os.path.dirname(real))
+    open(real, "w").close()
     work = tmp_path / "w"
     case = st.selftest_case(REPO, "tracer_timeout_5s", str(work))
     assert case.name == "selftest-tracer_timeout_5s"
-    assert case.node_block["path"] == os.path.join(str(tmp_path / "dn"), "build", "modules", "chassis",
-                                                   "tracer_dora_node", "tracer_dora_node")
+    assert case.node_block["path"] == real
     assert "env" not in case.node_block
+    assert case.chassis_cfg["cmd_timeout_s"] == 5.0 and case.chassis_cfg["port"] == "vcan0"
+    assert json.load(open(str(work / "chassis_test.json")))["cmd_timeout_s"] == 5.0
+
+
+def test_case_tracer_timeout_5s_stand_in_when_not_built(tmp_path, monkeypatch):
+    """A core-only build (BUILD_CHASSIS=OFF, R6): no tracer_dora_node, so the reference driver runs with the same
+    cmd_timeout_s 5.0 and no BAD."""
+    monkeypatch.setenv("DORA_NAV", str(tmp_path / "dn"))
+    work = tmp_path / "w"
+    case = st.selftest_case(REPO, "tracer_timeout_5s", str(work))
+    assert case.node_block["path"] == st.DRIVER_PATH and "env" not in case.node_block
     assert case.chassis_cfg["cmd_timeout_s"] == 5.0 and case.chassis_cfg["port"] == "vcan0"
     assert json.load(open(str(work / "chassis_test.json")))["cmd_timeout_s"] == 5.0
 
@@ -370,8 +383,8 @@ def fake_runs(monkeypatch, tmp_path):
     def run_case(case, work, events=None):
         calls["cases"].append((case.name, work, dict(case.node_block)))
         name = case.name[len("selftest-"):]
-        if name != "tracer_timeout_5s":
-            write_log(os.path.join(work, st.DRIVER_LOG), runs(bad_of(case.name)))
+        if case.node_block["path"] == st.DRIVER_PATH or name in st.ACK_CASES:   # a minimal driver (also the stand-in)
+            write_log(os.path.join(work, st.DRIVER_LOG), runs(None if name == "tracer_timeout_5s" else bad_of(case.name)))
         rs = ack_all_pass() if name in st.ACK_CASES else all_pass()      # an Ackermann L1 has two more C3 checks
         for g in st.SELFTEST[name]:
             cid = next(x.id for x in rs if x.id.startswith(g + "."))
