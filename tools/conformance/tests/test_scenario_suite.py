@@ -166,6 +166,23 @@ def test_no_self_filter_and_no_start_escape_on_a_render_without_them(tmp_path, m
     assert ss.strip_self_filter(str(gen), sim) is False and ss.strip_start_escape(str(gen)) is False
 
 
+def test_no_feedback_tracking_and_no_final_approach_on_the_assembled_render(tmp_path, monkeypatch):
+    # --no-feedback-tracking / --no-final-approach (near-goal, 90c80de) on the Hunter's real render: the assembled
+    # pure_pursuit.json (pure_pursuit.yaml extra_defaults) and hybrid_astar.json (its default file) carry both keys, and
+    # each flag turns only its own off; the Tracer (differential) has neither
+    gen, read = _rendered(tmp_path, monkeypatch, "hunter_se", "area_3p2x4p6_20261127")
+    pp, ha = read("pure_pursuit.json"), read("hybrid_astar.json")
+    assert pp["feedback_tracking"] is True and (pp["feedback_k_heading"], pp["feedback_k_lateral"],
+                                                pp["feedback_preview_s"]) == (3.0, 4.0, 0.4)
+    assert ha["final_approach_m"] == 0.8
+    assert ss.strip_feedback_tracking(str(gen)) is True and read("pure_pursuit.json") == dict(pp, feedback_tracking=False)
+    assert ss.strip_final_approach(str(gen)) is True and read("hybrid_astar.json") == dict(ha, final_approach_m=0.0)
+    assert ss.strip_feedback_tracking(str(gen)) is False and ss.strip_final_approach(str(gen)) is False
+    gen, read = _rendered(tmp_path / "tracer", monkeypatch, "tracer_mini", "garage_20261121")
+    assert "feedback_tracking" not in read("pure_pursuit.json") and read("hybrid_astar.json") is None
+    assert ss.strip_feedback_tracking(str(gen)) is False and ss.strip_final_approach(str(gen)) is False
+
+
 def test_scenario_without_sim2d_and_with_start(tmp_path):
     sc = ss.load_scenario(write(tmp_path, BASE.replace("start: null", "start: {x: 1, y: 2}")))
     assert sc["sim2d"] == {} and sc["start"] == {"x": 1.0, "y": 2.0, "yaw_deg": 0.0}

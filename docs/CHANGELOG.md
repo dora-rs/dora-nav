@@ -182,3 +182,6 @@ master/dev分支不包含和机械臂协同的部分，删除pure_pursuit发布�
 
 #### feat(modules): 跟上 feature/hunter-se 131b7fe（pure_pursuit 的 `carrot_extend`）
 阿克曼车的 `pure_pursuit.json` 多了默认键 `carrot_extend: true`（写在 `modules/_catalog/pure_pursuit.yaml` 的 `extra_defaults`，只有阿克曼车有，可调；差速车不变）；渲染基准换成 131b7fe 自己的渲染器生成的 `tests/render_baseline/131b7fe/`；冻结的 oracle 对到 131b7fe。1df5cae..131b7fe 只有文档提交。
+
+#### feat(modules): 跟上 feature/hunter-se 90c80de（近目标短动作二、R1 接口版本）
+阿克曼车的 `pure_pursuit.json` 多了默认键 `feedback_tracking: true`、`feedback_k_heading: 3.0`、`feedback_k_lateral: 4.0`、`feedback_preview_s: 0.4`（写在 `modules/_catalog/pure_pursuit.yaml` 的 `extra_defaults`，只有阿克曼车有，可调）；`hybrid_astar.json` 的 `final_approach_m: 0.8` 来自它的默认文件；每个 `bridge.json` 多了 R1 的 `"format"`。渲染基准换成 90c80de 自己的渲染器生成的 `tests/render_baseline/90c80de/`（Tracer 包的基准对到它 R4 验收用的 f403bb3）；冻结的 oracle 对到 90c80de。
