@@ -51,6 +51,8 @@ python3 -m pytest -q tools/conformance/tests tools/profile/tests tools/map/tests
 
 `DORA_ROOT` 不给时用 `third_party/dora`（里面放 `lib/libdora_node_api_c.a` 和 `include/node_api.h`）。底盘驱动不用登记：顶层 `CMakeLists.txt` 会构建每个带 `CMakeLists.txt` 的 `modules/chassis/<目录>/`（`CHASSIS_EXCLUDE` 可以排除）。Python 驱动没有构建步骤。
 
+**只构建核心（不装任何厂商 SDK）：** 加 `-DBUILD_DRIVER=OFF -DBUILD_CHASSIS=OFF`，第三方库前缀里只要通用库（PCL、Eigen、nlohmann-json、yaml-cpp、TBB、glog、g2o、small_gicp、ndt_omp、robin / kiss_matcher / pmc、xenium、rerun SDK）和 dora C API，不要 Livox-SDK2、libpcap、libserial。ctest、pytest、selftest（`tracer_timeout_5s` 由参考驱动顶替）和参考车 `ref_ackermann` 的 L2 都照样过（R6，`docs/superpowers/plans/2026-12-01-r6-clean-core-build.md`）。核心的边界检查：`python3 tools/conformance/core_boundary.py names` 和 `core_boundary.py links build [--core-only]`。
+
 一致性工具从运行它的检出里取一切：Python 节点、档案、渲染器，以及 `build/` 里的二进制。二进制在别的检出里时才设 `DORA_NAV=<那个检出>`。
 
 ## 4. 两条入口：复用驱动，或者新写驱动

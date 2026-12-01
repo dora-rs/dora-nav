@@ -27,7 +27,11 @@ enable_testing()
 add_test(NAME no_ros_in_super_lio_dora
     COMMAND sh -c "! grep -rnE '#include *[<\"](rclcpp|ros/|sensor_msgs|nav_msgs|geometry_msgs|tf2|pcl_conversions|livox_ros_driver2)' ${CMAKE_CURRENT_SOURCE_DIR}/core ${CMAKE_CURRENT_SOURCE_DIR}/src")
 add_test(NAME super_lio_provenance COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test/check_provenance.sh)
-add_test(NAME super_lio_app_paths COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test/check_app_paths.sh)
+# apps/super_lio.yml runs the Livox driver (modules/drivers/livox_driver): its paths resolve only where the drivers are
+# built, so a core-only build (BUILD_DRIVER=OFF, R6) does not register this check
+if(BUILD_DRIVER)
+  add_test(NAME super_lio_app_paths COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test/check_app_paths.sh)
+endif()
 
 # --- node-side code (wire formats, data wrapper, params) and unit tests ---
 find_package(nlohmann_json REQUIRED)
