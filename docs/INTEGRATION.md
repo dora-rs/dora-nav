@@ -180,7 +180,7 @@ python3 tools/conformance/run.py check --robot ref_ackermann --site sim_box_3p2x
 
 ### 清单 `dora_nav_package.yaml`
 
-**接口版本：`package_manifest` 1.0**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。例子（Hunter 包）：
+**接口版本：`package_manifest` 1.1**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。1.1 比 1.0 多了可选的 `depends` 和 `provides.modules`（导航模块）；用到它们的清单写 `manifest_version: "1.1"`，没用到的写 `1` 就行（1.0 的 Dora Nav 也能读）。例子（Hunter 包）：
 
 ```yaml
 manifest_version: 1                 # 清单格式（package_manifest 的大版本；"1.0" 也行）
@@ -204,11 +204,12 @@ provides:
 
 | 键 | 必填 | 说明 |
 |---|---|---|
-| `manifest_version` | 是 | 清单格式。大版本要和 Dora Nav 的 `package_manifest` 相同，小版本不能比它新 |
+| `manifest_version` | 是 | 清单格式。大版本要和 Dora Nav 的 `package_manifest` 相同，小版本不能比它新。用了 `depends` 或 `provides.modules` 就要写 `"1.1"`（写 1.0 却用了它们会被拒绝） |
 | `package` | 是 | 包名（仓库名） |
-| `requires` | 是 | 每个用到的接口的范围：`robot_profile`、`driver_description`、`chassis_contract`、`nav_api`、`bridge_json` 写 `">=a.b,<c"` 这样的范围（逗号分隔，`>=`、`>`、`<=`、`<`、`==`；不写上限会警告）；`sensor_formats` 写格式名列表。至少写包里实际有的东西：档案（`robot_profile`）、驱动描述（`driver_description`）、底盘驱动（`chassis_contract`）、雷达的点云格式（`sensor_formats`） |
+| `requires` | 是 | 每个用到的接口的范围：`robot_profile`、`driver_description`、`chassis_contract`、`nav_api`、`bridge_json`、`module_description`、`port_types` 写 `">=a.b,<c"` 这样的范围（逗号分隔，`>=`、`>`、`<=`、`<`、`==`；不写上限会警告）；`sensor_formats` 写格式名列表。至少写包里实际有的东西：档案（`robot_profile`）、驱动描述（`driver_description`）、底盘驱动（`chassis_contract`）、雷达的点云格式（`sensor_formats`） |
 | `verified` | 否 | 验收过的组合：`core: {repo, branch?, commit}`、`package_commit`、`date`、`levels`、`report`。只是记录 |
-| `provides` | 否 | 包里的 `robots`、`drivers`、`sites` |
+| `provides` | 否 | 包里的 `robots`、`drivers`、`sites`，以及（1.1）`modules` |
+| `depends` | 否 | （1.1）依赖的包：`[{package: <名>, commit: <sha>}]`，见下面"几个包一起用" |
 
 **检查：** `render.py`、`run.py check`、`run.py live` 带 `--package` 时，第一步读清单、按 `contracts/versions.yaml` 比版本，然后才读包里的档案、场地和驱动描述。不合就退出（`render.py` 退出码 2，`run.py` 2），报错写明两边的版本，例如：
 
@@ -229,7 +230,7 @@ render.py: <包>/dora_nav_package.yaml: hunter-se-dora-node requires robot_profi
 - **模块**：`modules/_catalog/<模块>.yaml`，格式见 `docs/NAV_MODULES.md`；在 `dora_nav_package.yaml` 里写 `provides: {modules: [<模块>, …]}`。列了的模块没有这个文件，报错；目录里有文件却没列，警告。档案用 `pipeline: {<角色>: <模块>}` 选它（`docs/ROBOT_PROFILE.md`）。包里的模块不能写 `fixed: true`，也不能是骨干角色；模块描述里的相对路径（`nodes[].path`、`config.default`）相对包根。模块要的地图包资源类型，写在描述的 `bundles` 里，场地的 `map` 用它。
 - **类型**：`types/types.yaml`，每个名字要以 `<包名>.` 开头（包名里的 `-` 换成 `_`）。Dora Nav 核心的契约只引用核心的类型；包的类型不能和核心、别的包的同名。
 
-几个包一起用：`--package` 可以写多次（`render.py`、`run.py`），按给出的顺序查找，最后才查 Dora Nav；所有包和 Dora Nav 之间都不许重名（报错会列出全部命中的位置）。每个节点的路径相对于提供它的那个包。`dora_nav_package.yaml` 可以写 `depends: [{package: <名>, commit: <sha>}]`：依赖的包没用 `--package` 给出就报错（说明要加哪个包），提交号和给出的那个包的 git 版本不同、或者那个包不是 git 工作区，只是警告（不会自动下载）。包自己的类型名要以 `<包名>.` 开头（如 `my_pkg.esdf/v1`）。报告里的 `meta.package_provenance` 是列表，每个包一项（`package`、`path`、`git_head`、`dirty`：未提交的路径），只有一个包时也是列表。
+几个包一起用：`--package` 可以写多次（`render.py`、`run.py`），按给出的顺序查找，最后才查 Dora Nav；所有包和 Dora Nav 之间都不许重名（报错会列出全部命中的位置）。每个节点的路径相对于提供它的那个包。`dora_nav_package.yaml` 可以写 `depends: [{package: <名>, commit: <sha>}]`：依赖的包没用 `--package` 给出就报错（说明要加哪个包），提交号和给出的那个包的 git 版本不同、或者那个包不是 git 工作区，只是警告（不会自动下载）。包自己的类型名要以 `<包名>.` 开头（如 `my_pkg.esdf/v1`）。报告里的 `meta.packages_provenance` 是列表，每个包一项（`package`、`path`、`git_head`、`dirty`：未提交的路径），只有一个包时也是列表；`meta.package_provenance` 照 R1 只记第一个包（清单的版本和 `requires`），`meta.package_warnings` 是所有清单的警告。
 
 命令（在 Dora Nav 检出里运行）：
 

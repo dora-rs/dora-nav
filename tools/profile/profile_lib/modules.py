@@ -55,6 +55,12 @@ CONFIG_KEYS = ("node", "gen", "default", "build", "derive", "from_profile", "req
 INPUT_PORT_KEYS = ("port", "accepts", "queue_size", "optional", "flows", "when")
 INPUT_SOURCE_KEYS = ("source", "queue_size", "when")
 WHEN_KEYS = ("kinematics",)        # the conditions a `when` may test
+REQUIRES_KEYS = ("slots", "site")              # requires: the sensor slots and the site resources a module needs
+OUTPUT_KEYS = ("name", "when")                 # an outputs item with a condition
+OBSERVE_KEYS = ("from", "when")                # an observe entry with a condition
+PROVIDES_KEYS = ("from", "type")               # a provides entry (both required)
+EXTRA_DEFAULTS_KEYS = ("when", "values")       # a config.<tuning>.extra_defaults block (both required)
+# (every key table above is in the module_description fingerprint, profile_lib/versions.py)
 _KINEMATICS_ROBOT = {"differential": "a differential robot", "ackermann": "an Ackermann robot"}
 SAFETY_SUFFIXES = (".arm", ".estop", ".release")   # safety rule 2: only the spine (navcmd) makes or takes these
 _DRIVER_GEN = {"chassis": "chassis.json", "lidar": "lidar.json", "imu": "imu.json"}   # as render_configs._DRIVERS
@@ -282,7 +288,7 @@ def _check_requires(r, mfile):
             else:
                 _str_list(mfile, "requires.site", v)
         else:
-            _fail(mfile, "requires.%s" % k, "unknown field (known: slots, site)")
+            _fail(mfile, "requires.%s" % k, "unknown field (known: %s)" % ", ".join(REQUIRES_KEYS))
 
 
 def _check_nodes(m, mfile, role, sensor, spine, legacy):
@@ -337,8 +343,8 @@ def _check_output(mfile, w, o):
     if not isinstance(o, dict):
         return o
     for k in o:
-        if k not in ("name", "when"):
-            _fail(mfile, "%s.%s" % (w, k), "unknown field (known: name, when)")
+        if k not in OUTPUT_KEYS:
+            _fail(mfile, "%s.%s" % (w, k), "unknown field (known: %s)" % ", ".join(OUTPUT_KEYS))
     if "when" not in o:
         _fail(mfile, w, "a mapping is an output with a condition, {name: <output>, when: {kinematics: [...]}}; an "
                         "output without one is just its name, got %r" % (o,))
@@ -456,7 +462,7 @@ def _check_provides(m, mfile, nodes, types, spine):
             _fail(mfile, "provides", "port names are strings, got %r" % (port,))
         if not spine and port.endswith(SAFETY_SUFFIXES):
             _fail(mfile, at, "only the spine (navcmd) produces arm / estop / release (safety rule 2)")
-        if not isinstance(e, dict) or set(e) - {"from", "type"} or set(("from", "type")) - set(e):
+        if not isinstance(e, dict) or set(e) != set(PROVIDES_KEYS):
             _fail(mfile, at, "expected {from: <node>/<output>, type: <type>}, got %r" % (e,))
         src = _str(mfile, at + ".from", e["from"])
         node, _, out = src.partition("/")
@@ -486,8 +492,8 @@ def _check_observe(o, mfile, nodes, provides):
             _fail(mfile, at, "not an input name for the black box")
         if isinstance(v, dict):
             for kk in v:
-                if kk not in ("from", "when"):
-                    _fail(mfile, "%s.%s" % (at, kk), "unknown field (known: from, when)")
+                if kk not in OBSERVE_KEYS:
+                    _fail(mfile, "%s.%s" % (at, kk), "unknown field (known: %s)" % ", ".join(OBSERVE_KEYS))
             if "when" not in v:
                 _fail(mfile, at, "a mapping is an entry with a condition, {from: <source>, when: {kinematics: [...]}}; "
                                  "an entry without one is just its source, got %r" % (v,))
@@ -553,9 +559,9 @@ def _check_extra_defaults(blocks, mfile, at, has_default):
         if not isinstance(b, dict):
             _fail(mfile, w, "expected {when: {kinematics: [...]}, values: {<key>: <value>}}, got %r" % (b,))
         for k in b:
-            if k not in ("when", "values"):
-                _fail(mfile, "%s.%s" % (w, k), "unknown field (known: when, values)")
-        for k in ("when", "values"):
+            if k not in EXTRA_DEFAULTS_KEYS:
+                _fail(mfile, "%s.%s" % (w, k), "unknown field (known: %s)" % ", ".join(EXTRA_DEFAULTS_KEYS))
+        for k in EXTRA_DEFAULTS_KEYS:
             if k not in b:
                 _fail(mfile, "%s.%s" % (w, k), "missing required field")
         check_when(mfile, w + ".when", b["when"])

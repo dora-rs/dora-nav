@@ -2,6 +2,27 @@
 
 规则见 `contracts/README.md`。每次升版本在最上面加一节：日期、接口和新版本、改了什么、属于小版本还是大版本、对车型包的影响。
 
+## 1.1（2026-12-01，导航模块 nav-modules C4）
+
+导航模块（`feature/nav-modules` P1a、P1b）给档案、驱动描述和包清单加的东西都是可选的：现有的档案、场地、驱动描述和车型包不改照样能用，渲染结果和 `90c80de` 逐字相同（`tests/render_baseline/90c80de`，5 台树内机器人 × 3 个流程，加两个车型包）。所以这三个接口升小版本；另外新登记两个接口。用了新东西的车型包要在 `requires` 里写新的下限（例如 `robot_profile: ">=1.1,<2"`），1.0 的 Dora Nav 就会按版本拒绝它，而不是报 `unknown field`。
+
+- `robot_profile` 1.1（小）：
+  - `sensors` 是按名字的表：`lidar`、`imu` 照旧，别的名字是通用实例 `{driver, mount, params}`（新格式的传感器描述，比如 2D 雷达）。
+  - `sensors.lidar` 由必填变成可选：选中的模块要哪个槽位才必须有。1.0 的档案都有它，照样能用。
+  - 可选的 `pipeline: {<角色>: <模块>, bindings: {<模块>.<槽位>: <传感器>}}`，角色是 `localization`、`mapper`、`obstacle`、`path_source`、`tracker`。
+  - 场地的 `map` 是资源表：`pcd`、`grid_yaml` 由必填变成可选（选中的模块要才必须有）；另外可以写模块描述的 `bundles` 声明的资源类型，值是版本化地图包的 `<目录>/current`；`out`、`origin` 是保留名。
+- `driver_description` 1.1（小）：
+  - 底盘驱动可选的 `odom_type`：`odom.wheel/v1`（默认）或 `odom.wheel/v2`（多 `header.stamp_mono`）。
+  - `robots/_drivers/` 里顶层有 `module:` 的文件按模块描述读（`module_description` 1.0，`role: sensor`）。没有 `module:` 的照旧。
+- `package_manifest` 1.1（小）：
+  - 可选的 `depends: [{package, commit}]`：依赖的包要同时用 `--package` 给出，提交号对不上只警告。
+  - 可选的 `provides.modules`：列了没有文件报错，有文件没列警告。
+  - `requires` 可以写 `module_description`、`port_types`。
+  - 用了 `depends` 或 `provides.modules` 的清单要写 `manifest_version: "1.1"`；写 1.0 的清单用了它们会被拒绝（报错说要写 1.1），这样 1.0 的 Dora Nav 按清单格式拒绝它。老格式（没有 `manifest_version`）照 R1 读，不认 `depends`。
+- `module_description` 1.0（新）：模块描述的格式，即 `modules/_catalog/*.yaml`（核心或包里）和新格式的传感器描述：字段、角色、传感器种类、契约版本、流程、各节的键、派生函数和整文件生成器的名字（`docs/NAV_MODULES.md`"模块描述"）。包里有模块描述时写 `module_description: ">=1.0,<2"`。
+- `port_types` 1.0（新）：端口类型注册表 `types/types.yaml` 的条目格式和核心的类型清单（`docs/NAV_MODULES.md`"端口命名"）。每个类型自己的版本仍然写在名字里（`/vN`）：不兼容的改动用新名字，和旧的并存（`odom.wheel/v1`、`odom.wheel/v2`）。`port_types` 管的是注册表：加类型、加时钟是小版本，删类型、改条目格式、原地改一个已发布类型的编码 / 时钟 / 坐标系 / 布局是大版本。包的模块用了核心的类型（比如 `scan.sensor/v1`、`scan.base/v1`、`odom.wheel/v2`）时写 `port_types: ">=1.0,<2"`。
+- 不变：`chassis_contract` 1.1、`sensor_formats` 1.0、`nav_api` 1.0、`dviz_protocol` 1.0、`bridge_json` 1.0（键不变，现有档案生成的 `bridge.json` 逐字不变；`map_pcd` 只在场地没有点云地图时是 `null`，那只可能是 `robot_profile` 1.1 的场地。Studio 的桥认不认 `null` 还没核实，是 P1b 决定 12 的待办）。
+
 ## 1.0（2026-11-30，R1）
 
 第一次给接口编版本：版本号描述的是 R1 完成时的核心，没有倒推历史。

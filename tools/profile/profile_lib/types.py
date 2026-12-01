@@ -16,6 +16,11 @@ ENCODINGS = ("json", "binary")
 FIELD_TYPES = {"f64": 8, "f32": 4, "u32": 4, "i32": 4, "u8": 1}
 REGISTRY = os.path.join("types", "types.yaml")
 _REQUIRED = ("name", "encoding", "clock", "frame", "doc", "summary")
+OPTIONAL_KEYS = ("layout", "stamp")      # an entry's other keys: a binary type's layout, a mono type's stamp
+LAYOUT_KEYS = ("name", "type", "count")  # a layout field
+STAMP_KINDS = ("binary_f64_at", "json")  # where a mono type's stamp is
+# (the key tables above, the clocks, encodings, field types and the core's types are the port_types fingerprint,
+# profile_lib/versions.py; a type's own version is the /vN of its name)
 _DOTTED = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 
 
@@ -35,8 +40,8 @@ def _check_layout(name, e):
         if f.get("type") not in FIELD_TYPES:
             _fail(name, "layout", "%s (%s): type must be one of %s, got %r"
                   % (where, f["name"], "/".join(FIELD_TYPES), f.get("type")))
-        if set(f) - {"name", "type", "count"}:
-            _fail(name, "layout", "%s (%s): unknown key %s" % (where, f["name"], sorted(set(f) - {"name", "type", "count"})))
+        if set(f) - set(LAYOUT_KEYS):
+            _fail(name, "layout", "%s (%s): unknown key %s" % (where, f["name"], sorted(set(f) - set(LAYOUT_KEYS))))
         if f["name"] in seen:
             _fail(name, "layout", "%s: duplicate field %s" % (where, f["name"]))
         if "count" in f and not (isinstance(f["count"], str)
@@ -65,7 +70,7 @@ def _check_stamp(name, e, offsets):
         if not isinstance(val, str) or not _DOTTED.match(val):
             _fail(name, "stamp", "json: needs a dotted field path, got %r" % (val,))
     else:
-        _fail(name, "stamp", "unknown key %r (binary_f64_at or json)" % kind)
+        _fail(name, "stamp", "unknown key %r (%s)" % (kind, " or ".join(STAMP_KINDS)))
 
 
 def _check_entry(e):

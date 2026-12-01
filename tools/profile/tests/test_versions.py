@@ -6,12 +6,15 @@ import re
 
 import pytest
 
-from profile_lib import render_dataflow, schema, versions
+from profile_lib import bundles, derive, layout, modules, render_dataflow, schema, types, versions
 from profile_lib.versions import Version, parse_range, parse_version, satisfied
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-PLAN = {"robot_profile": "1.0", "driver_description": "1.0", "chassis_contract": "1.1", "sensor_formats": "1.0",
-        "nav_api": "1.0", "package_manifest": "1.0", "bridge_json": "1.0", "dviz_protocol": "1.0"}
+# R1's 1.0 baseline, then nav modules C4 (contracts/CHANGELOG.md "1.1"): robot_profile, driver_description and
+# package_manifest one minor up, module_description and port_types new
+PLAN = {"robot_profile": "1.1", "driver_description": "1.1", "chassis_contract": "1.1", "sensor_formats": "1.0",
+        "nav_api": "1.0", "package_manifest": "1.1", "bridge_json": "1.0", "module_description": "1.0",
+        "port_types": "1.0", "dviz_protocol": "1.0"}
 
 
 @pytest.fixture(scope="module")
@@ -21,7 +24,8 @@ def v():
 
 def test_every_interface_has_a_version_and_an_owner(v):
     assert set(v["interfaces"]) == set(PLAN)
-    assert {k: str(e["version"]) for k, e in v["interfaces"].items()} == PLAN    # the R1 baseline
+    assert {k: str(e["version"]) for k, e in v["interfaces"].items()} == PLAN    # R1, then nav modules C4
+    assert set(versions.REQUIRABLE) == set(PLAN) - {"package_manifest", "dviz_protocol"}
     assert v["interfaces"]["dviz_protocol"]["owner"] == "dorobot-studio"
     assert {e["owner"] for k, e in v["interfaces"].items() if k != "dviz_protocol"} == {"DORA_NAV"}
 
@@ -82,10 +86,56 @@ def test_fingerprints_match_the_code(v):
     (lambda m: m.setattr(schema, "POINT_FORMATS", schema.POINT_FORMATS + ("XYZRGB",)), "sensor_formats"),
     (lambda m: m.setattr(render_dataflow, "BRIDGE_ROBOT_KEYS", render_dataflow.BRIDGE_ROBOT_KEYS + ("x",)),
      "bridge_json"),
+    # nav modules (C4): the sensors table, the site's resource table, the pipeline's roles, the odom types
+    (lambda m: m.setattr(schema, "ROBOT_SPEC", dict(schema.ROBOT_SPEC, sensors=schema._SensorsTable(
+        schema.ROBOT_SPEC["sensors"].named, dict(schema.ROBOT_SPEC["sensors"].generic,
+                                                 rate=schema.Field(schema.string))))), "robot_profile"),
+    (lambda m: m.setattr(schema, "SITE_SPEC", dict(schema.SITE_SPEC, map=schema._OpenTable(
+        dict(schema.SITE_SPEC["map"].named, pgm=schema.Field(schema.string))))), "robot_profile"),
+    (lambda m: m.setattr(schema, "PIPELINE_ROLES", schema.PIPELINE_ROLES + ("planner",)), "robot_profile"),
+    (lambda m: m.setattr(schema, "RESERVED_MAP_TYPES", schema.RESERVED_MAP_TYPES + ("tmp",)), "robot_profile"),
+    (lambda m: m.setattr(schema, "ODOM_TYPES", schema.ODOM_TYPES + ("odom.wheel/v3",)), "driver_description"),
+    (lambda m: m.setitem(layout.MANIFEST_KEYS, "provides", layout.MANIFEST_KEYS["provides"] + ("maps",)),
+     "package_manifest"),
+    # the module description's format: its fields, roles, kinds, contracts, keys, derivations, builds
+    (lambda m: m.setattr(modules, "TOP_KEYS", modules.TOP_KEYS + ("future",)), "module_description"),
+    (lambda m: m.setattr(modules, "ROLES", modules.ROLES + ("manipulator",)), "module_description"),
+    (lambda m: m.setattr(modules, "SENSOR_KINDS", modules.SENSOR_KINDS + ("radar",)), "module_description"),
+    (lambda m: m.setitem(modules.CONTRACTS, "localization", (1, 2)), "module_description"),
+    (lambda m: m.setattr(modules, "CONFIG_KEYS", modules.CONFIG_KEYS + ("schema",)), "module_description"),
+    (lambda m: m.setattr(modules, "OUTPUT_KEYS", modules.OUTPUT_KEYS + ("type",)), "module_description"),
+    (lambda m: m.setattr(modules, "OBSERVE_KEYS", modules.OBSERVE_KEYS + ("rate",)), "module_description"),
+    (lambda m: m.setattr(modules, "PROVIDES_KEYS", modules.PROVIDES_KEYS + ("doc",)), "module_description"),
+    (lambda m: m.setattr(modules, "EXTRA_DEFAULTS_KEYS", modules.EXTRA_DEFAULTS_KEYS + ("doc",)),
+     "module_description"),
+    (lambda m: m.setattr(modules, "REQUIRES_KEYS", modules.REQUIRES_KEYS + ("gpu",)), "module_description"),
+    (lambda m: m.setattr(bundles, "SPEC_KEYS", bundles.SPEC_KEYS + ("format",)), "module_description"),
+    (lambda m: m.setitem(derive.DERIVES, "new_derivation", (None, frozenset({"key"}))), "module_description"),
+    (lambda m: m.setitem(derive.BUILDS, "new_build", None), "module_description"),
+    # the port type registry: its entry format, and the core's types
+    (lambda m: m.setattr(types, "CLOCKS", types.CLOCKS + ("gps",)), "port_types"),
+    (lambda m: m.setattr(types, "LAYOUT_KEYS", types.LAYOUT_KEYS + ("unit",)), "port_types"),
+    (lambda m: m.setattr(types, "STAMP_KINDS", types.STAMP_KINDS + ("header",)), "port_types"),
+    (lambda m: m.setattr(types, "load_types", lambda roots, f=types.load_types: dict(
+        f(roots), **{"x.y/v1": {"name": "x.y/v1", "encoding": "json", "clock": "none", "frame": None}})),
+     "port_types"),
 ])
 def test_a_field_change_without_a_version_change_fails(v, monkeypatch, change, interface):
     change(monkeypatch)
     assert [s[0] for s in versions.stale_fingerprints(v)] == [interface]
+
+
+def test_a_core_type_changed_in_place_is_seen(v, monkeypatch):
+    # a type's version is in its name (/vN): changing a released type's encoding, clock, frame, layout or stamp in
+    # place, instead of adding a /v(N+1), changes the port_types fingerprint
+    real = types.load_types
+
+    def edited(roots):
+        out = real(roots)
+        out["odom.wheel/v2"] = dict(out["odom.wheel/v2"], stamp={"json": "header.stamp"})
+        return out
+    monkeypatch.setattr(types, "load_types", edited)
+    assert [s[0] for s in versions.stale_fingerprints(v)] == ["port_types"]
 
 
 def test_a_required_flag_change_is_seen(v, monkeypatch):

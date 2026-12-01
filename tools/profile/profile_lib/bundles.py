@@ -25,6 +25,7 @@ MANIFEST = "manifest.yaml"
 BUNDLE_VERSION = 1
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 PROVIDES = ("grid_yaml",)               # what a bundle can provide to the renderer
+SPEC_KEYS = ("files", "provides")       # a description's bundles.<type> entry (the module_description fingerprint)
 
 
 def safe_name(n):
@@ -46,8 +47,8 @@ def check_spec(spec, where):
     if not isinstance(spec, dict):
         fail("(entry)", "expected a mapping {files, provides?}, got %r" % (spec,))
     for k in spec:
-        if k not in ("files", "provides"):
-            fail(k, "unknown field (known: files, provides)")
+        if k not in SPEC_KEYS:
+            fail(k, "unknown field (known: %s)" % ", ".join(SPEC_KEYS))
     files = spec.get("files")
     if not isinstance(files, list) or not files:
         fail("files", "expected a non-empty list of file names, got %r" % (files,))

@@ -13,14 +13,17 @@ from profile_lib.assemble import assemble_configs, assemble_dataflow
 from profile_lib.layout import PACKAGE_MANIFEST, Layout
 from profile_lib.schema import ProfileError
 from profile_lib.types import load_types
-from test_sensors_pipeline import FRONT, REPO, make_pkg, nodes, profiles
+from test_sensors_pipeline import FRONT, REPO, make_pkg, manifest, nodes, profiles
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RENDER = os.path.join(REPO, "tools", "profile", "render.py")
 sys.path.insert(0, os.path.join(REPO, "tools", "conformance"))
 
 
-def split(tmp_path, manifest_b="package: loc-pkg\n", manifest_a=None):
+DEPENDS_ON_ANOTHER_COMMIT = "depends: [{package: loc-pkg, commit: \"%s\"}]\n" % ("1" * 40)
+
+
+def split(tmp_path, manifest_b=manifest("loc-pkg"), manifest_a=None):
     """Package A (make_pkg: robot twod_bot, rplidar driver; test_loc moved out) and package B (module test_loc)."""
     layout = make_pkg(tmp_path / "a", {"lidar2d": FRONT}, {"localization": "test_loc"})
     a = layout.package
@@ -78,7 +81,7 @@ def test_same_driver_in_two_packages_names_every_root(tmp_path):
 
 
 def test_missing_dependency_is_an_error(tmp_path):
-    a, b, ws = split(tmp_path, manifest_a="package: test-pkg\ndepends: [{package: loc-pkg, commit: abc}]\n")
+    a, b, ws = split(tmp_path, manifest_a=manifest("test-pkg", "depends: [{package: loc-pkg, commit: abc}]\n"))
     with pytest.raises(ProfileError) as e:
         Layout(REPO, a, ws)
     assert "loc-pkg" in str(e.value) and "not given" in str(e.value)
@@ -98,14 +101,14 @@ def _git_package(path, manifest):
 
 def test_dependency_commit_mismatch_is_a_warning(tmp_path):
     b = str(tmp_path / "b")
-    head = _git_package(b, "package: loc-pkg\n")
+    head = _git_package(b, manifest("loc-pkg"))
     a = str(tmp_path / "a")
     os.makedirs(a)
     ws = str(tmp_path / "ws")
 
     def with_dep(commit):
         with open(os.path.join(a, PACKAGE_MANIFEST), "w") as f:
-            f.write("package: robot-pkg\ndepends: [{package: loc-pkg, commit: \"%s\"}]\n" % commit)
+            f.write(manifest("robot-pkg", "depends: [{package: loc-pkg, commit: \"%s\"}]\n" % commit))
         return Layout(REPO, [a, b], ws)
     assert with_dep(head).warnings == []
     assert with_dep(head[:10]).warnings == []                   # a short sha is a prefix of the head
@@ -114,7 +117,7 @@ def test_dependency_commit_mismatch_is_a_warning(tmp_path):
 
 
 def test_dependency_warning_reaches_render_stderr_and_the_report(tmp_path):
-    a, b, ws = split(tmp_path, manifest_a="package: test-pkg\ndepends: [{package: loc-pkg, commit: \"%s\"}]\n" % ("1" * 40))
+    a, b, ws = split(tmp_path, manifest_a=manifest("test-pkg", DEPENDS_ON_ANOTHER_COMMIT))
     _git_package_in_place(b)
     p = subprocess.run([sys.executable, RENDER, "--robot", "twod_bot", "--site", "garage_20261121", "--package", a,
                         "--package", b, "--workspace", ws, "--configs-only", "--out", str(tmp_path / "out")],
@@ -133,7 +136,7 @@ def _git_package_in_place(path):
 def test_package_type_without_prefix_is_an_error(tmp_path):
     root = tmp_path / "pkg"
     (root / "types").mkdir(parents=True)
-    (root / PACKAGE_MANIFEST).write_text("package: my-pkg\n")
+    (root / PACKAGE_MANIFEST).write_text(manifest("my-pkg"))
     entry = {"name": "esdf/v1", "encoding": "json", "clock": "proc", "frame": None, "doc": "d.md", "summary": "s"}
     (root / "types" / "types.yaml").write_text(yaml.safe_dump({"types": [entry]}))
     with pytest.raises(ProfileError, match="prefix|must start with 'my_pkg\\.'"):
@@ -165,29 +168,31 @@ def test_single_package_cli_unchanged(tmp_path):
 
 
 def test_provides_modules_must_exist_in_that_package(tmp_path):
-    a, b, ws = split(tmp_path, manifest_b="package: loc-pkg\nprovides: {modules: [test_loc]}\n")
+    a, b, ws = split(tmp_path, manifest_b=manifest("loc-pkg", "provides: {modules: [test_loc]}\n"))
     assert Layout(REPO, [a, b], ws).warnings == []
     with open(os.path.join(b, PACKAGE_MANIFEST), "w") as f:
-        f.write("package: loc-pkg\nprovides: {modules: [test_loc, ghost]}\n")
+        f.write(manifest("loc-pkg", "provides: {modules: [test_loc, ghost]}\n"))
     with pytest.raises(ProfileError) as e:
         Layout(REPO, [a, b], ws)
     assert "ghost" in str(e.value) and PACKAGE_MANIFEST in str(e.value)
     with open(os.path.join(a, PACKAGE_MANIFEST), "w") as f:       # listed, but only in the other package
-        f.write("package: test-pkg\nprovides: {modules: [test_loc]}\n")
+        f.write(manifest("test-pkg", "provides: {modules: [test_loc]}\n"))
     with open(os.path.join(b, PACKAGE_MANIFEST), "w") as f:
-        f.write("package: loc-pkg\n")
+        f.write(manifest("loc-pkg"))
     with pytest.raises(ProfileError, match="test_loc"):
         Layout(REPO, [a, b], ws)
 
 
 def test_unlisted_module_is_a_warning(tmp_path):
-    a, b, ws = split(tmp_path, manifest_b="package: loc-pkg\nprovides: {modules: []}\n")
+    a, b, ws = split(tmp_path, manifest_b=manifest("loc-pkg", "provides: {modules: []}\n"))
     w = Layout(REPO, [a, b], ws).warnings
     assert len(w) == 1 and "test_loc" in w[0] and "not listed" in w[0]
 
 
-@pytest.mark.parametrize("text,reason", [("package: [unclosed\n", "yaml"), ("- a\n- b\n", "top level: expected a mapping"),
-                                         ("just text\n", "top level: expected a mapping")])
+# the manifest is read first by layout.read_manifest (R1), so its messages: "(file): invalid YAML", "(file): top level"
+@pytest.mark.parametrize("text,reason", [("package: [unclosed\n", "(file): invalid YAML"),
+                                         ("- a\n- b\n", "(file): top level must be a mapping"),
+                                         ("just text\n", "(file): top level must be a mapping")])
 def test_malformed_package_manifest_is_an_error(tmp_path, text, reason):
     a, b, ws = split(tmp_path, manifest_a=text)
     with pytest.raises(ProfileError) as e:
@@ -203,7 +208,7 @@ def test_root_without_a_manifest_file_keeps_its_directory_name(tmp_path):
 
 
 def test_dependency_warning_is_printed_before_a_render_error(tmp_path):
-    a, b, ws = split(tmp_path, manifest_a="package: test-pkg\ndepends: [{package: loc-pkg, commit: \"%s\"}]\n" % ("1" * 40))
+    a, b, ws = split(tmp_path, manifest_a=manifest("test-pkg", DEPENDS_ON_ANOTHER_COMMIT))
     _git_package_in_place(b)
     p = subprocess.run([sys.executable, RENDER, "--robot", "twod_bot", "--site", "no_such_site", "--package", a,
                         "--package", b, "--workspace", ws, "--configs-only", "--out", str(tmp_path / "out")],

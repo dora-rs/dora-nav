@@ -30,14 +30,19 @@ from .versions import REQUIRABLE, check_requires, has_upper_bound, load_versions
 
 PACKAGE_MANIFEST = "dora_nav_package.yaml"   # marks a robot package's root: its name, the interface versions it
                                              # needs (requires), the Dora Nav commits it was accepted with (verified)
-# manifest format 1.0 (docs/INTEGRATION.md section 9): section -> its keys (fingerprinted, contracts/versions.yaml)
+# manifest format 1.1 (docs/INTEGRATION.md section 9): section -> its keys (fingerprinted, contracts/versions.yaml)
 MANIFEST_KEYS = {
-    "": ("manifest_version", "package", "requires", "verified", "provides"),
+    "": ("manifest_version", "package", "requires", "verified", "provides", "depends"),
     "requires": REQUIRABLE,
     "verified[]": ("core", "package_commit", "date", "levels", "report"),
     "verified[].core": ("repo", "branch", "commit"),
-    "provides": ("robots", "drivers", "sites"),
+    "provides": ("robots", "drivers", "sites", "modules"),
+    "depends[]": ("package", "commit"),
 }
+# the keys a later manifest format added -> that format (nav modules C4: 1.1). A manifest declaring an older
+# manifest_version may not use them: an older Dora Nav reads it, and would refuse them as unknown fields instead of
+# refusing the package by its manifest format
+MANIFEST_SINCE = {"depends": "1.1", "provides.modules": "1.1"}
 # before manifest_version (the M2 packages, 2026-11-29): package, dora_nav {repo, branch, commit},
 # chassis_contract_version, provides; read as one verified record, with a warning (no compatibility range)
 OLD_MANIFEST_KEYS = ("package", "name", "dora_nav", "chassis_contract_version", "provides")
@@ -84,6 +89,12 @@ def read_manifest(package, core):
             fail(key, "unknown field (manifest format %s: %s)" % (mv, ", ".join(MANIFEST_KEYS[""])))
     if not isinstance(name, str) or not name:
         fail("package", "expected the package's name, got %r" % (name,))
+
+    def since(field):
+        need = parse_version(MANIFEST_SINCE[field])
+        if mv < need:
+            fail(field, "needs manifest format %s or later (write manifest_version: \"%s\"); this manifest declares %s"
+                 % (need, need, mv))
     req = data.get("requires")
     if not isinstance(req, dict) or not req:
         fail("requires", "missing: the interface versions this package needs, e.g. robot_profile: \">=1.0,<2\" "
@@ -125,7 +136,21 @@ def read_manifest(package, core):
                 fail("verified[%d].core.%s" % (i, key), "unknown field")
     provides = data.get("provides") or {}
     if not isinstance(provides, dict) or any(k not in MANIFEST_KEYS["provides"] for k in provides):
-        fail("provides", "expected a mapping with robots, drivers, sites")
+        fail("provides", "expected a mapping with %s" % ", ".join(MANIFEST_KEYS["provides"]))
+    if "modules" in provides:
+        since("provides.modules")
+    if "depends" in data:
+        since("depends")
+        depends = data["depends"]
+        if not isinstance(depends, list) or any(not isinstance(d, dict) for d in depends):
+            fail("depends", "expected a list of {package, commit}")
+        for i, d in enumerate(depends):
+            for key in d:
+                if key not in MANIFEST_KEYS["depends[]"]:
+                    fail("depends[%d].%s" % (i, key), "unknown field")
+            if not isinstance(d.get("package"), str) or not d["package"]:
+                fail("depends[%d].package" % i, "expected the name of a package given with another --package, got %r"
+                     % (d.get("package"),))
     try:
         check_requires(parsed, versions, name, requires)
     except ProfileError as e:

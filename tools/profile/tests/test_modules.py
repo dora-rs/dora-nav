@@ -9,6 +9,7 @@ from profile_lib.layout import PACKAGE_MANIFEST, Layout
 from profile_lib.modules import (CONTRACTS, ROLES, SPINE_ROLES, check_module, load_module, module_from_driver)
 from profile_lib.schema import ProfileError, load_driver_file
 from profile_lib.types import load_types
+from test_sensors_pipeline import manifest
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 TYPES = load_types([REPO])
@@ -36,8 +37,11 @@ def write(root, name, desc, sub="_catalog"):
 
 
 def tree(tmp_path):
+    """A scratch Dora Nav tree: its interface versions (contracts/versions.yaml: a package's manifest is checked
+    against them first) and the module descriptions a test writes."""
     core = tmp_path / "core"
-    core.mkdir(exist_ok=True)
+    (core / "contracts").mkdir(parents=True, exist_ok=True)
+    (core / "contracts" / "versions.yaml").write_text(open(os.path.join(REPO, "contracts", "versions.yaml")).read())
     return core
 
 
@@ -67,7 +71,7 @@ def test_spine_in_a_package_is_an_error(tmp_path):
     core = tree(tmp_path)
     pkg = tmp_path / "pkg"
     pkg.mkdir()
-    (pkg / PACKAGE_MANIFEST).write_text("package: p\ndora_nav: any\n")
+    (pkg / PACKAGE_MANIFEST).write_text(manifest("p"))
     d = {"module": "mygate", "role": "spine.gate", "fixed": True, "flows": ["nav"],
          "nodes": [{"id": "g", "path": "bin/g", "outputs": ["o"]}], "provides": {}}
     write(pkg, "mygate", d)
@@ -237,7 +241,7 @@ def test_package_module_shadowing_core_is_an_error(tmp_path):
     core = tree(tmp_path)
     pkg = tmp_path / "pkg"
     pkg.mkdir()
-    (pkg / PACKAGE_MANIFEST).write_text("package: p\ndora_nav: any\n")
+    (pkg / PACKAGE_MANIFEST).write_text(manifest("p"))
     write(core, "demo_loc", good())
     write(pkg, "demo_loc", good())
     with pytest.raises(ProfileError, match="shadow"):
@@ -256,7 +260,7 @@ def test_package_module_is_found_with_its_root(tmp_path):
     core = tree(tmp_path)
     pkg = tmp_path / "pkg"
     pkg.mkdir()
-    (pkg / PACKAGE_MANIFEST).write_text("package: p\ndora_nav: any\n")
+    (pkg / PACKAGE_MANIFEST).write_text(manifest("p"))
     write(pkg, "demo_loc", good())
     m = load_module(Layout(core, pkg, tmp_path / "ws"), "demo_loc", TYPES)
     assert m["_root"] == str(pkg)

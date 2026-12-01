@@ -88,12 +88,19 @@ REAR = {"driver": "rplidar_a2m8", "mount": {"xyz": [-0.25, 0.04, 0.18], "rpy": [
         "params": {"port": "/dev/null", "mask_deg": [[-65, 65]]}}
 
 
+def manifest(package, extra=""):
+    """A package manifest in format 1.1 (the format with depends and provides.modules, docs/INTEGRATION.md section 9)
+    requiring what the test packages use: a new-format profile, new-format descriptions and core port types."""
+    return ('manifest_version: "1.1"\npackage: %s\nrequires: {robot_profile: ">=1.1,<2", driver_description: '
+            '">=1.1,<2", module_description: ">=1.0,<2", port_types: ">=1.0,<2"}\n%s' % (package, extra))
+
+
 def make_pkg(tmp_path, sensors, pipeline=None, base=TRACER, robot="twod_bot", patch=None, modules=(), drivers=()):
     """A robot package in tmp_path: the RPLIDAR description and its default, test_loc, test_lidar3d (and more
     modules / drivers: [(name, dict)]), and robots/<robot>/robot.yaml = <base> with sensors / pipeline replaced."""
     pkg = tmp_path / "pkg"
     (pkg / "robots" / "_drivers").mkdir(parents=True)
-    (pkg / PACKAGE_MANIFEST).write_text("package: test-pkg\n")
+    (pkg / PACKAGE_MANIFEST).write_text(manifest("test-pkg"))
     (pkg / "robots" / "_drivers" / "rplidar_a2m8.yaml").write_text(RPLIDAR)
     (pkg / "drivers" / "rplidar" / "config").mkdir(parents=True)
     (pkg / "drivers" / "rplidar" / "config" / "rplidar_a2m8_default.json").write_text(RPLIDAR_DEFAULT)

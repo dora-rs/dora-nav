@@ -19,9 +19,9 @@ Nothing is overwritten: when any target exists the run writes nothing and exits 
 Until every TODO is filled in, `run.py check --level 0` fails at static.profile and names the TODO fields.
 
 --package DIR [--lang python|cpp] [--package-name NAME] [--site NAME] writes a robot package outside the tree instead
-(new_kit_package.py): the same profile and kit, plus the manifest (1.0), the driver description with paths relative
-to the package, a site placeholder, the adapter (its contract logic complete, the base's protocol TODO), the double
-and tests. Without --driver / --new-driver the new driver is <robot>_base. The tree is not written.
+(new_kit_package.py): the same profile and kit, plus the manifest (this Dora Nav's format), the driver description
+with paths relative to the package, a site placeholder, the adapter (its contract logic complete, the base's protocol
+TODO), the double and tests. Without --driver / --new-driver the new driver is <robot>_base. The tree is not written.
 Exit status: 0 written; 2 refused."""
 import argparse
 import os
@@ -577,7 +577,7 @@ def main(argv=None):
                     "for sensors.imu")
     ap.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
     ap.add_argument("--package", metavar="DIR", help="scaffold a robot package outside the tree instead (a new "
-                    "package if DIR is missing or empty; another robot in it if DIR is one): manifest 1.0, profile, "
+                    "package if DIR is missing or empty; another robot in it if DIR is one): manifest, profile, "
                     "kit, driver description, site, adapter, double, tests (docs/INTEGRATION.md section 9)")
     ap.add_argument("--lang", choices=("python", "cpp"), help="--package: the adapter's language (default python)")
     ap.add_argument("--package-name", metavar="NAME", help="--package: the package's name (default: DIR's name)")

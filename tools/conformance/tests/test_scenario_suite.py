@@ -175,7 +175,8 @@ def test_no_feedback_tracking_and_no_final_approach_on_the_assembled_render(tmp_
     assert pp["feedback_tracking"] is True and (pp["feedback_k_heading"], pp["feedback_k_lateral"],
                                                 pp["feedback_preview_s"]) == (3.0, 4.0, 0.4)
     assert ha["final_approach_m"] == 0.8
-    assert ss.strip_feedback_tracking(str(gen)) is True and read("pure_pursuit.json") == dict(pp, feedback_tracking=False)
+    assert ss.strip_feedback_tracking(str(gen)) is True
+    assert read("pure_pursuit.json") == dict(pp, feedback_tracking=False)
     assert ss.strip_final_approach(str(gen)) is True and read("hybrid_astar.json") == dict(ha, final_approach_m=0.0)
     assert ss.strip_feedback_tracking(str(gen)) is False and ss.strip_final_approach(str(gen)) is False
     gen, read = _rendered(tmp_path / "tracer", monkeypatch, "tracer_mini", "garage_20261121")
@@ -394,4 +395,4 @@ def test_cli_package_and_workspace(tmp_path, monkeypatch, capsys):
     future = future_package(tmp_path / "f")
     assert run.main(["scenario", UTURN, "--robot", "pkgbot", "--site", "pkgsite", "--package", future,
                      "--workspace", ws]) == 2
-    assert "requires robot_profile >=1.1,<2" in capsys.readouterr().err and seen == {}    # refused before any run
+    assert "requires robot_profile >=1.2,<2" in capsys.readouterr().err and seen == {}    # refused before any run

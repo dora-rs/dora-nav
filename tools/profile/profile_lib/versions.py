@@ -1,8 +1,9 @@
 """Interface versions of the core (R1, plan docs/superpowers/plans/2026-11-30-r1-interface-versioning.md).
 
 contracts/versions.yaml is the one place the core declares the version of each interface it offers (robot profile,
-driver description, chassis contract, sensor formats, navigation interface, robot package manifest, bridge.json) and
-the dviz protocol version it was checked with (owned by dorobot-studio). Rules: contracts/README.md.
+driver description, chassis contract, sensor formats, navigation interface, robot package manifest, bridge.json, and
+since nav modules C4 the module description and the port type registry) and the dviz protocol version it was checked
+with (owned by dorobot-studio). Rules: contracts/README.md.
 
   version      "MAJOR.MINOR". Minor +1: an optional field, an enum value, an optional command or output (an old user is
                not affected). Major +1: a field removed or renamed, optional made required, a meaning or unit changed.
@@ -28,8 +29,9 @@ _CORE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.
 # every interface versions.yaml must name; requires: may name the ones the core provides (not the dviz protocol,
 # which Studio owns, nor the package manifest, whose version is the manifest's own manifest_version)
 INTERFACES = ("robot_profile", "driver_description", "chassis_contract", "sensor_formats", "nav_api",
-              "package_manifest", "bridge_json", "dviz_protocol")
-REQUIRABLE = ("robot_profile", "driver_description", "chassis_contract", "sensor_formats", "nav_api", "bridge_json")
+              "package_manifest", "bridge_json", "module_description", "port_types", "dviz_protocol")
+REQUIRABLE = ("robot_profile", "driver_description", "chassis_contract", "sensor_formats", "nav_api", "bridge_json",
+              "module_description", "port_types")
 OWNERS = ("DORA_NAV", "dorobot-studio")
 
 _VERSION_RE = re.compile(r"(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?")
@@ -187,6 +189,15 @@ def _spec_lines(node, path, out):
     elif isinstance(node, schema._Optional):
         out.append(path + " optional-section")
         _spec_lines(node.spec, path, out)
+    elif isinstance(node, schema._SensorsTable):          # robot.sensors: lidar / imu, and any other name generic
+        out.append(path + " sensors-table")
+        _spec_lines(node.named, path, out)
+        out.append(path + ".<name> generic")
+        _spec_lines(node.generic, path + ".<name>", out)
+    elif isinstance(node, schema._OpenTable):             # site.map: pcd / grid_yaml, and any resource type's path
+        out.append(path + " open-table")
+        _spec_lines(node.named, path, out)
+        out.append(path + ".<type> path")
     elif isinstance(node, schema._PoseNode):
         out.append(path + " pose " + ("required" if node.required else "optional"))
     elif isinstance(node, schema.Field):
@@ -202,11 +213,17 @@ def _digest(lines):
 
 def field_tables():
     """{interface: [lines]}: what each fingerprint covers. The robot profile: robot.yaml's and site.yaml's field
-    tables (with studio.model and modules.sim2d), the module names modules: may tune (not their keys: those are each
-    module's default config) and the kinematics types. The driver description: its fields, node: keys, config: keys,
-    restart policies, kinds and the chassis contract majors. Sensor formats: the point formats and which super_lio
-    reads. bridge.json: its keys (the template's and the generated ones). Package manifest: its keys (layout.MANIFEST_KEYS)."""
-    from . import layout, render_configs, render_dataflow, schema
+    tables (with the sensors table, the site's resource table, studio.model and modules.sim2d), the module names
+    modules: may tune (not their keys: those are each module's default config), the kinematics types, the pipeline's
+    roles and the reserved resource types. The driver description: its fields, node: keys, config: keys, restart
+    policies, kinds, odom types and the chassis contract majors. Sensor formats: the point formats and which super_lio
+    reads. bridge.json: its keys (the template's and the generated ones). Package manifest: its keys
+    (layout.MANIFEST_KEYS) and the format each later key needs (layout.MANIFEST_SINCE). Module description: its fields,
+    roles, sensor kinds, contracts, flows, the keys of each section, the derivations (with their parameters) and the
+    builds a description may name (not the placeholders: docs/NAV_MODULES.md is their contract). Port types: the
+    registry's entry format and the core's types (name, encoding, clock, frame, layout, stamp; a type's own version is
+    the /vN of its name)."""
+    from . import bundles, derive, layout, modules, render_configs, render_dataflow, schema, types
     tables = {}
     rp = _spec_lines(schema.ROBOT_SPEC, "robot", [])
     rp += _spec_lines(schema.STUDIO_MODEL_SPEC, "robot.studio.model", [])
@@ -215,6 +232,8 @@ def field_tables():
     rp.append("modules: " + ",".join(sorted(set(render_configs._MODULES) | {"sim2d"})))
     rp.append("kinematics.type: " + ",".join(schema.KINEMATICS_TYPES))
     rp.append("imu accel units: " + ",".join(render_configs.IMU_ACCEL_UNITS))
+    rp.append("pipeline: " + ",".join(schema.PIPELINE_ROLES + ("bindings",)))
+    rp.append("site.map reserved: " + ",".join(schema.RESERVED_MAP_TYPES))
     tables["robot_profile"] = rp
     dd = _spec_lines(schema.DRIVER_SPEC, "driver", [])
     dd.append("keys: " + ",".join(render_dataflow.DRIVER_KEYS))
@@ -222,6 +241,7 @@ def field_tables():
     dd.append("config: " + ",".join(render_configs.DRIVER_CONFIG_KEYS))
     dd.append("restart_policy: " + ",".join(render_dataflow.RESTART_POLICIES))
     dd.append("kind: " + ",".join(schema.DRIVER_KINDS))
+    dd.append("odom_type: " + ",".join(schema.ODOM_TYPES))
     dd.append("chassis_contract_version: " + ",".join(map(str, render_dataflow.CHASSIS_CONTRACT_VERSIONS)))
     tables["driver_description"] = dd
     tables["sensor_formats"] = ["point_format: " + ",".join(schema.POINT_FORMATS),
@@ -233,6 +253,45 @@ def field_tables():
                              "generated: " + ",".join(render_dataflow.BRIDGE_GENERATED_KEYS),
                              "robot: " + ",".join(render_dataflow.BRIDGE_ROBOT_KEYS)]
     tables["package_manifest"] = ["%s: %s" % (k, ",".join(v)) for k, v in sorted(layout.MANIFEST_KEYS.items())]
+    tables["package_manifest"] += ["since %s: %s" % kv for kv in sorted(layout.MANIFEST_SINCE.items())]
+    md = ["top: " + ",".join(modules.TOP_KEYS),
+          "role: " + ",".join(modules.ROLES),
+          "spine role: " + ",".join(modules.SPINE_ROLES),
+          "kind: " + ",".join(modules.SENSOR_KINDS),
+          "contract: " + ",".join("%s=%s" % (k, "/".join(map(str, v))) for k, v in sorted(modules.CONTRACTS.items())),
+          "role contract: " + ",".join("%s=%s" % kv for kv in sorted(modules.ROLE_CONTRACT.items())),
+          "flows: " + ",".join(modules.FLOWS),
+          "requires: " + ",".join(modules.REQUIRES_KEYS),
+          "node: " + ",".join(render_dataflow.NODE_KEYS),
+          "restart_policy: " + ",".join(render_dataflow.RESTART_POLICIES),
+          "output: " + ",".join(modules.OUTPUT_KEYS),
+          "input port: " + ",".join(modules.INPUT_PORT_KEYS),
+          "input source: " + ",".join(modules.INPUT_SOURCE_KEYS),
+          "provides: " + ",".join(modules.PROVIDES_KEYS),
+          "observe: " + ",".join(modules.OBSERVE_KEYS),
+          "config: " + ",".join(modules.CONFIG_KEYS),
+          "extra_defaults: " + ",".join(modules.EXTRA_DEFAULTS_KEYS),
+          "when: " + ",".join(modules.WHEN_KEYS),
+          "bundles: " + ",".join(bundles.SPEC_KEYS) + "; provides: " + ",".join(bundles.PROVIDES),
+          "build: " + ",".join(sorted(derive.BUILDS))]
+    md += ["derive %s(%s)" % (n, ",".join(sorted(derive.DERIVES[n][1]))) for n in sorted(derive.DERIVES)]
+    tables["module_description"] = md
+    pt = ["name: " + types.TYPE_NAME_RE.pattern,
+          "entry: " + ",".join(types._REQUIRED) + "; optional: " + ",".join(types.OPTIONAL_KEYS),
+          "encoding: " + ",".join(types.ENCODINGS),
+          "clock: " + ",".join(types.CLOCKS),
+          "layout: " + ",".join(types.LAYOUT_KEYS) + "; field types: "
+          + ",".join("%s=%d" % kv for kv in sorted(types.FIELD_TYPES.items())),
+          "stamp: " + ",".join(types.STAMP_KINDS)]
+    for name, e in sorted(types.load_types([_CORE]).items()):
+        line = "type %s: %s %s %s" % (name, e["encoding"], e["clock"], e["frame"])
+        if e.get("layout"):
+            line += " layout " + ",".join("%s:%s%s" % (f["name"], f["type"], "*%s" % f["count"] if "count" in f else "")
+                                          for f in e["layout"])
+        if e.get("stamp"):
+            line += " stamp " + ",".join("%s=%s" % kv for kv in sorted(e["stamp"].items()))
+        pt.append(line)
+    tables["port_types"] = pt
     return tables
 
 

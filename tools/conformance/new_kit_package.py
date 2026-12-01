@@ -2,9 +2,9 @@
 docs/superpowers/plans/2026-11-30-r2-package-tooling.md; docs/INTEGRATION.md section 9).
 
 A new package (the directory is missing or empty) gets everything a package needs, laid out like the tree:
-  dora_nav_package.yaml                 manifest 1.0: requires = this Dora Nav's interface versions (">=X.Y,<X+1",
-                                        contracts/versions.yaml) and the sensor formats of the chosen lidar / IMU,
-                                        verified: [], provides
+  dora_nav_package.yaml                 manifest in this Dora Nav's format (package_manifest), requires = its
+                                        interface versions (">=X.Y,<X+1", contracts/versions.yaml) and the sensor
+                                        formats of the chosen lidar / IMU, verified: [], provides
   robots/<robot>/robot.yaml, kit.yaml   as new_kit.py writes them in the tree (every physical value TODO)
   robots/_drivers/<driver>.yaml         paths relative to the package, implemented: false, double.bind TODO
   sites/<site>/site.yaml                placeholder (TODO map, start pose, goals)
@@ -100,7 +100,7 @@ MANIFEST_YAML = """\
 # Nav tools/conformance/new_kit.py --package. Dora Nav's tools look up robots/, robots/_drivers/ and sites/ here first,
 # then in Dora Nav (its sensor drivers are reused): render.py / run.py --package <this directory> --workspace <a
 # directory outside Dora Nav>. Dora Nav checks `requires` before it reads anything else here.
-manifest_version: {major}
+manifest_version: "{manifest}"
 package: {package}
 requires:                          # the interface versions this package needs (Dora Nav contracts/README.md)
   robot_profile: "{robot_profile}"
@@ -131,7 +131,7 @@ planning, localization, control and the safety gate; this package provides what 
 | Chassis adapter: the dora node | `{node}` |
 | Hardware double for Dora Nav's conformance L1 (**TODO**: the hardware model) | `{double}` |
 | Site (**TODO**: map, start pose, goals) | `sites/{site}/` |
-| Package manifest (format 1.0: the interface versions it requires) | `dora_nav_package.yaml` |
+| Package manifest (format {manifest}: the interface versions it requires) | `dora_nav_package.yaml` |
 
 ## To do (Dora Nav `docs/ROBOT_KIT.md`, `docs/CHASSIS_CONTRACT.md`)
 
@@ -275,7 +275,7 @@ def plan(pkg, robot, driver, kinematics, lidar, imu, lang, package, site, reuse_
     imu_note = " and the IMU's (IMU_JSON)" if "IMU_JSON" in fmts else ""
     files += [
         ("dora_nav_package.yaml", MANIFEST_YAML.format(
-            manifest=mv, major=mv.major, package=package, robot_profile=_range(versions, "robot_profile"),
+            manifest=mv, package=package, robot_profile=_range(versions, "robot_profile"),
             driver_description=_range(versions, "driver_description"),
             chassis_contract=_range(versions, "chassis_contract"), formats=", ".join(fmts),
             formats_pad=_pad(", ".join(fmts), 15), imu_note=imu_note, robot=robot, drivers=driver, site=site), False),
@@ -289,7 +289,7 @@ def plan(pkg, robot, driver, kinematics, lidar, imu, lang, package, site, reuse_
         (paths["config"], default_config(kinematics, driver, lang), False),
         (paths["double_impl"], nk.DOUBLE_PY.format(name=driver, events_tuple=repr(tuple(EVENTS)),
                                                    not_ready_tuple=repr(("no_feedback", "low_battery"))), True),
-        ("README.md", README.format(package=package, robot=robot, driver=driver, site=site, lang=lang,
+        ("README.md", README.format(package=package, robot=robot, driver=driver, site=site, lang=lang, manifest=mv,
                                     core=paths["core"], link=paths["link"], node=paths["node"],
                                     double=paths["double_impl"], build=BUILD[lang]), False),
     ]
