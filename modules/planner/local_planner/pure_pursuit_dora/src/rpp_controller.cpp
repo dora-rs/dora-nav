@@ -102,6 +102,23 @@ void RppController::buildSegments(const std::vector<int>& dirs) {
   for (size_t i = 2; i < path_.size(); ++i)
     if (dir(i) != dir(i - 1)) { segs_.push_back({begin, i - 1, dir(i - 1)}); begin = i - 1; }
   segs_.push_back({begin, path_.size() - 1, dir(path_.size() > 1 ? path_.size() - 1 : 0)});
+  // feedback_tracking: each piece's curvature (dheading / ds along the heading), the mean of its ends' turns within
+  // its segment (a segment of one piece: 0, a straight chord)
+  kpiece_.assign(path_.size(), 0.0);
+  if (!p_.feedback_tracking) return;
+  for (const Segment& s : segs_) {
+    auto turn = [&](size_t i) {  // at pose i, begin < i < end
+      const double ha = hop(i), hb = hop(i + 1);
+      if (ha < 1e-6 || hb < 1e-6) return 0.0;
+      const double fa = std::atan2(path_[i][1] - path_[i - 1][1], path_[i][0] - path_[i - 1][0]);
+      const double fb = std::atan2(path_[i + 1][1] - path_[i][1], path_[i + 1][0] - path_[i][0]);
+      return s.dir * wrap(fb - fa) / (0.5 * (ha + hb));
+    };
+    for (size_t i = s.begin + 1; i <= s.end; ++i) {
+      const bool k0 = i - 1 > s.begin, k1 = i < s.end;
+      kpiece_[i] = k0 && k1 ? 0.5 * (turn(i - 1) + turn(i)) : k0 ? turn(i - 1) : k1 ? turn(i) : 0.0;
+    }
+  }
 }
 
 // Nearest pose on the current segment: monotonic, and searched only within a window of arc length past the last one
@@ -212,7 +229,8 @@ RppController::Command RppController::followSegment(double t, const nav_costmap:
   const double dx = carrot[0] - pose.x, dy = carrot[1] - pose.y;
   const double cx = c * dx + s * dy, cy = -s * dx + c * dy;
   const double d2 = cx * cx + cy * cy;
-  const double kappa = d2 > 1e-12 ? 2.0 * cy / d2 : 0.0;  // the same arc for either direction
+  const double kappa = p_.feedback_tracking ? feedbackCurvature(seg, pose, v_meas)
+                       : d2 > 1e-12 ? 2.0 * cy / d2 : 0.0;  // the same arc for either direction
   double speed = p_.desired_linear_vel;
   if (p_.use_regulated_linear_velocity_scaling && std::fabs(kappa) > 1e-9) {
     const double r = 1.0 / std::fabs(kappa);
@@ -251,6 +269,38 @@ std::array<double, 2> RppController::extendedCarrot(const Segment& seg, const na
     return {e[0] + t * ux, e[1] + t * uy};
   }
   return e;
+}
+
+// Rear-wheel feedback (ControllerParams::feedback_tracking) on the current segment. The path's heading at a pose is
+// the direction of motion along it (the next pose minus this one), turned by pi on a reverse segment; its curvature
+// dheading / ds with s along the heading (so a reverse segment's sign comes out right for w = v * curvature).
+double RppController::feedbackCurvature(const Segment& seg, const nav_costmap::Pose2D& pose, double v_meas) const {
+  if (seg.end <= seg.begin) return 0.0;
+  const double dir = seg.dir;
+  // the projection on the piece a -> a + 1 around nearest_ (the one before it while the robot has not reached it)
+  size_t a = std::min(std::max(nearest_, seg.begin), seg.end - 1);
+  auto along = [&](size_t i) {
+    return (pose.x - path_[i][0]) * (path_[i + 1][0] - path_[i][0]) + (pose.y - path_[i][1]) * (path_[i + 1][1] - path_[i][1]);
+  };
+  if (a > seg.begin && along(a) < 0) --a;
+  const double hx = path_[a + 1][0] - path_[a][0], hy = path_[a + 1][1] - path_[a][1], h = std::hypot(hx, hy);
+  if (h < 1e-9) return 0.0;
+  const double rx = pose.x - path_[a][0], ry = pose.y - path_[a][1];
+  const double u = std::clamp((rx * hx + ry * hy) / h, 0.0, h);  // along the piece
+  // the tangent along an arc piece turns through it: the chord's direction at its middle, +- half the turn at its ends
+  const double phi = std::atan2(hy, hx) + dir * (a + 1 < kpiece_.size() ? kpiece_[a + 1] : 0.0) * (u - 0.5 * h);
+  const double th_ref = dir > 0 ? phi : phi + M_PI;
+  const double e = -std::sin(th_ref) * rx + std::cos(th_ref) * ry;  // left of the heading: +
+  const double th_e = wrap(pose.yaw - th_ref);
+  // feedforward: the path's curvature preview ahead of the projection (the steering takes time to get there)
+  double rem = u + std::max(0.0, std::fabs(v_meas) * p_.feedback_preview_s);
+  size_t i = a + 1;
+  while (i < seg.end && rem > hop(i)) { rem -= hop(i); ++i; }
+  const double k_ff = i < kpiece_.size() ? kpiece_[i] : 0.0;
+  const double sinc = std::fabs(th_e) > 1e-6 ? std::sin(th_e) / th_e : 1.0;
+  const double den = 1.0 - k_ff * e;
+  return k_ff * std::cos(th_e) / (std::fabs(den) > 0.2 ? den : 0.2) - p_.feedback_k_heading * dir * th_e -
+         p_.feedback_k_lateral * sinc * e;
 }
 
 bool RppController::collisionAhead(double v, double w) const {

@@ -319,6 +319,22 @@ HybridResult run(const HybridConfig& cfg, const nav_costmap::Costmap2D& cm, cons
   r.ok = true;
   return r;
 }
+// Length of the path's last direction segment (the poses reached in the last pose's direction) and the number of cusps.
+double lastSegmentLength(const std::vector<PathPose>& p) {
+  double len = 0;
+  for (size_t i = p.size(); i-- > 1 && p[i].dir == p.back().dir;) len += std::hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y);
+  return len;
+}
+int cuspCount(const std::vector<PathPose>& p) {
+  int n = 0;
+  for (size_t i = 2; i < p.size(); ++i) n += p[i].dir != p[i - 1].dir;
+  return n;
+}
+double pathLength(const std::vector<PathPose>& p) {
+  double len = 0;
+  for (size_t i = 1; i < p.size(); ++i) len += std::hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y);
+  return len;
+}
 }  // namespace
 
 HybridPlanner::HybridPlanner(HybridConfig cfg, const nav_costmap::OccupancyGrid& map)
@@ -347,12 +363,53 @@ HybridResult HybridPlanner::plan(const nav_costmap::Pose2D& start, const nav_cos
   HybridResult r;
   try {
     r = run(cfg_, costmap_, start, goal, t0);
+    if (r.ok) finalApproach(start, goal, t0, r);
   } catch (...) {  // the core throws on inputs it cannot plan with; plan() never throws
     r = HybridResult();
     r.reason = "no_path";
   }
   r.time_s = std::chrono::duration<double>(Clock::now() - t0).count();
   return r;
+}
+
+// The final approach (hybrid_planner.h): from a start within final_approach_m of the goal, a path whose last
+// direction segment is shorter than half of final_approach_m is replaced, when possible, by a path to a staging pose final_approach_m before the goal along the
+// goal's heading (behind it for a forward approach, ahead of it for a reverse one) and the straight line from there to
+// the goal. Both approaches are tried; the shorter (length + kCuspCost per cusp) whose line and leg are clear wins.
+void HybridPlanner::finalApproach(const nav_costmap::Pose2D& start, const nav_costmap::Pose2D& goal,
+                                  Clock::time_point t0, HybridResult& r) const {
+  constexpr double kCuspCost = 0.3;  // m per cusp: a stop, the dwell and a replan
+  const double d = cfg_.final_approach_m;
+  if (!(d > 0) || r.poses.size() < 2 || lastSegmentLength(r.poses) >= 0.5 * d) return;
+  if (std::hypot(goal.x - start.x, goal.y - start.y) > d) return;  // near the goal only: not in a manoeuvre's middle
+  const double c = std::cos(goal.yaw), s = std::sin(goal.yaw);
+  std::vector<PathPose> best;
+  double best_cost = 1e18;
+  int iterations = r.iterations;
+  for (const int dir : {1, -1}) {
+    const nav_costmap::Pose2D stage{goal.x - dir * d * c, goal.y - dir * d * s, goal.yaw};
+    bool clear = true;  // the line stage -> goal at the goal's heading, every half cell
+    const int n = std::max(1, static_cast<int>(std::ceil(d / (0.5 * costmap_.resolution()))));
+    for (int k = 0; k <= n && clear; ++k)
+      clear = !collides(cfg_.footprint, {stage.x + (goal.x - stage.x) * k / n, stage.y + (goal.y - stage.y) * k / n, goal.yaw});
+    if (!clear) continue;
+    HybridResult leg = run(cfg_, costmap_, start, stage, t0);
+    iterations += leg.iterations;
+    if (!leg.ok || leg.poses.empty()) continue;
+    std::vector<PathPose> p = leg.poses;
+    const PathPose a = p.back();
+    const double len = std::hypot(goal.x - a.x, goal.y - a.y);
+    const int m = std::max(1, static_cast<int>(std::ceil(len / (cfg_.resample_m > 0 ? cfg_.resample_m : 0.1) - 1e-9)));
+    for (int k = 1; k <= m; ++k)
+      p.push_back({a.x + (goal.x - a.x) * k / m, a.y + (goal.y - a.y) * k / m, wrapPi(goal.yaw), dir});
+    if (p.size() > 1 && leg.poses.size() == 1) p[0].dir = dir;
+    const double cost = pathLength(p) + kCuspCost * cuspCount(p);
+    if (cost < best_cost) { best_cost = cost; best = std::move(p); r.start_escape = leg.start_escape; }
+  }
+  r.iterations = iterations;
+  if (best.empty()) return;
+  r.poses = std::move(best);
+  r.final_approach = true;
 }
 
 }  // namespace hybrid_astar

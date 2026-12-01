@@ -23,6 +23,7 @@ bool loadControllerParams(const std::string& path, ControllerParams& p, std::str
     GET(final_heading_in_place); GET(cusp_latch); GET(cusp_standstill_vel); GET(standstill_timeout_s);
     GET(progress_heading_rad); GET(replan_at_cusp); GET(replan_timeout_s); GET(replan_min_move_m);
     GET(final_heading_replans); GET(publish_phase); GET(carrot_extend);
+    GET(feedback_tracking); GET(feedback_k_heading); GET(feedback_k_lateral); GET(feedback_preview_s);
 #undef GET
     for (const char* k : {"footprint", "stop_zone", "self_filter"}) {
       auto& dst = std::string(k) == "footprint" ? p.footprint : std::string(k) == "stop_zone" ? p.stop_zone : p.self_filter;
@@ -35,6 +36,14 @@ bool loadControllerParams(const std::string& path, ControllerParams& p, std::str
         p.replan_timeout_s > 0 && p.replan_min_move_m >= 0 && p.final_heading_replans >= 0)) {
     err = path + ": cusp_standstill_vel, standstill_timeout_s, progress_heading_rad, replan_min_move_m and "
                  "final_heading_replans must be >= 0, replan_timeout_s > 0";
+    return false;
+  }
+  if (!(p.feedback_k_heading >= 0 && p.feedback_k_lateral >= 0 && p.feedback_preview_s >= 0)) {
+    err = path + ": feedback_k_heading, feedback_k_lateral and feedback_preview_s must be >= 0";
+    return false;
+  }
+  if (p.feedback_tracking && !p.allow_reversing) {
+    err = path + ": feedback_tracking needs allow_reversing (the Ackermann segment mode)";
     return false;
   }
   if (!p.self_filter.empty() && p.self_filter.size() < 3) { err = path + ": self_filter needs >= 3 vertices"; return false; }

@@ -150,7 +150,8 @@ def test_tracer_configs_have_no_ackermann_keys():
 UTURN_KEYS = {"cusp_dwell_s": 0.5, "cusp_tolerance": 0.03, "cusp_latch": True, "cusp_standstill_vel": 0.03,
               "standstill_timeout_s": 2.0, "progress_heading_rad": 0.17, "replan_at_cusp": True,
               "replan_timeout_s": 3.0, "replan_min_move_m": 0.05, "final_heading_replans": 3, "publish_phase": True,
-              "carrot_extend": True}
+              "carrot_extend": True, "feedback_tracking": True, "feedback_k_heading": 3.0,
+              "feedback_k_lateral": 4.0, "feedback_preview_s": 0.4}
 
 
 def test_ackermann_uturn_keys_rendered_and_tunable(tmp_path):

@@ -74,6 +74,15 @@ struct ControllerParams {
   //   goal; with the carrot on the end, 2 * lateral / d^2 with d -> 0 turned a few cm of pose noise into lock-to-lock
   //   steering on the short segments 0.2-0.5 m from the goal. Cusp / goal detection and the slowdown still use the end
   bool carrot_extend = false;
+  // feedback_tracking (Ackermann, default off): steer each direction segment by rear-wheel feedback (Samson; Paden et
+  //   al. 2016, V.B.1) instead of the carrot: curvature = the path's curvature (feedforward, ahead by
+  //   feedback_preview_s of travel) - feedback_k_heading * dir * heading error - feedback_k_lateral * lateral error,
+  //   all measured against the path's tangent at the robot's projection on the segment (past the segment's end: its
+  //   last tangent, straight on). It tracks the planned heading as well as the position; pure pursuit only the
+  //   position, which on the short segments near the goal turned half of the planned heading change (the car arrives
+  //   at each cusp heading wrong, and the replanned path asks for the same turn again).
+  bool feedback_tracking = false;
+  double feedback_k_heading = 3.0, feedback_k_lateral = 4.0, feedback_preview_s = 0.4;
   bool use_collision_detection = true;
   double max_allowed_time_to_collision = 1.0;
   double xy_goal_tolerance = 0.05, yaw_goal_tolerance = 0.1396;

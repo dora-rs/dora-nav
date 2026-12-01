@@ -18,6 +18,16 @@
 //   no more collision cells lie under its footprint than at the start (never deeper into the margin); beyond, the
 //   footprint as always. The goal's checks are never relaxed. HybridResult::start_escape tells it was used. A start
 //   clear of the margin plans exactly as without it.
+//   final approach (final_approach_m > 0; tools/profile renders 0.8 m for an Ackermann robot): from a start within
+//   final_approach_m of the goal (rear axle, straight line; farther, a manoeuvre's middle, is planned as found), a path whose last
+//   direction segment is shorter than final_approach_m / 2 (near the goal Hybrid-A* plans a string of 0.1-0.5 m
+//   segments, each of which the car turns only part of the planned heading on, under a few cm of localisation noise)
+//   is replaced by a path to a staging pose final_approach_m before the goal along its heading (behind it: a forward
+//   approach; ahead of it: a reverse one) and the straight line from that path's end to the goal, both tried, the
+//   cheaper (length + 0.3 m per cusp) of those whose line (footprint every half cell at the goal's heading) and leg are
+//   clear. Neither possible: the path as found. HybridResult::final_approach tells it was used. The hysteresis (a
+//   staging pose final_approach_m away, a direct path kept from final_approach_m / 2 on) keeps the replan at the
+//   staging cusp on the straight line.
 //   path: from the exact start; a Reeds-Shepp cusp between two of the search's poses becomes a pose; dir of a pose is
 //   the direction the car moves to reach it (+1 forward, -1 reverse: the step's projection on the heading; the first
 //   pose takes the second's), so a cusp is the last pose of its run; resampled every resample_m, restarting at each
@@ -25,6 +35,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -44,6 +55,7 @@ struct HybridResult {
   int iterations = 0;  // the search's expansions (0 when it did not run)
   double time_s = 0;   // time in plan()
   bool start_escape = false;  // planned out of a start in the planning margin (start escape)
+  bool final_approach = false;  // the path ends with the final approach (staging pose + straight line)
 };
 
 class HybridPlanner {
@@ -58,6 +70,9 @@ class HybridPlanner {
   const HybridConfig& config() const { return cfg_; }
 
  private:
+  using Clock = std::chrono::steady_clock;
+  void finalApproach(const nav_costmap::Pose2D& start, const nav_costmap::Pose2D& goal, Clock::time_point t0,
+                     HybridResult& r) const;
   HybridConfig cfg_;
   nav_costmap::Costmap2D costmap_;
 };

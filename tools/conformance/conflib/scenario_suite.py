@@ -592,8 +592,46 @@ def strip_carrot_extend(gen):
     return True
 
 
+def _set_key(gen, name, key, value, on):
+    """Set <gen>/<name> key to value when on(doc) holds; True when it did."""
+    path = os.path.join(gen, name)
+    if not os.path.exists(path):
+        return False
+    with open(path) as f:
+        doc = json.load(f)
+    if not on(doc):
+        return False
+    doc[key] = value
+    with open(path, "w") as f:
+        json.dump(doc, f, indent=2, sort_keys=True)
+        f.write("\n")
+    return True
+
+
+def strip_feedback_tracking(gen):
+    """--no-feedback-tracking: the controller steers by the carrot again (<gen>/pure_pursuit.json feedback_tracking
+    false; the pure_pursuit README), as before 2026-12-01. True when it was on."""
+    return _set_key(gen, "pure_pursuit.json", "feedback_tracking", False, lambda d: bool(d.get("feedback_tracking")))
+
+
+def strip_final_approach(gen):
+    """--no-final-approach: the planner's final approach off (<gen>/hybrid_astar.json final_approach_m 0; the
+    Hybrid-A* README), as before 2026-12-01. True when it was on."""
+    return _set_key(gen, "hybrid_astar.json", "final_approach_m", 0.0, lambda d: d.get("final_approach_m", 0) > 0)
+
+
+# Printed with every report: what a seed fixes and what it does not (docs/superpowers/plans/2026-11-29-uturn.md,
+# "近目标短动作二"). sim2d's time is the wall clock and dora's 50 ms timers are one shared timer per period, so the
+# gate's command reaches sim2d about 1 ms before the tick it races with (and the controller's tick races the pose):
+# which tick applies a command, and the planner's wall-clock time, change from run to run.
+REPRO_NOTE = ("seed k fixes sim2d's noise generators (pose_error, self_points dropout) only; dora timing (shared "
+              "50 ms timers racing the commands by ~1 ms, sim time = wall clock, planning time) is not reproducible, "
+              "so the same seed can end differently between runs: compare success rates over many seeds")
+
+
 def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, no_self_filter=False, no_start_escape=False,
-                 progress=print, no_carrot_extend=False, robot=None, site=None):
+                 progress=print, no_carrot_extend=False, robot=None, site=None, no_feedback_tracking=False,
+                 no_final_approach=False):
     """Every run of the scenario; the report dict (also <work>/scenario_report.json, <work>/summary.txt).
     no_self_filter: without the profile's scan self-filter (strip_self_filter); no_start_escape: without the
     planner's start escape (strip_start_escape); no_carrot_extend: without the controller's carrot past a segment's
@@ -633,6 +671,10 @@ def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, no_self_fil
         mode += ", no start escape" + ("" if strip_start_escape(gen) else " (the planner has none)")
     if no_carrot_extend:
         mode += ", no carrot extend" + ("" if strip_carrot_extend(gen) else " (the controller has none)")
+    if no_feedback_tracking:
+        mode += ", no feedback tracking" + ("" if strip_feedback_tracking(gen) else " (the controller has none)")
+    if no_final_approach:
+        mode += ", no final approach" + ("" if strip_final_approach(gen) else " (the planner has none)")
     progress("scenario %s: %s on %s, goal %s from %s, %d runs, %s"
              % (sc["scenario"], sc["robot"], sc["site"],
                 " then ".join("%s (%g, %g, %g deg)" % (g["id"], g["x"], g["y"], g.get("yaw_deg", 0.0)) for g in seq),
@@ -650,14 +692,16 @@ def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, no_self_fil
             progress(lines[-1])
     tot = totals(runs)
     progress(totals_text(tot))
+    progress("note: " + REPRO_NOTE)
     report = {"scenario": sc, "ideal": ideal, "no_self_filter": no_self_filter, "no_start_escape": no_start_escape,
-              "no_carrot_extend": no_carrot_extend,
+              "no_carrot_extend": no_carrot_extend, "no_feedback_tracking": no_feedback_tracking,
+              "no_final_approach": no_final_approach, "reproducibility": REPRO_NOTE,
               "goal": seq[0] if len(seq) == 1 else seq, "time": _now(), "runs": runs, "totals": tot,
               "dora_nav": dora_nav, "package": repo.package, "workspace": repo.workspace}
     _write(os.path.join(work, "scenario_report.json"), report)
     with open(os.path.join(work, "summary.txt"), "w") as f:
         f.write("# %s, %s\n" % (sc["scenario"], mode))
-        f.write("\n".join(lines) + "\n" + totals_text(tot) + "\n")
+        f.write("\n".join(lines) + "\n" + totals_text(tot) + "\n# note: " + REPRO_NOTE + "\n")
     return report
 
 

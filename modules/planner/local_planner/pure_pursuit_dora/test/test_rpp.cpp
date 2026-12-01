@@ -1169,3 +1169,98 @@ TEST(AckermannNearGoal, CuspAndGoalUnchangedWithExtend) {  // the stop at the cu
   EXPECT_TRUE(hasEvent(r, "SUCCEEDED"));
   EXPECT_LE(std::hypot(r.pose.x - 0.5, r.pose.y), 0.05);
 }
+
+// --- feedback_tracking (docs/superpowers/plans/2026-11-29-uturn.md "近目标短动作二"): rear-wheel feedback ---
+namespace {
+ControllerParams feedback() {
+  auto p = ackermann();
+  p.feedback_tracking = true;  // gains: the code defaults (3 / 4 / 0.4 s, as tools/profile renders)
+  return p;
+}
+// an arc of radius R from (0, 0, heading 0), turning left, `len` m, 0.1 m poses, driven in dir (reverse: the car
+// faces +x and backs along the arc mirrored to -x)
+DirPath arc(double R, double len, int dir) {
+  DirPath p;
+  const int n = static_cast<int>(std::ceil(len / 0.1));
+  for (int i = 0; i <= n; ++i) {
+    const double a = len * i / n / R;
+    p.poses.push_back({dir * R * std::sin(a), R * (1 - std::cos(a))});
+    p.dirs.push_back(dir);
+  }
+  return p;
+}
+RppController::Output once(const ControllerParams& p, const DirPath& path, Pose2D pose, double v = 0.0) {
+  RppController c(p);
+  const auto& e = path.poses.back();
+  c.setGoal(0.0, "g1", e[0], e[1], 0.0);
+  c.setPath(0.0, "g1", path.poses, false, "", path.dirs);
+  c.onScan(0.0, scanOf({}));
+  return c.update(0.0, pose, v);
+}
+}  // namespace
+
+TEST(AckermannNearGoal, FeedbackTrackingDefaultOffAndLoads) {
+  EXPECT_FALSE(tracer().feedback_tracking);
+  EXPECT_FALSE(ackermann().feedback_tracking);
+  const std::string f = ::testing::TempDir() + "/rpp_feedback.json";
+  { std::ofstream(f) << R"({"use_collision_detection": false, "allow_reversing": true, "feedback_tracking": true,
+                           "feedback_k_heading": 2.5, "feedback_k_lateral": 3.0, "feedback_preview_s": 0.3})"; }
+  ControllerParams p; std::string err;
+  ASSERT_TRUE(loadControllerParams(f, p, err)) << err;
+  EXPECT_TRUE(p.feedback_tracking);
+  EXPECT_DOUBLE_EQ(p.feedback_k_heading, 2.5);
+  EXPECT_DOUBLE_EQ(p.feedback_k_lateral, 3.0);
+  EXPECT_DOUBLE_EQ(p.feedback_preview_s, 0.3);
+  { std::ofstream(f) << R"({"use_collision_detection": false, "feedback_tracking": true})"; }
+  p = ControllerParams();
+  EXPECT_FALSE(loadControllerParams(f, p, err));  // needs the Ackermann segment mode
+  EXPECT_NE(err.find("allow_reversing"), std::string::npos) << err;
+  { std::ofstream(f) << R"({"use_collision_detection": false, "allow_reversing": true, "feedback_k_lateral": -1})"; }
+  p = ControllerParams();
+  EXPECT_FALSE(loadControllerParams(f, p, err));
+  std::remove(f.c_str());
+}
+
+TEST(AckermannNearGoal, FeedbackLateralNoiseStaysSmall) {  // 2 cm left of a straight segment, on its heading
+  const auto path = legs(0, 0, {{1, 0, 1}});
+  const auto o = once(feedback(), path, {0.5, 0.02, 0.0});
+  ASSERT_EQ(o.why, "follow");
+  EXPECT_NEAR(o.w / o.v, -4.0 * 0.02, 1e-6);  // -k_lateral * e: a 0.08 1/m nudge, not the carrot's lock-to-lock
+  const auto r = once(feedback(), legs(0, 0, {{-1, 0, -1}}), {-0.5, 0.02, 0.0});  // reverse: the same sign of curvature
+  ASSERT_EQ(r.why, "follow");
+  EXPECT_LT(r.v, 0.0);
+  EXPECT_NEAR(r.w / r.v, -4.0 * 0.02, 1e-6);
+}
+
+TEST(AckermannNearGoal, FeedbackHeadingErrorTurnsBack) {  // on the path, 0.05 rad left of its heading
+  const auto f = once(feedback(), legs(0, 0, {{1, 0, 1}}), {0.5, 0.0, 0.05});
+  EXPECT_NEAR(f.w / f.v, -3.0 * 0.05, 1e-6);   // forward: turn right
+  const auto r = once(feedback(), legs(0, 0, {{-1, 0, -1}}), {-0.5, 0.0, 0.05});
+  EXPECT_NEAR(r.w / r.v, +3.0 * 0.05, 1e-6);   // reverse: the other way (the heading follows w = v * curvature)
+}
+
+TEST(AckermannNearGoal, FeedbackFeedforwardIsThePathCurvature) {  // on an arc of R 2.5 at its heading: about 1 / 2.5
+  const auto path = arc(2.5, 0.8, 1);
+  const double a = 0.3 / 2.5;
+  const auto o = once(feedback(), path, {2.5 * std::sin(a), 2.5 * (1 - std::cos(a)), a});
+  ASSERT_EQ(o.why, "follow");
+  EXPECT_NEAR(o.w / o.v, 0.4, 0.03);
+  const auto r = once(feedback(), arc(2.5, 0.8, -1), {-2.5 * std::sin(a), 2.5 * (1 - std::cos(a)), -a});
+  ASSERT_EQ(r.why, "follow");
+  EXPECT_LT(r.v, 0.0);
+  EXPECT_NEAR(r.w / r.v, 0.4, 0.03);  // backing along the arc turns the car's heading by v * curvature (< 0)
+}
+
+TEST(AckermannNearGoal, FeedbackShortArcReachesItsHeading) {  // a 0.4 m arc at R 2.0: 11.5 deg, closed loop
+  for (int dir : {1, -1}) {
+    RppController c(feedback());
+    const auto path = arc(2.0, 0.4, dir);
+    const auto& e = path.poses.back();
+    const double yaw_end = dir * 0.4 / 2.0;
+    c.setGoal(0.0, "g1", e[0], e[1], yaw_end);
+    const auto r = loopAck(c, {0, 0, 0}, path, "g1", 20);
+    EXPECT_TRUE(hasEvent(r, "SUCCEEDED")) << "dir " << dir;
+    EXPECT_NEAR(r.pose.yaw, yaw_end, 0.03) << "dir " << dir;
+    EXPECT_LE(std::hypot(r.pose.x - e[0], r.pose.y - e[1]), 0.10) << "dir " << dir;
+  }
+}

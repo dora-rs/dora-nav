@@ -18,7 +18,8 @@ std::string describePlan(const nlohmann::json& m, double plan_ms, int iterations
   int cusps = 0;
   for (size_t i = 1; i < poses.size(); ++i) cusps += poses[i]["dir"] != poses[i - 1]["dir"];
   return head + "ok, " + std::to_string(poses.size()) + " poses, " + std::to_string(cusps) + " cusps, " +
-         (m.value("start_escape", false) ? "start escape, " : "") + tail;
+         (m.value("start_escape", false) ? "start escape, " : "") +
+         (m.value("final_approach", false) ? "final approach, " : "") + tail;
 }
 
 nlohmann::json planInfo(const nlohmann::json& m) {
@@ -35,6 +36,7 @@ nlohmann::json planInfo(const nlohmann::json& m) {
   if (m.contains("reason")) j["reason"] = m["reason"];
   if (m.contains("replan_seq")) j["replan_seq"] = m["replan_seq"];
   if (m.value("start_escape", false)) j["start_escape"] = true;
+  if (m.value("final_approach", false)) j["final_approach"] = true;
   return j;
 }
 
@@ -87,6 +89,7 @@ std::optional<std::string> HybridCore::tick(double t) {
   for (const auto& p : r.poses) j["poses"].push_back({{"x", p.x}, {"y", p.y}, {"yaw", p.yaw}, {"dir", p.dir}});
   if (!r.ok) j["reason"] = r.reason;
   if (r.start_escape) j["start_escape"] = true;  // planned out of the planning margin (hybrid_planner.h)
+  if (r.final_approach) j["final_approach"] = true;  // ends with the final approach (hybrid_planner.h)
   if (answer) j["replan_seq"] = *answer;
   if (!answer || r.ok) { last_ok_ = r.ok; last_poses_ = j["poses"]; }  // a failed replan keeps the last good plan
   return j.dump();

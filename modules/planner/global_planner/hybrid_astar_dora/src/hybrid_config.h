@@ -43,6 +43,8 @@ struct HybridConfig {
   // is clear and no more collision cells lie under the footprint than at the start. Empty footprint or 0 m: off.
   std::vector<std::array<double, 2>> start_escape_footprint;
   double start_escape_m = 1.0;
+  // Final approach (hybrid_planner.h): 0 = off.
+  double final_approach_m = 0.0;
 };
 
 // The radius the search plans with.

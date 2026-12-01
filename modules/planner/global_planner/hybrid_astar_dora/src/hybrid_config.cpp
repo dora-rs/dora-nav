@@ -46,6 +46,7 @@ bool loadHybridConfig(const std::string& path, HybridConfig& c, std::string& err
         c.start_escape_footprint.push_back({v.at(0).get<double>(), v.at(1).get<double>()});
     }
     c.start_escape_m = j.value("start_escape_m", c.start_escape_m);
+    c.final_approach_m = j.value("final_approach_m", c.final_approach_m);
   } catch (const std::exception& e) { err = path + ": " + e.what(); return false; }
   if (!(c.minimum_turning_radius > 0)) {
     err = path + ": minimum_turning_radius must be > 0 (m; the robot profile derives it)";
@@ -66,6 +67,10 @@ bool loadHybridConfig(const std::string& path, HybridConfig& c, std::string& err
   }
   if (!(c.start_escape_m >= 0)) {
     err = path + ": start_escape_m must be >= 0 (m; 0 = off)";
+    return false;
+  }
+  if (!(c.final_approach_m >= 0)) {
+    err = path + ": final_approach_m must be >= 0 (m; 0 = off)";
     return false;
   }
   if (c.angle_bins < 1 || c.max_iterations < 1 || !(c.max_planning_time_s > 0)) {

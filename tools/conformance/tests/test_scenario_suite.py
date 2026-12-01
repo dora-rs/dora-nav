@@ -89,6 +89,20 @@ def test_strip_carrot_extend(tmp_path):
     assert ss.strip_carrot_extend(str(tmp_path / "none")) is False
 
 
+def test_strip_feedback_tracking_and_final_approach(tmp_path):
+    import json
+    (tmp_path / "pure_pursuit.json").write_text(json.dumps({"feedback_tracking": True, "allow_reversing": True}))
+    (tmp_path / "hybrid_astar.json").write_text(json.dumps({"final_approach_m": 0.8}))
+    assert ss.strip_feedback_tracking(str(tmp_path)) is True
+    assert json.loads((tmp_path / "pure_pursuit.json").read_text())["feedback_tracking"] is False
+    assert ss.strip_feedback_tracking(str(tmp_path)) is False         # off already
+    assert ss.strip_final_approach(str(tmp_path)) is True
+    assert json.loads((tmp_path / "hybrid_astar.json").read_text())["final_approach_m"] == 0.0
+    assert ss.strip_final_approach(str(tmp_path)) is False            # off already
+    assert ss.strip_feedback_tracking(str(tmp_path / "none")) is False
+    assert ss.strip_final_approach(str(tmp_path / "none")) is False   # a differential robot: no Hybrid-A*
+
+
 def test_combine_sequence_legs():
     def leg(i, state="SUCCEEDED", reason="", t=10.0):
         return {"id": i, "state": state, "reason": reason, "time_s": t, "wait_s": 100, "plan": {"cusps": len(i)},
@@ -242,6 +256,9 @@ def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
     assert seen["no_start_escape"] is True
     assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w"), "--no-carrot-extend"]) == 0
     assert seen["no_carrot_extend"] is True
+    assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w"), "--no-feedback-tracking",
+                     "--no-final-approach"]) == 0
+    assert seen["no_feedback_tracking"] is True and seen["no_final_approach"] is True
 
 
 def test_cli_bad_scenario_exit2(tmp_path, capsys):

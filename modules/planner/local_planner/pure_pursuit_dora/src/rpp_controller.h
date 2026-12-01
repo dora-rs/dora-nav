@@ -98,6 +98,7 @@ class RppController {
   const char* trackSegments(double t, const nav_costmap::Pose2D& pose);  // cusp stop / next segment; a hold reason
   Command followSegment(double t, const nav_costmap::Pose2D& pose, double v_meas);
   bool goalCheckArmed(double v_meas) const;
+  double feedbackCurvature(const Segment& seg, const nav_costmap::Pose2D& pose, double v_meas) const;
   std::array<double, 2> extendedCarrot(const Segment& seg, const nav_costmap::Pose2D& pose, double L) const;
   double lookahead(double v_meas) const;
   double hop(size_t i) const { return std::hypot(path_[i][0] - path_[i - 1][0], path_[i][1] - path_[i - 1][1]); }
@@ -128,6 +129,7 @@ class RppController {
   std::optional<PendingPath> pending_path_;
   std::vector<int> dirs_;
   std::vector<Segment> segs_;
+  std::vector<double> kpiece_;  // feedback_tracking: curvature of the piece path_[i - 1] -> path_[i]
   size_t seg_ = 0;
   int last_dir_ = 0;                  // sign of the last non-zero v commanded (kept across paths and goals)
   std::optional<double> zero_since_;  // (0, 0) commanded since then

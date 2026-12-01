@@ -28,7 +28,7 @@ find_package(GTest)
 if(GTest_FOUND)
   include(GoogleTest)
   add_executable(test_hybrid_astar_dora test/test_reeds_shepp.cpp test/test_core.cpp test/test_hybrid_planner.cpp
-                                        test/test_start_escape.cpp)
+                                        test/test_start_escape.cpp test/test_final_approach.cpp)
   set_target_properties(test_hybrid_astar_dora PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
   target_compile_definitions(test_hybrid_astar_dora PRIVATE HYBRID_ASTAR_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(test_hybrid_astar_dora hybrid_astar_lib GTest::gtest_main)

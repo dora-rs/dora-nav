@@ -52,6 +52,8 @@ int main(int argc, char** argv) {
             << (cfg.start_escape_footprint.size() >= 3 && cfg.start_escape_m > 0
                     ? std::to_string(cfg.start_escape_m) + " m"
                     : std::string("off"))
+            << ", final approach "
+            << (cfg.final_approach_m > 0 ? std::to_string(cfg.final_approach_m) + " m" : std::string("off"))
             << std::endl;
   HybridPlanner planner(cfg, map);
   HybridCore core(planner, cfg.replan_period_s, cfg.resend_period_s);
