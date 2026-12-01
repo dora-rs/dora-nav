@@ -125,11 +125,11 @@ G1–G8 证明的是"同一套导航栈接不同底盘"。接 Cartographer 2D、
 | 套件和一致性测试 | 完成（2026-11-25） | `specs/2026-11-25-robot-kit-conformance-design.md` |
 | 阿克曼类（Hunter 计划 1–3） | 完成 | `specs/2026-11-26-hunter-se-ackermann-design.md`、`plans/2026-11-26-hunter-se-roadmap.md` |
 | 边界清点和修复（计划 4） | 完成 | `plans/2026-11-28-hunter-se-p4-boundary.md`、`plans/2026-11-29-p4-wrapup.md` |
-| 车型包（M2） | 大部分完成（C++ 模板、`new_kit --package`、工作区自启未做） | `plans/2026-11-29-robot-package-plan.md` |
+| 车型包（M2） | 完成（剩下的 C++ 模板、`new_kit --package`、工作区自启在 R2 做完） | `plans/2026-11-29-robot-package-plan.md` |
 | 导航接口（M3） | 完成（C10 未定） | `plans/2026-11-29-m3-nav-api-design.md` |
 | 阿克曼实车能力（计划 5） | 完成到实车 D → C → B ×2；L4 差急停 / 解除急停（暂停） | `plans/2026-11-29-uturn.md`、`plans/2026-11-30-hunter-se-l4-report.md` |
 | R1 接口版本化 | **完成**（2026-11-30）：`contracts/versions.yaml`（档案 1.0、驱动描述 1.0、底盘约定 1.1、传感器格式 1.0、导航接口 1.0、包清单 1.0、`bridge.json` 1.0、dviz 协议 1.0），包清单 1.0 在读档案之前比版本，字段指纹测试；两个包的清单改成 1.0（本地提交）；Studio 分支 `feat/r1-versions` | `plans/2026-11-30-r1-interface-versioning.md`（"进度"） |
-| R2 包的工具链 | 部分（M2：Python 包结构已有；C++ 模板、`new_kit --package`、工作区自启未做） | — |
+| R2 包的工具链 | **完成**（2026-11-30）：C++ 车型包模板（树外构建，只依赖 dora C API、nlohmann-json 和拷进包的 `contracts/cpp` 约定头文件）；`new_kit.py --package`（Python / C++，清单 1.0）；从工作区开机自启和停止（`NAV_WORKSPACE`、`NAV_PACKAGE`、`install_autostart.sh --workspace`），回滚到树内入口；`INSTALL_*` 改为 dora 1.1.0。演示 C++ 包 `demo-cpp-dora-node` L0–L2 67 PASS；Hunter 包的 vcan 拷贝在容器里从工作区真起真停 | `plans/2026-11-30-r2-package-tooling.md`（"进度"） |
 | R3 导出车型包 | 大部分（Tracer 包 `tracer-mini-dora-node` 已有并过实车 L4，核心 `fd24411`；Hunter 包 `hunter-se-dora-node` 配套 `1df5cae`）；两个包都还没在同一个新核心上一起验 | — |
 | R4 外部包验收 | 未开始（Hunter 包只在旧核心 `aefa432` 上验收到 A′） | — |
 | R5 移走树内车型 | 未开始 | — |

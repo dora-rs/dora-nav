@@ -76,4 +76,102 @@
 
 ## 进度
 
-（做完后写）
+**2026-11-30：完成**（Xavier）。a–d 都做了；和计划不同的地方见"偏差"。
+
+**提交（DORA_NAV，`feature/hunter-se`，都只在本地）：**
+- `af9765c` 本计划；
+- `1ffc479` C++ 模板、`new_kit.py --package`、`contracts/cpp` 头文件；
+- `a960e86` 从工作区开机自启（`NAV_WORKSPACE`、`NAV_PACKAGE`、`install_autostart.sh --workspace`）；
+- `cfb95a1` 容器里没有 `ping` / `ip` 时的等待（第一次真跑发现的）；
+- `d00ff2f` 文档（`INSTALL_*`、`INTEGRATION.md` 第 9 节、各 README）；
+- 本提交：进度和总纲第 6 节。
+
+**车型包（本地提交，没推送）：**
+- 演示 C++ 包 `demo-cpp-dora-node`（新，本地 git：`/home/demo/dora_nav_x/work/r2/demo-cpp-dora-node`）：`5f3ff6e` 生成并填好，`04b2006` 档案的口改成 `can_demo`，`5261413` `verified`（核心 `d00ff2f`，L0–L2 67 PASS），`kit.yaml` `claims: 2`；
+- Hunter 包 `bc0ea06`：README 加"从工作区启动"一节。Tracer 包没改。
+
+**a. C++ 模板需要核心的什么：** 构建时不需要核心的任何内部文件。依赖只有 dora C 节点 API 1.1.0（`DORA_ROOT`，第三方）、nlohmann-json、C++17，以及新的公开头文件 `contracts/cpp/include/dora_nav/chassis_contract.hpp`：
+- 内容：约定版本宏（1.1，pytest 核对 `versions.yaml`），`cmd_vel` / `arm` / `estop` 的解析（坏的急停消息当急停），阿克曼和差速的换算与限幅，`state` 的必填字段和节奏；
+- 只有头文件，核心的 ctest 测它（`contracts/cpp`，ctest 多 1 项）；
+- `new_kit` 拷一份进包（`third_party/dora_nav/`，头部写来源），`-DDORA_NAV_ROOT=<检出>` 改用核心那份。
+
+模板里的适配器分三块：约定逻辑 `<驱动>_core`（完整，不碰硬件，有不依赖 gtest 的测试）、硬件链路 `<驱动>_link`（`TODO`，没写之前节点退出 2）、dora 外壳 `<驱动>_node`（完整）。Python 模板同样分 `core.py`、`link.py`、`chassis_node.py`。
+
+**演示 C++ 包：**
+- 用 `new_kit.py demo_cpp_ackermann --package … --lang cpp --kinematics ackermann --new-driver demo_cpp_base --site demo_box_3p2x4p6` 生成；
+- 填的东西：档案（`ref_ackermann` 的测试值）、场地（`sim_box_3p2x4p6` 的拷贝，地图在包里）、驱动描述、链路（自编的 `ref_ackermann` 测试协议走 SocketCAN，只认 vcan；编解码 `src/ref_protocol.h`，有测试）、替身（`fake_ackermann_base.py` 的拷贝）；
+- 在核心树外 `cmake` 构建，ctest 3/3；
+- `render.py --package --workspace` 写进 `/home/demo/dora_nav_x/ws/demo_cpp`；
+- L0 10 PASS；L0–L2（L1 用 vcan0 上的替身，L2 仿真 A–D）：67 PASS，0 FAIL / SKIP。做了两次（开发中一次，回归里在 `d00ff2f` 上又一次）。
+
+**b. `new_kit --package`：**
+- 用法见 `docs/INTEGRATION.md` 第 9 节；
+- 测试 `tools/conformance/tests/test_new_kit_package.py`（23 项）：
+  - 形状；
+  - 清单 1.0 能被 `read_manifest` 读、`requires` 等于当前版本、`verified: []`；
+  - 驱动描述的路径相对包根；
+  - 没填时 L0 指出 `TODO`；
+  - 两种语言 × 两种运动学填好以后 L0 全过；
+  - Python 骨架自带 10 项测试通过；
+  - C++ 骨架在树外构建、自带 ctest 通过；
+  - 没写链路的节点退出 2；
+  - 头文件拷贝和版本；
+  - 往已有的包加第二台车；
+  - 各种拒绝什么都不写。
+- 树内模式不变（`test_new_kit.py` 照过）。
+
+**c. 从工作区开机自启：**
+- `autostart.sh` / `autostop.sh` 认 `NAV_WORKSPACE`、`NAV_PACKAGE`。`install_autostart.sh <apps_dir> --workspace W [--package P]` 在单元里加两行 `Environment=`，不带时写出的单元和改之前逐字节相同（手工比过，测试也比）。
+- 测试（`apps/common/test_viz_overlay.py`，真 `render.py`、桩 dora，新增 18 项）：
+  - 工作区启动和停止（go2）；
+  - 车型包启动和停止；
+  - 包的版本不合就不启动；
+  - 设置不对时拒绝；
+  - 回滚：工作区 → 树内 → 工作区，以及顺序弄错的情况；
+  - 单元文件。
+- **容器里真跑（dora 是真的）：**
+  - 用 Hunter 包的拷贝 `work/r2/hunter_vcan_pkg`：底盘 `vcan0`、雷达在 `lo`、IMU 口不存在；
+  - `autostart.sh`（`NAV_WORKSPACE=/home/demo/dora_nav_x/ws/r2_hunter_vcan`、`NAV_PACKAGE`）生成、等 vcan0、`dora start`：`hunter-nav` Running，15 个节点，适配器"on vcan0; disarmed (listening only)"；
+  - `autostop.sh` 停掉并 `dora destroy`，适配器"stopped (stop), 0 stop frames"；
+  - can0 的 TX 计数前后不变（34693）；
+  - 之后重新 `dora up`。
+  - 日志：`logs/r2_autostart_hunter_ws.log`、`logs/r2_autostop_hunter_ws.log`。
+- **回滚到树内入口：** 只用桩 dora 测了（树内的 Hunter 档案用 can0，不能真起）。步骤写在 `apps/common/README.md` 和 `docs/INTEGRATION.md` 第 9 节。
+
+**d. 文档：**
+- `INSTALL_x86 / Orin / 310P`：
+  - dora 1.0.0 → 1.1.0（命令行、`dora-rs`、C API 从 v1.1.0 构建，三者一致）；
+  - 运行一节改成生成数据流 + `dora start`；
+  - Orin 那份去掉装 ROS 的一行，改成 apt 装的库；
+  - 补上 libpcap 1.10.5、small_gicp、kiss_matcher，g2o 的 tag。
+- `INTEGRATION.md`：
+  - 第 2 节去掉"INSTALL 还是 1.0.0"；
+  - 第 7 节写工作区启动；
+  - 第 9 节写 `new_kit --package`、C++ 包、从工作区自启和回滚，删掉"还没做"。
+- `apps/common/README.md`、`tools/conformance/README.md`、`contracts/README.md`。
+
+**回归（核心 `d00ff2f`，Studio 桥用 `build/nav-bridge-git-target/release`）：**
+- pytest（README 那一组 + `nav_command`）：1525 过（R1 时 1502，新增 23）；
+- `apps/common/test_viz_overlay.py`：100 过；
+- ctest -j6：522/522（多了 `chassis_contract_hpp`）；
+- selftest：25/25；
+- Tracer L2：第一次 `C2.state_rate` 0.31 s（已知偶发，上限 0.3），重跑一次：65 PASS，L2（含 `static.golden`）；
+- Hunter L2（`hunter_se` + `area_3p2x4p6_20261127`）：67 PASS；
+- ref_ackermann L2：67 PASS；
+- 包的 L0：Hunter 10 PASS，Tracer 10 PASS；
+- 演示 C++ 包 L0–L2：67 PASS；
+- 温度最高 50 °C。
+
+**偏差：**
+1. **R1 留下的测试问题：** `apps/common/test_viz_overlay.py` 从 R1（`5364ffe`）起整个文件在会话 fixture 就失败。原因是草稿仓库没拷 `contracts/`，而 R1 以后的 `render.py` 要读 `versions.yaml`。R1 的回归没跑这个文件。`a960e86` 修好了。
+2. **容器里没有 `ping` 和 `ip`：** 以前 CLAUDE.md 里写的容器内 `autostart.sh` 命令会一直等雷达。现在没有 `ping` 就跳过等雷达（stderr 说一声），没有 `ip` 就读 `/sys/class/net/<链路>/flags`。有这两个命令的主机（Orin）不变。这两条回退没有单元测试：干跑会跳过等待，只在容器真跑时验证过。
+3. **一包一个适配器：** 往已有的包加车时只能 `--driver` 复用驱动，`--new-driver` 拒绝。
+4. **档案的口不能等于替身的口：** 演示包的档案口不能写 `vcan0`。一致性工具拒绝档案的"真实链路"等于替身的绑定，所以改成 `can_demo`，像 `ref_ackermann` 的 `can_ref`。因为这样，演示包本身不能用 `autostart.sh` 真起，真起用的是上面 Hunter 包的 vcan 拷贝。
+5. **模板测试依赖：** 模板生成的 `tests/test_package_files.py` 要 pyyaml。C++ 包的 ctest 不需要 Python。
+6. **没有改目录布局：** 开机脚本还在 `apps/common/`，没有挪到 `deploy/`（总纲第 9 节，等 R4）。模板放在 `tools/conformance/templates/package/`。
+
+**还剩：**
+- 推送（DORA_NAV、Hunter 包、演示包）等用户说；演示包要不要有远程仓库由用户定。
+- 宿主机上的 systemd 单元：没装，要用户同意。
+- R3：Hunter 包对齐树内最新改动，两个包从工作区在同一个核心上验收；Tracer 在 Orin 上的部署切换（R4，Orin 会话）。
+- 一个包多个适配器：以后要用到时再做。
