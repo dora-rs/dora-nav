@@ -230,6 +230,7 @@ python3 tools/profile/render.py --robot <车> --site <场地> --package <包> --
 python3 tools/conformance/run.py check --robot <车> --site <场地> --level 2 --package <包> --workspace <工作区>
 cd <工作区>/apps/<apps_dir> && dora start <dataflow_name>.gen.yml --name <dataflow_name> --detach
 python3 tools/conformance/run.py live preflight --robot <车> --package <包> --workspace <工作区>
+python3 tools/conformance/run.py scenario <场景文件> --robot <车> --site <场地> --package <包> --workspace <工作区>
 ```
 
 例子：`hunter-se-dora-node`（Hunter SE，原名 `agilex-hunter-dora-node`），按 `agibot-d1-dora-node` 的结构组织：

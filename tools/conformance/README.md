@@ -12,7 +12,8 @@ python3 tools/conformance/new_kit.py <车> --package <包目录> [--lang python|
 python3 tools/conformance/run.py check --robot R --site S --level {0,1,2} [--work DIR] [--report FILE] [--repo DIR]
 python3 tools/conformance/run.py selftest [--site SITE] [--work DIR] [--report FILE] [--repo DIR]
 python3 tools/conformance/run.py live {preflight|arm|goal|disarm|estop|release|report} [...]
-python3 tools/conformance/run.py scenario <场景文件> [--seeds N] [--ideal] [--no-self-filter] [--no-start-escape] [--no-carrot-extend] [--require K] [--work DIR] [--repo DIR]
+python3 tools/conformance/run.py scenario <场景文件> [--seeds N] [--ideal] [--no-self-filter] [--no-start-escape] [--no-carrot-extend] [--require K] [--work DIR] [--repo DIR] \
+    [--robot <车>] [--site <场地>] [--package <包> --workspace <工作区>]
 ```
 
 | 命令 | 做什么 |
@@ -69,6 +70,7 @@ python3 tools/conformance/run.py scenario tools/conformance/scenarios/hunter_utu
 - **自身点**（`docs/superpowers/plans/2026-11-29-uturn.md` 的"自身点"）：两个场景的 `sim2d` 都有 `self_points`（车尾边缘的 9 个点，每帧各以 0.7 的概率缺席，按 2026-11-29 静止时的实车激光取的）。档案的 `obstacles.self_filter_margin` 把它们滤掉；`--no-self-filter` 去掉档案的自身点过滤（仿真激光的 `scan.self_filter` 和 `pure_pursuit.json` 的 `self_filter`），复现实车的 `collision_stop` / `collision_ahead` 来回切和 `ABORTED (no_progress)`。工作目录默认名加 `_noself`。`--ideal` 连自身点一起去掉。
 - **起点脱困**：`--no-start-escape` 把生成的 `hybrid_astar.json` 的 `start_escape_m` 改成 0（规划器回到以前：起点外廓压到余量就 `start_in_lethal`），复现 2026-11-30 实车的 B。工作目录默认名加 `_noescape`。
 - **前视点越过段末**：`--no-carrot-extend` 把生成的 `pure_pursuit.json` 的 `carrot_extend` 改成 false（控制器回到以前：前视点停在换向点 / 终点上），复现离目标 0.2–0.5 m 时短动作来回开到 `no_progress`（`docs/superpowers/plans/2026-11-29-uturn.md` 的"近目标短动作"）。工作目录默认名加 `_noextend`。
+- **车型包（R3）**：`--robot`、`--site` 换掉场景文件里的车和场地（同一台车、同一个场地在包里换了名字；目标按 id 在场地里找，所以场地要有场景的目标 id）；`--package`、`--workspace` 和 `check` 一样（先比清单的版本，包先查、不准重名，生成结果和工作目录都在工作区，默认 `<工作区>/conformance/scenario_<名字>…`）。报告里 `scenario` 记实际用的车和场地，换过的另记 `file_robot` / `file_site`，另有 `package`、`workspace`。例：`run.py scenario tools/conformance/scenarios/hunter_uturn.yaml --robot agilex_hunter_se --site agilex_hunter_lab_20261127 --package <hunter-se-dora-node> --workspace <工作区>`。
 - **多个起点**：`start` 可以写成位姿列表，第 k 次从第 (k−1) mod n 个出发（`hunter_near_goal.yaml`）。
 - **一串目标**：`goal` 可以写成列表（`[D, C, B]`），同一个数据流里依次发，前一个 SUCCEEDED 才发下一个（每个目标的等待时间按它自己的第一条路径算），哪一个没成功这一次就到此为止。每次的汇总行是整串的（全部成功才算 SUCCEEDED，否则是失败那一个的状态和 `<目标>: <原因>`；时间、阶段、重规划相加；`dxy`、朝向是最后一个目标的），下面每个目标再一行（`s<k>.<目标>`）；`result.json` 里有 `legs`。
 - 每次一个数据流 `conf-<robot_id>-scenario`，在 `<work>/run_<k>/` 下：L2 的仿真整链（sim2d、空闲的 `sim_mission`、`nav_command`（UDP 19997 / 19999）、`goal_resume`、按运动学选的规划器、`pure_pursuit`、`cmd_gate`），**不带 Studio 桥**，另加只记录的 `nodes/scenario_recorder.py`。第 k 次的 `sim2d.json` = 档案的生成结果 + 场景的 `sim2d`（`pose_error.seed = k`）。要 `dora` 和 `$DORA_NAV/build/` 里的节点，不要 Studio、不要 `vcan0`。

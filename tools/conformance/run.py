@@ -3,6 +3,7 @@
    run.py selftest [--work DIR] [--report FILE] [--repo DIR]
    run.py live STEP [--work DIR] [--port 9998] ...   (L4 on the real robot; conflib/live.py; run.py live --help)
    run.py scenario FILE [--seeds N] [--ideal] [--no-self-filter] [--no-start-escape] [--no-carrot-extend] [--require K] [--work DIR] [--repo DIR]
+                   [--robot R] [--site S] [--package P --workspace W]
 
 check exit status: 0 the requested level was reached; 1 a FAIL, or the level was not reached; 2 usage or environment
 error (one line on stderr).
@@ -16,7 +17,9 @@ has sent the one disarm and recorded L4.goal FAIL.
 scenario (conflib/scenario_suite.py; needs dora and the built sim stack, no Studio bridge): one goal from a start pose,
 N runs on the sim with the scenario's seeded sim2d realism (--ideal: without it), one line per run as it ends, the
 totals, <work>/scenario_report.json and summary.txt. Not a conformance level. Exit 0 at least --require runs (default:
-every run) SUCCEEDED, 1 fewer, 2 usage or environment error.
+every run) SUCCEEDED, 1 fewer, 2 usage or environment error. --robot / --site replace the file's (the same robot and
+site under a robot package's names; the site must have the scenario's goal ids); --package / --workspace as for check
+(the package's manifest checked first; default work <workspace>/conformance/scenario_<name>...).
 Every command: an internal error (a bug in the tool, an unexpected OSError...) prints "internal error (not a
 verdict): <type>: <message>" and the traceback on stderr and exits 2, never 1 (1 is a verdict: FAIL).
 check / selftest: Ctrl-C, SIGTERM and SIGHUP raise KeyboardInterrupt (the first one counts, later ones are ignored
@@ -143,21 +146,24 @@ def cmd_selftest(args):
 
 
 def cmd_scenario(args):
-    from conflib.scenario_suite import load_scenario, main_progress, run_scenario
-    repo = os.path.abspath(args.repo)
-    if not os.path.isdir(os.path.join(repo, "robots")):
-        raise EnvError("--repo %s: no robots/ directory, not a DORA_NAV tree" % repo)
-    sc = load_scenario(args.file)
+    from conflib.scenario_suite import load_scenario, main_progress, override, run_scenario
+    if not os.path.isdir(os.path.join(os.path.abspath(args.repo), "robots")):
+        raise EnvError("--repo %s: no robots/ directory, not a DORA_NAV tree" % os.path.abspath(args.repo))
+    sc = override(load_scenario(args.file), args.robot, args.site)
+    repo = layout_of(args)             # the manifest is checked here, before the run renders anything
     if args.seeds is not None and args.seeds < 1:
         raise EnvError("--seeds: expected >= 1, got %d" % args.seeds)
-    work = os.path.abspath(args.work or os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance",
-                                                     "scenario_" + sc["scenario"] + ("_ideal" if args.ideal else "")
+    base = os.path.join(repo.workspace, "conformance") if repo.workspace else \
+        os.path.join(os.environ.get("TMPDIR") or "/tmp", "conformance")
+    work = os.path.abspath(args.work or os.path.join(base, "scenario_" + sc["scenario"]
+                                                     + ("_ideal" if args.ideal else "")
                                                      + ("_noself" if args.no_self_filter else "")
                                                      + ("_noescape" if args.no_start_escape else "")
                                                      + ("_noextend" if args.no_carrot_extend else "")))
     report = run_scenario(repo, args.file, work, seeds=args.seeds, ideal=args.ideal,
                           no_self_filter=args.no_self_filter, no_start_escape=args.no_start_escape,
-                          progress=main_progress, no_carrot_extend=args.no_carrot_extend)
+                          progress=main_progress, no_carrot_extend=args.no_carrot_extend, robot=args.robot,
+                          site=args.site)
     t = report["totals"]
     need = t["runs"] if args.require is None else args.require
     print("scenario %s: %d/%d SUCCEEDED (required %d); report %s"
@@ -206,6 +212,12 @@ def main(argv=None):
     sc.add_argument("--require", type=int, help="exit 0 when at least this many runs SUCCEEDED (default: all)")
     sc.add_argument("--work", help="work directory (default: $TMPDIR/conformance/scenario_<name>[_ideal])")
     sc.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
+    sc.add_argument("--robot", help="instead of the scenario file's robot (e.g. the same robot in a package)")
+    sc.add_argument("--site", help="instead of the scenario file's site; it must have the scenario's goal ids")
+    sc.add_argument("--package", help="robot package outside the tree holding --robot / --site / its drivers "
+                    "(docs/INTEGRATION.md); needs --workspace")
+    sc.add_argument("--workspace", help="where the render and the work directory go (default work: "
+                    "<WORKSPACE>/conformance/scenario_<name>...); the tree is only read")
     sc.set_defaults(fn=cmd_scenario)
     add_live_parser(sub, REPO)
     args = ap.parse_args(argv)

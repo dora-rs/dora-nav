@@ -247,3 +247,83 @@ def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
 def test_cli_bad_scenario_exit2(tmp_path, capsys):
     assert run.main(["scenario", write(tmp_path, "scenario: x\n"), "--work", str(tmp_path / "w")]) == 2
     assert "robot" in capsys.readouterr().err
+
+
+# --- a robot package (R3): run.py scenario --robot / --site / --package / --workspace ---------------------------------
+
+def _pkg_helpers():
+    import sys
+    sys.path.insert(0, os.path.join(REPO, "tools", "profile", "tests"))
+    from test_layout import make_package
+    from test_package_manifest import future_package
+    return make_package, future_package
+
+
+def test_override_robot_and_site(tmp_path):
+    sc = ss.load_scenario(write(tmp_path, BASE))
+    assert ss.override(sc) == sc
+    same = ss.override(sc, "hunter_se", "area_3p2x4p6_20261127")
+    assert same == sc and "file_robot" not in same
+    o = ss.override(sc, "pkgbot", "pkgsite")
+    assert (o["robot"], o["site"], o["file_robot"], o["file_site"]) == ("pkgbot", "pkgsite", "hunter_se",
+                                                                         "area_3p2x4p6_20261127")
+    assert sc["robot"] == "hunter_se"                     # the loaded scenario is not changed
+    with pytest.raises(EnvError, match="--robot"):
+        ss.override(sc, "")
+
+
+def test_run_scenario_renders_the_package_robot(tmp_path, monkeypatch):
+    """With a Layout holding a package and --robot / --site: the package's robot is rendered (its own chassis default)
+    into the work directory, the goal is looked up in the package's site; nothing is written into the tree."""
+    from profile_lib.layout import Layout
+    make_package, _ = _pkg_helpers()
+    pkg = make_package(tmp_path)
+    lay = Layout(REPO, pkg, str(tmp_path / "ws"))
+    monkeypatch.setattr(ss, "check_stack", lambda *a, **k: None)
+    monkeypatch.setattr(ss, "check_leftovers", lambda: None)
+    monkeypatch.setattr(ss, "_thermal_wait", lambda progress: None)
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def run_one(k, sc, goals, robot_d, dora_nav, repo, gen, work, base_sim2d, ideal):
+        seen.update(sc=sc, goals=goals, robot=robot_d["robot"], repo=repo, gen=gen)
+        raise Stop()
+    monkeypatch.setattr(ss, "run_one", run_one)
+    work = str(tmp_path / "ws" / "conformance" / "scenario_t")
+    with pytest.raises(Stop):
+        ss.run_scenario(lay, write(tmp_path, BASE), work, robot="pkgbot", site="pkgsite", progress=lambda m: None)
+    assert seen["robot"] == "pkgbot" and seen["sc"]["site"] == "pkgsite" and seen["sc"]["file_robot"] == "hunter_se"
+    assert [g["id"] for g in seen["goals"]] == ["D"] and seen["goals"][0]["x"] == 1.0     # pkgsite's D (sim_box)
+    assert seen["repo"].package == pkg and seen["gen"] == os.path.join(work, "gen")
+    import json
+    with open(os.path.join(work, "gen", "chassis.json")) as f:
+        assert json.load(f)["stop_hold_s"] == 0.4         # the package's driver default
+    missing = BASE.replace("goal: D", "goal: Z")
+    with pytest.raises(EnvError, match="site pkgsite has no test_goal 'Z'"):
+        ss.run_scenario(lay, write(tmp_path, missing), work, robot="pkgbot", site="pkgsite", progress=lambda m: None)
+
+
+def test_cli_package_and_workspace(tmp_path, monkeypatch, capsys):
+    make_package, future_package = _pkg_helpers()
+    pkg = make_package(tmp_path)
+    ws = str(tmp_path / "ws")
+    seen = {}
+    monkeypatch.setattr(ss, "run_scenario", lambda *a, **k: seen.update(k, repo=a[0], work=a[2]) or _report(8))
+    assert run.main(["scenario", UTURN, "--robot", "pkgbot", "--site", "pkgsite", "--package", pkg,
+                     "--workspace", ws]) == 0
+    assert seen["repo"].package == pkg and seen["repo"].workspace == ws
+    assert (seen["robot"], seen["site"]) == ("pkgbot", "pkgsite")
+    assert seen["work"] == os.path.join(ws, "conformance", "scenario_hunter_uturn")
+    seen.clear()
+    assert run.main(["scenario", UTURN, "--work", str(tmp_path / "w")]) == 0    # the tree, the file's robot / site
+    assert seen["repo"].package is None and seen["robot"] is None and seen["site"] is None
+    capsys.readouterr()
+    assert run.main(["scenario", UTURN, "--package", pkg]) == 2                # a package needs a workspace
+    assert "needs --workspace" in capsys.readouterr().err
+    seen.clear()
+    future = future_package(tmp_path / "f")
+    assert run.main(["scenario", UTURN, "--robot", "pkgbot", "--site", "pkgsite", "--package", future,
+                     "--workspace", ws]) == 2
+    assert "requires robot_profile >=1.1,<2" in capsys.readouterr().err and seen == {}    # refused before any run

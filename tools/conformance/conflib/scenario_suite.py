@@ -122,6 +122,20 @@ def load_scenario(path):
             "seeds": seeds, "wait": wait, "sim2d": sim2d, "file": os.path.abspath(path)}
 
 
+def override(sc, robot=None, site=None):
+    """The loaded scenario with robot / site replaced (run.py scenario --robot / --site); the file's values are kept
+    under "file_robot" / "file_site" when they change."""
+    sc = dict(sc)
+    for key, val in (("robot", robot), ("site", site)):
+        if val is None:
+            continue
+        if not isinstance(val, str) or not val:
+            raise EnvError("--%s: expected a non-empty name, got %r" % (key, val))
+        if val != sc[key]:
+            sc["file_" + key], sc[key] = sc[key], val
+    return sc
+
+
 def _need_num_signed(d, key, path):
     v = d.get(key)
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
@@ -579,14 +593,16 @@ def strip_carrot_extend(gen):
 
 
 def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, no_self_filter=False, no_start_escape=False,
-                 progress=print, no_carrot_extend=False):
+                 progress=print, no_carrot_extend=False, robot=None, site=None):
     """Every run of the scenario; the report dict (also <work>/scenario_report.json, <work>/summary.txt).
     no_self_filter: without the profile's scan self-filter (strip_self_filter); no_start_escape: without the
     planner's start escape (strip_start_escape); no_carrot_extend: without the controller's carrot past a segment's
-    end (strip_carrot_extend)."""
+    end (strip_carrot_extend). repo may be a Layout with a robot package (run.py scenario --package --workspace);
+    robot / site replace the scenario file's (the same robot and site under a package's names, R3): goals are found
+    by id in that site, so its test_goals must hold the scenario's goal ids."""
     from profile_lib.layout import as_layout
     from profile_lib.schema import ProfileError
-    sc = load_scenario(scenario_path)
+    sc = override(load_scenario(scenario_path), robot, site)
     n = seeds or sc["seeds"]
     repo = as_layout(repo)
     work = os.path.abspath(str(work))
@@ -637,7 +653,7 @@ def run_scenario(repo, scenario_path, work, seeds=None, ideal=False, no_self_fil
     report = {"scenario": sc, "ideal": ideal, "no_self_filter": no_self_filter, "no_start_escape": no_start_escape,
               "no_carrot_extend": no_carrot_extend,
               "goal": seq[0] if len(seq) == 1 else seq, "time": _now(), "runs": runs, "totals": tot,
-              "dora_nav": dora_nav}
+              "dora_nav": dora_nav, "package": repo.package, "workspace": repo.workspace}
     _write(os.path.join(work, "scenario_report.json"), report)
     with open(os.path.join(work, "summary.txt"), "w") as f:
         f.write("# %s, %s\n" % (sc["scenario"], mode))
