@@ -368,12 +368,36 @@ def _sensor_xy(robot, bindings):
     return [0.0, 0.0]
 
 
-def _render_sim2d(robot, site, chassis_doc, repo, bindings=None, grid_yaml=None):
+def sim_needs(loc):
+    """(scan_sensor, odom): what sim2d must simulate for the localization module loc to run in the loop (its
+    description's sim: {slots: [lidar2d], odom: true}; nav modules P2). None or no sim: (False, False). sim2d only
+    simulates a 2D lidar: another slot is an error."""
+    sim = (loc or {}).get("sim") or {}
+    slots = sim.get("slots") or []
+    for slot in slots:
+        if slot != "lidar2d":
+            raise ProfileError("%s: sim.slots: sim2d simulates lidar2d only, got %s" % (loc["_file"], slot))
+    return "lidar2d" in slots, bool(sim.get("odom"))
+
+
+def _scan_sensor_mount(robot, loc, bindings):
+    """[x, y, yaw_deg] of the lidar2d sensor the module loc is bound to (its own binding, else the profile-wide one)."""
+    inst = (loc.get("_bindings") or {}).get("lidar2d") or (bindings or {}).get("lidar2d")
+    s = robot["sensors"].get(inst) if inst else None
+    if s is None:
+        raise ProfileError("%s: sim.slots: lidar2d: the profile has no lidar2d sensor" % loc["_file"])
+    return [_r(s["mount"]["xyz"][0]), _r(s["mount"]["xyz"][1]), _r(math.degrees(s["mount"]["rpy"][2]))]
+
+
+def _render_sim2d(robot, site, chassis_doc, repo, bindings=None, grid_yaml=None, loc=None):
     """The default, then the physical fields, then the optional realism of modules.sim2d (schema.SIM2D_SPEC: the
     actuator / pose_error keys given, as they are; absent = the ideal sim, the file as before). The sim starts at the
     site's cold-start pose (start_pose), not at the hand-written P5 origin of sim2d_garage.json. bindings: slot ->
-    sensor instance (assemble.instances_and_bindings), for sensor_xy. grid_yaml: the map bundle's, when the site has none."""
+    sensor instance (assemble.instances_and_bindings), for sensor_xy. grid_yaml: the map bundle's, when the site has none.
+    loc: the chosen localization module; with sim: (sim_needs) the groups scan_sensor (the defaults, the mount of its
+    lidar2d sensor, then modules.sim2d.scan_sensor) and odom (the defaults, then modules.sim2d.odom) -- nav modules P2."""
     doc = _read(repo, _SIM2D_DEFAULT, "module sim2d")
+    scan_default, odom_default = doc.pop("scan_sensor_default", {}), doc.pop("odom_default", {})
     sp = site["start_pose"]
     doc["map_yaml"] = site_map(site, "grid_yaml", "sim2d", grid_yaml)
     doc["start"] = [sp["x"], sp["y"], sp["yaw_deg"]]
@@ -387,8 +411,21 @@ def _render_sim2d(robot, site, chassis_doc, repo, bindings=None, grid_yaml=None)
         doc["cmd_timeout_s"] = chassis_doc["cmd_timeout_s"]
     if _self_filter(robot) is not None:   # the sim's scan drops the body points (sim2d self_points) like cloud_to_scan
         doc.setdefault("scan", {})["self_filter"] = _self_filter(robot)
-    for group, keys in sorted(robot["modules"].get(SIM2D_TUNING, {}).items()):
-        doc[group] = dict(keys)
+    tuning = robot["modules"].get(SIM2D_TUNING, {})
+    need_scan, need_odom = sim_needs(loc)
+    for group, need in (("scan_sensor", need_scan), ("odom", need_odom)):
+        if group in tuning and not need:
+            raise ProfileError("%s: modules.sim2d.%s: no localization module of this profile runs in the simulator with "
+                               "it (its description's sim.slots / sim.odom) -- nothing to tune" % (_robot_file(robot), group))
+    if need_scan:
+        doc["scan_sensor"] = dict(scan_default, mount=_scan_sensor_mount(robot, loc, bindings))
+    if need_odom:
+        doc["odom"] = dict(odom_default)
+    for group, keys in sorted(tuning.items()):
+        if group in ("scan_sensor", "odom"):
+            doc[group].update(keys)
+        else:
+            doc[group] = dict(keys)
     doc["_comment"] = _comment(robot, site, _SIM2D_DEFAULT)
     return doc
 

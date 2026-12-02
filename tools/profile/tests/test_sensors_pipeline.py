@@ -3,6 +3,7 @@ Task 2; spec 8.3-8.5, 9.1): a profile names any sensor instances, pipeline: choo
 to instances, a new-format description (an RPLIDAR) renders with @SELF@ / self.* expanded to its instance -- and every
 existing profile renders as before (the render matrix against tests/render_baseline/<BASELINE>/)."""
 import copy
+import math
 import json
 import os
 
@@ -619,3 +620,94 @@ def test_an_optional_sim_input_is_left_out_of_the_render(tmp_path):
     b = nodes(assemble_dataflow(*profiles(opt), opt))["opt_loc"]
     assert "truth" not in b["inputs"]
     assert b["inputs"] == a["inputs"] and b["outputs"] == a["outputs"]
+
+
+# --- nav modules P2: sim2d gets a scan sensor and wheel odometry for a module that runs in the sim ---
+
+SIM_LOC = dict(TEST_LOC, sim={"slots": ["lidar2d"], "odom": True})
+
+
+def _sim2d(layout):
+    robot, site = profiles(layout)
+    return assemble_configs(robot, site, {}, layout)["sim2d.json"]
+
+
+def _mount(s):
+    return [s["mount"]["xyz"][0], s["mount"]["xyz"][1], pytest.approx(math.degrees(s["mount"]["rpy"][2]), abs=1e-6)]
+
+
+def test_sim2d_gets_a_scan_sensor_for_a_sim_capable_localization(tmp_path):
+    sim = _sim2d(make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "test_loc"}, modules=[("test_loc", SIM_LOC)]))
+    assert sim["scan_sensor"] == {"mount": _mount(FRONT), "n": 720, "range_min": 0.15, "range_max": 12.0,
+                                  "noise_sigma": 0.0, "period_ticks": 2}
+    assert sim["odom"] == {"w_gain": 1.0, "sigma_v": 0.0, "sigma_w": 0.0, "seed": 1}
+    assert "scan_sensor_default" not in sim and "odom_default" not in sim
+
+
+def test_sim2d_scan_sensor_uses_the_bound_instance(tmp_path):   # Review Focus 2
+    pipeline = {"localization": "test_loc", "bindings": {"test_loc.lidar2d": "rear"}}
+    sim = _sim2d(make_pkg(tmp_path, {"front": FRONT, "rear": REAR}, pipeline, modules=[("test_loc", SIM_LOC)]))
+    assert sim["scan_sensor"]["mount"] == _mount(REAR)
+
+
+def _odd_loc(slots):
+    doc = copy.deepcopy(TEST_LOC)
+    doc.pop("requires")
+    doc["nodes"][0]["inputs"].pop("scan")
+    doc["config"]["test_loc"].pop("derive")
+    doc["sim"] = {"slots": slots}
+    return doc
+
+
+def _no_super_lio(doc):
+    doc["modules"].pop("super_lio", None)      # the base's tuning of a module this pipeline does not choose
+
+
+def test_sim_slot_without_a_sensor_is_an_error(tmp_path):   # Review Focus 1
+    layout = make_pkg(tmp_path, None, {"localization": "test_loc"}, modules=[("test_loc", _odd_loc(["lidar2d"]))],
+                      patch=_no_super_lio)
+    with pytest.raises(ProfileError) as e:
+        _sim2d(layout)
+    msg = str(e.value)
+    assert "test_loc.yaml" in msg and "sim.slots" in msg and "the profile has no lidar2d sensor" in msg, msg
+
+
+def test_sim2d_simulates_lidar2d_only(tmp_path):
+    layout = make_pkg(tmp_path, None, {"localization": "test_loc"}, modules=[("test_loc", _odd_loc(["lidar3d"]))],
+                      patch=_no_super_lio)
+    with pytest.raises(ProfileError) as e:
+        _sim2d(layout)
+    assert "sim2d simulates lidar2d only, got lidar3d" in str(e.value), str(e.value)
+
+
+def _tune(sim2d):
+    return lambda doc: doc.setdefault("modules", {}).__setitem__("sim2d", sim2d)
+
+
+def test_sim2d_tuning_of_scan_sensor_and_odom(tmp_path):
+    sim = _sim2d(make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "test_loc"}, modules=[("test_loc", SIM_LOC)],
+                          patch=_tune({"scan_sensor": {"n": 360, "noise_sigma": 0.01}, "odom": {"w_gain": 1.136}})))
+    assert sim["scan_sensor"]["n"] == 360 and sim["scan_sensor"]["noise_sigma"] == 0.01
+    assert sim["scan_sensor"]["mount"] == _mount(FRONT) and sim["scan_sensor"]["range_max"] == 12.0
+    assert sim["odom"]["w_gain"] == 1.136 and sim["odom"]["seed"] == 1
+
+
+def test_sim2d_scan_sensor_mount_cannot_be_tuned(tmp_path):
+    layout = make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "test_loc"}, modules=[("test_loc", SIM_LOC)],
+                      patch=_tune({"scan_sensor": {"mount": [0, 0, 0]}}))
+    with pytest.raises(ProfileError) as e:
+        _sim2d(layout)
+    assert "modules.sim2d.scan_sensor.mount" in str(e.value) and "derived from the profile" in str(e.value), str(e.value)
+
+
+def test_sim2d_tuning_without_a_module_in_the_sim_is_an_error(tmp_path):
+    layout = make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "test_loc"},
+                      patch=_tune({"scan_sensor": {"n": 360}}))
+    with pytest.raises(ProfileError) as e:
+        _sim2d(layout)
+    assert "modules.sim2d.scan_sensor" in str(e.value) and "sim.slots" in str(e.value), str(e.value)
+
+
+def test_sim2d_unchanged_without_sim(tmp_path):
+    sim = _sim2d(twod(tmp_path))
+    assert "scan_sensor" not in sim and "odom" not in sim

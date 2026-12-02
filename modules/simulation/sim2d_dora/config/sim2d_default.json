@@ -1,10 +1,47 @@
 {
-  "_comment": "Robot-neutral default of the sim2d node config; tools/profile renders sim2d.json from it (map_yaml, start, footprint, sensor_xy, cmd_timeout_s come from the profiles; footprint here is the Tracer's, a placeholder). The derived sim starts at the site's cold-start pose (site start_pose), not at the hand-written P5 origin of sim2d_garage.json.",
+  "_comment": "Robot-neutral default of the sim2d node config; tools/profile renders sim2d.json from it (map_yaml, start, footprint, sensor_xy, cmd_timeout_s come from the profiles; footprint here is the Tracer's, a placeholder). The derived sim starts at the site's cold-start pose (site start_pose), not at the hand-written P5 origin of sim2d_garage.json. scan_sensor_default / odom_default (nav modules P2): the simulated 2D lidar (A2M8-like: 720 rays, 0.15-12 m, 10 Hz) and wheel odometry of a localization module that runs in the sim; the renderer turns them into the groups scan_sensor / odom (mount from the profile) and never writes them as is.",
   "map_yaml": "",
-  "start": [0.0, 0.0, 0.0],
-  "footprint": [[0.09, 0.2], [0.09, -0.2], [-0.31, -0.2], [-0.31, 0.2]],
-  "sensor_xy": [0.0, 0.0],
+  "start": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "footprint": [
+    [
+      0.09,
+      0.2
+    ],
+    [
+      0.09,
+      -0.2
+    ],
+    [
+      -0.31,
+      -0.2
+    ],
+    [
+      -0.31,
+      0.2
+    ]
+  ],
+  "sensor_xy": [
+    0.0,
+    0.0
+  ],
   "cmd_timeout_s": 0.5,
   "boxes": [],
-  "clear_discs": []
+  "clear_discs": [],
+  "scan_sensor_default": {
+    "n": 720,
+    "range_min": 0.15,
+    "range_max": 12.0,
+    "noise_sigma": 0.0,
+    "period_ticks": 2
+  },
+  "odom_default": {
+    "w_gain": 1.0,
+    "sigma_v": 0.0,
+    "sigma_w": 0.0,
+    "seed": 1
+  }
 }

@@ -1022,8 +1022,9 @@ def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=
         if gen:
             add(gen, doc, "%s: %s (%s)" % (_robot_file(robot), field, name))
     if not mapping:
+        loc = next((m for r, m in chosen if r == "localization"), None)
         sim = _render_sim2d(robot, site, files.get("chassis.json"), layout, _sim_bindings(bindings, chosen),
-                            res["grid_yaml"])
+                            res["grid_yaml"], loc=loc)
         add("sim2d.json", sim, "sim2d")
     return files
 

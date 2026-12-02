@@ -2,6 +2,16 @@
 
 规则见 `contracts/README.md`。每次升版本在最上面加一节：日期、接口和新版本、改了什么、属于小版本还是大版本、对车型包的影响。
 
+## robot_profile 1.2（2026-12-02，导航模块 P2：仿真里的定位）
+
+- `robot_profile` 1.2（小）：`modules.sim2d` 多两组可选的调参，都只调 L2 的仿真器，不调车上的任何东西。
+  - `scan_sensor`：`n`、`range_min`、`range_max`、`noise_sigma`、`period_ticks`。仿真出的 2D 雷达，给在环的定位模块用。
+    - 安装位置不能调，它来自档案里的 2D 雷达（`sensors.<名字>.mount`）；
+    - 选中的定位模块描述里没有 `sim.slots: [lidar2d]` 时，写这一组是错误。
+  - `odom`：`w_gain`、`sigma_v`、`sigma_w`、`seed`。仿真出的轮速里程计（`odom.wheel/v2`）；模块描述里没有 `sim.odom: true` 时，写这一组是错误。
+- **兼容：** 现有档案不改照样能用，渲染结果和 `90c80de` 逐字相同（`tests/render_baseline/90c80de`、`-packages`）。只有用了这两组的车型包，才要在 `requires` 写 `robot_profile: ">=1.2,<2"`。
+- **不变：** 其余接口。
+
 ## 1.1（2026-12-01，导航模块 nav-modules C4）
 
 导航模块（`feature/nav-modules` P1a、P1b）给档案、驱动描述和包清单加的东西都是可选的：现有的档案、场地、驱动描述和车型包不改照样能用，渲染结果和 `90c80de` 逐字相同（`tests/render_baseline/90c80de`，5 台树内机器人 × 3 个流程，加两个车型包）。所以这三个接口升小版本；另外新登记两个接口。用了新东西的车型包要在 `requires` 里写新的下限（例如 `robot_profile: ">=1.1,<2"`），1.0 的 Dora Nav 就会按版本拒绝它，而不是报 `unknown field`。
