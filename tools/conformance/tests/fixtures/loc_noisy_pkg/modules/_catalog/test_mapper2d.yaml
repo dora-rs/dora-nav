@@ -1,0 +1,14 @@
+# The test package's mapper stand-in (nav modules P2): never runs in the conformance kit; it only gives the robot a
+# renderable mapping flow without a 3D lidar (L0 checks every flow).
+module: test_mapper2d
+role: mapper
+contract: {localization: 1}
+flows: [mapping]
+requires:
+  slots: [lidar2d]
+provides: {}
+nodes:
+  - id: mapper2d
+    path: nodes/test_mapper2d.py
+    inputs:
+      scan: {port: sensor.lidar2d.scan, accepts: [scan.sensor/v1], queue_size: 4}
