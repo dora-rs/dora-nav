@@ -155,6 +155,12 @@ def test_tree_render_is_inspected_on_this_tree(tmp_path, robot, site):
     r = {x.id: x for x in run_static(REPO, robot, site, str(tmp_path / "w"))}["static.no_ros"]
     assert r.result == "PASS", r.evidence
     assert not r.evidence.startswith("nothing inspected"), r.evidence
+    cache = os.path.join(REPO, "build", "CMakeCache.txt")
+    core_only = os.path.isfile(cache) and any(
+        line.startswith(("BUILD_DRIVER:BOOL=OFF", "BUILD_CHASSIS:BOOL=OFF")) for line in open(cache))
+    if core_only:                    # R6 core-only build: sensor drivers / chassis nodes are absent on purpose
+        assert "nothing inspected" not in r.evidence and " inspected" in r.evidence, r.evidence
+        return
     if robot == "go2_mid360":        # go2_twist_dora (the node named go2) is not built on every machine: expected
         missing = r.evidence.split("(not built: ")[1].rstrip(")").split(", ") if "(not built: " in r.evidence else []
         assert missing in ([], ["go2"]), r.evidence
