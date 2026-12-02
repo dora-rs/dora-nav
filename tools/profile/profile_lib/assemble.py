@@ -37,7 +37,7 @@ import yaml
 
 from .layout import as_layout
 from .modules import (SENSOR_KINDS, expand_self, load_driver_module, load_module, module_from_driver, resolve_when,
-                      when_holds, when_text)
+                      sim_required_inputs, when_holds, when_text)
 from .derive import BUILDS, run_derive
 from .render_configs import (_PLANNERS, _apply, _comment, _merge, _parse_cfg_path, _read,
                              _render_driver, _render_sim2d, _robot_file, _ros_params,
@@ -325,6 +325,11 @@ def _pick(layout, rfile, role, name, types):
         raise ProfileError("%s: no module %s (no modules/_catalog/%s.yaml in Dora Nav%s)"
                            % (field, name, name, " or the robot package" if layout.package else ""))
     m = load_module(layout, name, types)
+    req = sim_required_inputs(m)
+    if req:
+        node, inp, port = req[0]
+        raise ProfileError("%s: %s runs only in the simulator (input %s.%s on %s is required) -- the conformance kit "
+                           "puts it in (sim_truth)" % (field, name, node, inp, port))
     if m["role"] != role and role not in (m.get("also") or []):
         also = " (also %s)" % ", ".join(m["also"]) if m.get("also") else ""
         raise ProfileError("%s: module %s is role %s%s, not %s (%s)" % (field, name, m["role"], also, role, m["_file"]))

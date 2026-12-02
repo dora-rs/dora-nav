@@ -141,6 +141,22 @@ def _load_file(layout, path, root, name, types, rel):
     return check_module(m, shown, types)
 
 
+def sim_required_inputs(m):
+    """[(node id, input, port)] of m's inputs on a sim.* port that are not optional: such a module needs the simulator
+    or a replay to feed it (nav modules P2), so a profile's pipeline cannot choose it."""
+    out = []
+    for node in m.get("nodes") or []:
+        for name, v in (node.get("inputs") or {}).items():
+            if isinstance(v, dict) and str(v.get("port", "")).split(".")[0] == "sim" and not v.get("optional"):
+                out.append((node.get("id"), name, v["port"]))
+    return out
+
+
+def sim_only(m):
+    """True when m has a required sim.* input (sim_required_inputs): it runs only in L2 / L1-loc."""
+    return bool(sim_required_inputs(m))
+
+
 def load_module(layout, name, types):
     """The checked description of module <name>, found in the package first, then in the tree."""
     path, root = layout.module(name)

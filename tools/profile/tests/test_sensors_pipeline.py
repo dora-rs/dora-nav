@@ -580,3 +580,42 @@ def test_module_from_profile_entry(tmp_path):
     msg = str(e.value)
     assert msg.startswith("robots/twod_bot/robot.yaml: kinematics.top_speed: missing"), msg
     assert "test_loc_bad.yaml: config.test_loc.from_profile.max_speed needs it)" in msg and "(driver " not in msg, msg
+
+
+# --- nav modules P2: a module with a required sim.* input runs only in the simulator ---
+
+def _loc_with_truth(name, optional):
+    doc = copy.deepcopy(TEST_LOC)
+    doc["module"] = name
+    for k, v in list(doc["provides"].items()):
+        doc["provides"][k] = dict(v, **{"from": v["from"].replace("test_loc/", name + "/")})
+    node = doc["nodes"][0]
+    node["id"] = name
+    truth = {"port": "sim.truth", "accepts": ["pose.map_base/v1"]}
+    if optional:
+        truth["optional"] = True
+    node["inputs"]["truth"] = truth
+    doc["config"] = {name: dict(doc["config"]["test_loc"], node=name, gen=name + ".json")}
+    node["args"] = "@GEN@/%s.json" % name
+    return doc
+
+
+def test_a_required_sim_input_makes_the_module_sim_only(tmp_path):
+    layout = make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "sim_loc"},
+                      modules=[("sim_loc", _loc_with_truth("sim_loc", optional=False))])
+    robot, site = profiles(layout)
+    with pytest.raises(ProfileError) as e:
+        assemble_dataflow(robot, site, layout)
+    msg = str(e.value)
+    assert "pipeline.localization" in msg and "sim_loc" in msg and "runs only in the simulator" in msg, msg
+    assert "sim_loc.truth" in msg and "sim.truth" in msg, msg
+
+
+def test_an_optional_sim_input_is_left_out_of_the_render(tmp_path):
+    plain = make_pkg(tmp_path / "a", {"lidar2d": FRONT}, {"localization": "test_loc"})
+    opt = make_pkg(tmp_path / "b", {"lidar2d": FRONT}, {"localization": "opt_loc"},
+                   modules=[("opt_loc", _loc_with_truth("opt_loc", optional=True))])
+    a = nodes(assemble_dataflow(*profiles(plain), plain))["test_loc"]
+    b = nodes(assemble_dataflow(*profiles(opt), opt))["opt_loc"]
+    assert "truth" not in b["inputs"]
+    assert b["inputs"] == a["inputs"] and b["outputs"] == a["outputs"]
