@@ -1051,11 +1051,47 @@ def test_a_package_whose_versions_do_not_match_starts_nothing(tmp_path):
     assert no_dora_call(calls)
 
 
+def _two_packages(tmp_path):
+    """Package A (robot twod_bot, its drivers) and package B (the module test_loc twod_bot's pipeline uses): neither
+    renders alone (tools/profile/tests/test_multi_package.py split())."""
+    for extra in (REPO / "tools" / "profile", REPO / "tools" / "profile" / "tests"):
+        if str(extra) not in sys.path:
+            sys.path.insert(0, str(extra))
+    from test_multi_package import split
+    a, b, _ = split(tmp_path / "pkgs")
+    return Path(a), Path(b)
+
+
+def test_several_packages_start_from_the_workspace(tmp_path):
+    """NAV_PACKAGE=A:B (a list, as PATH): render.py --package A --package B in that order (the 2D Tracer needs its
+    robot package, the lidar package and the localization package); the dataflow takes each node from its package."""
+    root = scratch_repo(tmp_path / "repo")
+    common = install_app(root).parent / "common"
+    a, b = _two_packages(tmp_path)
+    ws = tmp_path / "ws"
+    env = common_env(root, ROBOT="twod_bot", SITE=SITE, NAV_APPS_DIR="tracer", NAV_WORKSPACE=str(ws),
+                     NAV_PACKAGE="%s:%s" % (a, b))
+    r, calls = run_autostart(common, env)
+    assert r.returncode == 0, r.stderr
+    assert "render.py: twod_bot (package %s, %s)" % (a, b) in r.stdout          # both, in the order given
+    assert calls == ["dora start tracer-nav.gen.yml --name tracer-nav --detach"]
+    flow = yaml.safe_load((ws / "apps" / "tracer" / "tracer-nav.gen.yml").read_text())
+    n = {x["id"]: x for x in flow["nodes"]}
+    assert n["test_loc"]["path"].startswith(str(b) + os.sep) and n["lidar2d"]["path"].startswith(str(a) + os.sep)
+    r, _ = run_autostart(common, dict(env, NAV_PACKAGE=str(a)))     # A alone: test_loc is not found, the render fails
+    assert r.returncode == 0 and "profile render failed" in r.stderr and "test_loc" in r.stderr, r.stderr
+    assert "using the last good render" in r.stderr                  # (the one made with both, above)
+
+
 @pytest.mark.parametrize("env,words", [
     ({"NAV_PACKAGE": "@PKG@"}, "NAV_PACKAGE needs NAV_WORKSPACE"),
     ({"NAV_WORKSPACE": "ws"}, "is not an absolute path"),
     ({"NAV_WORKSPACE": "/tmp/a b"}, "is not an absolute path"),
     ({"NAV_WORKSPACE": "@WS@", "NAV_PACKAGE": "@WS@"}, "no dora_nav_package.yaml"),
+    ({"NAV_WORKSPACE": "@WS@", "NAV_PACKAGE": "@PKG@:@WS@"}, "NAV_PACKAGE entry @WS@ has no dora_nav_package.yaml"),
+    ({"NAV_WORKSPACE": "@WS@", "NAV_PACKAGE": "@PKG@:pkg"}, "NAV_PACKAGE entry 'pkg' is not an absolute path"),
+    ({"NAV_WORKSPACE": "@WS@", "NAV_PACKAGE": "@PKG@:"}, "NAV_PACKAGE entry '' is not an absolute path"),
+    ({"NAV_WORKSPACE": "@WS@", "NAV_PACKAGE": "@PKG@:@PKG@"}, "NAV_PACKAGE names @PKG@ twice"),
 ])
 def test_bad_workspace_settings_start_nothing(tmp_path, env, words):
     root = scratch_repo(tmp_path / "repo")
@@ -1063,6 +1099,7 @@ def test_bad_workspace_settings_start_nothing(tmp_path, env, words):
     pkg = _make_package(tmp_path)
     (tmp_path / "ws").mkdir()
     env = {k: v.replace("@PKG@", str(pkg)).replace("@WS@", str(tmp_path / "ws")) for k, v in env.items()}
+    words = words.replace("@PKG@", str(pkg)).replace("@WS@", str(tmp_path / "ws"))
     r, calls = run_autostart(common, common_env(root, ROBOT="pkgbot", SITE="pkgsite", NAV_APPS_DIR="pkgbot", **env))
     assert r.returncode == 2 and words in r.stderr, r.stderr
     assert calls == []
@@ -1124,6 +1161,10 @@ def test_the_unit_for_a_workspace_and_back(app, tmp_path):
         in unit
     assert unit.replace("Environment=NAV_WORKSPACE=%s\nEnvironment=NAV_PACKAGE=%s\n" % (ws, pkg), "") == tree_unit
     assert "workspace %s" % ws in r.stdout
+    a, b = _two_packages(tmp_path)
+    r, unit = install_unit_args(d, "tracer", "--workspace", str(ws), "--package", str(a), "--package", str(b) + "/")
+    assert r.returncode == 0, r.stderr
+    assert "Environment=NAV_WORKSPACE=%s\nEnvironment=NAV_PACKAGE=%s:%s\n" % (ws, a, b) in unit   # in the order given
     r, unit = install_unit_args(d, "tracer", "--workspace", str(ws))
     assert r.returncode == 0 and "NAV_WORKSPACE=%s\n" % ws in unit and "NAV_PACKAGE" not in unit
     r, unit = install_unit_args(d, "tracer")                                  # rollback: the in-tree unit again
@@ -1135,6 +1176,8 @@ def test_the_unit_for_a_workspace_and_back(app, tmp_path):
     (["--workspace", "ws"], "absolute path"),
     (["--workspace", "@EMPTY@"], "render the profile first"),
     (["--workspace", "@WS@", "--package", "@WS@"], "not a robot package"),
+    (["--workspace", "@WS@", "--package", "@PKG@", "--package", "@WS@"], "not a robot package"),
+    (["--workspace", "@WS@", "--package", "@PKG@", "--package", "@PKG@"], "given twice"),
     (["--workspace"], "usage"),
     (["--bogus"], "usage"),
 ])

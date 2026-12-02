@@ -289,14 +289,15 @@ cmake -S <包> -B <包>/build -DDORA_ROOT=<dora C 节点 API 1.1.0> && cmake --b
 | 变量 | 意思 |
 |---|---|
 | `NAV_WORKSPACE` | 工作区（绝对路径）。`autostart.sh` 用 `render.py --workspace` 生成到 `<工作区>/apps/<apps_dir>/`，从那里启动；`autostop.sh` 读那里的 `.started_name` |
-| `NAV_PACKAGE` | 车型包（绝对路径，要和 `NAV_WORKSPACE` 一起给）：`render.py --package`，清单先比版本，不合就不启动 |
+| `NAV_PACKAGE` | 车型包（绝对路径，要和 `NAV_WORKSPACE` 一起给）：`render.py --package`，清单先比版本，不合就不启动。几个包用 `:` 隔开（同 `PATH`），按顺序各成一个 `--package`；空项、相对路径、没有清单的目录、同一个包写两次都不启动（退出码 2） |
 
 ```bash
 ROBOT=<车> SITE=<场地> NAV_APPS_DIR=<apps_dir> NAV_WORKSPACE=<工作区> NAV_PACKAGE=<包> bash apps/common/autostart.sh
 NAV_APPS_DIR=<apps_dir> NAV_WORKSPACE=<工作区> bash apps/common/autostop.sh
-bash apps/common/install_autostart.sh <apps_dir> --workspace <工作区> --package <包> [--enable]   # systemd 用户单元
+bash apps/common/install_autostart.sh <apps_dir> --workspace <工作区> --package <包> [--package <包>]... [--enable]   # systemd 用户单元
 ```
 
+- 几个包的例子：2D 的 Tracer（`agilex_tracer_mini_2d`）要车型包、2D 雷达包、定位模块包三个：`NAV_PACKAGE=<车型包>:<雷达包>:<定位包>`；`install_autostart.sh` 写 `--package` 三次，单元里是同一行 `Environment=NAV_PACKAGE=<车型包>:<雷达包>:<定位包>`。
 - 两个变量都不给时和以前完全一样（Tracer 的 `apps/tracer/` 包装、Orin 上已装的单元不受影响；不带 `--workspace` 装出来的单元和以前逐字节相同）。
 - **回滚到树内入口：** 先 `systemctl --user stop dora-nav`（单元按工作区停），再不带 `--workspace` 重装单元（`install_autostart.sh <apps_dir>`），确认 `~/.config/dora-nav/env` 里没有 `NAV_WORKSPACE` / `NAV_PACKAGE`（那里的值优先于单元里的），再 `systemctl --user start dora-nav`。树内要有这台车的档案（`robots/<车>`）。数据流名来自档案，两边一样，所以顺序弄错时树内的 `autostop.sh` 停的也是同一个名字。
 

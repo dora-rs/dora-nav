@@ -11,7 +11,9 @@
 #                   <workspace>/apps/<apps_dir>/ (absolute node paths) and NAV_APPS_DIR as a name means that directory.
 #                   Unset: the tree's apps/<apps_dir>/ as before
 #   NAV_PACKAGE     optional (R2), only with NAV_WORKSPACE: an absolute robot package (dora_nav_package.yaml) whose
-#                   robots/, sites/ and drivers render.py --package reads first (its manifest checked first)
+#                   robots/, sites/ and drivers render.py --package reads first (its manifest checked first); or several,
+#                   ':'-separated as in PATH and searched in that order (render.py --package each), e.g. a robot package,
+#                   a lidar driver package and a localization module package
 # Steps (docs/ROBOT_PROFILE.md):
 #   1. render ROBOT + SITE with tools/profile/render.py into the app directory: <dataflow>.gen.yml and
 #      gen/ (node configs, bridge.json, bringup.env). render.py runs under `timeout -k 5 60`: a render that has not
@@ -33,29 +35,49 @@ for v in ROBOT SITE NAV_APPS_DIR; do
     exit 2
   fi
 done
-# A workspace render (R2): NAV_WORKSPACE and NAV_PACKAGE are absolute paths of plain characters (they go into render.py's
-# arguments and the systemd unit); a package needs a workspace, since its renders never go into the tree.
+# A workspace render (R2): NAV_WORKSPACE and each NAV_PACKAGE entry are absolute paths of plain characters (they go
+# into render.py's arguments and the systemd unit); a package needs a workspace, since its renders never go into the
+# tree. NAV_PACKAGE may list several packages, ':'-separated (an empty entry is an error, not "this directory").
 WS=${NAV_WORKSPACE:-}; PKG=${NAV_PACKAGE:-}
-for v in NAV_WORKSPACE NAV_PACKAGE; do
-  val=${!v:-}
-  if [ -n "$val" ] && ! [[ $val =~ ^/[A-Za-z0-9_./+-]*$ ]]; then
-    echo "dora-nav: $v='$val' is not an absolute path of letters, digits and _./+- -- not starting" >&2; exit 2
-  fi
-done
+if [ -n "$WS" ] && ! [[ $WS =~ ^/[A-Za-z0-9_./+-]*$ ]]; then
+  echo "dora-nav: NAV_WORKSPACE='$WS' is not an absolute path of letters, digits and _./+- -- not starting" >&2; exit 2
+fi
+PKGS=()
+if [ -n "$PKG" ]; then
+  rest=$PKG
+  while :; do
+    PKGS+=("${rest%%:*}")
+    [[ $rest == *:* ]] || break
+    rest=${rest#*:}
+  done
+  for p in "${PKGS[@]}"; do
+    if ! [[ $p =~ ^/[A-Za-z0-9_./+-]*$ ]]; then
+      echo "dora-nav: NAV_PACKAGE entry '$p' is not an absolute path of letters, digits and _./+- -- not starting" >&2
+      exit 2
+    fi
+  done
+fi
 if [ -n "$PKG" ] && [ -z "$WS" ]; then
   echo "dora-nav: NAV_PACKAGE needs NAV_WORKSPACE (a package's render goes into a workspace, never into the tree)" \
        "-- not starting" >&2; exit 2
 fi
-if [ -n "$PKG" ] && [ ! -f "$PKG/dora_nav_package.yaml" ]; then
-  echo "dora-nav: NAV_PACKAGE=$PKG has no dora_nav_package.yaml (not a robot package) -- not starting" >&2; exit 2
-fi
+seen=" "
+for p in ${PKG:+"${PKGS[@]}"}; do
+  if [ ! -f "$p/dora_nav_package.yaml" ]; then
+    echo "dora-nav: NAV_PACKAGE entry $p has no dora_nav_package.yaml (not a robot package) -- not starting" >&2; exit 2
+  fi
+  if [[ $seen == *" ${p%/} "* ]]; then
+    echo "dora-nav: NAV_PACKAGE names $p twice -- not starting" >&2; exit 2
+  fi
+  seen="$seen${p%/} "
+done
 case $NAV_APPS_DIR in
   /*) HERE=$NAV_APPS_DIR ;;
   *)  if [ -n "$WS" ]; then HERE=$WS/apps/$NAV_APPS_DIR; else HERE=$REPO/apps/$NAV_APPS_DIR; fi ;;
 esac
 RENDER_ARGS=(--robot "$ROBOT" --site "$SITE" --repo "$REPO")
 [ -n "$WS" ] && RENDER_ARGS+=(--workspace "$WS")
-[ -n "$PKG" ] && RENDER_ARGS+=(--package "$PKG")
+for p in ${PKG:+"${PKGS[@]}"}; do RENDER_ARGS+=(--package "$p"); done
 if ! mkdir -p "$HERE" 2>/dev/null || ! HERE=$(cd "$HERE" && pwd); then
   echo "dora-nav: cannot use the app directory $HERE -- not starting" >&2; exit 2
 fi
