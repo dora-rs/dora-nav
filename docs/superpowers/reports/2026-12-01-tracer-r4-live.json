@@ -1,0 +1,167 @@
+[
+  {
+    "step": "preflight",
+    "time": 1796153825.4428444,
+    "run": "/home/nvidia/nvme/tracer_nav/dora_logs/20261201_112704",
+    "pose": [
+      0.006,
+      0.028,
+      -0.229
+    ],
+    "pose_age_s": 0.12,
+    "results": [
+      {
+        "id": "L4.trust",
+        "level": 4,
+        "clause": "L4 trust",
+        "result": "PASS",
+        "evidence": {
+          "status": 0,
+          "reason": "ok",
+          "age_s": 0.12
+        }
+      },
+      {
+        "id": "L4.refine",
+        "level": 4,
+        "clause": "L4 refine",
+        "result": "PASS",
+        "evidence": {
+          "state": "TRACKING",
+          "age_s": 0.12
+        }
+      },
+      {
+        "id": "L4.chassis",
+        "level": 4,
+        "clause": "L4 chassis",
+        "result": "PASS",
+        "evidence": {
+          "armed": false,
+          "error_code": 0,
+          "reason": "boot",
+          "age_s": 0.19
+        }
+      }
+    ]
+  },
+  {
+    "step": "arm",
+    "time": 1796153828.2213738,
+    "run": "/home/nvidia/nvme/tracer_nav/dora_logs/20261201_112704",
+    "port": 9998,
+    "results": [
+      {
+        "id": "L4.arm",
+        "level": 4,
+        "clause": "L4 arm",
+        "result": "PASS",
+        "evidence": {
+          "reply": "confirmed",
+          "chassis_state.armed": true,
+          "after_s": 0.08,
+          "preflight_age_s": 2.6
+        }
+      }
+    ]
+  },
+  {
+    "step": "goal",
+    "time": 1796153938.0177743,
+    "run": "/home/nvidia/nvme/tracer_nav/dora_logs/20261201_112704",
+    "port": 9998,
+    "goal": [
+      0.48,
+      0.03,
+      0.0
+    ],
+    "id": "r4-tracer-1",
+    "dist_m": 0.507,
+    "results": [
+      {
+        "id": "L4.goal",
+        "level": 4,
+        "clause": "L4 goal",
+        "result": "PASS",
+        "evidence": {
+          "id": "r4-tracer-1",
+          "goal": [
+            0.48,
+            0.03,
+            0.0
+          ],
+          "state": "SUCCEEDED",
+          "reason": "",
+          "status_id": "r4-tracer-1",
+          "t_s": 4.0,
+          "pose": [
+            0.472,
+            0.042,
+            6.85
+          ],
+          "err_cm": 1.5,
+          "err_deg": 6.85,
+          "n": 5
+        }
+      }
+    ]
+  },
+  {
+    "step": "disarm",
+    "time": 1796153944.898702,
+    "run": "/home/nvidia/nvme/tracer_nav/dora_logs/20261201_112704",
+    "port": 9998,
+    "results": [
+      {
+        "id": "L4.disarm",
+        "level": 4,
+        "clause": "L4 disarm",
+        "result": "PASS",
+        "evidence": {
+          "reply": "confirmed",
+          "chassis_state.armed": false,
+          "after_s": 0.03
+        }
+      }
+    ]
+  },
+  {
+    "step": "estop",
+    "time": 1796153977.5025942,
+    "run": "/home/nvidia/nvme/tracer_nav/dora_logs/20261201_112704",
+    "port": 9998,
+    "results": [
+      {
+        "id": "L4.estop",
+        "level": 4,
+        "clause": "L4 estop",
+        "result": "PASS",
+        "evidence": {
+          "reply": "confirmed",
+          "gate_state.estop": true,
+          "after_s": 0.09,
+          "spread_cm": 1.07
+        }
+      }
+    ]
+  },
+  {
+    "step": "release",
+    "time": 1796153980.9025247,
+    "run": "/home/nvidia/nvme/tracer_nav/dora_logs/20261201_112704",
+    "port": 9998,
+    "results": [
+      {
+        "id": "L4.release",
+        "level": 4,
+        "clause": "L4 release",
+        "result": "PASS",
+        "evidence": {
+          "reply": "confirmed",
+          "gate_state.estop": false,
+          "after_s": 0.08
+        }
+      }
+    ]
+  }
+]

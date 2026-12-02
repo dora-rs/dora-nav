@@ -217,6 +217,25 @@ c bash -c "cd $WS/apps/hunter_pp0 && dora start hunter-nav-probe.yml --name hunt
 
 ## 进度
 
+**2026-12-01：Tracer 部分通过，实车 L4，Orin 的部署切到包。** Orin 会话，Tracer Mini，车库，用户在场，动车、改部署的每一步用户 go。记录 `~/nvme/dora-lab/r4/progress.md`（Orin）。
+
+| 项 | 值 |
+|---|---|
+| 核心 | `~/nvme/dora-lab/clean/DORA_NAV`，`feature/hunter-se` **`90c80de`**（分离头，`git status` 干净），自己的 `build/`（Release，和部署的 `~/nvme/DORA_NAV` 同一套 CMake 参数），`chmod -R a-w` |
+| 车型包 | `~/nvme/dora-lab/tracer_node/tracer-mini-dora-node` **`901c79c`**（= 远程 master，含 `rc`、清单 1.0、`odom_yaw_scale`）；车 `agilex_tracer_mini`，场地 `tracer_garage_20261121` |
+| 工作区 | `~/nvme/dora-lab/ws/tracer_r4`（生成 `apps/tracer/`，报告 `conformance/agilex_tracer_mini/`） |
+| 原部署（没动） | `~/nvme/DORA_NAV` `fd24411`，单元是 11-23 装的旧版（`ExecStart=apps/tracer/autostart.sh`） |
+
+- **干净克隆：** 0 错误。ctest 第一次 530/531：`ParamLoader.MissingKeyUsesRosDefault` 失败，单独跑过，再跑两次全量 **531/531**。原因是测试互相干扰：`test_param_loader.cpp` 的 `tmp_yaml` 让每个用例都写 `TempDir()/super_lio_dora_params.yaml`，`ctest -j` 把每个用例当单独进程并行跑，一个用例会读到另一个写的文件。要改的话每个用例用自己的文件名（核心是只读的，这里只记录）。`chmod -R a-w` 后根目录、`build/`、`apps/tracer` 里 `touch` / `mkdir`、往 README 追加都 Permission denied。
+- **只读核心 + 包，从工作区：** 生成 14 个文件（13 个核心节点来自只读核心，底盘是包的 `nodes/chassis.py`）；L0–L2 **64 PASS**，0 FAIL / SKIP（`C2.rc_flag`、`C7.rc_override`、P、P5、N1、N2 都过；R3 在 Xavier 上同样 64）；`provenance` 核心 `90c80de`、包 `901c79c`，`dirty` 都空；`find -newer` 核心 0。注意：Orin 上 `env.sh` 设了 `PYTHONNOUSERSITE=1`，N2 要 `PYTHONPATH=~/nvme/dora-lab/pydeps/zenoh`（不这样 6 个 N2 SKIP，等级掉到 L1）；不要靠去掉 `PYTHONNOUSERSITE`，`~/.local` 里有旧的 `dora_rs 0.2.6`，会盖住 venv 的 dora 1.1，网关节点起不来、整个仿真数据流失败。
+- **回滚演练（没停部署）：** `NAV_UNIT_DRYRUN=1` **仍然写 `NAV_UNIT_DIR`（默认 `~/.config/systemd/user`）**，演练必须指到草稿目录。同一个 `90c80de` 检出（树内单元要树内生成结果，只读核心放不下，用一个临时可写克隆）写出的树内单元和工作区单元只差 `Environment=NAV_WORKSPACE=…`、`Environment=NAV_PACKAGE=…` 两行；只读核心写的工作区单元和它只差核心路径。Orin 装着的单元是旧版，和 `fd24411` 的 `install_autostart.sh` 今天写出的不同（注释、`ExecStart`、`NAV_APPS_DIR`），所以回滚是把切换前存下的单元和 env 原样放回 + `daemon-reload`，不是重装。
+- **env 文件：** 单元的 `EnvironmentFile=~/.config/dora-nav/env` 会盖过单元自己的 `Environment=`。Orin 的 env 里有 `ROBOT=tracer_mini`、`SITE=garage_20261121`（树内名字），切换时改成包的 `agilex_tracer_mini`、`tracer_garage_20261121`（另两行 `NAV_VIZ_*` 不变）；env 里没有 `NAV_WORKSPACE` / `NAV_PACKAGE` / `NAV_APPS_DIR`。
+- **切换（用户 go）：** `systemctl --user stop dora-nav`（`fd24411` 的 autostop 停 tracer-nav 并 `dora destroy`）→ 只读核心的 `install_autostart.sh tracer --workspace W --package P`（和演练写出的逐字节相同，仍 enabled）+ env → `systemctl --user start dora-nav`：3 s 内 `tracer-nav is Running with the viz bridge (15 nodes)`，适配器 `DISARMED (listening only)`。启动时重新生成的 render id 和步骤 3 不同，只因为单元的 env 有 `NAV_VIZ_CMD_GOAL_ENABLED=1`（`gen/bridge.json` 的 `goal_enabled` 为 true，和原部署一样），其余配置逐字节相同（`--configs-only` 带 / 不带 env 比过）。
+- **实车：** 定位自己收敛在标记上 (0.01, 0.02, −0.5°)，没给初始位姿。第一次 go 时底盘还在遥控模式（`control_mode 3`、`rc` true，包的适配器会拒绝 arm），停下等用户交给 CAN（`control_mode 0`）。preflight（trust、refine TRACKING、chassis）→ arm（0.08 s）→ 目标 (0.48, 0.03, 0°)，离车 0.51 m：SUCCEEDED，4.0 s，1.5 cm，朝向差 6.85° → disarm → 急停（0.09 s，静止散布 1.07 cm）→ 解除（0.08 s）。
+- `live report`：**L4，72 PASS**（L0–L2 64 + L4 8），0 FAIL、0 SKIP；报告记核心 `90c80de`、包 `901c79c`，没有警告。存档：`docs/superpowers/reports/2026-12-01-tracer-r4-report_l4.json`、`…-tracer-r4-live.json`。整个过程 `find clean/DORA_NAV -newer`（`.git` 以外）是 **0**。
+- 包 `tracer-mini-dora-node` `f403bb3`（本地分支 `r4-tracer-l4`）：清单加 `verified` 一条（核心 `90c80de`、包 `901c79c`、实车 L4），README 状态；`kit.yaml` `claims: 4` 不变。包测试 103 过、4 跳过，提交后 L0 过。
+- **现在：** Orin 的 `dora-nav` 单元从工作区起（只读核心 `90c80de` + 包），开机自启。回滚：`systemctl --user stop dora-nav`，放回存下的单元和 env（`~/nvme/dora-lab/r4/units/installed/`），`daemon-reload`，`start`（`~/nvme/dora-lab/r4/rollback.sh`）。
+
 **2026-12-01：Hunter 部分通过，实车 L4。** 只读核心 `clean/DORA_NAV` `52fc39e`（= 改写前的 `eb59e16`）+ 包 `25565de`，工作区 `ws/hunter_r4`；Xavier，Hunter SE，3.2 × 4.6 m 场地，用户在场，每一步用户 go。
 
 - 上车前：L2 检查在 `52fc39e` 上重跑（报告的核心哈希要对上），67 PASS；探针数据流重新生成。

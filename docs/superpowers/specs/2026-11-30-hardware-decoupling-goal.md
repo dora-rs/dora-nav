@@ -88,7 +88,7 @@
 | # | 状态 | 说明 |
 |---|---|---|
 | G1 | **部分** | 接入结构上成立（演示车、Hunter 包）。但 Hunter 上实车后核心改了 4 处（控制器、规划器、扫描自过滤、仿真），都是阿克曼类的通用能力，只对阿克曼车打开 |
-| G2 | **Hunter 达到，Tracer 差新核心上的一次** | Hunter：只读核心 `52fc39e` + 包从工作区实车 L4（2026-12-01，R4）。Tracer：包在旧核心 `fd24411` 上过过实车 L4（2026-11-29，Orin）；新核心上的 L4 和 Orin 部署切到包在 R4 的 Tracer 部分 |
+| G2 | **达到**（2026-12-01，R4） | Hunter：只读核心 `52fc39e` + 包从工作区实车 L4（Xavier）。Tracer：只读核心 `90c80de` + 包 `tracer-mini-dora-node` `901c79c` 从工作区实车 L4（Orin，72 PASS，0 FAIL / SKIP），由 Orin 的 `dora-nav` 单元从工作区起；Orin 的部署已切到包 |
 | G3 | **未做** | `modules/chassis/` 有 tracer、hunter、ranger、mickrobot、go2 的驱动；`robots/` 有 `tracer_mini`、`hunter_se`、`go2_mid360`、`sensor_rig_helios_wit`；Hunter 在树内和包里各一份 |
 | G4 | **部分**（R1 后：核心这边完成） | R1（2026-11-30）：第 2 节每个接口都有版本和负责方（`contracts/versions.yaml`），包声明兼容范围、另记验收提交，版本不合在解析字段之前报错。R1 以前的核心（`aefa432`、`fd24411`）改不了，碰到新包仍只报 unknown field |
 | G5 | **未验证** | 顶层 CMake 已有 `BUILD_DRIVER`、`BUILD_CHASSIS` 开关（底盘驱动按目录发现，另有 `CHASSIS_EXCLUDE`）；没证明过的是在没有厂商 SDK、没有构建缓存的环境里关掉两项后核心能构建、参考车 L2 能过 |
@@ -132,7 +132,7 @@ G1–G8 证明的是"同一套导航栈接不同底盘"。接 Cartographer 2D、
 | R2 包的工具链 | **完成**（2026-11-30）：C++ 车型包模板（树外构建，只依赖 dora C API、nlohmann-json 和拷进包的 `contracts/cpp` 约定头文件）；`new_kit.py --package`（Python / C++，清单 1.0）；从工作区开机自启和停止（`NAV_WORKSPACE`、`NAV_PACKAGE`、`install_autostart.sh --workspace`），回滚到树内入口；`INSTALL_*` 改为 dora 1.1.0。演示 C++ 包 `demo-cpp-dora-node` L0–L2 67 PASS；Hunter 包的 vcan 拷贝在容器里从工作区真起真停 | `plans/2026-11-30-r2-package-tooling.md`（"进度"） |
 | R3 导出车型包 | **完成**（2026-11-30，核心 `f032f23`）：对齐清点（生成结果只差底盘节点路径和模型路径；Tracer 包补了约定 1.1 的 `rc` 和 3 个 `super_lio` 值，Hunter 包不用改）；`run.py scenario --package`；两个包从工作区 L0–L2（Hunter 67、Tracer 64 PASS），Hunter 场景和同一核心上的树内结果相当，vcan 拷贝从工作区真起真停，回滚到树内入口（桩 dora）再回来；清单记了 `verified`。树内车型没删。未完成：近目标场景两边都约 80% | `plans/2026-11-30-r3-export-packages.md`（"进度"） |
 | 近目标短动作（R4 之前，用户定先修控制器） | **完成**（2026-12-01，核心 `2eed28c`）：诊断——纯追踪只跟位置，0.3 m 前视把 3–4 cm 定位漂移放大成左右打满，近目标那串 0.1–0.5 m 短段只转出计划朝向变化的一半；同一种子不可重复是 dora 时序（同周期定时器一个，指令和 tick 竞争约 1 ms、仿真用墙钟、规划用时），场景报告写明种子只固定噪声，确定性比较用离线闭环。修法（只对阿克曼车，差速车生成逐字节不变，没放宽容差、没动仿真逼真度）：控制器 `feedback_tracking`（后轮反馈：路径曲率前馈 + 朝向 + 横向），规划器 `final_approach_m` 0.8（离目标 0.8 m 内、最后一段太短时经进场位姿直线进场）。近目标 32/32（同一核心关掉两样 28/32；R3 13/16），包 16/16；掉头 8/8（包 8/8）、C 从 B 8/8、B 从 C 8/8、B 贴墙 7/8（再跑 16/16）、会话 8/8；回归 ctest 531、pytest 1529、selftest 25/25、Tracer / Hunter / `ref_ackermann` L2 全过 | `plans/2026-11-29-uturn.md`（"近目标短动作二"） |
-| R4 外部包验收 | **Hunter 部分通过（2026-12-01）**：只读核心 `52fc39e` + 包 `hunter-se-dora-node` `25565de`（从工作区）实车 **L4**，0 FAIL、0 SKIP，A′、弧、D、C、B 都到，急停 / 解除，核心没被写；包 `7baa271` `claims: 4`。**Tracer 部分（Orin 上切到包、新核心上实车 L4）未做** | `plans/2026-12-01-r4-real-car-acceptance.md`、`reports/2026-12-01-hunter-r4-report_l4.json` |
+| R4 外部包验收 | **Hunter 部分通过（2026-12-01）**：只读核心 `52fc39e` + 包 `hunter-se-dora-node` `25565de`（从工作区）实车 **L4**，0 FAIL、0 SKIP，A′、弧、D、C、B 都到，急停 / 解除，核心没被写；包 `7baa271` `claims: 4`。**Tracer 部分通过（2026-12-01，Orin）**：只读核心 `90c80de`（干净克隆，`chmod -R a-w`）+ 包 `tracer-mini-dora-node` `901c79c`（从工作区）：L0–L2 64 PASS；`dora-nav` 单元切到工作区（`install_autostart.sh tracer --workspace --package`，env 的 `ROBOT` / `SITE` 换成包的名字），切换前在草稿目录演练回滚（两个单元只差 `NAV_WORKSPACE` / `NAV_PACKAGE`）；实车 **L4**，72 PASS、0 FAIL、0 SKIP（preflight、arm、0.51 m 目标 4.0 s 到、1.5 cm，disarm、急停 / 解除），核心没被写；包 `f403bb3` 记 `verified`，`claims: 4` 不变 | `plans/2026-12-01-r4-real-car-acceptance.md`、`reports/2026-12-01-hunter-r4-report_l4.json`、`reports/2026-12-01-tracer-r4-report_l4.json` |
 | R5 移走树内车型 | 未开始 | — |
 | R6 核心干净构建 | 未开始 | — |
 | R7 Studio 去车型默认值 | 部分（W1、W11 已做） | — |
@@ -159,13 +159,13 @@ G1–G8 证明的是"同一套导航栈接不同底盘"。接 Cartographer 2D、
 
 | 车 | 仓库 | 现状 |
 |---|---|---|
-| Tracer Mini | `tracer-mini-dora-node`（私有） | 已有，实车 L4（Orin，`fd24411`） |
+| Tracer Mini | `tracer-mini-dora-node`（私有） | 已有，实车 L4（Orin，`fd24411`；R4 在只读核心 `90c80de` 上再过）；Orin 的部署从工作区用这个包（2026-12-01） |
 | Hunter SE | `hunter-se-dora-node`（私有；原名 `agilex-hunter-dora-node`，已改名） | 已有，配套 `1df5cae` |
 | mickrobot | `mickrobot-nav-dora-node`（**公开**） | 空仓库；推上去的内容所有人可见，推之前和用户确认 |
 | Go2 | `go2-nav-dora-node`（私有） | 空仓库 |
 | Ranger Mini | `ranger-mini-dora-node`（私有） | 空仓库 |
 
-**时间：** Orin 上的 Tracer 部署切到包，等 R4（外部包验收）。
+**时间：** Orin 上的 Tracer 部署已切到包（2026-12-01，R4）。
 
 **目标目录布局（用户给的，逐步迁移）：**
 
