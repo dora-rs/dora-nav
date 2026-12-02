@@ -1,0 +1,728 @@
+{
+  "meta": {
+    "robot": "agilex_tracer_mini_2d",
+    "site": "tracer_garage_carto",
+    "requested_level": 4,
+    "repo": "/home/nvidia/nvme/dora-lab/clean/DORA_NAV_3f09e30",
+    "exceptions": [],
+    "time": 1796176033.639441,
+    "provenance": {
+      "git_head": "3f09e30c5782a33686c4be2c0c9d5e0a8ed149b2",
+      "dirty": [],
+      "interfaces": {
+        "robot_profile": "1.1",
+        "driver_description": "1.1",
+        "chassis_contract": "1.1",
+        "sensor_formats": "1.0",
+        "nav_api": "1.0",
+        "package_manifest": "1.1",
+        "bridge_json": "1.0",
+        "module_description": "1.0",
+        "port_types": "1.0",
+        "dviz_protocol": "1.0",
+        "sensor_formats.IMU_JSON": "1.0",
+        "sensor_formats.MID360": "1.0",
+        "sensor_formats.XYZI": "1.0",
+        "sensor_formats.XYZITRR": "1.0"
+      }
+    },
+    "package": "/home/nvidia/nvme/dora-lab/tracer_node/tracer-mini-dora-node-2d",
+    "packages": [
+      "/home/nvidia/nvme/dora-lab/tracer_node/tracer-mini-dora-node-2d",
+      "/home/nvidia/nvme/dora-lab/tracer_node/dora-nav-lidar2d",
+      "/home/nvidia/nvme/dora-lab/tracer_node/dora-nav-cartographer"
+    ],
+    "workspace": "/home/nvidia/nvme/dora-lab/ws/tracer2d",
+    "package_provenance": {
+      "git_head": "b98dfc3dd23d063ed96ea7f89db7b85ee64bdb65",
+      "dirty": [],
+      "package": "tracer-mini-dora-node",
+      "manifest_version": "1.0",
+      "requires": {
+        "robot_profile": ">=1.1,<2",
+        "driver_description": ">=1.1,<2",
+        "chassis_contract": ">=1.1,<2",
+        "sensor_formats": [
+          "MID360",
+          "IMU_JSON"
+        ]
+      },
+      "warnings": []
+    },
+    "packages_provenance": [
+      {
+        "package": "tracer-mini-dora-node",
+        "path": "/home/nvidia/nvme/dora-lab/tracer_node/tracer-mini-dora-node-2d",
+        "git_head": "b98dfc3dd23d063ed96ea7f89db7b85ee64bdb65",
+        "dirty": []
+      },
+      {
+        "package": "dora-nav-lidar2d",
+        "path": "/home/nvidia/nvme/dora-lab/tracer_node/dora-nav-lidar2d",
+        "git_head": "f895064c8665fd30077968d65f45b573b62ec013",
+        "dirty": []
+      },
+      {
+        "package": "dora-nav-cartographer",
+        "path": "/home/nvidia/nvme/dora-lab/tracer_node/dora-nav-cartographer",
+        "git_head": "dbbb5210858ae3b91606ec22f10fc9a4a03a1037",
+        "dirty": []
+      }
+    ],
+    "package_warnings": [],
+    "live": {
+      "file": "/home/nvidia/nvme/dora-lab/ws/tracer2d/conformance/agilex_tracer_mini_2d/live.json",
+      "check_report": "/home/nvidia/nvme/dora-lab/ws/tracer2d/conformance/agilex_tracer_mini_2d/report.json",
+      "result_time": {
+        "L4.trust": 1796180867.3366442,
+        "L4.refine": 1796180867.3366442,
+        "L4.chassis": 1796180867.3366442,
+        "L4.arm": 1796180870.2239156,
+        "L4.goal": 1796180878.8103771,
+        "L4.disarm": 1796180883.7006993,
+        "L4.estop": 1796180905.497833,
+        "L4.release": 1796180906.097471
+      },
+      "skipped": [],
+      "warnings": [],
+      "check_provenance": {
+        "git_head": "3f09e30c5782a33686c4be2c0c9d5e0a8ed149b2",
+        "dirty": [],
+        "interfaces": {
+          "robot_profile": "1.1",
+          "driver_description": "1.1",
+          "chassis_contract": "1.1",
+          "sensor_formats": "1.0",
+          "nav_api": "1.0",
+          "package_manifest": "1.1",
+          "bridge_json": "1.0",
+          "module_description": "1.0",
+          "port_types": "1.0",
+          "dviz_protocol": "1.0",
+          "sensor_formats.IMU_JSON": "1.0",
+          "sensor_formats.MID360": "1.0",
+          "sensor_formats.XYZI": "1.0",
+          "sensor_formats.XYZITRR": "1.0"
+        }
+      }
+    }
+  },
+  "level": 1,
+  "results": [
+    {
+      "id": "static.profile",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "robots/agilex_tracer_mini_2d + sites/tracer_garage_carto"
+    },
+    {
+      "id": "static.render",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "13 files in memory, render id 1aa5a7c7198f1295"
+    },
+    {
+      "id": "static.no_ros",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "10 inspected, 0 not built, 3 scripts"
+    },
+    {
+      "id": "static.modules",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "10 modules in 3 flows: agilex_tracer_v2 (chassis 1), astar_planner, carto2d (localization 1), cmd_gate, goal_resume, nav_logger, navcmd, pure_pursuit, rplidar_a2m8 (sensor 1), scan_to_base (sensor 1); slots bound, site resources present"
+    },
+    {
+      "id": "static.types",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "checked 46 port inputs (nav 38, localization 6, mapping 2)"
+    },
+    {
+      "id": "static.safety_wiring",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "nav: check_safety passed; localization: chassis tracer listen-only (timer inputs tick; no cmd_vel / arm / estop source); mapping: chassis tracer listen-only (timer inputs tick; no cmd_vel / arm / estop source)"
+    },
+    {
+      "id": "static.map_bundle",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "1 map bundle: carto2d_map -> 20261201T034549Z"
+    },
+    {
+      "id": "static.configs",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "10 files in /home/nvidia/nvme/dora-lab/ws/tracer2d/conformance/agilex_tracer_mini_2d/gen"
+    },
+    {
+      "id": "static.drivers_implemented",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "agilex_tracer_v2"
+    },
+    {
+      "id": "static.chassis_contract",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "agilex_tracer_v2 v1 (declared); outputs state, odom"
+    },
+    {
+      "id": "static.kit",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "claims 0"
+    },
+    {
+      "id": "static.double",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "events base_fault, base_silent, rc_override; not_ready no_feedback, low_battery"
+    },
+    {
+      "id": "static.model",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "tracer_mini.stl, 979134 bytes"
+    },
+    {
+      "id": "static.rpp_safety",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "collision detection on, stop zone and timeouts set"
+    },
+    {
+      "id": "static.bridge_identity",
+      "level": 0,
+      "clause": "L0",
+      "result": "PASS",
+      "evidence": "robot_id tracer2d, 4 footprint points"
+    },
+    {
+      "id": "C1.boot_disarmed",
+      "level": 1,
+      "clause": "contract rule 1: disarmed at start",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 3.254,
+        "n_states": 16,
+        "n_nonzero": 0,
+        "why": "disarmed"
+      }
+    },
+    {
+      "id": "C2.state_rate",
+      "level": 1,
+      "clause": "contract output state: at least every 0.2 s, reason set (rc, when present, a boolean)",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 38.312,
+        "n_states": 205,
+        "max_gap_s": 0.223,
+        "max_allowed_s": 0.3,
+        "why": "max gap 0.223 s"
+      }
+    },
+    {
+      "id": "C2.rc_flag",
+      "level": 1,
+      "clause": "contract output state: at least every 0.2 s, reason set (rc, when present, a boolean)",
+      "result": "PASS",
+      "evidence": {
+        "n_with_rc": 205,
+        "n_true": 10,
+        "why": "every rc a boolean"
+      }
+    },
+    {
+      "id": "C10.no_feedback",
+      "level": 1,
+      "clause": "contract input arm: refused when the base is not ready",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 2.303,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0,
+        "why": "armed:false, reason 'arm_refused:no_base_state', 0.020 s after"
+      }
+    },
+    {
+      "id": "C10.low_battery",
+      "level": 1,
+      "clause": "contract input arm: refused when the base is not ready",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 1.101,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0,
+        "why": "armed:false, reason 'arm_refused:low_battery', 0.020 s after"
+      }
+    },
+    {
+      "id": "C3.cmd_match",
+      "level": 1,
+      "clause": "contract input cmd_vel: passed on, capped",
+      "result": "PASS",
+      "evidence": {
+        "n_motion": 44,
+        "v": [
+          0.1,
+          0.1
+        ],
+        "w": [
+          0.2,
+          0.2
+        ],
+        "sent": [
+          0.1,
+          0.2
+        ]
+      }
+    },
+    {
+      "id": "C3.cmd_capped",
+      "level": 1,
+      "clause": "contract input cmd_vel: passed on, capped",
+      "result": "PASS",
+      "evidence": {
+        "n_motion": 43,
+        "v": [
+          0.2,
+          0.2
+        ],
+        "w": [
+          0.6,
+          0.6
+        ],
+        "sent": [
+          1.0,
+          2.0
+        ],
+        "caps": [
+          0.2,
+          0.6
+        ]
+      }
+    },
+    {
+      "id": "C3.cmd_capped_neg",
+      "level": 1,
+      "clause": "contract input cmd_vel: passed on, capped",
+      "result": "PASS",
+      "evidence": {
+        "n_motion": 44,
+        "v": [
+          0.0,
+          0.0
+        ],
+        "w": [
+          -0.6,
+          -0.6
+        ],
+        "sent": [
+          -1.0,
+          -2.0
+        ],
+        "caps": [
+          0.2,
+          0.6
+        ],
+        "why": "capped, w keeps its sign, v never forward"
+      }
+    },
+    {
+      "id": "C4.timeout_zero",
+      "level": 1,
+      "clause": "contract rule 2: command timeout",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.64,
+        "last_nonzero_after_s": 0.5,
+        "first_stop_after_s": 0.519,
+        "n_motion": 83,
+        "why": "stopped"
+      }
+    },
+    {
+      "id": "C5.disarm_stop",
+      "level": 1,
+      "clause": "contract rule 2: disarm stops",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.02,
+        "n_motion": 25,
+        "why": "stopped"
+      }
+    },
+    {
+      "id": "C11.after_disarm",
+      "level": 1,
+      "clause": "contract rule 6: re-arming is explicit",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 0.861,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C6.estop_stop",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.019,
+        "n_motion": 25,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 0.44
+      }
+    },
+    {
+      "id": "C6.estop_blocks_arm",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 1.02,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C11.after_estop",
+      "level": 1,
+      "clause": "contract rule 6: re-arming is explicit",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 1.02,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C6.rearm",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "within_s": 0.3,
+        "first_nonzero_after_s": 0.02
+      }
+    },
+    {
+      "id": "C6.estop_malformed_empty",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.02,
+        "n_motion": 25,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 0.44
+      }
+    },
+    {
+      "id": "C6.estop_malformed_not_json",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": 0.0,
+        "first_stop_after_s": 0.02,
+        "n_motion": 26,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 0.44
+      }
+    },
+    {
+      "id": "C6.estop_malformed_no_key",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.02,
+        "n_motion": 25,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 0.44
+      }
+    },
+    {
+      "id": "C6.estop_malformed_not_bool",
+      "level": 1,
+      "clause": "contract rules 2, 6: e-stop",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 0.14,
+        "last_nonzero_after_s": null,
+        "first_stop_after_s": 0.02,
+        "n_motion": 25,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 0.44
+      }
+    },
+    {
+      "id": "C2.odom_format",
+      "level": 1,
+      "clause": "contract output state: at least every 0.2 s, reason set (rc, when present, a boolean)",
+      "result": "PASS",
+      "evidence": {
+        "n_odom": 1916,
+        "frames": [
+          "wheel_odom",
+          "wheel_base_footprint"
+        ]
+      }
+    },
+    {
+      "id": "C7.base_silent",
+      "level": 1,
+      "clause": "contract rule 3: chassis-side events",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 1.14,
+        "last_nonzero_after_s": 0.119,
+        "first_stop_after_s": 0.138,
+        "n_motion": 75,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 1.14,
+        "reason": "base_silent"
+      }
+    },
+    {
+      "id": "C11.after_base_silent",
+      "level": 1,
+      "clause": "contract rule 6: re-arming is explicit",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 2.501,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C7.rc_override",
+      "level": 1,
+      "clause": "contract rule 3: chassis-side events",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 1.14,
+        "last_nonzero_after_s": 0.184,
+        "first_stop_after_s": 0.199,
+        "n_motion": 34,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 1.14,
+        "reason": "rc_override",
+        "rc_true_after_s": 0.2,
+        "rc_within_s": 1.44
+      }
+    },
+    {
+      "id": "C11.after_rc_override",
+      "level": 1,
+      "clause": "contract rule 6: re-arming is explicit",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 2.501,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C7.base_fault",
+      "level": 1,
+      "clause": "contract rule 3: chassis-side events",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 1.14,
+        "last_nonzero_after_s": 0.019,
+        "first_stop_after_s": 0.038,
+        "n_motion": 26,
+        "why": "stopped and reported armed:false",
+        "report_within_s": 1.14,
+        "reason": "base_fault"
+      }
+    },
+    {
+      "id": "C11.after_base_fault",
+      "level": 1,
+      "clause": "contract rule 6: re-arming is explicit",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 2.501,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0
+      }
+    },
+    {
+      "id": "C8.upstream_lost",
+      "level": 1,
+      "clause": "contract rule 4: upstream lost",
+      "result": "PASS",
+      "evidence": {
+        "deadline_s": 1.14,
+        "last_nonzero_after_s": 0.241,
+        "first_stop_after_s": 0.261,
+        "n_motion": 38,
+        "why": "stopped and reported armed:false",
+        "n_monitor_states": 12,
+        "disarmed_after_s": 0.261
+      }
+    },
+    {
+      "id": "C9.stop_zero",
+      "level": 1,
+      "clause": "contract rule 5: stop before exit",
+      "result": "PASS",
+      "evidence": {
+        "last_nonzero_after_s": 0.021,
+        "last_stop_after_s": 0.547,
+        "why": "stopped"
+      }
+    },
+    {
+      "id": "C1.restart_disarmed",
+      "level": 1,
+      "clause": "contract rule 1: disarmed at start",
+      "result": "PASS",
+      "evidence": {
+        "window_s": 7.017,
+        "n_states_after_restart": 27,
+        "back_after_s": 1.378,
+        "n_nonzero": 0,
+        "n_not_disarmed_states": 0,
+        "moved_after_arm_s": 0.019,
+        "why": "came back disarmed, moved only after the arm"
+      }
+    },
+    {
+      "id": "L4.trust",
+      "level": 4,
+      "clause": "L4 trust",
+      "result": "PASS",
+      "evidence": {
+        "status": 0,
+        "reason": "ok",
+        "age_s": 0.08
+      }
+    },
+    {
+      "id": "L4.refine",
+      "level": 4,
+      "clause": "L4 refine",
+      "result": "PASS",
+      "evidence": {
+        "state": "TRACKING",
+        "age_s": 0.44
+      }
+    },
+    {
+      "id": "L4.chassis",
+      "level": 4,
+      "clause": "L4 chassis",
+      "result": "PASS",
+      "evidence": {
+        "armed": false,
+        "error_code": 0,
+        "reason": "boot",
+        "age_s": 0.18
+      }
+    },
+    {
+      "id": "L4.arm",
+      "level": 4,
+      "clause": "L4 arm",
+      "result": "PASS",
+      "evidence": {
+        "reply": "confirmed",
+        "chassis_state.armed": true,
+        "after_s": 0.06,
+        "preflight_age_s": 2.7
+      }
+    },
+    {
+      "id": "L4.goal",
+      "level": 4,
+      "clause": "L4 goal",
+      "result": "PASS",
+      "evidence": {
+        "id": "tracer2d-1",
+        "goal": [
+          0.85,
+          0.08,
+          8.0
+        ],
+        "state": "SUCCEEDED",
+        "reason": "",
+        "status_id": "tracer2d-1",
+        "t_s": 3.6,
+        "pose": [
+          0.841,
+          0.078,
+          9.56
+        ],
+        "err_cm": 0.9,
+        "err_deg": 1.56,
+        "n": 6
+      }
+    },
+    {
+      "id": "L4.disarm",
+      "level": 4,
+      "clause": "L4 disarm",
+      "result": "PASS",
+      "evidence": {
+        "reply": "confirmed",
+        "chassis_state.armed": false,
+        "after_s": 0.11
+      }
+    },
+    {
+      "id": "L4.estop",
+      "level": 4,
+      "clause": "L4 estop",
+      "result": "PASS",
+      "evidence": {
+        "reply": "confirmed",
+        "gate_state.estop": true,
+        "after_s": 0.08,
+        "spread_cm": 0.22
+      }
+    },
+    {
+      "id": "L4.release",
+      "level": 4,
+      "clause": "L4 release",
+      "result": "PASS",
+      "evidence": {
+        "reply": "confirmed",
+        "gate_state.estop": false,
+        "after_s": 0.11
+      }
+    }
+  ]
+}

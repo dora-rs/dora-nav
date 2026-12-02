@@ -506,3 +506,31 @@ def test_logger_names_l4_reads(): ...                     # 装配出的 nav 和
 - 数字（头 8f16eac）：tools/profile 951 passed（带包）/ 930 passed + 3 跳过（不带包）；conformance 1103 passed + 2 跳过（不含 test_recorder_replay）；apps/common 110 passed；`render_matrix compare` 树和包都对 90c80de same；cartographer 检查为空。编译、ctest、L2、selftest 没跑（C5 做整体复验）。
 
 - 整体复验（任务 C6，头 8729bd1，基座 90c80de；脚本 `validate_modules_c6.sh`，包目录 `$TMPDIR/c4fix_pkgs`：tracer-mini-dora-node 901c79c、agilex-hunter-dora-node 17cce29；每一步第一次就通过，没有重跑）：编译 rc 0（重建 `contracts/cpp` chassis_contract 头及其测试、pure_pursuit_lib/节点/测试、hybrid_astar_lib/节点/测试含 test_final_approach）；ctest 531/531（和 90c80de 自己干净编译的 531 相同；比 C2 的 516 多 15：14 个新 TEST（FinalApproach 4、AckermannNearGoal 10）加 1 个 ctest `chassis_contract_hpp`）；pytest 2178 passed + 2 跳过（跳过的是 test_new_kit_package 里需要 cmake 和 dora C node API 的两个用例，和本任务无关）；apps/common 110 passed；`render_matrix compare` 树对 90c80de same、包（agilex_* 用例）对 90c80de-packages same；Tracer L2 70 PASS、参考车 L2 72 PASS、Tracer 包 L2 69 PASS，都是 0 FAIL 0 SKIP，三份 PASS 检查 id 和 C2 的逐个相同（R1-R4 在本分支上没有新增 L2 检查 id），Tracer 包的 69 对 R4 实车包 L2（`ws/tracer_r4`）的 64 多的 5 项是本分支的静态检查 static.map_bundle / static.modules / static.no_ros / static.safety_wiring / static.types；selftest 25/25（id 和 C2 相同）；Hunter 包 L2 未跑（豁免）；cartographer 检查为空；tracer-nav 全程 Running；未推送。
+
+## 实车：agilex_tracer_mini_2d（P3 后段，2026-12-01 / 12-02）
+
+Orin 上的 Tracer，跑只读核心 3f09e30，三个包一起用：
+- tracer-mini-dora-node b98dfc3（档案 `agilex_tracer_mini_2d`，场地 `tracer_garage_carto`）；
+- dora-nav-lidar2d f895064（A2M8 驱动 + `scan_to_base`，带 SDK 两处缺陷的修复：TOF 标志未初始化、扫描线程被 join 两次）；
+- dora-nav-cartographer dbbb521（carto2d）。
+
+3D 部署的数据流先停掉，测完用 `systemctl --user restart dora-nav` 恢复。
+
+- **验收（12-01）：** L0-L1 44 PASS，加 L4 8 项 PASS，合计 52 PASS / 0 FAIL / 0 SKIP。L4 的目标 0.41 m，3.6 s SUCCEEDED，偏 0.9 cm / 1.6°。报告等级是 L1：仿真里还没有 2D 扫描（P2），所以没有 L2。报告：`reports/2026-12-01-tracer2d-report_l4.json`，执行记录 `reports/2026-12-01-tracer2d-live.json`。
+- **长跑（12-01）：** 车库 20 圈 × 7 个目标，140/140 SUCCEEDED，约 26 分钟。误差中位 2.2 cm，最大 4.5 cm；每 0.2 s 查一次定位，次次都是 ok。
+- **里程计转角系数（12-02）：** 底盘报的 w 比 Cartographer 看到的转动大 12-15%（履带转弯打滑）。`odom_yaw_scale` 取 0.88，跑 3 圈加回起点标记：22/22 SUCCEEDED，误差中位 2.0 cm，最大 4.9 cm。
+- **经核心建图（12-02）：** `render --flow mapping`，从起点标记开始（`--map-origin` = 场地的 `start_pose`），用户遥控开 3-5 分钟。carto2d 在 Stop 后存成地图包 `garage_20261201_carto_core/versions/20261202T172325Z`（10 个子图）。用 `--flow localization` 在新旧两个地图包上各定位 30 s，车不动：
+
+  | 地图包 | 位姿 | 匹配率 |
+  |---|---|---|
+  | 新 | (-0.040, 0.034, -2.1°) | 0.99 |
+  | 11-30 的 | (-0.031, 0.010, -0.6°) | 0.91 |
+
+  两者相差 2.6 cm / 1.5°。
+- **包的更新：** tracer-mini-dora-node PR #5（合并为 1edb904）：
+  - 驱动默认配置加 `odom_yaw_scale: 1.0`（渲染只认默认配置里有的 `chassis.params` 键）；
+  - `agilex_tracer_mini_2d` 设 0.88；
+  - `tracer_garage_carto` 改用新地图包。
+
+  核心 3f09e30 的 L0：2D、3D 各 15 PASS。L1 没跑：dora-nav 单元停着，Mid-360 关着。
+- **还没做：** 开机自启一个用多个包的档案（`NAV_PACKAGE` 只收一个包，2D 栈还不能从单元起）；P2 的 2D 仿真（有了它才能到 L2）。

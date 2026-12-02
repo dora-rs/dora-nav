@@ -307,3 +307,19 @@ GitHub 开始拒绝暴露 831fe26 邮箱的推送，用户定：DORA_NAV 的提�
 | `365927b` | `5e89f78` | docs(R4)：进度 |
 
 只读核心 `clean/DORA_NAV` 已切到 `52fc39e`（和 `eb59e16` 同一棵树，`git checkout` 没改任何文件，`build/` 照用）。旧提交保留在本地分支 `backup/pre-noreply-20261201`。
+
+## Tracer（Orin）：部署换到 3f09e30（2026-12-01）
+
+R4 之后，Orin 的 `dora-nav` 单元从 90c80de 换到合并了导航模块的 feature/hunter-se **3f09e30**（用户说 go，21:44）。做法和 R4 相同：
+- 只读干净克隆 `clean/DORA_NAV_3f09e30`：编译后 ctest 531，然后 `chmod -R a-w`；
+- 工作区 `ws/tracer_3f09e30`；
+- 包 tracer-mini-dora-node 84a80d5；
+- `install_autostart.sh --workspace --package`。
+
+- **结果：** 先跑 L0-L2，69 PASS（R4 的 64，加导航模块的 5 项静态检查），然后跑实车 L4 8 项。合计 77 PASS / 0 FAIL / 0 SKIP，核心里没写入任何文件（`find -newer`）。L4 的目标 0.39 m，3.4 s SUCCEEDED，偏 2.8 cm / 1.3°。
+- **报告：** `reports/2026-12-01-tracer-3f09e30-report_l4.json`，执行记录 `reports/2026-12-01-tracer-3f09e30-live.json`。
+- **退路：** 回到 R4 的单元（90c80de）用 Orin 的 `r4/rollback3f.sh`，它同时把包的检出退回 84a80d5。包 master 现在要 `robot_profile` / `driver_description` >= 1.1，90c80de 不认。
+
+**2026-12-02：读状态的注意。** Mid-360 关着（2D 实验时用户关掉，网口无载波）时，3D 栈的状态停在雷达最后一帧：`localization.reason` 仍是 "ok"，位姿是旧的。`nav_ctl.py status` 会把这两部分列进 `stale`，并给出 `age_s`。读状态要看 `stale` 和 `age_s`，不能只看 `reason`。
+- 原因：`loc_trust` 只在有输入时重判，雷达断了它就不再发新状态，停在最后的 "ok"。
+- 不会动车：`cmd_gate` 按自己的单调钟计状态的年龄（`stale_status_s` 0.5），超时就输出零。
