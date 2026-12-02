@@ -58,9 +58,16 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 # level -> test group, a function (repo, robot, site, work) -> [CheckResult]; None: not implemented yet. L1 needs
 # vcan0 and dora, L2 dora and the Studio bridge build ($STUDIO_BRIDGE_DIR) with TCP 7452 and UDP 19997 free
 # (chassis_suite / sim_suite: environment problems are EnvError, exit 2).
+def run_level1(repo, robot, site, work):
+    """L1: the chassis contract on the double (chassis_suite), then L1-loc when the localization module has replay:
+    (loc_suite; nav modules P2)."""
+    from conflib.loc_suite import run_loc
+    return run_chassis(repo, robot, site, work) + run_loc(repo, robot, site, work)
+
+
 GROUPS = {
     0: run_static,
-    1: run_chassis,
+    1: run_level1,
     2: run_sim,
 }
 LEVEL_CHOICES = (0, 1, 2, 4)

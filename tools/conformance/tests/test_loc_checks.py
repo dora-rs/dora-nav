@@ -42,3 +42,85 @@ def test_loc_in_loop_needs_every_goal_and_a_trusted_moment():
     none = judge_loc_in_loop({}, [0])
     assert none.result == "FAIL" and "test_goals" in none.evidence
 
+
+# --- L1-loc (loc.*): judge_loc over a recording of the module's outputs ---
+
+import json  # noqa: E402
+
+from conflib.loc_checks import judge_loc  # noqa: E402
+
+
+def _pose(x):
+    return json.dumps({"header": {"timestamp": 0.0}, "pose": {"position": {"x": x, "y": 0.0, "z": 0.0},
+                                                              "orientation": {"x": 0, "y": 0, "z": 0, "w": 1}}}).encode()
+
+
+def _rec(t, name, msg):
+    return (round(t, 6), name, msg if isinstance(msg, bytes) else json.dumps(msg).encode())
+
+
+def _healthy(t0=0.0, t1=20.0, hz=10.0, gap_at=None, track_at=2.0, reloc_at=None):
+    """A module answering at hz from t0 to t1: TRACKING (trust 0) from track_at, RELOCALIZING again at reloc_at for 1 s."""
+    out, t = [], t0
+    while t <= t1 + 1e-9:
+        if gap_at is None or not gap_at <= t < gap_at + 0.4:
+            st = "TRACKING" if t >= track_at else "CONVERGING"
+            if reloc_at is not None and reloc_at <= t < reloc_at + 1.0:
+                st = "RELOCALIZING"
+            out += [_rec(t, "pose", _pose(0.1 * t)), _rec(t, "trust", {"timestamp": t, "status": 0 if st == "TRACKING" else 2,
+                                                                        "reason": "r"}),
+                    _rec(t, "state", {"timestamp": t, "state": st, "reason": "r"})]
+        t = round(t + 1.0 / hz, 6)
+    return out
+
+
+TRUTH20 = [(0.1 * i, 0.01 * i, 0.0, 0.0) for i in range(0, 201)]    # x = 0.1 t
+PLAN = [1.0, 10.0]                                                     # the two initialposes
+
+
+def _by(results):
+    return {r.id: r.result for r in results}
+
+
+def test_l1loc_all_pass_on_a_healthy_module():
+    r = _by(judge_loc(_healthy(reloc_at=10.5), TRUTH20, PLAN, (0.0, 20.0)))
+    assert r == {k: "PASS" for k in ("loc.pose_rate", "loc.trust_rate", "loc.state_rate", "loc.formats", "loc.converges",
+                                     "loc.accuracy", "loc.initialpose", "loc.lost")}
+
+
+def test_rates_pass_at_10hz_and_fail_with_a_0_4s_gap():
+    r = _by(judge_loc(_healthy(gap_at=5.0, reloc_at=10.5), TRUTH20, PLAN, (0.0, 20.0)))
+    assert r["loc.pose_rate"] == r["loc.trust_rate"] == "FAIL" and r["loc.state_rate"] == "PASS"
+
+
+def test_formats_fail_on_a_bad_message():
+    recs = _healthy(reloc_at=10.5) + [_rec(3.05, "trust", b"not json"), _rec(3.06, "state", {"timestamp": 1, "state": "LOST",
+                                                                                              "reason": "x"})]
+    res = {x.id: x for x in judge_loc(recs, TRUTH20, PLAN, (0.0, 20.0))}
+    assert res["loc.formats"].result == "FAIL" and "LOST" in res["loc.formats"].evidence
+
+
+def test_converges_within_10s_and_fails_after():
+    assert _by(judge_loc(_healthy(track_at=10.9, reloc_at=12.0), TRUTH20, PLAN, (0.0, 20.0)))["loc.converges"] == "PASS"
+    assert _by(judge_loc(_healthy(track_at=11.5, reloc_at=12.0), TRUTH20, PLAN, (0.0, 20.0)))["loc.converges"] == "FAIL"
+
+
+def test_initialpose_needs_relocalizing_or_converging_within_5s():
+    assert _by(judge_loc(_healthy(reloc_at=14.9), TRUTH20, PLAN, (0.0, 20.0)))["loc.initialpose"] == "PASS"
+    assert _by(judge_loc(_healthy(reloc_at=15.5), TRUTH20, PLAN, (0.0, 20.0)))["loc.initialpose"] == "FAIL"
+
+
+def test_lost_trust_0_after_the_scans_stop_is_fail_silence_is_pass():
+    assert _by(judge_loc(_healthy(t1=17.0, reloc_at=10.5), TRUTH20, PLAN, (0.0, 17.0)))["loc.lost"] == "PASS"   # silent
+    assert _by(judge_loc(_healthy(reloc_at=10.5), TRUTH20, PLAN, (0.0, 17.0)))["loc.lost"] == "FAIL"   # trusted 3 s on
+
+
+def test_accuracy_only_while_tracking():
+    recs = _healthy(reloc_at=10.5)
+    recs += [_rec(10.55, "pose", _pose(9.0))]              # way off, but while RELOCALIZING: not judged
+    assert _by(judge_loc(recs, TRUTH20, PLAN, (0.0, 20.0)))["loc.accuracy"] == "PASS"
+
+
+def test_accuracy_without_truth_is_skip():
+    res = {x.id: x for x in judge_loc(_healthy(reloc_at=10.5), [], PLAN, (0.0, 20.0))}
+    assert res["loc.accuracy"].result == "SKIP" and "truth" in res["loc.accuracy"].evidence

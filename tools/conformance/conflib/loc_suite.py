@@ -1,0 +1,156 @@
+"""L1-loc (spec 11.2, docs/LOCALIZATION_CONTRACT.md; nav modules P2): a recorded sensor stream replayed into the
+robot's localization module alone, its outputs judged against the localization contract (loc_checks.judge_loc).
+
+The module runs only when its description has replay: {dataset: <file>}: the file relative to the module's package
+(or the tree), else $NAV_DATASETS/<its basename>. The dataset is a navrec v1 recording (navrec.py) with the port
+scan (scan.sensor/v1), optionally odom (odom.wheel/v2) and truth (pose.map_base/v1); make_dataset.py makes one in the
+simulator. The dataflow conf-<robot_id>-l1loc: replay (the recording, live stamps), the module (assemble_sim.
+expand_module: sensor.lidar2d.scan, chassis.odom, sim.truth from the replay, task.initialpose from loc_driver),
+loc_driver (an initial pose 0.5 s into the data and one at its middle, each the truth there, or the site's start pose
+without truth) and a recorder of everything the judgement needs (<work>/l1loc/l1loc_rec.navrec). A missing or wrong
+dataset is an EnvError (exit 2), not a FAIL."""
+import json
+import math
+import os
+import time
+
+import yaml
+
+from conflib import dora_util
+from conflib.loc_checks import judge_loc
+from conflib.report import EnvError
+
+CONF_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NODES = os.path.join(CONF_DIR, "nodes")
+DELAY_S = 3.0          # the replay waits this long: the module under test starts
+TAIL_S = 3.0           # after the last record: loc.lost looks at what the module says once the scans stop
+TYPES = {"scan": "scan.sensor/v1", "odom": "odom.wheel/v2", "truth": "pose.map_base/v1"}
+
+
+def dataset_path(loc):
+    """The dataset file of module loc's replay: (path or None, the places looked)."""
+    rel = (loc.get("replay") or {}).get("dataset")
+    if not rel:
+        return None, []
+    places = [os.path.join(loc.get("_root") or "", rel)]
+    if os.environ.get("NAV_DATASETS"):
+        places.append(os.path.join(os.environ["NAV_DATASETS"], os.path.basename(rel)))
+    return next((p for p in places if os.path.isfile(p)), None), places
+
+
+def read_dataset(path):
+    """(records, {port: type}) of a navrec dataset with a scan port; EnvError naming what is wrong (Review Focus 3)."""
+    from navrec import read_records
+    try:
+        meta, recs = read_records(path)
+    except (OSError, ValueError) as e:
+        raise EnvError("L1-loc: %s is not a navrec v1 recording: %s" % (path, e))
+    ports = dict(meta.get("ports") or {})
+    if "scan" not in ports or not any(r.name == "scan" for r in recs):
+        raise EnvError("L1-loc: %s has no port scan (ports: %s); the module needs scan.sensor/v1 scans"
+                       % (path, ", ".join(sorted(ports)) or "none"))
+    for port, want in TYPES.items():
+        if port in ports and ports[port] not in (None, want):
+            raise EnvError("L1-loc: %s: port %s is %s, expected %s" % (path, port, ports[port], want))
+    return recs, {p: TYPES[p] for p in TYPES if p in ports}
+
+
+def _pose_of(rec):
+    m = json.loads(bytes(rec.data).decode())
+    q = m["pose"]["orientation"]
+    return [m["pose"]["position"]["x"], m["pose"]["position"]["y"], 2 * math.atan2(q["z"], q["w"])]
+
+
+def driver_plan(recs, site):
+    """The two initial poses (times after loc_driver's start = the replay's start + DELAY_S): 0.5 s into the data and
+    at its middle, each the recorded truth there (the site's start pose without truth)."""
+    t0, t1 = recs[0].t, recs[-1].t
+    truth = [r for r in recs if r.name == "truth"]
+
+    def pose_near(t):
+        if not truth:
+            sp = site["start_pose"]
+            return [sp["x"], sp["y"], math.radians(sp["yaw_deg"])]
+        return _pose_of(min(truth, key=lambda r: abs(r.t - t)))
+    a, b = t0 + 0.5, (t0 + t1) / 2
+    return [{"t": DELAY_S + (a - t0), "pose": pose_near(a)}, {"t": DELAY_S + (b - t0), "pose": pose_near(b)}]
+
+
+def l1loc_dataflow(layout, robot, site, loc, dataset, ports, plan, work, core, gen):
+    from profile_lib.assemble_sim import expand_module
+    from profile_lib.wiring import Port
+    table = {"task.initialpose": Port("loc_driver/initialpose", "initialpose/v1", "loc_driver"),
+             "sensor.lidar2d.scan": Port("replay/scan", TYPES["scan"], "replay")}
+    if "odom" in ports:
+        table["chassis.odom"] = Port("replay/odom", TYPES["odom"], "replay")
+    if "truth" in ports:
+        table["sim.truth"] = Port("replay/truth", TYPES["truth"], "replay")
+    mod = expand_module(layout, robot, loc, table, gen, "nav", core)
+    prov = loc["provides"]
+    rec_in = {"pose": prov["localization.pose"]["from"], "trust": prov["localization.trust"]["from"],
+              "state": prov["localization.state"]["from"], "scan": "replay/scan", "initialpose": "loc_driver/initialpose"}
+    if "truth" in ports:
+        rec_in["truth"] = "replay/truth"
+    nodes = [{"id": "replay", "path": os.path.join(NODES, "replay.py"),
+              "env": {"NAVREC_IN": dataset, "NAVREC_DELAY_S": str(DELAY_S), "NAVREC_TYPES": json.dumps(ports)},
+              "inputs": {"tick": "dora/timer/millis/5"}, "outputs": sorted(ports) + ["done"]}] + mod + [
+        {"id": "loc_driver", "path": os.path.join(NODES, "loc_driver.py"), "env": {"LOC_DRIVER_PLAN": json.dumps(plan)},
+         "inputs": {"tick": "dora/timer/millis/50"}, "outputs": ["initialpose"]},
+        {"id": "l1loc_rec", "path": os.path.join(NODES, "recorder.py"),
+         "env": {"NAVREC_OUT": os.path.join(work, "l1loc_rec.navrec"),
+                 "NAVREC_TYPES": json.dumps({"pose": "pose.map_base/v1", "trust": "loc.trust/v1", "state": "loc.state/v1",
+                                             "scan": TYPES["scan"], "initialpose": "initialpose/v1",
+                                             "truth": TYPES["truth"]})},
+         "inputs": rec_in}]
+    return {"nodes": nodes}
+
+
+def judge_recording(path):
+    """judge_loc over the run's recording: the module's outputs, the scan window, the initial poses, the truth."""
+    from navrec import read_records
+    _, recs = read_records(path)
+    outs = [(r.t, r.name, r.data) for r in recs if r.name in ("pose", "trust", "state")]
+    scans = [r.t for r in recs if r.name == "scan"]
+    plan = [r.t for r in recs if r.name == "initialpose"]
+    truth = [(r.t, *_pose_of(r)) for r in recs if r.name == "truth"]
+    if not scans:
+        raise EnvError("L1-loc: no scan reached the module in %s (did the replay run?)" % path)
+    return judge_loc(outs, truth, plan, (scans[0], scans[-1]))
+
+
+def run_loc(repo, robot, site, work):
+    """The loc.* results (level 1) of the robot's localization module, [] when its description has no replay:."""
+    from profile_lib.assemble import plan as make_plan
+    from profile_lib.layout import as_layout
+    from render import load_profiles
+    from conflib.sim_suite import _profile
+    layout = as_layout(repo)
+    robot_d, site_d = load_profiles(layout, robot, site)
+    loc = dict(make_plan(robot_d, layout, "nav").chosen).get("localization")
+    if loc is None or not loc.get("replay"):
+        return []
+    path, places = dataset_path(loc)
+    if path is None:
+        raise EnvError("L1-loc: the dataset %s of module %s is not there (looked in %s); make one with "
+                       "tools/conformance/make_dataset.py" % (loc["replay"].get("dataset"), loc["module"], ", ".join(places)))
+    recs, ports = read_dataset(path)
+    wd = os.path.join(os.path.abspath(str(work)), "l1loc")
+    os.makedirs(wd, exist_ok=True)
+    _profile(layout, robot, site, wd)                       # the module's config in <wd>/gen
+    core = os.path.abspath(os.path.expanduser(os.environ.get("DORA_NAV") or layout.core))
+    rec_path = os.path.join(wd, "l1loc_rec.navrec")
+    if os.path.exists(rec_path):
+        os.remove(rec_path)
+    flow = l1loc_dataflow(layout, robot_d, site_d, loc, os.path.abspath(path), ports, driver_plan(recs, site_d), wd, core,
+                          os.path.join(wd, "gen"))
+    yml = os.path.join(wd, "conf_l1loc.yml")
+    with open(yml, "w") as f:
+        f.write("# conformance L1-loc (tools/conformance/conflib/loc_suite.py); generated, do not edit\n")
+        yaml.safe_dump(flow, f, sort_keys=False, default_flow_style=False)
+    name = "conf-%s-l1loc" % robot_d["robot_id"]
+    dora_util.start(yml, name, wd)
+    try:
+        time.sleep(DELAY_S + (recs[-1].t - recs[0].t) + TAIL_S)
+    finally:
+        dora_util.stop(name)
+    return judge_recording(rec_path)
