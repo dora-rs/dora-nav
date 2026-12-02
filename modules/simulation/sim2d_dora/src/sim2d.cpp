@@ -123,6 +123,17 @@ bool loadSimConfig(const std::string& path, SimConfig& c, std::string& err) {
         return false;
       }
     }
+    if (j.contains("odom")) {
+      const auto& a = j["odom"];
+      if (!known(a, "odom", {"w_gain", "sigma_v", "sigma_w", "seed"})) return false;
+      auto& o = c.odom;
+      o.enabled = true;
+      o.w_gain = a.value("w_gain", o.w_gain); o.sigma_v = a.value("sigma_v", o.sigma_v);
+      o.sigma_w = a.value("sigma_w", o.sigma_w); o.seed = a.value("seed", o.seed);
+      if (!(o.w_gain > 0 && o.sigma_v >= 0 && o.sigma_w >= 0)) {
+        err = path + ": odom: needs w_gain > 0 and sigma_v, sigma_w >= 0"; return false;
+      }
+    }
     if (j.contains("self_points")) {
       const auto& a = j["self_points"];
       if (!known(a, "self_points", {"points", "dropout"})) return false;
@@ -319,6 +330,22 @@ LaserScan Sim2D::scan(double t) const {
     pts.insert(pts.end(), {static_cast<float>(b[0]), static_cast<float>(b[1]), 0.3f, 0.0f});
   }
   return nav_costmap::cloudToScan(t, pts.data(), pts.size() / 4, p);
+}
+
+WheelOdom::WheelOdom(OdomConfig cfg) : cfg_(cfg), rng_(cfg.seed) {}
+
+void WheelOdom::step(double dt, double v_true, double w_true) {
+  v_ = v_true + cfg_.sigma_v * n01_(rng_);
+  w_ = cfg_.w_gain * w_true + cfg_.sigma_w * n01_(rng_);
+  if (dt <= 0) return;
+  if (std::fabs(w_) < 1e-9) {
+    pose_.x += v_ * dt * std::cos(pose_.yaw); pose_.y += v_ * dt * std::sin(pose_.yaw);
+  } else {  // exact arc
+    const double y1 = pose_.yaw + w_ * dt;
+    pose_.x += v_ / w_ * (std::sin(y1) - std::sin(pose_.yaw));
+    pose_.y -= v_ / w_ * (std::cos(y1) - std::cos(pose_.yaw));
+    pose_.yaw = std::atan2(std::sin(y1), std::cos(y1));
+  }
 }
 
 SensorScan Sim2D::scanSensor(double stamp_mono, double scan_time) const {

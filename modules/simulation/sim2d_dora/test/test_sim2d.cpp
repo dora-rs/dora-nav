@@ -1,6 +1,7 @@
 // Sim2D: unicycle kinematics, command timeout, grid ray-cast scan (binned like cloud_to_scan, base frame), collision
 // counting against the world = map occupied cells - clear polygons + active boxes.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -561,4 +562,64 @@ TEST(SimConfig, BadScanSensorIsAnError) {
   EXPECT_FALSE(load(R"({"mount":[0,0,0],"range_min":2,"range_max":1})", err)); EXPECT_NE(err.find("scan_sensor"), std::string::npos) << err;
   EXPECT_FALSE(load(R"({"mount":[0,0,0],"period_ticks":0})", err)); EXPECT_NE(err.find("scan_sensor"), std::string::npos) << err;
   EXPECT_FALSE(load(R"({"n":360})", err)); EXPECT_NE(err.find("scan_sensor.mount"), std::string::npos) << err;
+}
+
+// --- nav modules P2: wheel odometry (odom.wheel/v2), the monotonic clock of the new outputs ---
+TEST(WheelOdom, IdealFollowsTheTruth) {
+  Sim2D s(cfg(), freeMap());
+  WheelOdom o(OdomConfig{true, 1.0, 0.0, 0.0, 1});
+  double last = 0.0;
+  for (double t = 0.0; t <= 6.0 + 1e-9; t += 0.05) {
+    s.setCmd(t, t < 3.0 ? 0.3 : 0.2, t < 3.0 ? 0.0 : 0.4);
+    s.step(t);
+    o.step(t - last, s.v(), s.w());
+    last = t;
+  }
+  // the sim integrates the speed of each step; the odometry integrates the same (v, w) over the same dt
+  EXPECT_NEAR(o.pose().x, s.pose().x, 1e-9); EXPECT_NEAR(o.pose().y, s.pose().y, 1e-9);
+  EXPECT_NEAR(o.pose().yaw, s.pose().yaw, 1e-9);
+}
+
+TEST(WheelOdom, WGainScalesTheTurning) {
+  WheelOdom o(OdomConfig{true, 1.136, 0.0, 0.0, 1});
+  for (int i = 0; i < 100; ++i) o.step(0.05, 0.0, (M_PI / 2) / 5.0);   // 90 deg in place over 5 s
+  EXPECT_NEAR(o.pose().yaw * 180 / M_PI, 102.24, 0.1);
+  EXPECT_NEAR(o.w(), 1.136 * (M_PI / 2) / 5.0, 1e-12);
+}
+
+TEST(WheelOdom, NoiseIsSeeded) {
+  auto run = [](unsigned seed) {
+    WheelOdom o(OdomConfig{true, 1.0, 0.02, 0.01, seed});
+    for (int i = 0; i < 200; ++i) o.step(0.05, 0.3, 0.2);
+    return o.pose();
+  };
+  const auto a = run(5), b = run(5), c = run(6);
+  EXPECT_DOUBLE_EQ(a.x, b.x); EXPECT_DOUBLE_EQ(a.yaw, b.yaw);
+  EXPECT_NE(a.x, c.x);
+}
+
+TEST(SimConfig, LoadsOdomAndRejectsBadOdom) {
+  SimConfig c; std::string err;
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_odom_test.json", std::string("{") + kFp +
+      R"(,"odom":{"w_gain":1.136,"sigma_v":0.01,"sigma_w":0.02,"seed":9}})"), c, err)) << err;
+  EXPECT_TRUE(c.odom.enabled); EXPECT_DOUBLE_EQ(c.odom.w_gain, 1.136);
+  EXPECT_DOUBLE_EQ(c.odom.sigma_v, 0.01); EXPECT_DOUBLE_EQ(c.odom.sigma_w, 0.02); EXPECT_EQ(c.odom.seed, 9u);
+  SimConfig d;
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_odom_test2.json", std::string("{") + kFp + "}"), d, err)) << err;
+  EXPECT_FALSE(d.odom.enabled);
+  auto bad = [&](const char* g) {
+    SimConfig e;
+    return !loadSimConfig(writeTmp("sim2d_badodom_test.json", std::string("{") + kFp + ",\"odom\":" + g + "}"), e, err) &&
+           err.find("odom") != std::string::npos;
+  };
+  EXPECT_TRUE(bad(R"({"gain":1.1})")) << err;
+  EXPECT_TRUE(bad(R"({"w_gain":0})")) << err;
+  EXPECT_TRUE(bad(R"({"sigma_v":-0.1})")) << err;
+}
+
+TEST(Sim2DScanSensor, StampIsTheMonotonicClock) {   // Review Focus 5: absolute CLOCK_MONOTONIC, not since process start
+  const double m = monoNow();
+  const double ref = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  EXPECT_LT(std::fabs(m - ref), 1.0);
+  EXPECT_GT(m, 5.0);   // the system has been up > 5 s; a clock counted from the process start reads < 1 s here
 }

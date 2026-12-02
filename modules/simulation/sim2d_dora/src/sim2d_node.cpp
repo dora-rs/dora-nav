@@ -8,6 +8,11 @@
 //   outputs: map_base  Odometry JSON as pose_fuser (frame map, child base_footprint, twist v / w), every tick
 //            scan      LaserScan binary (nav_costmap), every 2nd tick
 //            sim_state {"timestamp","x","y","yaw","v","w","collisions","clearance","min_clearance"}, every tick
+//            scan_sensor  scan.sensor/v1 (sim2d.h SensorScan, stamp = CLOCK_MONOTONIC of the first ray), every
+//                         scan_sensor.period_ticks ticks -- only with the config group scan_sensor (nav modules P2)
+//            odom      odom.wheel/v2 JSON (frame wheel_odom -> wheel_base_footprint, header.stamp_mono), every tick --
+//                         only with the config group odom
+//            Without either group the outputs are exactly as before.
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -62,9 +67,20 @@ int main(int argc, char** argv) {
   if (!cfg.self_points.points.empty())
     std::cout << "[sim2d] self points: " << cfg.self_points.points.size() << " body points in the scan, dropout "
               << cfg.self_points.dropout << std::endl;
+  if (cfg.scan_sensor.enabled) {
+    const auto& m = cfg.scan_sensor;
+    std::cout << "[sim2d] scan_sensor: mount (" << m.mount[0] << ", " << m.mount[1] << ", " << m.mount[2] * 180 / M_PI
+              << " deg), " << m.n << " rays, " << m.range_min << "-" << m.range_max << " m, every " << m.period_ticks
+              << " ticks, noise " << m.noise_sigma << " m" << std::endl;
+  }
+  if (cfg.odom.enabled)
+    std::cout << "[sim2d] odom: w_gain " << cfg.odom.w_gain << ", sigma v " << cfg.odom.sigma_v << " m/s, w "
+              << cfg.odom.sigma_w << " rad/s, seed " << cfg.odom.seed << std::endl;
   if (!cfg.scan.self_filter.empty())
     std::cout << "[sim2d] scan self-filter: polygon of " << cfg.scan.self_filter.size() << " vertices" << std::endl;
   Sim2D sim(cfg, map);
+  WheelOdom wheel(cfg.odom);
+  double odom_last_t = -1;
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[sim2d] no dora context\n"; return 1; }
   const auto t0 = std::chrono::steady_clock::now();
@@ -94,6 +110,21 @@ int main(int argc, char** argv) {
                                              {"orientation", {{"x", 0.0}, {"y", 0.0}, {"z", std::sin(p.yaw / 2)}, {"w", std::cos(p.yaw / 2)}}}}},
                                    {"twist", {{"linear", {{"x", sim.v()}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", sim.w()}}}}}}.dump());
         if (seq % 2 == 0) send(ctx, "scan", nav_costmap::serializeScan(sim.scan(t)));
+        if (cfg.scan_sensor.enabled && seq % static_cast<unsigned long>(cfg.scan_sensor.period_ticks) == 0) {
+          const double scan_time = cfg.scan_sensor.period_ticks * cfg.dt;
+          send(ctx, "scan_sensor", serializeScanSensor(sim.scanSensor(monoNow() - scan_time, scan_time)));
+        }
+        if (cfg.odom.enabled) {
+          wheel.step(odom_last_t < 0 ? 0.0 : t - odom_last_t, sim.v(), sim.w());
+          odom_last_t = t;
+          const auto o = wheel.pose();
+          send(ctx, "odom", json{{"header", {{"timestamp", t}, {"seq", seq}, {"frame_id", "wheel_odom"},
+                                             {"child_frame_id", "wheel_base_footprint"}, {"stamp_mono", monoNow()}}},
+                                 {"pose", {{"position", {{"x", o.x}, {"y", o.y}, {"z", 0.0}}},
+                                           {"orientation", {{"x", 0.0}, {"y", 0.0}, {"z", std::sin(o.yaw / 2)}, {"w", std::cos(o.yaw / 2)}}}}},
+                                 {"twist", {{"linear", {{"x", wheel.v()}, {"y", 0.0}, {"z", 0.0}}},
+                                            {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", wheel.w()}}}}}}.dump());
+        }
         send(ctx, "sim_state", json{{"timestamp", t}, {"x", truth.x}, {"y", truth.y}, {"yaw", truth.yaw}, {"v", sim.v()}, {"w", sim.w()},
                                     {"collisions", sim.collisions()}, {"clearance", sim.clearance()}, {"min_clearance", sim.minClearance()}}.dump());
         if (sim.collisions() != last_coll) {
