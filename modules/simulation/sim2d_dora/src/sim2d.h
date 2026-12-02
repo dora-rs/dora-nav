@@ -23,6 +23,26 @@ namespace sim2d_dora {
 // robot (base_footprint) comes closer than trigger_dist to its centre (a box that "appears" in front of the robot)
 struct Box { double x = 0, y = 0, w = 0, h = 0, yaw = 0, t_on = 0, t_off = 1e18, trigger_dist = 0; };
 
+struct ScanSensorConfig {
+  bool enabled = false;                      // the JSON group "scan_sensor" is there
+  std::array<double, 3> mount{0, 0, 0};      // x, y (m), yaw (rad) in base_footprint
+  int n = 720;
+  double range_min = 0.15, range_max = 12.0, noise_sigma = 0.0;
+  int period_ticks = 2;
+};
+
+// One revolution of a 2D lidar in the sensor frame (scan.sensor/v1): ray i at angle_min + i * angle_increment, counter-
+// clockwise from the sensor's +x, taken at stamp + i * time_increment (CLOCK_MONOTONIC s); no return = +inf.
+struct SensorScan {
+  double stamp = 0, scan_time = 0;
+  float angle_min = 0, angle_increment = 0, time_increment = 0, range_min = 0, range_max = 0;
+  std::vector<float> ranges;
+};
+
+// scan.sensor/v1, little-endian: f64 stamp, f64 scan_time, f32 angle_min, f32 angle_increment, f32 time_increment,
+// f32 range_min, f32 range_max, u32 n, n x f32 ranges (40 + 4 n bytes)
+std::string serializeScanSensor(const SensorScan& s);
+
 struct SimConfig {
   std::string map_yaml;
   std::vector<std::vector<std::array<double, 2>>> clear_polygons;  // world frame; cells overlapping them are removed
@@ -65,6 +85,11 @@ struct SimConfig {
     std::vector<std::array<double, 2>> points;
     double dropout = 0;
   } self_points;
+  // scan_sensor (nav modules P2, optional): a 2D lidar in its own frame, scan.sensor/v1 (docs/SENSOR_CONTRACT.md), for
+  // a localization module that runs in the loop. mount: x, y (m) and yaw (rad) of the sensor in base_footprint (the
+  // profile's lidar2d instance); n rays over 360 deg from -pi, range_min / range_max (outside: +inf), Gaussian
+  // range noise noise_sigma (own generator, seed pose_error.seed + 7), one scan every period_ticks ticks.
+  ScanSensorConfig scan_sensor;
 };
 
 // JSON: {"map_yaml", "start":[x,y,yaw_deg], "footprint":[[x,y]..], "sensor_xy":[x,y], "cmd_timeout_s", "dt",
@@ -78,6 +103,8 @@ struct SimConfig {
 //        an unknown key, a negative value, v_gain <= 0 or tau_s <= 0 is a load error),
 //        "self_points":{"points":[[x,y]..] (required, >= 1), "dropout": 0 <= p < 1} (optional; unknown key = error)}
 //        "scan" also takes "self_filter":[[x,y]..] (>= 3 vertices; the polygon cloud_to_scan drops points in)
+//        "scan_sensor":{"mount":[x,y,yaw_deg] (required), "n", "range_min", "range_max", "noise_sigma", "period_ticks"}
+//        (optional: present = enabled; unknown key, n < 1, range_min >= range_max or period_ticks < 1 = error)
 bool loadSimConfig(const std::string& path, SimConfig& out, std::string& err);
 
 class Sim2D {
@@ -91,6 +118,9 @@ class Sim2D {
   double v() const { return v_; }
   double w() const { return w_; }
   nav_costmap::LaserScan scan(double t) const;
+  // the scan_sensor ray-cast at the current pose (every ray at this pose: the sim has no motion within a revolution);
+  // stamp_mono: the first ray's time, scan_time: the revolution's length
+  SensorScan scanSensor(double stamp_mono, double scan_time) const;
   int collisions() const { return collisions_; }
   double minClearance() const { return min_clearance_; }  // running minimum over all steps
   double clearance() const { return clearance_; }         // at the last step
@@ -111,6 +141,7 @@ class Sim2D {
   std::mt19937 rng_;
   std::normal_distribution<double> n01_{0.0, 1.0};
   mutable std::mt19937 self_rng_;  // self_points dropout (scan() is const)
+  mutable std::mt19937 sensor_rng_;  // scan_sensor range noise (scanSensor() is const)
   int collisions_ = 0;
   double min_clearance_ = 1e9, clearance_ = 1e9;
   std::vector<bool> box_on_, triggered_;

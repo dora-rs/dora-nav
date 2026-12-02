@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <cstring>
 #include <initializer_list>
+#include <limits>
 
 #include <nlohmann/json.hpp>
 
@@ -105,6 +107,22 @@ bool loadSimConfig(const std::string& path, SimConfig& c, std::string& err) {
         err = path + ": pose_error: values must be >= 0 and tau_s > 0"; return false;
       }
     }
+    if (j.contains("scan_sensor")) {
+      const auto& a = j["scan_sensor"];
+      if (!known(a, "scan_sensor", {"mount", "n", "range_min", "range_max", "noise_sigma", "period_ticks"})) return false;
+      if (!a.contains("mount") || !a["mount"].is_array() || a["mount"].size() != 3) {
+        err = path + ": scan_sensor.mount: expected [x, y, yaw_deg]"; return false;
+      }
+      auto& o = c.scan_sensor;
+      o.enabled = true;
+      o.mount = {a["mount"].at(0).get<double>(), a["mount"].at(1).get<double>(), a["mount"].at(2).get<double>() * kDeg};
+      o.n = a.value("n", o.n); o.range_min = a.value("range_min", o.range_min); o.range_max = a.value("range_max", o.range_max);
+      o.noise_sigma = a.value("noise_sigma", o.noise_sigma); o.period_ticks = a.value("period_ticks", o.period_ticks);
+      if (!(o.n >= 1 && o.range_min >= 0 && o.range_min < o.range_max && o.noise_sigma >= 0 && o.period_ticks >= 1)) {
+        err = path + ": scan_sensor: needs n >= 1, 0 <= range_min < range_max, noise_sigma >= 0, period_ticks >= 1";
+        return false;
+      }
+    }
     if (j.contains("self_points")) {
       const auto& a = j["self_points"];
       if (!known(a, "self_points", {"points", "dropout"})) return false;
@@ -129,7 +147,7 @@ bool SimConfig::PoseError::active() const { return white_xy > 0 || white_yaw > 0
 
 Sim2D::Sim2D(SimConfig cfg, const nav_costmap::OccupancyGrid& map)
     : cfg_(std::move(cfg)), grid_(map), fp_(cfg_.footprint), pose_(cfg_.start), rng_(cfg_.pose_error.seed),
-      self_rng_(cfg_.pose_error.seed ^ 0x5e1f0001u) {
+      self_rng_(cfg_.pose_error.seed ^ 0x5e1f0001u), sensor_rng_(cfg_.pose_error.seed + 7) {
   const size_t n = static_cast<size_t>(grid_.width) * grid_.height;
   static_.assign(n, 0); box_.assign(n, 0); box_on_.assign(cfg_.boxes.size(), false); triggered_.assign(cfg_.boxes.size(), false);
   std::vector<Footprint> clear;
@@ -301,6 +319,42 @@ LaserScan Sim2D::scan(double t) const {
     pts.insert(pts.end(), {static_cast<float>(b[0]), static_cast<float>(b[1]), 0.3f, 0.0f});
   }
   return nav_costmap::cloudToScan(t, pts.data(), pts.size() / 4, p);
+}
+
+SensorScan Sim2D::scanSensor(double stamp_mono, double scan_time) const {
+  const auto& m = cfg_.scan_sensor;
+  const double c = std::cos(pose_.yaw), s = std::sin(pose_.yaw), r = grid_.resolution;
+  const double sx = pose_.x + c * m.mount[0] - s * m.mount[1], sy = pose_.y + s * m.mount[0] + c * m.mount[1];
+  SensorScan out;
+  out.stamp = stamp_mono; out.scan_time = scan_time;
+  const double inc = 2 * M_PI / m.n;
+  out.angle_min = static_cast<float>(-M_PI); out.angle_increment = static_cast<float>(inc);
+  out.time_increment = static_cast<float>(scan_time / m.n);
+  out.range_min = static_cast<float>(m.range_min); out.range_max = static_cast<float>(m.range_max);
+  out.ranges.assign(static_cast<size_t>(m.n), std::numeric_limits<float>::infinity());
+  std::normal_distribution<double> noise(0.0, m.noise_sigma > 0 ? m.noise_sigma : 1.0);
+  for (int i = 0; i < m.n; ++i) {
+    const double a = pose_.yaw + m.mount[2] - M_PI + i * inc, dx = std::cos(a), dy = std::sin(a);
+    for (double d = 0.0; d <= m.range_max; d += r / 2) {
+      const double wx = sx + d * dx, wy = sy + d * dy;
+      if (!worldCell(static_cast<int>(std::floor((wx - grid_.origin_x) / r)), static_cast<int>(std::floor((wy - grid_.origin_y) / r)))) continue;
+      const double range = m.noise_sigma > 0 ? d + noise(sensor_rng_) : d;
+      if (range >= m.range_min && range <= m.range_max) out.ranges[static_cast<size_t>(i)] = static_cast<float>(range);
+      break;
+    }
+  }
+  return out;
+}
+
+std::string serializeScanSensor(const SensorScan& s) {
+  const uint32_t n = static_cast<uint32_t>(s.ranges.size());
+  std::string b(40 + 4 * static_cast<size_t>(n), '\0');
+  char* p = &b[0];
+  std::memcpy(p, &s.stamp, 8); std::memcpy(p + 8, &s.scan_time, 8);
+  const float f[5] = {s.angle_min, s.angle_increment, s.time_increment, s.range_min, s.range_max};
+  std::memcpy(p + 16, f, 20); std::memcpy(p + 36, &n, 4);
+  if (n) std::memcpy(p + 40, s.ranges.data(), 4 * static_cast<size_t>(n));
+  return b;
 }
 
 }  // namespace sim2d_dora
