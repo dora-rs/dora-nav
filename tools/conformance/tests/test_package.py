@@ -46,7 +46,8 @@ def test_cli_check_level0_writes_into_the_workspace(tmp_path):
     report = json.load(open(os.path.join(ws, "conformance", "pkgbot", "report.json")))
     meta = report["meta"]
     assert meta["package"] == pkg and meta["workspace"] == ws and meta["repo"] == REPO
-    assert "package_provenance" in meta                      # None here: the test package is no git work tree
+    prov = meta["packages_provenance"]                       # one entry per package; no git head: not a work tree
+    assert [(p["package"], p["path"], p["git_head"]) for p in prov] == [("test-pkg", pkg, None)]
 
 
 def test_cli_check_package_needs_a_workspace(tmp_path):

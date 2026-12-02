@@ -1361,3 +1361,18 @@ def test_step_reads_the_robots_log_root(tmp_path, robot, monkeypatch):
     hunter.mkdir(parents=True)
     os.symlink(str(tmp_path / "dora_logs"), str(hunter / "dora_logs"))   # the fake robot's run, under hunter_nav
     assert L(tmp_path, "preflight", "--robot", "hunter_se") == 0
+
+
+def test_every_logger_name_live_reads_is_in_l4_logger_reads():
+    """One source of truth: the literal input names passed to last() / rows_since() / _command_step() in live.py are
+    exactly live.L4_LOGGER_READS + L4_ACKERMANN_READS (the assembled dataflows are checked against it by apps/common/test_viz_overlay.py)."""
+    import ast
+    tree = ast.parse(open(live.__file__).read())
+    names = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+            idx = {"last": 1, "rows_since": 1, "_command_step": 3}.get(n.func.id)
+            if idx is not None and len(n.args) > idx and isinstance(n.args[idx], ast.Constant):
+                names.add(n.args[idx].value)
+    assert names == set(live.L4_LOGGER_READS) | set(live.L4_ACKERMANN_READS)
+    assert set(live.L4_LOCALIZATION_READS) <= set(live.L4_LOGGER_READS)

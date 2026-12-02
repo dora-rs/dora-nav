@@ -1,0 +1,40 @@
+# Global planner for ackermann robots (Hybrid A*). The node id stays astar_planner (the planner's node id in every
+# dataflow); the binary is render_configs._PLANNERS['ackermann'].
+module: hybrid_astar
+role: path_source
+flows: [nav]
+provides:
+  path_source.path: {from: astar_planner/path, type: path/v1}
+  viz.costmap: {from: astar_planner/costmap, type: grid.costmap/v1}
+  path_source.plan_info: {from: astar_planner/plan_info, type: plan_info/v1}   # Ackermann only: its output's when
+nodes:
+  - id: astar_planner
+    path: ../../build/modules/planner/global_planner/hybrid_astar_dora/hybrid_astar_dora_node
+    args: "@GEN@/hybrid_astar.json"
+    inputs:
+      pose: {port: localization.pose, accepts: [pose.map_base/v1]}
+      goal: {port: task.goal, accepts: [goal/v1]}
+      cancel: {port: gate.cancel, accepts: [gate.cancel/v1]}
+      goal_status: {port: tracker.goal_status, accepts: [goal_status/v1]}
+      scan: {port: obstacle.scan, accepts: [scan.base/v1]}
+      tick: dora/timer/millis/100
+      # the tracker's replan request (at a cusp, at the goal); the planner runs without one
+      replan: {port: tracker.replan, accepts: [replan_request/v1], optional: true, when: {kinematics: [ackermann]}}
+    outputs:
+      - path
+      - costmap
+      - {name: plan_info, when: {kinematics: [ackermann]}}    # one per plan: the black box, live's goal time limit
+config:
+  hybrid_astar:
+    node: astar_planner
+    gen: hybrid_astar.json
+    default: modules/planner/global_planner/hybrid_astar_dora/config/hybrid_astar_default.json
+    derive:
+      - grid_yaml: {key: [map_yaml]}
+      - footprint_plan_zone: {key: [footprint]}
+      # the start escape (src/hybrid_planner.h): a start whose planning footprint is in the planning margin but whose
+      # stop zone -- this polygon, the footprint grown by base.stop_zone_margin -- is clear is still planned from,
+      # leaving the margin within start_escape_m (tunable in modules.hybrid_astar)
+      - footprint_stop_zone: {key: [start_escape_footprint]}
+      - min_turning_radius: {key: [minimum_turning_radius]}
+      - allow_reverse: {key: [allow_reverse]}

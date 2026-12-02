@@ -132,6 +132,58 @@ def test_strip_self_filter(tmp_path):
     assert sim == {"scan": {"z_min": 0.1}}
 
 
+def _rendered(tmp_path, monkeypatch, robot, site):
+    """The configs-only render run_scenario works on (sim_suite._profile, render.py: the assembler since nav modules
+    P1b), in <tmp_path>/gen; the sites' maps live on the robots, so their existence is not checked here."""
+    import json
+    from conflib import sim_suite
+    monkeypatch.setattr(sim_suite, "_map_exists", lambda path: True)
+    ss._profile(REPO, robot, site, str(tmp_path))
+    gen = tmp_path / "gen"
+    return gen, (lambda name: json.loads((gen / name).read_text()) if (gen / name).exists() else None)
+
+
+def test_no_self_filter_and_no_start_escape_on_the_assembled_render(tmp_path, monkeypatch):
+    # --no-self-filter / --no-start-escape on the Hunter's real render: both are there, and each flag takes its own out
+    gen, read = _rendered(tmp_path, monkeypatch, "hunter_se", "area_3p2x4p6_20261127")
+    sim, pp, ha = read("sim2d.json"), read("pure_pursuit.json"), read("hybrid_astar.json")
+    poly = [[0.72, 0.37], [0.72, -0.37], [-0.2, -0.37], [-0.2, 0.37]]          # footprint + self_filter_margin 0.05
+    assert pp["self_filter"] == sim["scan"]["self_filter"] == read("cloud_to_scan.json")["self_filter"] == poly
+    assert ha["start_escape_m"] == 1.0 and ha["start_escape_footprint"]
+    assert ss.strip_self_filter(str(gen), sim) is True
+    assert "scan" not in sim and "self_filter" not in read("pure_pursuit.json")
+    assert {k: v for k, v in pp.items() if k != "self_filter"} == read("pure_pursuit.json")
+    assert ss.strip_start_escape(str(gen)) is True
+    assert read("hybrid_astar.json") == dict(ha, start_escape_m=0.0)
+    assert ss.strip_self_filter(str(gen), sim) is False and ss.strip_start_escape(str(gen)) is False
+
+
+def test_no_self_filter_and_no_start_escape_on_a_render_without_them(tmp_path, monkeypatch):
+    # the Tracer (differential, no self_filter_margin): no Hybrid-A*, no self filter -- both flags report "none"
+    gen, read = _rendered(tmp_path, monkeypatch, "tracer_mini", "garage_20261121")
+    sim = read("sim2d.json")
+    assert read("hybrid_astar.json") is None and "scan" not in sim and "self_filter" not in read("pure_pursuit.json")
+    assert ss.strip_self_filter(str(gen), sim) is False and ss.strip_start_escape(str(gen)) is False
+
+
+def test_no_feedback_tracking_and_no_final_approach_on_the_assembled_render(tmp_path, monkeypatch):
+    # --no-feedback-tracking / --no-final-approach (near-goal, 90c80de) on the Hunter's real render: the assembled
+    # pure_pursuit.json (pure_pursuit.yaml extra_defaults) and hybrid_astar.json (its default file) carry both keys, and
+    # each flag turns only its own off; the Tracer (differential) has neither
+    gen, read = _rendered(tmp_path, monkeypatch, "hunter_se", "area_3p2x4p6_20261127")
+    pp, ha = read("pure_pursuit.json"), read("hybrid_astar.json")
+    assert pp["feedback_tracking"] is True and (pp["feedback_k_heading"], pp["feedback_k_lateral"],
+                                                pp["feedback_preview_s"]) == (3.0, 4.0, 0.4)
+    assert ha["final_approach_m"] == 0.8
+    assert ss.strip_feedback_tracking(str(gen)) is True
+    assert read("pure_pursuit.json") == dict(pp, feedback_tracking=False)
+    assert ss.strip_final_approach(str(gen)) is True and read("hybrid_astar.json") == dict(ha, final_approach_m=0.0)
+    assert ss.strip_feedback_tracking(str(gen)) is False and ss.strip_final_approach(str(gen)) is False
+    gen, read = _rendered(tmp_path / "tracer", monkeypatch, "tracer_mini", "garage_20261121")
+    assert "feedback_tracking" not in read("pure_pursuit.json") and read("hybrid_astar.json") is None
+    assert ss.strip_feedback_tracking(str(gen)) is False and ss.strip_final_approach(str(gen)) is False
+
+
 def test_scenario_without_sim2d_and_with_start(tmp_path):
     sc = ss.load_scenario(write(tmp_path, BASE.replace("start: null", "start: {x: 1, y: 2}")))
     assert sc["sim2d"] == {} and sc["start"] == {"x": 1.0, "y": 2.0, "yaw_deg": 0.0}
@@ -343,4 +395,4 @@ def test_cli_package_and_workspace(tmp_path, monkeypatch, capsys):
     future = future_package(tmp_path / "f")
     assert run.main(["scenario", UTURN, "--robot", "pkgbot", "--site", "pkgsite", "--package", future,
                      "--workspace", ws]) == 2
-    assert "requires robot_profile >=1.1,<2" in capsys.readouterr().err and seen == {}    # refused before any run
+    assert "requires robot_profile >=1.2,<2" in capsys.readouterr().err and seen == {}    # refused before any run

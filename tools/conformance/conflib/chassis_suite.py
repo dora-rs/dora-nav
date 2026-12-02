@@ -281,8 +281,10 @@ def case_from_profile(repo, robot, site, work):
     cfg_path = os.path.join(os.path.abspath(str(work)), "chassis_test.json")
     _write_json(cfg_path, cfg)
     node_id = robot_d["chassis"]["node_id"]
-    lidar_id = drivers["lidar"][0]["node"].get("id", "lidar")
-    node = _node_block("chassis", d, dfile, node_id, {"@GEN@": GEN_DIR, "@LIDAR@": lidar_id, "@CHASSIS@": node_id})
+    subst = {"@GEN@": GEN_DIR, "@CHASSIS@": node_id}
+    if "lidar" in drivers:                 # an old-format lidar: @LIDAR@ is its node id (a profile may have none)
+        subst["@LIDAR@"] = drivers["lidar"][0]["node"].get("id", "lidar")
+    node = _node_block("chassis", d, dfile, node_id, subst)
     node["path"] = _resolve_node_path(repo, robot_d["apps_dir"], node["path"], droot)
     node["args"] = cfg_path
     restart = {k: node.pop(k) for k in RESTART_KEYS if k in node}

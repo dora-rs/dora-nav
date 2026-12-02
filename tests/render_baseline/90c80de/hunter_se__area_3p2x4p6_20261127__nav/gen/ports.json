@@ -1,0 +1,32 @@
+{
+  "chassis": "base",
+  "ports": {
+    "chassis.state": "base/state",
+    "cloud.body": "super_lio/cloud_body",
+    "gate.cancel": "cmd_gate/cancel",
+    "gate.cmd_vel": "cmd_gate/cmd_vel",
+    "gate.state": "cmd_gate/state",
+    "localization.map_odom": "pose_fuser/map_odom",
+    "localization.pose": "pose_fuser/map_base",
+    "localization.state": "loc_refine/state",
+    "localization.trust": "loc_trust/status",
+    "navcmd.arm": "navcmd/arm",
+    "navcmd.cancel_request": "navcmd/cancel_request",
+    "navcmd.estop": "navcmd/estop",
+    "navcmd.goal": "navcmd/goal",
+    "obstacle.scan": "cloud_to_scan/scan",
+    "odom.lio": "super_lio/odom",
+    "path_source.path": "astar_planner/path",
+    "path_source.plan_info": "astar_planner/plan_info",
+    "sensor.imu.imu": "imu/imu",
+    "sensor.lidar3d.cloud": "rslidar/pointcloud",
+    "task.goal": "goal_resume/goal",
+    "task.initialpose": "navcmd/initialpose",
+    "tracker.cmd_vel": "pure_pursuit/cmd_vel",
+    "tracker.goal_status": "pure_pursuit/goal_status",
+    "tracker.phase": "pure_pursuit/phase",
+    "tracker.replan": "pure_pursuit/replan",
+    "viz.cloud": "super_lio/cloud_body",
+    "viz.costmap": "astar_planner/costmap"
+  }
+}

@@ -7,8 +7,14 @@ Every node config is built in this order, later steps winning:
 An override may only name keys the default file has, with a value of the same kind, and may not touch a derived
 key: that would be a second source for a physical value ("... is derived from the profile; set <field> instead").
 
-render_configs returns {file name in gen/: dict}; write_configs writes them deterministically: JSON with sorted
-keys, YAML (ROS parameter files) with sorted keys and lists in flow style, floats as Python repr.
+render_configs / render_mapping_configs return {file name in gen/: dict}, built by assemble.assemble_configs from the
+module descriptions (each module's config entries: its default file, modules.<tuning name>, its derive entries --
+profile_lib/derive.py -- and from_profile; nav modules P1b, Task 6: no per-module code here any more); they keep their
+signatures because other code imports them. What the assembler and derive.py take from here: the merge and its
+protection of derived keys (_merge, _apply), the drivers' configs (_render_driver), cloud_to_scan's and sim2d's files,
+the checks of the lidar (check_imu_source, check_point_format) and the small helpers. write_configs writes the files
+deterministically: JSON with sorted keys, YAML (ROS parameter files) with sorted keys and lists in flow style, floats as
+Python repr.
 """
 import copy
 import json
@@ -17,8 +23,7 @@ import os
 
 import yaml
 
-from .geometry import compose, inverse, quat, rot
-from .schema import SUPER_LIO_POINT_FORMATS, ProfileError, load_driver, load_driver_file
+from .schema import SIM2D_TUNING, SUPER_LIO_POINT_FORMATS, ProfileError, load_driver_file
 
 # base.stop_zone_margin (default 0.10 m): the collision stop zone is the footprint grown by this (Nav2
 # collision_monitor PolygonStop); base.plan_clearance (default 0.05 m): the planner keeps the controller's stop zone
@@ -29,7 +34,8 @@ _DELETE = object()        # a derived "value" that removes the key
 _ELSEWHERE = object()     # owned by the profile but not written into this file (loc_refine map: env MAP_PCD)
 
 _MODULES = {
-    # profile modules.<name>: (file in gen/, default file relative to the repository)
+    # the tuning names (profile modules.<name>) of the core's modules: (file in gen/, default file relative to the
+    # repository); the module descriptions (modules/_catalog/) carry the same, planner_for reads the planner's gen file
     "hdl": ("hdl.json", "modules/localization/hdl_localization_dora/config/hdl_default.json"),
     "super_lio": ("super_lio.yaml", "modules/odometry/super_lio_dora/config/super_lio_default.yaml"),
     "loc_refine": ("loc_refine.yaml", "modules/localization/loc_refine_dora/config/loc_refine_default.yaml"),
@@ -42,17 +48,6 @@ _MODULES = {
     "pure_pursuit": ("pure_pursuit.json",
                      "modules/planner/local_planner/pure_pursuit_dora/config/pure_pursuit_default.json"),
     "cmd_gate": ("cmd_gate.json", "modules/safety/cmd_gate_dora/config/cmd_gate_default.json"),
-}
-# Ackermann-only keys of a module: not in its robot-neutral default file (a differential robot's file stays as it
-# was), added with these values for kinematics.type ackermann before the profile's modules.<name> is merged, so an
-# Ackermann profile can tune them (a differential one naming them is an error). pure_pursuit: the cusp handling and the
-# replanning of the U-turn work (docs/superpowers/plans/2026-11-29-uturn.md; meanings in controller_params.h)
-ACKERMANN_DEFAULTS = {
-    "pure_pursuit": {"cusp_dwell_s": 0.5, "cusp_tolerance": 0.03, "cusp_latch": True, "cusp_standstill_vel": 0.03,
-                     "standstill_timeout_s": 2.0, "progress_heading_rad": 0.17, "replan_at_cusp": True,
-                     "replan_timeout_s": 3.0, "replan_min_move_m": 0.05, "final_heading_replans": 3,
-                     "publish_phase": True, "carrot_extend": True, "feedback_tracking": True,
-                     "feedback_k_heading": 3.0, "feedback_k_lateral": 4.0, "feedback_preview_s": 0.4},
 }
 _SIM2D_DEFAULT = "modules/simulation/sim2d_dora/config/sim2d_default.json"
 _DRIVERS = {"chassis": "chassis.json", "lidar": "lidar.json", "imu": "imu.json"}   # driver kind -> file in gen/
@@ -130,16 +125,7 @@ def _grow(footprint, d):
     return out
 
 
-# --- derived values: [(path in the node's parameters, value, the profile field that is its source)] ---
-
-def _imu_in_lidar(robot):
-    """(pose of the IMU in the lidar frame, the profile field(s) it comes from): the lidar's built-in IMU
-    (sensors.lidar.imu_in_lidar), or a separate IMU (sensors.imu.mount, in base_footprint) seen from the lidar."""
-    lidar, imu = robot["sensors"]["lidar"], robot["sensors"]["imu"]
-    if imu is None:
-        return _pose(lidar["imu_in_lidar"]), "sensors.lidar.imu_in_lidar"
-    return compose(inverse(_pose(lidar["mount"])), _pose(imu["mount"])), "sensors.lidar.mount / sensors.imu.mount"
-
+# --- the lidar checks (the assembler's, before any node) ---
 
 def check_imu_source(robot, lidar_driver):
     """A robot whose lidar has no imu output (no built-in IMU) needs a separate IMU (sensors.imu)."""
@@ -163,149 +149,21 @@ def check_point_format(robot, lidar_driver):
                            % (_robot_file(robot), lidar_driver["name"], f, f, list(SUPER_LIO_POINT_FORMATS)))
 
 
-def _derive_hdl(robot, site, ctx=None):
-    lidar = robot["sensors"]["lidar"]
-    mount = _pose(lidar["mount"])
-    imu = robot["sensors"]["imu"]
-    unit, unit_field = ((lidar["imu_accel_unit"], "sensors.lidar.imu_accel_unit") if imu is None
-                        else (imu["accel_unit"], "sensors.imu.accel_unit"))
-    if unit not in IMU_ACCEL_UNITS:
-        raise ProfileError("%s: %s: expected one of %s, got %r"
-                           % (_robot_file(robot), unit_field, list(IMU_ACCEL_UNITS), unit))
-    l2b = inverse(mount)
-    lidar_in_map = compose(_site_pose(site), mount)      # hdl's initial pose is the lidar's pose
-    q = quat(lidar_in_map[1])
-    return [
-        (("map", "pcd_file"), site["map"]["pcd"], "the site's map.pcd"),
-        (("initial_pose",), {
-            "position": dict(zip("xyz", (_r(c) for c in lidar_in_map[0]))),
-            "orientation": dict(zip("xyzw", (_r(c) for c in q))),
-        }, "the site's start_pose (and sensors.lidar.mount)"),
-        (("transform", "lidar_to_base_link"), dict(
-            zip(("x", "y", "z", "roll", "pitch", "yaw"), (_r(c) for c in l2b[0] + l2b[1]))), "sensors.lidar.mount"),
-        (("imu", "acceleration_unit"), unit, unit_field),
-    ] + _input_format(ctx)
-
-
-def _input_format(ctx):
-    """hdl's scan_matching.input_format from the lidar driver's point_format (required in lidar drivers)."""
-    d = (ctx or {}).get("lidar_driver")
-    if d is None:
-        return []
-    return [(("scan_matching", "input_format"), d["point_format"], "the lidar driver's point_format (%s)" % d["name"])]
-
-
-def _super_lio_format(ctx):
-    """super_lio's lio.dora.point_format from the lidar driver's point_format. MID360 is the node's default when
-    the key is absent: then it is left out, so a MID360 robot's file stays as before (Tracer golden)."""
-    d = (ctx or {}).get("lidar_driver")
-    if d is None:
-        return []
-    value = _DELETE if d["point_format"] == "MID360" else d["point_format"]
-    return [(("lio.dora.point_format",), value, "the lidar driver's point_format (%s)" % d["name"])]
-
-
-def _derive_super_lio(robot, site, ctx=None):
-    lidar = robot["sensors"]["lidar"]
-    imu, imu_field = _imu_in_lidar(robot)
-    li = inverse(imu)                 # the lidar in the IMU frame: maps lidar points into the IMU frame
-    R = rot(li[1])
-    col_major = [R[i][j] for j in range(3) for i in range(3)]   # Eigen M3(ptr) reads column-major (param_loader.cpp)
-    imu_in_base = compose(_pose(lidar["mount"]), imu)
-    return [
-        (("lio.extrinsic.lidar_imu",), [_r(c) for c in list(li[0]) + col_major], imu_field),
-        # IMU pose in base_footprint; angles in degrees, R = Rz(yaw) Ry(pitch) Rx(roll), as param_loader.cpp:82-86
-        (("lio.extrinsic.odom_robo",), [_r(c) for c in list(imu_in_base[0]) + [math.degrees(a) for a in imu_in_base[1]]],
-         "sensors.lidar.mount / " + imu_field.split(" / ")[-1]),
-    ] + _super_lio_format(ctx)
-
-
-def _derive_loc_refine(robot, site, ctx=None):
-    return [(("map_pcd",), _ELSEWHERE, "the site's map.pcd (the dataflow passes it in env MAP_PCD)")]
-
-
-def _derive_astar(robot, site, ctx=None):
-    return [
-        (("map_yaml",), site["map"]["grid_yaml"], "the site's map.grid_yaml"),
-        (("footprint",), copy.deepcopy(robot["base"]["footprint"]), "base.footprint"),
-        # the planner prefers robot_radius (> 0) over the footprint; the profile's footprint is the robot's shape
-        (("robot_radius",), _DELETE, "base.footprint"),
-    ]
-
-
-def _derive_hybrid(robot, site, ctx=None):
-    k = robot["kinematics"]
-    return [
-        (("map_yaml",), site["map"]["grid_yaml"], "the site's map.grid_yaml"),
-        # grown like the controller's stop zone (+ base.plan_clearance): the planner's collision check only rejects a
-        # footprint on lethal cells, so a raw footprint could hug a wall the controller then stops in front of
-        (("footprint",), _grow(robot["base"]["footprint"], robot["base"]["stop_zone_margin"]
-                               + robot["base"]["plan_clearance"]),
-         "base.footprint / base.stop_zone_margin / base.plan_clearance"),
-        # the start escape: a start (a cusp replan) whose planning footprint is in that margin but whose stop zone is
-        # clear is still planned from, leaving the margin within start_escape_m (src/hybrid_planner.h)
-        (("start_escape_footprint",), _grow(robot["base"]["footprint"], robot["base"]["stop_zone_margin"]),
-         "base.footprint / base.stop_zone_margin"),
-        (("minimum_turning_radius",), k["min_turning_radius"], "kinematics.wheelbase / kinematics.max_steering_angle"),
-        (("allow_reverse",), k["max_reverse"] > 0, "kinematics.max_reverse"),
-    ]
-
-
-def _derive_pure_pursuit(robot, site, ctx=None):
-    k = robot["kinematics"]
-    fp = robot["base"]["footprint"]
-    ackermann = []
-    if k["type"] == "ackermann":
-        ackermann = [
-            (("allow_reversing",), True, "kinematics.type"),
-            (("max_reverse_vel",), k["max_reverse"], "kinematics.max_reverse"),
-            (("max_curvature",), 1.0 / k["min_turning_radius"], "kinematics.wheelbase / kinematics.max_steering_angle"),
-            (("use_rotate_to_heading",), False, "kinematics.type"),
-            (("final_heading_in_place",), False, "kinematics.type"),
-        ]
-    # obstacles.self_filter_margin: the scan points of the robot's own body count for neither the stop zone nor the
-    # collision sweep (cloud_to_scan already drops them; this covers a scan that did not come through it)
-    own = ([(("self_filter",), _self_filter(robot), "base.footprint / obstacles.self_filter_margin")]
-           if _self_filter(robot) is not None else [])
-    return ackermann + [
-        (("footprint",), copy.deepcopy(fp), "base.footprint"),
-        (("stop_zone",), _grow(fp, robot["base"]["stop_zone_margin"]), "base.footprint / base.stop_zone_margin"),
-    ] + own + [
-        (("desired_linear_vel",), k["max_linear"], "kinematics.max_linear"),
-        (("max_angular_vel",), k["max_angular"], "kinematics.max_angular"),
-        (("min_linear_vel",), k["min_linear"], "kinematics.min_linear"),
-        (("rotate_to_heading_min_angle",), k["rotate_to_heading"]["min_angle"], "kinematics.rotate_to_heading"),
-        (("rotate_to_heading_angular_vel",), k["rotate_to_heading"]["angular_vel"], "kinematics.rotate_to_heading"),
-        (("final_heading_min_angular_vel",), k["final_heading"]["min_angular_vel"], "kinematics.final_heading"),
-        (("final_heading_gain",), k["final_heading"]["gain"], "kinematics.final_heading"),
-    ]
-
-
-def _derive_cmd_gate(robot, site, ctx=None):
-    k = robot["kinematics"]
-    # Ackermann: always; differential (W6): only when it may reverse, so a forward-only robot's file is as before
-    reverse = ([(("min_vx",), -k["max_reverse"] + 0.0, "kinematics.max_reverse")]
-               if k["type"] == "ackermann" or k["max_reverse"] > 0 else [])
-    return [(("max_vx",), k["max_linear"], "kinematics.max_linear"),
-            (("max_wz",), k["max_angular"], "kinematics.max_angular")] + reverse
-
-
-def _derive_none(robot, site, ctx=None):
-    return []
-
-
-_DERIVE = {
-    "hdl": _derive_hdl, "super_lio": _derive_super_lio, "loc_refine": _derive_loc_refine,
-    "loc_trust": _derive_none, "goal_resume": _derive_none, "astar_planner": _derive_astar,
-    "hybrid_astar": _derive_hybrid,
-    "pure_pursuit": _derive_pure_pursuit, "cmd_gate": _derive_cmd_gate,
-}
-
-
 # --- merging ---
 
 def _robot_file(robot):
     return "robots/%s/robot.yaml" % robot["robot"]
+
+
+def site_map(site, key, need, value=None):
+    """The site's map.<key> file (pcd, grid_yaml), or `value` when the caller has one from elsewhere (a map bundle's
+    grid_yaml); neither: a ProfileError naming the field and what needs it."""
+    v = value if value is not None else (site.get("map") or {}).get(key)
+    if v is None:
+        raise ProfileError("sites/%s/site.yaml: map.%s: missing (%s needs it%s)"
+                           % (site["site"], key, need,
+                              "; a module's map bundle can provide it" if key == "grid_yaml" else ""))
+    return v
 
 
 def _merge(base, over, owned, robot, where, default_rel, path=()):
@@ -373,27 +231,6 @@ def _comment(robot, site, source):
                 "(change the profile or the default, then render again)." % (robot["robot"], source))
     return ("Generated by tools/profile from robots/%s/robot.yaml and sites/%s/site.yaml over %s; do not edit "
             "(change the profiles or the default, then render again)." % (robot["robot"], site["site"], source))
-
-
-def _render_module(name, robot, site, repo, ctx=None):
-    gen, rel = _MODULES[name]
-    doc = _read(repo, rel, "module %s" % name)
-    params = _ros_params(doc, rel) if gen.endswith(".yaml") else doc
-    derived = _DERIVE[name](robot, site, ctx)
-    owned = [(path, field) for path, _, field in derived]
-    extra = ACKERMANN_DEFAULTS.get(name, {})
-    if robot["kinematics"]["type"] == "ackermann":
-        for key, value in extra.items():
-            params.setdefault(key, copy.deepcopy(value))
-    else:
-        for key in sorted(set(extra) & set(robot["modules"].get(name, {}))):
-            raise ProfileError("%s: modules.%s.%s: only an Ackermann robot (kinematics.type: ackermann) has this key"
-                               % (_robot_file(robot), name, key))
-    _merge(params, robot["modules"].get(name, {}), owned, robot, "modules." + name, rel)
-    _apply(params, derived)
-    if "_comment" in doc:
-        doc["_comment"] = _comment(robot, site, rel)
-    return gen, doc
 
 
 # --- drivers: robots/_drivers/<name>.yaml, section config ---
@@ -519,25 +356,38 @@ def _self_filter(robot):
     return None if m is None else _grow(robot["base"]["footprint"], m)
 
 
-def _render_sim2d(robot, site, chassis_doc, repo):
+def _sensor_xy(robot, bindings):
+    """sim2d's sensor_xy: the mount (x, y) of the sensor bound to slot lidar3d, else to lidar2d, else [0, 0].
+    bindings None: a legacy profile's (lidar3d = sensors.lidar)."""
+    if bindings is None:
+        bindings = {"lidar3d": "lidar"}
+    for slot in ("lidar3d", "lidar2d"):
+        s = robot["sensors"].get(bindings.get(slot)) if bindings.get(slot) else None
+        if s is not None:
+            return [_r(v) for v in s["mount"]["xyz"][:2]]
+    return [0.0, 0.0]
+
+
+def _render_sim2d(robot, site, chassis_doc, repo, bindings=None, grid_yaml=None):
     """The default, then the physical fields, then the optional realism of modules.sim2d (schema.SIM2D_SPEC: the
     actuator / pose_error keys given, as they are; absent = the ideal sim, the file as before). The sim starts at the
-    site's cold-start pose (start_pose), not at the hand-written P5 origin of sim2d_garage.json."""
+    site's cold-start pose (start_pose), not at the hand-written P5 origin of sim2d_garage.json. bindings: slot ->
+    sensor instance (assemble.instances_and_bindings), for sensor_xy. grid_yaml: the map bundle's, when the site has none."""
     doc = _read(repo, _SIM2D_DEFAULT, "module sim2d")
     sp = site["start_pose"]
-    doc["map_yaml"] = site["map"]["grid_yaml"]
+    doc["map_yaml"] = site_map(site, "grid_yaml", "sim2d", grid_yaml)
     doc["start"] = [sp["x"], sp["y"], sp["yaw_deg"]]
     doc["footprint"] = [list(p) for p in robot["base"]["footprint"]]
     k = robot["kinematics"]
     if k["type"] == "ackermann":
         doc["kinematics"] = {"type": "ackermann", "wheelbase": k["wheelbase"],
                              "max_steering_angle": k["max_steering_angle"]}
-    doc["sensor_xy"] = [_r(v) for v in robot["sensors"]["lidar"]["mount"]["xyz"][:2]]
+    doc["sensor_xy"] = _sensor_xy(robot, bindings)
     if chassis_doc and "cmd_timeout_s" in chassis_doc:
         doc["cmd_timeout_s"] = chassis_doc["cmd_timeout_s"]
     if _self_filter(robot) is not None:   # the sim's scan drops the body points (sim2d self_points) like cloud_to_scan
         doc.setdefault("scan", {})["self_filter"] = _self_filter(robot)
-    for group, keys in sorted(robot["modules"].get("sim2d", {}).items()):
+    for group, keys in sorted(robot["modules"].get(SIM2D_TUNING, {}).items()):
         doc[group] = dict(keys)
     doc["_comment"] = _comment(robot, site, _SIM2D_DEFAULT)
     return doc
@@ -546,38 +396,12 @@ def _render_sim2d(robot, site, chassis_doc, repo):
 # --- API ---
 
 def render_configs(robot, site, env, repo):
-    """Node configs for (robot, site): {file name in gen/: dict}. robot / site as loaded by schema.load_robot /
-    load_site; repo = the repository root (module defaults, robots/_drivers). env is the declared environment
-    (NAV_VIZ_*); no node config depends on it, and nothing here reads os.environ."""
-    mine = _PLANNERS[robot["kinematics"]["type"]][0]
-    for name in sorted(robot["modules"]):
-        if name == "sim2d":            # the simulator's realism (schema.SIM2D_SPEC), read by _render_sim2d only
-            continue
-        if name not in _MODULES:
-            raise ProfileError("%s: modules.%s: unknown module (known: %s)"
-                               % (_robot_file(robot), name, ", ".join(sorted(_MODULES))))
-        if name in {p for p, _ in _PLANNERS.values()} and name != mine:
-            raise ProfileError("%s: modules.%s: this robot's planner is %s (kinematics.type: %s); set modules.%s instead"
-                               % (_robot_file(robot), name, mine, robot["kinematics"]["type"], mine))
-    files = {}
-    ctx = {"lidar_driver": _load_driver(repo, robot["sensors"]["lidar"]["driver"])[0]}
-    check_imu_source(robot, ctx["lidar_driver"])
-    check_point_format(robot, ctx["lidar_driver"])
-    other = {p for p, _ in _PLANNERS.values()} - {mine}
-    for name in sorted(set(_MODULES) - other):
-        gen, doc = _render_module(name, robot, site, repo, ctx)
-        files[gen] = doc
-    files["cloud_to_scan.json"] = _render_cloud_to_scan(robot, site)
-    drivers = [("chassis", robot["chassis"]["driver"], "chassis.driver"),
-               ("lidar", robot["sensors"]["lidar"]["driver"], "sensors.lidar.driver")]
-    if robot["sensors"]["imu"] is not None:
-        drivers.append(("imu", robot["sensors"]["imu"]["driver"], "sensors.imu.driver"))
-    for kind, name, field in drivers:
-        gen, doc = _render_driver(kind, name, field, robot, site, repo)
-        if gen:
-            files[gen] = doc
-    files["sim2d.json"] = _render_sim2d(robot, site, files.get("chassis.json"), repo)
-    return files
+    """Node configs for (robot, site): {file name in gen/: dict} (assemble.assemble_configs, nav flow). robot / site as
+    loaded by schema.load_robot / load_site; repo = the repository root or a layout (module descriptions and defaults,
+    robots/_drivers). env is the declared environment (NAV_VIZ_*); no node config depends on it, and nothing here reads
+    os.environ."""
+    from .assemble import assemble_configs    # assemble imports this module
+    return assemble_configs(robot, site, env, repo)
 
 
 # --- the mapping flow: no site, no chassis ---
@@ -595,27 +419,12 @@ def check_abs_dir(value, flag):
 
 
 def render_mapping_configs(robot, repo, map_dir):
-    """The node configs of the mapping dataflow: {file name in gen/: dict}. super_lio_mapping.yaml is the nav render's
-    super_lio.yaml with lio.map.save_map on and lio.map.save_map_dir = map_dir (super_lio writes <map_dir>/map.pcd on a
-    graceful stop); lidar.json and, with a separate IMU, imu.json as the nav render writes them. No site is needed:
-    none of these depends on one."""
-    check_abs_dir(map_dir, "--map-dir")
-    ctx = {"lidar_driver": _load_driver(repo, robot["sensors"]["lidar"]["driver"])[0]}
-    check_imu_source(robot, ctx["lidar_driver"])
-    check_point_format(robot, ctx["lidar_driver"])
-    _, doc = _render_module("super_lio", robot, None, repo, ctx)
-    params = _ros_params(doc, _MODULES["super_lio"][1])
-    for key, value in MAPPING_LIO_MAP + (("lio.map.save_map_dir", map_dir),):
-        params[key] = value
-    files = {"super_lio_mapping.yaml": doc}
-    drivers = [("lidar", robot["sensors"]["lidar"]["driver"], "sensors.lidar.driver")]
-    if robot["sensors"]["imu"] is not None:
-        drivers.append(("imu", robot["sensors"]["imu"]["driver"], "sensors.imu.driver"))
-    for kind, name, field in drivers:
-        gen, cfg = _render_driver(kind, name, field, robot, None, repo)
-        if gen:
-            files[gen] = cfg
-    return files
+    """The node configs of the mapping dataflow: {file name in gen/: dict} (assemble.assemble_configs, mapping flow).
+    The mapper's config (super_lio_mapping.yaml: the nav render's super_lio.yaml with lio.map.save_map on and
+    lio.map.save_map_dir = map_dir; super_lio writes <map_dir>/map.pcd on a graceful stop), the sensors' as the nav
+    render writes them. No site is needed: none of these depends on one."""
+    from .assemble import assemble_configs    # assemble imports this module
+    return assemble_configs(robot, None, {}, repo, flow="mapping", map_dir=map_dir)
 
 
 class _Dumper(yaml.SafeDumper):

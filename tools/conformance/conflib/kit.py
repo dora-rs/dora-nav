@@ -62,6 +62,27 @@ def _layout_of(repo):
     return as_layout(repo)
 
 
+def stack_choices(repo):
+    """The values kit.yaml's `stack` takes: "lio3d" (the old value) and the name of every module with role
+    localization (or `also` localization) in modules/_catalog of the tree and of each package, sorted. The stack is
+    shown in reports; it changes no render."""
+    out = {"lio3d"}
+    for root in _layout_of(repo).roots():
+        cat = os.path.join(root, "modules", "_catalog")
+        for f in sorted(os.listdir(cat)) if os.path.isdir(cat) else []:
+            if not f.endswith(".yaml"):
+                continue
+            try:
+                with open(os.path.join(cat, f)) as fh:
+                    m = yaml.safe_load(fh)
+            except (OSError, yaml.YAMLError):
+                continue
+            if isinstance(m, dict) and m.get("module") == f[:-5] and (
+                    m.get("role") == "localization" or "localization" in (m.get("also") if isinstance(m.get("also"), list) else [])):
+                out.add(f[:-5])
+    return sorted(out)
+
+
 def load_kit(repo, robot):
     path = _layout_of(repo).kit(robot)        # next to the robot's robot.yaml: in a robot package or the tree
     try:
@@ -79,8 +100,11 @@ def load_kit(repo, robot):
         _fail(path, "kit_version", "must be 1")
     if data["robot"] != robot:
         _fail(path, "robot", "must equal the directory name %r" % robot)
-    if data["stack"] != "lio3d":
-        _fail(path, "stack", 'must be "lio3d"')
+    stack = data["stack"]
+    choices = stack_choices(repo)
+    if not isinstance(stack, str) or stack not in choices:
+        _fail(path, "stack", 'must be "lio3d" or the name of a localization module (choose one of: %s)'
+              % ", ".join(choices))
     if not _is_int(data["claims"]) or data["claims"] not in CLAIMS:
         _fail(path, "claims", "must be 0, 1, 2 or 4 (the level the kit asserts; L3 is no level a kit can claim)")
     live = _mapping(path, "live", data.get("live") or {}, ("max_goal_dist_m",))
@@ -109,7 +133,7 @@ def load_kit(repo, robot):
                     _fail(path, "%s.%s" % (p, k), "must be a string or null")
         out.append({"check": e["check"], "reason": e["reason"],
                     "approved_by": e.get("approved_by"), "date": e.get("date")})
-    return {"kit_version": 1, "robot": robot, "stack": "lio3d", "claims": data["claims"],
+    return {"kit_version": 1, "robot": robot, "stack": stack, "claims": data["claims"],
             "live": {"max_goal_dist_m": dist}, "exceptions": out}
 
 

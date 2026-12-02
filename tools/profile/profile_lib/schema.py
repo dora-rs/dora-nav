@@ -5,6 +5,7 @@ Errors read "<file>: <dotted.field.path>: <reason>".
 """
 import math
 import os
+import re
 
 import yaml
 
@@ -139,7 +140,7 @@ def module_map(v):
     return v
 
 
-KINEMATICS_TYPES = ("differential", "ackermann")
+KINEMATICS_TYPES = ("differential", "ackermann")    # kinematics.type; a description's when: {kinematics: [...]} too
 DRIVER_KINDS = ("chassis", "lidar", "imu")
 
 
@@ -163,6 +164,12 @@ class _PoseNode:
         self.required, self.default_identity = required, default_identity
 
 
+class _OpenTable:
+    """A table with named keys (validated by `named`) and any other key a resource type: a string value."""
+    def __init__(self, named):
+        self.named = named
+
+
 class _Optional:
     """A section that may be left out: None when absent, else validated against `spec`."""
     def __init__(self, spec):
@@ -173,6 +180,53 @@ def _port(v):
     if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 65535:
         raise _Fail("expected a UDP port number 1..65535, got %r" % (v,))
     return v
+
+
+# the roles a profile's pipeline: chooses a module for (nav modules P1b; assemble.default_pipeline gives the rest)
+PIPELINE_ROLES = ("localization", "mapper", "obstacle", "path_source", "tracker")
+MAP_TYPE_RE = re.compile(r"[a-z][a-z0-9_.-]*")      # a site resource type (map.<type>): becomes @MAP_<TYPE>@
+RESERVED_MAP_TYPES = ("out", "origin")   # their @MAP_<TYPE>@ is the flow placeholder @MAP_OUT@ / @MAP_ORIGIN@
+
+
+def reserved_map_type(t):
+    """True when the resource type's placeholder (the type upper-cased, `.` and `-` made `_`) is a flow placeholder."""
+    return t.upper().replace(".", "_").replace("-", "_") in [r.upper() for r in RESERVED_MAP_TYPES]
+
+
+SENSOR_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")   # an instance name becomes a node id (@SELF@) and a file name
+
+
+def pipeline_map(v):
+    """pipeline: {<role>: <module>, bindings: {<module>.<slot>: <sensor>}} -- the shape; the modules, slots and
+    sensors are checked when a flow is assembled (assemble.py), in every flow."""
+    if not isinstance(v, dict):
+        raise _Fail("expected a mapping {<role>: <module>, bindings: {...}}, got %r" % (v,))
+    for k, x in v.items():
+        if k == "bindings":
+            if not isinstance(x, dict):
+                raise _Fail("expected a mapping {<module>.<slot>: <sensor>}, got %r" % (x,), ".bindings")
+            for bk, bv in x.items():
+                parts = bk.split(".") if isinstance(bk, str) else []
+                if len(parts) != 2 or not all(parts):
+                    raise _Fail("expected a key <module>.<slot> (e.g. lio3d_hdl.lidar3d)", ".bindings.%s" % (bk,))
+                if not isinstance(bv, str) or not bv:
+                    raise _Fail("expected a sensor name (a key of sensors), got %r" % (bv,), ".bindings.%s" % bk)
+        elif k in PIPELINE_ROLES:
+            if not isinstance(x, str) or not x:
+                raise _Fail("expected a module name, got %r" % (x,), ".%s" % k)
+        else:
+            raise _Fail("not a role a pipeline chooses (%s; the spine is fixed by the core, the sensors and the "
+                        "chassis come from sensors.* and chassis.driver), nor bindings" % ", ".join(PIPELINE_ROLES),
+                        ".%s" % (k,))
+    return v
+
+
+class _SensorsTable:
+    """sensors: the robot's sensor instances by name (nav modules P1b, decision 2). The keys lidar and imu keep
+    today's entries (their fields below; None when left out), every other key is a generic {driver, mount, params}.
+    Normalized: lidar, imu first, then the other keys in the profile's order."""
+    def __init__(self, named, generic):
+        self.named, self.generic = named, generic
 
 
 ROBOT_SPEC = {
@@ -212,14 +266,15 @@ ROBOT_SPEC = {
         "node_id": Field(string, required=True),
         "params": Field(mapping, default={}),
     },
-    "sensors": {
-        "lidar": {
+    "sensors": _SensorsTable({
+        # the 3D lidar of today's profiles (an old-format lidar driver, or a new-format description)
+        "lidar": _Optional({
             "driver": Field(string, required=True),
             "mount": _pose(True, False),
             "imu_in_lidar": _pose(False, True),
             "imu_accel_unit": Field(string, default="g"),
             "network": Field(mapping, default={}),
-        },
+        }),
         # a separate IMU (not the lidar's built-in one); then sensors.lidar.imu_in_lidar must not be given
         "imu": _Optional({
             "driver": Field(string, required=True),
@@ -227,7 +282,15 @@ ROBOT_SPEC = {
             "accel_unit": Field(string, default="g"),
             "params": Field(mapping, default={}),       # merged into the IMU driver's config (like chassis.params)
         }),
-    },
+    }, {
+        # any other instance: a new-format description (robots/_drivers/<driver>.yaml with module:), which reads its
+        # own fields as self.mount / self.params.<p> (docs/NAV_MODULES.md)
+        "driver": Field(string, required=True),
+        "mount": _pose(True, False),                    # in base_footprint
+        "params": Field(mapping, default={}),
+    }),
+    # a module per role (roles left out: assemble.default_pipeline) and slot bindings; {} = today's dataflow
+    "pipeline": Field(pipeline_map, default={}),
     "obstacles": {
         "z_band": Field(num_list(2), default=[0.10, 0.60]),
         "range": Field(num_list(2), default=[0.15, 8.0]),
@@ -294,6 +357,8 @@ def _seed(v):
     return v
 
 
+SIM2D_TUNING = "sim2d"      # modules.sim2d: the simulator's realism (SIM2D_SPEC), read by render_configs._render_sim2d
+
 # modules.sim2d (optional): realism of the 2D simulator used by L2 (sim2d_dora, SimConfig in sim2d.h). Both groups
 # absent = the ideal sim (exact pose, instant actuators), as every robot had before; only the keys given are written
 # into gen/sim2d.json. Not a tuning of anything on the robot: it only makes the simulated base and localization
@@ -334,6 +399,11 @@ def validate_sim2d(value, fail):
     return {k: v for k, v in out.items() if v is not None}
 
 
+# modules.<name> entries that tune no module: name -> its validator (value, fail) -> the value load_robot keeps. The
+# assembler skips them as tunings (assemble._check_tuning_names); load_robot validates them.
+NOT_MODULE_TUNINGS = {SIM2D_TUNING: validate_sim2d}
+
+
 # studio.model is validated by its own sub-spec, applied only when present
 STUDIO_MODEL_SPEC = {
     "file": Field(string, required=True),
@@ -343,10 +413,12 @@ STUDIO_MODEL_SPEC = {
 
 SITE_SPEC = {
     "site": Field(string, required=True),
-    "map": {
-        "pcd": Field(string, required=True),
-        "grid_yaml": Field(string, required=True),
-    },
+    # the site's resource table: pcd / grid_yaml (the legacy files) and any resource type a module description
+    # declares (a versioned map bundle: <map dir>/current); each is needed only when a selected module requires it
+    "map": _OpenTable({
+        "pcd": Field(string),
+        "grid_yaml": Field(string),
+    }),
     "start_pose": {
         "x": Field(_num, required=True),
         "y": Field(_num, required=True),
@@ -363,7 +435,11 @@ DRIVER_SPEC = {
     # lidar drivers (required there, refused elsewhere): the point cloud wire format of their pointcloud output;
     # rendered into hdl's scan_matching.input_format and super_lio's lio.dora.point_format
     "point_format": Field(lambda v: _one_of(v, POINT_FORMATS), default=_MISSING),
+    # chassis drivers (optional, refused elsewhere): the type of the odom output, the chassis.odom port
+    # (docs/SENSOR_CONTRACT.md); odom.wheel/v2 adds header.stamp_mono. Left out: odom.wheel/v1
+    "odom_type": Field(lambda v: _one_of(v, ODOM_TYPES), default=_MISSING),
 }
+ODOM_TYPES = ("odom.wheel/v1", "odom.wheel/v2")
 # The one list of point cloud wire formats a lidar driver may declare (DORA_NAV conventions):
 #   MID360  : Livox, 20-byte header + 24 B/point (x, y, z, intensity, u32 offset ns, tag, line)
 #   XYZITRR : FLIO v1 (rslidar_sdk), 40-byte header + 24 B/point (x, y, z, intensity, f32 time s, u16 ring)
@@ -403,6 +479,43 @@ def _validate(spec, value, path, fail, open_ended=False):
             if sub is None:
                 sub = {}
             out[key] = _validate(node, sub, p, fail)
+        elif isinstance(node, _SensorsTable):
+            sub = value.get(key) if present else None
+            if sub is None:
+                sub = {}
+            if not isinstance(sub, dict):
+                fail(p, "expected a mapping of sensors by name, got %r" % (sub,))
+            out[key] = _validate(node.named, {k: x for k, x in sub.items() if k in node.named}, p, fail)
+            for name, entry in sub.items():
+                q = _join(p, str(name))
+                if name in node.named:
+                    continue
+                if not isinstance(name, str) or not SENSOR_NAME_RE.fullmatch(name):
+                    fail(q, "not a sensor name: letters, digits, _ and -, not starting with a digit or - (it becomes "
+                            "a node id and a file name)")
+                if not isinstance(entry, dict):
+                    fail(q, "expected a mapping {driver, mount, params}, got %r" % (entry,))
+                out[key][name] = _validate(node.generic, entry, q, fail)
+        elif isinstance(node, _OpenTable):
+            sub = value.get(key) if present else None
+            if sub is None:
+                sub = {}
+            if not isinstance(sub, dict):
+                fail(p, "expected a mapping of resources by type, got %r" % (sub,))
+            out[key] = _validate(node.named, {k: x for k, x in sub.items() if k in node.named}, p, fail)
+            for name, entry in sub.items():
+                if name in node.named:
+                    continue
+                q = _join(p, str(name))
+                if not isinstance(name, str) or not MAP_TYPE_RE.fullmatch(name):
+                    fail(q, "not a resource type: lower-case letters, digits, _ . - (it becomes @MAP_<TYPE>@)")
+                if not isinstance(entry, str) or not entry:
+                    fail(q, "expected a path (a bundle's <map dir>/current), got %r" % (entry,))
+                if reserved_map_type(name):
+                    fail(q, "reserved: @MAP_%s@ is a flow placeholder (not a resource type; known flow placeholders: "
+                            "%s)" % (name.upper().replace(".", "_").replace("-", "_"),
+                                     ", ".join("@MAP_%s@" % r.upper() for r in RESERVED_MAP_TYPES)))
+                out[key][name] = entry
         elif isinstance(node, _Optional):
             if not present or value[key] is None:
                 out[key] = None
@@ -546,10 +659,11 @@ def load_robot(path):
             # real obstacle next to the body still stops the robot
             fail("obstacles.self_filter_margin", "expected 0 <= self_filter_margin < base.stop_zone_margin (%g m), got %g"
                  % (zone, m))
-    if "sim2d" in p["modules"]:
-        def sfail(field, reason):
-            fail("modules.sim2d" + ("." + field if field else ""), reason)
-        p["modules"]["sim2d"] = validate_sim2d(p["modules"]["sim2d"], sfail)
+    for name, validate in NOT_MODULE_TUNINGS.items():
+        if name in p["modules"]:
+            def sfail(field, reason, name=name):
+                fail("modules.%s%s" % (name, "." + field if field else ""), reason)
+            p["modules"][name] = validate(p["modules"][name], sfail)
     model = p["studio"].get("model")
     if model is not None:
         def mfail(field, reason):
@@ -559,13 +673,12 @@ def load_robot(path):
 
 
 def load_site(path):
-    """The site. map.pcd / map.grid_yaml: absolute, or relative to the site's own directory (sites/<site>/); a relative
+    """The site. map.<resource> (pcd, grid_yaml, a bundle's <dir>/current): absolute, or relative to the site's own directory (sites/<site>/); a relative
     one is made absolute here, so every consumer (renderer, conformance, Studio bridge) gets an absolute path (the
     nodes run in apps/<apps_dir>/, where a relative path would resolve to the wrong place)."""
     s, fail = _load(path, SITE_SPEC)
     here = os.path.dirname(os.path.abspath(str(path)))
-    for key in ("pcd", "grid_yaml"):
-        v = s["map"][key]
+    for key, v in list(s["map"].items()):
         if not os.path.isabs(v):
             if v.startswith("~") or "\n" in v:
                 fail("map." + key, "expected an absolute path or one relative to the site directory, got %r" % v)
@@ -585,4 +698,17 @@ def load_driver_file(path):
                              "output: one of %s, see docs/ROBOT_PROFILE.md)" % list(POINT_FORMATS))
     if d["kind"] != "lidar" and "point_format" in d:
         fail("point_format", "only lidar drivers have one (this is a %s driver)" % d["kind"])
+    if d["kind"] != "chassis" and "odom_type" in d:
+        fail("odom_type", "only chassis drivers have one (this is a %s driver)" % d["kind"])
     return d
+
+
+def is_module_description(path):
+    """True when the file at path is a new-format description (a mapping with a top-level `module:` key, nav modules
+    P1b decision 3); False otherwise, also when it cannot be read (the old-format loader then names the problem)."""
+    try:
+        with open(str(path)) as f:
+            doc = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError):
+        return False
+    return isinstance(doc, dict) and "module" in doc

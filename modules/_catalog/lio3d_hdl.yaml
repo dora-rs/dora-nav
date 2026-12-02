@@ -1,0 +1,112 @@
+# The 3D localization chain: LIO odometry (super_lio) + NDT map matching (hdl) + fusion, relocalization and trust.
+# Its nodes are the nav and localization dataflows' localization nodes (ids, order, keys as the render baseline).
+module: lio3d_hdl
+role: localization
+contract: {localization: 1}
+flows: [nav, localization]
+requires:
+  slots: [lidar3d, imu]
+  site: [pcd, grid_yaml]
+provides:
+  localization.pose: {from: pose_fuser/map_base, type: pose.map_base/v1}
+  localization.trust: {from: loc_trust/status, type: loc.trust/v1}
+  localization.state: {from: loc_refine/state, type: loc.state/v1}
+  localization.map_odom: {from: pose_fuser/map_odom, type: pose.map_odom/v1}
+  odom.lio: {from: super_lio/odom, type: odom.lio/v1}
+  cloud.body: {from: super_lio/cloud_body, type: cloud.XYZI/v1}
+  viz.cloud: {from: super_lio/cloud_body, type: cloud.XYZI/v1}
+# the black box records these first, in today's order (decision 3)
+observe:
+  refine_state: localization.state
+  refine_initialpose: loc_refine/initialpose
+  trust: localization.trust
+  map_base: localization.pose
+  hdl_pose: hdl/pose
+  lio_odom: super_lio/odom
+nodes:
+  - id: super_lio
+    path: ../../build/modules/odometry/super_lio_dora/super_lio_dora_node
+    restart_policy: on-failure   # exits 3 on an IMU loop-back; dora restarts it
+    args: "@GEN@/super_lio.yaml"
+    env:
+      CLOUD_BODY: "1"
+    inputs:
+      # accepts: super_lio_dora_node.cpp:104-114 parses XYZITRR (isXyzitrr) and MID360 (parseMid360), nothing else
+      pointcloud: {port: sensor.lidar3d.cloud, accepts: [cloud.MID360/v1, cloud.XYZITRR/v1], queue_size: 4}
+      # accepts: super_lio_dora_node.cpp:119-121 parseImuJson (imu/v1 JSON)
+      imu: {port: sensor.imu.imu, accepts: [imu/v1], queue_size: 400}
+    outputs: [odom, odom_imu, cloud_world, cloud_body]
+  - id: hdl
+    path: ../../build/modules/localization/hdl_localization_dora/hdl_localization_dora_node
+    args: "@GEN@/hdl.json"
+    inputs:
+      # accepts: scan_matching.input_format is XYZI, MID360 or XYZITRR (config_manager.cpp:130-132); the node parses
+      # each with its own reader (hdl_localization_dora_node.cpp:249-251); XYZI is the 16-byte-point layout of
+      # cloud.XYZI/v1 (binary_serialization.h:39-60). The derive point_format sets input_format from the lidar.
+      pointcloud: {port: sensor.lidar3d.cloud, accepts: [cloud.MID360/v1, cloud.XYZITRR/v1, cloud.XYZI/v1], queue_size: 4}
+      # accepts: hdl_localization_dora_node.cpp:149 (topic "imu"; the same imu/v1 JSON as super_lio)
+      imu: {port: sensor.imu.imu, accepts: [imu/v1], queue_size: 400}
+      initialpose: loc_refine/initialpose
+      manual_initialpose: {port: task.initialpose, accepts: [initialpose/v1]}
+    outputs: [pose]
+  - id: pose_fuser
+    path: ../../build/modules/localization/pose_fuser/pose_fuser_node
+    inputs:
+      odom: {source: super_lio/odom, queue_size: 100}
+      map_pose: {source: hdl/pose, queue_size: 10}
+    outputs: [map_odom, map_base]
+  - id: loc_refine
+    path: ../../build/modules/localization/loc_refine_dora/loc_refine_dora_node
+    args: "@GEN@/loc_refine.yaml"
+    env:
+      MAP_PCD: "@MAP_PCD@"
+    inputs:
+      cloud_body: {source: super_lio/cloud_body, queue_size: 10}
+      odom: {source: super_lio/odom, queue_size: 100}
+      trust: loc_trust/status
+      map_pose: hdl/pose
+      manual_initialpose: {port: task.initialpose, accepts: [initialpose/v1]}
+    outputs: [initialpose, state, result]
+  - id: loc_trust
+    path: ../../build/modules/localization/loc_trust_dora/loc_trust_dora_node
+    args: "@GEN@/loc_trust.json"
+    inputs:
+      initialpose: loc_refine/initialpose
+      manual_initialpose: {port: task.initialpose, accepts: [initialpose/v1]}
+      odom: {source: super_lio/odom, queue_size: 100}
+      cloud: {source: super_lio/cloud_body, queue_size: 10}
+      map_pose: {source: hdl/pose, queue_size: 10}
+      map_odom: {source: pose_fuser/map_odom, queue_size: 10}
+    outputs: [status]
+config:
+  hdl:
+    node: hdl
+    gen: hdl.json
+    default: modules/localization/hdl_localization_dora/config/hdl_default.json
+    derive:
+      - map_pcd: {key: [map, pcd_file]}
+      - lidar_initial_pose: {key: [initial_pose], slot: lidar3d}
+      - lidar_to_base: {key: [transform, lidar_to_base_link], slot: lidar3d}
+      - imu_accel_unit: {key: [imu, acceleration_unit], slot: imu}
+      - point_format: {key: [scan_matching, input_format], slot: lidar3d}
+  super_lio:
+    node: super_lio
+    gen: super_lio.yaml
+    default: modules/odometry/super_lio_dora/config/super_lio_default.yaml
+    derive:
+      - lio_imu_extrinsics:
+          lidar_imu_key: [lio.extrinsic.lidar_imu]
+          odom_robo_key: [lio.extrinsic.odom_robo]
+          lidar_slot: lidar3d
+          imu_slot: imu
+      - super_lio_point_format: {key: [lio.dora.point_format]}
+  loc_refine:
+    node: loc_refine
+    gen: loc_refine.yaml
+    default: modules/localization/loc_refine_dora/config/loc_refine_default.yaml
+    derive:
+      - owned: {key: [map_pcd], field: "the site's map.pcd (the dataflow passes it in env MAP_PCD)"}
+  loc_trust:
+    node: loc_trust
+    gen: loc_trust.json
+    default: modules/localization/loc_trust_dora/config/loc_trust_default.json

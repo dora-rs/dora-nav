@@ -4,11 +4,15 @@
 Append the viz-bridge node (overlay text) to the `nodes:` list of the base dataflow (autostart.sh: the generated
 <dataflow_name>.gen.yml, written to <dataflow_name>.viz.yml). Text append only: every line of the base is kept as is.
 Replaces @BRIDGE@ (env NAV_VIZ_BRIDGE, the dorobot-nav-bridge binary), @BRIDGE_CONFIG@ (env NAV_VIZ_BRIDGE_CONFIG,
-default gen/bridge.json next to the base: the bridge config tools/profile/render.py writes), @CHASSIS@ (env
-CHASSIS_NODE, the chassis node's id from gen/bringup.env) and @DATAFLOW@ (absolute path of <out.yml>).
+default gen/bridge.json next to the base: the bridge config tools/profile/render.py writes) and @DATAFLOW@ (absolute
+path of <out.yml>). The sources of the bridge's inputs are role ports: @PORT:<port>@ is the "<node>/<output>" that
+gen/ports.json (next to the base, written by render.py: {"ports": {port: "<node>/<output>"}, "chassis": <node id>})
+gives that port; a line with @PORT?:<port>@ (optional) is dropped when no module produces the port, one with
+@PORT:<port>@ is refused then. @CHASSIS@ is the chassis node's id (ports.json "chassis").
 
 Before it writes anything it refuses (exit 1, one line on stderr, <out.yml> not left behind):
-- CHASSIS_NODE unset or not a node id;
+- no gen/ports.json (a render that predates it: render again), or one that is not a port table;
+- an @PORT:<port>@ without a producer in gen/ports.json;
 - a substituted path with a character Dora would split or YAML would mangle (whitespace, quotes, backslashes, ...):
   Dora splits a node's `args` shell-style, so a config path with a space becomes two arguments;
 - an input of the bridge whose source is not an output of a node of the base dataflow: Dora rejects the whole
@@ -24,6 +28,8 @@ import tempfile
 
 # Characters a substituted path may use: Dora's shell-style split of `args`, YAML double quotes and the template's
 # @NAME@ placeholders leave these alone.
+PORT_REF = re.compile(r"@PORT(\??):([A-Za-z0-9_.]+)@")
+PORT_SRC = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*/[A-Za-z_][A-Za-z0-9_-]*")  # "<node>/<output>" (ID_RE both)
 PATH_OK = re.compile(r"[A-Za-z0-9_./+,:=%~-]+")
 NODE_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")    # a Dora node id (tools/profile render_dataflow.ID_RE)
 HELP_TIMEOUT_S = 5
@@ -108,16 +114,45 @@ def check_bridge_runs(bridge):
         raise Refused(f"bridge does not run: {bridge} --help exited {r.returncode}: {out!r}")
 
 
+def read_ports(path):
+    """(gen/ports.json's {port: "<node>/<output>"}, its chassis node id); Refused when it is missing or not a table."""
+    if not os.path.isfile(path):
+        raise Refused(f"port table not found: {path} (a render that predates gen/ports.json: run tools/profile/render.py "
+                      "again)")
+    try:
+        import json
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError) as e:
+        raise Refused(f"{path} is not readable JSON (render again): {e}".replace("\n", " "))
+    ports = doc.get("ports") if isinstance(doc, dict) else None
+    chassis = doc.get("chassis") if isinstance(doc, dict) else None
+    if (not isinstance(ports, dict) or not all(isinstance(v, str) and PORT_SRC.fullmatch(v) for v in ports.values())
+            or not isinstance(chassis, str) or not NODE_ID.fullmatch(chassis)):
+        raise Refused(f"{path} is not a port table {{\"ports\": {{port: \"node/output\"}}, \"chassis\": node}} "
+                      "(render again)")
+    return ports, chassis
+
+
+def bind_ports(overlay, ports):
+    """The overlay with every @PORT:<port>@ replaced by its producer; a line with an unproduced @PORT?:<port>@ dropped."""
+    out = []
+    for line in overlay.splitlines(keepends=True):
+        refs = PORT_REF.findall(line)
+        if any(opt and port not in ports for opt, port in refs):
+            continue
+        for opt, port in refs:
+            if port not in ports:
+                raise Refused(f"no module produces the port {port} the viz bridge needs (gen/ports.json)")
+        out.append(PORT_REF.sub(lambda m: ports[m.group(2)], line))
+    return "".join(out)
+
+
 def render(base_p, ov_p, out_p, env):
     """The text of <out.yml> and its node count, or Refused."""
     bridge = env.get("NAV_VIZ_BRIDGE", "")
     if not bridge:
         raise Refused("NAV_VIZ_BRIDGE is not set")
-    chassis = env.get("CHASSIS_NODE", "")
-    if not chassis:
-        raise Refused("CHASSIS_NODE is not set (the chassis node's id, from gen/bringup.env)")
-    if not NODE_ID.fullmatch(chassis):
-        raise Refused(f"CHASSIS_NODE is not a node id (letters, digits, _ and -): {chassis!r}")
     bridge = os.path.abspath(bridge)
     config = env.get("NAV_VIZ_BRIDGE_CONFIG") or os.path.join(os.path.dirname(os.path.abspath(base_p)), "gen",
                                                               "bridge.json")
@@ -126,7 +161,7 @@ def render(base_p, ov_p, out_p, env):
     values = {"@BRIDGE@": bridge, "@BRIDGE_CONFIG@": config, "@DATAFLOW@": out_abs}
     for k, v in values.items():
         check_path(k, v)
-    values["@CHASSIS@"] = chassis
+    ports, values["@CHASSIS@"] = read_ports(os.path.join(os.path.dirname(os.path.abspath(base_p)), "gen", "ports.json"))
     if not (os.path.isfile(bridge) and os.access(bridge, os.X_OK)):
         raise Refused(f"bridge binary not found or not executable: {bridge}")
     if not os.path.isfile(config):
@@ -144,6 +179,11 @@ def render(base_p, ov_p, out_p, env):
         raise Refused("'nodes:' is not the last top-level key of the base dataflow")
     if re.search(r"^\s*-\s*id:\s*viz_bridge\s*$", base, re.M):
         raise Refused("base dataflow already has a viz_bridge node")
+    overlay = bind_ports(overlay, ports)
+    bad = re.search(r"@PORT[^@\n]*@?", overlay)
+    if bad:
+        raise Refused(f"malformed port placeholder in the overlay: {bad.group(0)!r} (expected @PORT:<port>@ or "
+                      "@PORT?:<port>@, the port made of letters, digits, _ and .)")
     for k, v in values.items():
         overlay = overlay.replace(k, v)
     if re.search(r"@[A-Z_]+@", overlay):

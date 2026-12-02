@@ -1,0 +1,28 @@
+# Spine: the navigation interface node (arm / estop / goal / initialpose / cancel_request). Fixed by the core.
+module: navcmd
+role: spine.navcmd
+fixed: true
+flows: [nav, localization]
+provides:
+  task.initialpose: {from: navcmd/initialpose, type: initialpose/v1}
+  navcmd.goal: {from: navcmd/goal, type: goal/v1}
+  navcmd.arm: {from: navcmd/arm, type: arm/v1}
+  navcmd.estop: {from: navcmd/estop, type: estop/v1}
+  navcmd.cancel_request: {from: navcmd/cancel_request, type: cancel_request/v1}
+nodes:
+  - id: navcmd
+    path: ../../modules/interface/nav_command/nav_command.py
+    restart_policy: on-failure   # the disarm / estop channel comes back; the chassis disarmed when it failed (NodeFailed)
+    restart_delay: 0.5
+    max_restart_delay: 5.0
+    env:
+      NAV_ROBOT_ID: "@ROBOT_ID@"
+    inputs:
+      tick: dora/timer/millis/100
+      # docs/NAV_API.md: the status of the navigation interface; the localization flow has no gate, chassis or goal
+      goal_status: {port: tracker.goal_status, accepts: [goal_status/v1], flows: [nav]}
+      pose: {port: localization.pose, accepts: [pose.map_base/v1]}
+      trust: {port: localization.trust, accepts: [loc.trust/v1]}
+      gate: {port: gate.state, accepts: [gate.state/v1], flows: [nav]}
+      chassis: {port: chassis.state, accepts: [chassis.state/v1], flows: [nav]}
+    outputs: [arm, estop, goal, initialpose, cancel_request]

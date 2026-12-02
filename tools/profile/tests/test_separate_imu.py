@@ -1,6 +1,8 @@
-"""A separate IMU (sensors.imu), the lidar driver's point_format, and @IMU@ in the dataflow template (Hunter SE plan 1,
-Task 1.2). Profiles are the Tracer's robot.yaml with fields changed, written to tmp_path; derivations are checked
-through render_configs' _derive_* functions until the IMU driver exists (Task 1.4 renders imu.json end to end)."""
+"""A separate IMU (sensors.imu), the lidar driver's point_format, and the IMU's wiring in the dataflow (Hunter SE plan
+1, Task 1.2). Profiles are the Tracer's robot.yaml with fields changed, written to tmp_path. The derived extrinsics,
+initial pose and units are checked in what the render writes (render_configs -> the assembler: gen/super_lio.yaml,
+gen/hdl.json; source "render"), and the same assertions hold for the template renderer's derivations
+(legacy_derive.py, source "oracle"), which the render must agree with (test_render_agrees_with_the_oracle)."""
 import math
 import os
 
@@ -8,7 +10,8 @@ import pytest
 import yaml
 
 from profile_lib.geometry import compose, inverse
-from profile_lib.render_configs import _derive_hdl, _derive_super_lio, render_configs
+from legacy_derive import _derive_hdl, _derive_super_lio
+from profile_lib.render_configs import _ros_params, render_configs
 from profile_lib.render_dataflow import render_dataflow
 from profile_lib.schema import ProfileError, load_driver, load_robot, load_site
 
@@ -33,7 +36,7 @@ def _write(tmp_path, doc, name="imu_test_bot"):
     return str(p)
 
 
-def _separate(lidar_mount, imu_mount, accel_unit=None):
+def _separate(lidar_mount, imu_mount, accel_unit=None, params=None):
     doc = _tracer_doc()
     lidar = doc["sensors"]["lidar"]
     lidar.pop("imu_in_lidar")
@@ -41,12 +44,45 @@ def _separate(lidar_mount, imu_mount, accel_unit=None):
     imu = {"driver": "wit_hwt9073", "mount": imu_mount}
     if accel_unit:
         imu["accel_unit"] = accel_unit
+    if params is not None:
+        imu["params"] = params
     doc["sensors"]["imu"] = imu
     return doc
 
 
+RENDERABLE = {"port": "/dev/serial/by-id/usb-FTDI_test-if00-port0"}    # wit_hwt9073's required param, for a render
+
+
 def _derived(entries):
     return {path: value for path, value, _src in entries}
+
+
+SUPER_LIO_KEYS = (("lio.extrinsic.lidar_imu",), ("lio.extrinsic.odom_robo",))
+HDL_KEYS = (("map", "pcd_file"), ("initial_pose",), ("transform", "lidar_to_base_link"),
+            ("imu", "acceleration_unit"))
+
+
+def _at(doc, path):
+    for k in path:
+        doc = doc[k]
+    return doc
+
+
+def _rendered(robot, site):
+    """The derived keys as the render writes them: gen/super_lio.yaml's parameters and gen/hdl.json."""
+    files = render_configs(robot, site, {}, REPO)
+    lio = _ros_params(files["super_lio.yaml"], "super_lio.yaml")
+    return {"super_lio": {p: _at(lio, p) for p in SUPER_LIO_KEYS},
+            "hdl": {p: _at(files["hdl.json"], p) for p in HDL_KEYS}}
+
+
+def _oracle(robot, site):
+    """The same keys from the template renderer's _derive_super_lio / _derive_hdl (legacy_derive)."""
+    lio, hdl = _derived(_derive_super_lio(robot, site)), _derived(_derive_hdl(robot, site))
+    return {"super_lio": {p: lio[p] for p in SUPER_LIO_KEYS}, "hdl": {p: hdl[p] for p in HDL_KEYS}}
+
+
+SOURCES = {"render": _rendered, "oracle": _oracle}
 
 
 def _pose(p):
@@ -73,27 +109,38 @@ def test_both_imu_sources_is_an_error(tmp_path):            # Review Focus 5 (bo
     assert "sensors.imu" in str(e.value) and "sensors.lidar.imu_in_lidar" in str(e.value)
 
 
-def test_separate_imu_super_lio_extrinsics(tmp_path):
-    robot = load_robot(_write(tmp_path, _separate({"xyz": [0.10, 0.0, 0.60]}, {"xyz": [0.0, 0.05, 0.40]})))
-    d = _derived(_derive_super_lio(robot, load_site(SITE)))
+@pytest.mark.parametrize("source", sorted(SOURCES))
+def test_separate_imu_super_lio_extrinsics(tmp_path, source):
+    robot = load_robot(_write(tmp_path, _separate({"xyz": [0.10, 0.0, 0.60]}, {"xyz": [0.0, 0.05, 0.40]},
+                                                  params=RENDERABLE)))
+    d = SOURCES[source](robot, load_site(SITE))["super_lio"]
     lidar_imu = d[("lio.extrinsic.lidar_imu",)]
     assert lidar_imu[:3] == pytest.approx([0.10, -0.05, 0.20])          # the lidar in the IMU frame
     assert lidar_imu[3:] == pytest.approx([1, 0, 0, 0, 1, 0, 0, 0, 1])
     assert d[("lio.extrinsic.odom_robo",)] == pytest.approx([0.0, 0.05, 0.40, 0.0, 0.0, 0.0])
 
 
-def test_separate_imu_matches_equivalent_imu_in_lidar(tmp_path):
-    lidar_mount = {"xyz": [0.10, 0.0, 0.60], "rpy": [0.0, 0.1, 0.0]}
-    imu_mount = {"xyz": [0.02, 0.05, 0.40], "rpy": [0.0, 0.0, 1.5708]}
-    sep = load_robot(_write(tmp_path, _separate(lidar_mount, imu_mount), "sep_bot"))
+LIDAR_PITCHED = {"xyz": [0.10, 0.0, 0.60], "rpy": [0.0, 0.1, 0.0]}
+IMU_YAWED = {"xyz": [0.02, 0.05, 0.40], "rpy": [0.0, 0.0, 1.5708]}
+
+
+def _sep_and_equivalent(tmp_path):
+    """A pitched lidar with a yawed separate IMU, and the same IMU as the lidar's built-in one (imu_in_lidar)."""
+    sep = load_robot(_write(tmp_path, _separate(LIDAR_PITCHED, IMU_YAWED, params=RENDERABLE), "sep_bot"))
     eq = _tracer_doc()
-    t, r = compose(inverse(_pose(lidar_mount)), _pose(imu_mount))
-    eq["sensors"]["lidar"]["mount"] = lidar_mount
+    t, r = compose(inverse(_pose(LIDAR_PITCHED)), _pose(IMU_YAWED))
+    eq["sensors"]["lidar"]["mount"] = LIDAR_PITCHED
     eq["sensors"]["lidar"]["imu_in_lidar"] = {"xyz": list(t), "rpy": list(r)}
-    same = load_robot(_write(tmp_path, eq, "eq_bot"))
+    return sep, load_robot(_write(tmp_path, eq, "eq_bot"))
+
+
+@pytest.mark.parametrize("source", sorted(SOURCES))
+def test_separate_imu_matches_equivalent_imu_in_lidar(tmp_path, source):
+    sep, same = _sep_and_equivalent(tmp_path)
     site = load_site(SITE)
-    for derive in (_derive_super_lio, _derive_hdl):
-        a, b = _derived(derive(sep, site)), _derived(derive(same, site))
+    got_sep, got_same = SOURCES[source](sep, site), SOURCES[source](same, site)
+    for module in ("super_lio", "hdl"):
+        a, b = got_sep[module], got_same[module]
         assert a.keys() == b.keys()
         for k in a:
             if isinstance(a[k], list):
@@ -108,18 +155,35 @@ def test_separate_imu_matches_equivalent_imu_in_lidar(tmp_path):
                 assert a[k] == b[k], k
 
 
-def test_hdl_accel_unit_from_separate_imu(tmp_path):
-    robot = load_robot(_write(tmp_path, _separate({"xyz": [0.1, 0, 0.6]}, {"xyz": [0.0, 0.05, 0.4]}, "mps2")))
-    assert _derived(_derive_hdl(robot, load_site(SITE)))[("imu", "acceleration_unit")] == "mps2"
+@pytest.mark.parametrize("source", sorted(SOURCES))
+def test_hdl_accel_unit_from_separate_imu(tmp_path, source):
+    robot = load_robot(_write(tmp_path, _separate({"xyz": [0.1, 0, 0.6]}, {"xyz": [0.0, 0.05, 0.4]}, "mps2",
+                                                  params=RENDERABLE)))
+    assert SOURCES[source](robot, load_site(SITE))["hdl"][("imu", "acceleration_unit")] == "mps2"
+
+
+def test_render_agrees_with_the_oracle(tmp_path):
+    # the oracle parametrisation above is only worth something while it says what the render writes: same keys, same
+    # values (derive.py's entries reproduce the template renderer's derivations exactly)
+    site = load_site(SITE)
+    robots = list(_sep_and_equivalent(tmp_path)) + [
+        load_robot(_write(tmp_path, _separate({"xyz": [0.10, 0.0, 0.60]}, {"xyz": [0.0, 0.05, 0.40]},
+                                              params=RENDERABLE), "plain_bot")),
+        load_robot(_write(tmp_path, _separate({"xyz": [0.1, 0, 0.6]}, {"xyz": [0.0, 0.05, 0.4]}, "mps2",
+                                              params=RENDERABLE), "mps2_bot")),
+        load_robot(TRACER)]
+    for robot in robots:
+        assert _rendered(robot, site) == _oracle(robot, site), robot["robot"]
 
 
 def test_point_format_derives_hdl_input_format():
-    livox = load_driver("livox_mid360", os.path.join(REPO, "robots", "_drivers"))
+    files = render_configs(load_robot(TRACER), load_site(SITE), {}, REPO)
+    assert files["hdl.json"]["scan_matching"]["input_format"] == "MID360"     # livox_mid360.yaml point_format
+    # MID360 is super_lio's own default: the render leaves lio.dora.point_format out (the Tracer's golden file)
+    assert "lio.dora.point_format" not in _ros_params(files["super_lio.yaml"], "super_lio.yaml")
+    livox = load_driver("livox_mid360", os.path.join(REPO, "robots", "_drivers"))        # and the oracle agrees
     d = _derived(_derive_hdl(load_robot(TRACER), load_site(SITE), {"lidar_driver": livox}))
-    assert d[("scan_matching", "input_format")] == "MID360"          # livox_mid360.yaml point_format
-    assert ("scan_matching", "input_format") not in _derived(_derive_hdl(load_robot(TRACER), load_site(SITE)))
-    hdl = render_configs(load_robot(TRACER), load_site(SITE), {}, REPO)["hdl.json"]
-    assert hdl["scan_matching"]["input_format"] == "MID360"
+    assert d[("scan_matching", "input_format")] == "MID360"
 
 
 def test_driver_point_format_checked(tmp_path):

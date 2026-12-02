@@ -1,0 +1,230 @@
+# Port type registry (spec docs/superpowers/specs/2026-11-29-nav-modules-design.md section 7).
+# Types are concrete; an output declares `type:`, an input lists `accepts:` (no wildcards).
+# clock: mono =本机 CLOCK_MONOTONIC seconds; proc = the producer's own in-process time (not comparable);
+#        wall = wall-clock; none = no timestamp to compare.
+# Consumers judge freshness with their own receive time, never with the message stamp.
+# TODO(P1b): a type added by a package must carry the package prefix ("<package>.<name>/vN").
+types:
+  - name: pose.map_base/v1
+    encoding: json
+    clock: proc
+    frame: map -> base_footprint
+    doc: modules/localization/pose_fuser/src/pose_json.h
+    summary: "Robot pose in map. header.timestamp is the producer's own clock; consumers never compare it with other clocks."
+  - name: pose.map_odom/v1
+    encoding: json
+    clock: proc
+    frame: map -> odom
+    doc: modules/localization/pose_fuser/src/pose_json.h
+    summary: "Map-to-odom correction. header.timestamp is the producer's own clock."
+  - name: loc.trust/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: modules/localization/loc_trust_dora/src/loc_trust_node.cpp
+    summary: "Localization trust status (loc_trust/status)."
+  - name: loc.state/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: modules/localization/loc_refine_dora/src/loc_refine_node.cpp
+    summary: "Localization refinement state (loc_refine/state)."
+  - name: initialpose/v1
+    encoding: json
+    clock: wall
+    frame: map
+    doc: modules/interface/nav_command/nav_command.py
+    summary: "Initial pose request in map; header.timestamp is wall time (time.time())."
+  - name: odom.lio/v1
+    encoding: json
+    clock: none
+    frame: odom -> body
+    doc: modules/odometry/super_lio_dora/src/wire_format.h
+    summary: "Lidar-inertial odometry (super_lio/odom). The stamp is the producer's own and not comparable across nodes."
+  - name: odom.wheel/v1
+    encoding: json
+    clock: proc
+    frame: wheel_odom -> wheel_base_footprint
+    doc: modules/chassis/hunter_dora/README.md
+    summary: "Wheel odometry. header.timestamp is in-process time (C++ and Python chassis nodes); never compare it with another clock."
+  - name: odom.wheel/v2
+    encoding: json
+    clock: mono
+    frame: wheel_odom -> wheel_base_footprint
+    stamp: {json: header.stamp_mono}
+    doc: modules/chassis/hunter_dora/README.md
+    summary: "odom.wheel/v1 plus header.stamp_mono (CLOCK_MONOTONIC seconds); fusing modules accept only mono types."
+  - name: cloud.MID360/v1
+    encoding: binary
+    clock: none
+    frame: sensor / body
+    doc: modules/odometry/super_lio_dora/src/wire_format.h
+    summary: "MID360 cloud (livox_driver; parsed by super_lio_dora, wire_format.h). The layout lists the 20-byte header only; it is followed by N x 24-byte points (f32 x,y,z,intensity; u32 offset ns from stamp; u8 tag; u8 line; 2 pad), N = (length - 20) / 24."
+    layout:
+      - {name: seq, type: u32}
+      - {name: pad0, type: u8}
+      - {name: pad1, type: u8}
+      - {name: pad2, type: u8}
+      - {name: pad3, type: u8}
+      - {name: stamp, type: f64}
+      - {name: lidar_id, type: u8}
+      - {name: pad4, type: u8}
+      - {name: pad5, type: u8}
+      - {name: pad6, type: u8}
+  - name: cloud.XYZITRR/v1
+    encoding: binary
+    clock: none
+    frame: sensor / body
+    doc: modules/drivers/rslidar_sdk/README.md
+    summary: "XYZITRR cloud (rslidar_sdk, FLIO v1 Standard). The layout lists the opaque 40-byte FLIO header only (magic, version, frame seq, frame stamp, point count, payload length; see the README); it is followed by 24-byte points (f32 x,y,z,intensity,time; u16 ring; u16 reserved)."
+    layout:
+      - {name: flio_header_0, type: u32}
+      - {name: flio_header_1, type: u32}
+      - {name: flio_header_2, type: u32}
+      - {name: flio_header_3, type: u32}
+      - {name: flio_header_4, type: u32}
+      - {name: flio_header_5, type: u32}
+      - {name: flio_header_6, type: u32}
+      - {name: flio_header_7, type: u32}
+      - {name: flio_header_8, type: u32}
+      - {name: flio_header_9, type: u32}
+  - name: cloud.XYZI/v1
+    encoding: binary
+    clock: none
+    frame: sensor / body
+    doc: modules/odometry/super_lio_dora/src/wire_format.h
+    summary: "XYZI cloud (super_lio cloud_body; read by cloud_to_scan): f64 stamp, u32 N, then N records of 4 x f32 (x, y, z, intensity), i.e. 4*N floats (cloud_to_scan_node.cpp:4)."
+    layout:
+      - {name: stamp, type: f64}
+      - {name: n, type: u32}
+      - {name: points, type: f32, count: "4*n"}
+  - name: imu/v1
+    encoding: json
+    clock: none
+    frame: sensor
+    doc: modules/odometry/super_lio_dora/src/wire_format.h
+    summary: "IMU JSON read by super_lio and hdl (livox, wit_imu): {header:{timestamp}, linear_acceleration{x,y,z} (g), angular_velocity{x,y,z}}."
+  - name: scan.base/v1
+    encoding: binary
+    clock: none
+    frame: base_footprint
+    doc: modules/planner/nav_costmap/src/laser_scan.h
+    summary: "2D scan in base_footprint (obstacle.scan). Ray i is at angle_min + i*angle_increment (0 = +x, CCW); no return = +inf. Serializer: laser_scan.cpp serializeScan."
+    layout:
+      - {name: stamp, type: f64}
+      - {name: angle_min, type: f32}
+      - {name: angle_increment, type: f32}
+      - {name: range_min, type: f32}
+      - {name: range_max, type: f32}
+      - {name: n, type: u32}
+      - {name: ranges, type: f32, count: n}
+  - name: scan.sensor/v1
+    encoding: binary
+    clock: mono
+    frame: sensor
+    stamp: {binary_f64_at: 0}
+    doc: docs/SENSOR_CONTRACT.md
+    summary: "2D lidar scan in the sensor frame; stamp = first ray, CLOCK_MONOTONIC. Decision 5: angle_increment may be negative (clockwise rays, e.g. RPLIDAR), time_increment >= 0; ray i has angle angle_min + i*angle_increment and time stamp + i*time_increment. No return = +inf; angle 0 = sensor +x, CCW positive."
+    layout:
+      - {name: stamp, type: f64}
+      - {name: scan_time, type: f64}
+      - {name: angle_min, type: f32}
+      - {name: angle_increment, type: f32}
+      - {name: time_increment, type: f32}
+      - {name: range_min, type: f32}
+      - {name: range_max, type: f32}
+      - {name: n, type: u32}
+      - {name: ranges, type: f32, count: n}
+  - name: goal/v1
+    encoding: json
+    clock: none
+    frame: map
+    doc: modules/interface/nav_command/nav_command.py
+    summary: "Navigation goal in map (navcmd, goal_resume); optional kind, default \"map\"."
+  - name: goal_status/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: modules/interface/nav_command/nav_command.py
+    summary: "Goal progress reported by pure_pursuit."
+  - name: path/v1
+    encoding: json
+    clock: none
+    frame: map
+    doc: modules/planner/nav_costmap/src/costmap_wire.h
+    summary: "Planned path in map (astar / hybrid)."
+  - name: grid.costmap/v1
+    encoding: binary
+    clock: none
+    frame: map
+    doc: modules/planner/nav_costmap/src/costmap_wire.h
+    summary: "Nav2-style costmap (astar costmap output): 32-byte header then width*height u8 costs (0 free, 1..252 inflated, 253 inscribed, 254 lethal, 255 unknown), row-major, row 0 = smallest y. Serializer: costmap_wire.cpp serializeCostmap."
+    layout:
+      - {name: stamp, type: f64}
+      - {name: width, type: u32}
+      - {name: height, type: u32}
+      - {name: resolution, type: f32}
+      - {name: origin_x, type: f32}
+      - {name: origin_y, type: f32}
+      - {name: origin_yaw, type: f32}
+      - {name: cells, type: u8, count: "width*height"}
+  - name: cmd_vel/v1
+    encoding: json
+    clock: none
+    frame: base
+    doc: modules/interface/nav_command/nav_command.py
+    summary: "Velocity command in the base frame (pure_pursuit, cmd_gate)."
+  - name: chassis.state/v1
+    encoding: json
+    clock: wall
+    frame: null
+    doc: modules/chassis/hunter_dora/README.md
+    summary: "Chassis state; the time field is wall time."
+  - name: gate.state/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: modules/interface/nav_command/nav_command.py
+    summary: "cmd_gate state."
+  - name: gate.cancel/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: modules/interface/nav_command/nav_command.py
+    summary: "cmd_gate cancel notification."
+  - name: arm/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: modules/interface/nav_command/nav_command.py
+    summary: "Arm / disarm command (navcmd)."
+  - name: estop/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: modules/interface/nav_command/nav_command.py
+    summary: "Emergency stop command (navcmd)."
+  - name: cancel_request/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: modules/interface/nav_command/nav_command.py
+    summary: "Request to cancel the current goal (navcmd)."
+  - name: replan_request/v1
+    encoding: json
+    clock: wall
+    frame: null
+    doc: modules/planner/local_planner/pure_pursuit_dora/src/pure_pursuit_dora_node.cpp
+    summary: "The tracker's request for a new plan of its goal (pure_pursuit replan, an Ackermann robot's tracker.replan): {timestamp, goal_id, seq, reason: cusp | final_heading}; timestamp is wall time (system_clock). The path source answers with a path carrying replan_seq = seq."
+  - name: tracker.phase/v1
+    encoding: json
+    clock: wall
+    frame: null
+    doc: modules/planner/local_planner/pure_pursuit_dora/src/pure_pursuit_dora_node.cpp
+    summary: "The tracker's phase when it changes during a goal (pure_pursuit phase with publish_phase, an Ackermann robot's tracker.phase): {timestamp, goal_id, phase: follow | cusp_stop | replan_wait | collision_stop | ...}; timestamp is wall time (system_clock)."
+  - name: plan_info/v1
+    encoding: json
+    clock: wall
+    frame: null
+    doc: modules/planner/global_planner/hybrid_astar_dora/src/hybrid_core.h
+    summary: "A summary of each new plan, not of re-sends (Hybrid-A* plan_info, an Ackermann robot's path_source.plan_info): {timestamp, goal_id, ok, poses, cusps, length_m, reason?, replan_seq?}; timestamp is wall time (system_clock), added by hybrid_astar_dora_node."

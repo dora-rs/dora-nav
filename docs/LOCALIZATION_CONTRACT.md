@@ -1,0 +1,63 @@
+# 定位契约
+
+本文是定位契约的 **v1**，日期 2026-11-29。定位模块在描述里声明 `contract: {localization: 1}`；约定改到不兼容时才升版本，渲染器和一致性工具同时认新版本。总览见 `docs/NAV_MODULES.md`，传感器端口见 `docs/SENSOR_CONTRACT.md`。
+
+定位模块（角色 `localization`，每次一个）给导航提供车在地图里的位置、这个位置能不能用来导航、以及定位自己的状态。今天的实现是 `lio3d_hdl`（super_lio、hdl、pose_fuser、loc_refine、loc_trust 组成的 3D 定位链）；别的实现，比如一个 2D 激光定位模块，守同一份契约。
+
+## 端口
+
+| 端口 | 类型 | 要求 |
+|---|---|---|
+| `localization.pose` | `pose.map_base/v1` | `pose_fuser/map_base` 那种 JSON：`header.timestamp`（秒），`pose.position`，`pose.orientation`，可选 `twist`。表示 map → base_footprint。≥ 5 Hz，相邻两条间隔 ≤ 0.3 s，从传感器数据到发出 ≤ 0.2 s。 |
+| `localization.trust` | `loc.trust/v1` | `{"timestamp","status":0\|2,"reason",...}`。0 表示可以用来导航。≥ 5 Hz，间隔 ≤ 0.3 s：要稳稳低于 cmd_gate 的 `stale_status_s`（0.5 s），超过这个时间没更新就算不可信。模块只能在位姿真的可用时报 0。 |
+| `localization.state` | `loc.state/v1` | `{"timestamp","state","reason"}`。状态取 WAIT_DATA、RELOCALIZING、CONVERGING、TRACKING、FAILED；变化时立即发，平时 ≥ 1 Hz，间隔 ≤ 1.0 s。丢失后恢复的顺序是先 RELOCALIZING 或 CONVERGING，再 TRACKING（goal_resume 依赖这个，见 `modules/interface/goal_resume_dora/README.md`）。 |
+| `localization.map_odom` | `pose.map_odom/v1` | 可选。map → odom。 |
+| 输入 `task.initialpose` | `initialpose/v1` | 人工给的初始位姿。收到后 ≤ 5 s 内进入 RELOCALIZING 或 CONVERGING，在它附近重新定位。 |
+| 输入 `chassis.odom` | `odom.wheel/v2` | 可选。底盘契约的 `odom`，加上 `header.stamp_mono`（CLOCK_MONOTONIC 秒，见 `SENSOR_CONTRACT.md` 的"时间基准"）。 |
+
+## 频率和"不发等于不可信"
+
+- **频率只在输入数据在流的时候才要求。** 传感器停了，模块可以不再发。
+- **不发就等于不可信。** 所有消费者都必须这样理解：`localization.trust` 超过 `stale_status_s`（0.5 s）没更新，就当 status 不是 0。cmd_gate 今天就是这样。
+- lio3d 的 loc_trust、loc_refine 没有定时器，数据停了就不再发，所以它们就是这样工作的。
+- lio3d 的实测（2026-11-29 实车 A 部分）：pose 10.0 Hz（最大间隔 0.133 s），trust 10.0 Hz（0.134 s），state 1.7 Hz（0.61 s），都满足。
+
+## 地图坐标系
+
+`localization.pose` 用的 `map` 坐标系，必须就是场地的地图坐标系：也就是 `grid_yaml`、`start_pose`、`test_goals` 所在的那个。模块自己的地图原点不同，就由模块把输出转换过来。
+
+`localization.pose` 的 `header.timestamp` 是生产者自己的时钟；消费者不拿它和别的时钟比，判断数据新不新用自己的接收时间。
+
+## 场地资源
+
+模块在描述的 `requires.site` 里声明需要哪些场地资源（比如 lio3d 要 `pcd`）。场地缺了，渲染时报错。`requires.site` 可以按流程分开写。
+
+## 建图
+
+建图器（角色 `mapper`）在 mapping 流程里运行。
+
+- 收到 dora 的 Stop（或者以后加的 `navcmd` 的 `save_map` 命令）时，把声明的地图文件写到 `NAV_MAP_OUT` 目录。地图类型在描述的 `writes_maps` 里声明：`pcd`、`pbstream`、`grid_yaml` 等。
+- 要能用来导航，至少要能导出 `grid_yaml`：planner 和 sim2d 现在都读这个。如果建图器自己导不出来，就要有一个工具来导。
+- 一个模块可以用 `also: [mapper]` 同时当定位模块和建图器。建图器只需要传感器和可选的 `odom`。
+
+## 一致性检查
+
+L0（静态）：
+
+- `static.modules`：描述合乎格式，`contract` 版本核心支持，`requires` 满足。
+- `static.types`：接线按类型对得上。
+- `static.safety_wiring`：安全规则，见 `NAV_MODULES.md`。
+- `static.no_ros`：节点没有 ROS 依赖。
+
+L1-loc（回放）：把回放数据喂给定位模块，单独跑，不跑别的导航模块。回放数据是一段录下来的传感器流，可选带底盘 odom，最好带真值（仿真里有，实车录的没有）。
+
+- `loc.pose_rate`、`loc.trust_rate`、`loc.state_rate`：按本契约的最低频率；
+- `loc.formats`：每条消息按注册表解析得了；
+- `loc.converges`：从给定的初始位姿出发，规定时间内 trust 变成 0、state 变成 TRACKING；
+- `loc.accuracy`：有真值时，位置和朝向误差在限度内（限度写在套件里，按模块和数据来定）；
+- `loc.initialpose`：中途给一个初始位姿，规定时间内进入 RELOCALIZING 或 CONVERGING；
+- `loc.lost`：中途把传感器停掉，1 s 内 trust 变成 2，或者已经 0.5 s 不再发（不发也算不可信）。
+
+数据集放在包里，或者 `NAV_DATASETS` 指向的目录。录制用核心的录制节点 `tools/conformance/nodes/recorder.py`：按端口把原始字节和接收时间写进文件，二进制也照存；回放工具 `tools/conformance/nodes/replay.py` 按原来的时间把它们发回去。`nav_logger` 的日志不能当回放数据，它把二进制消息只记成 `{"raw_bytes": n}`。
+
+L2 在仿真里跑。lio3d 目前只要求 L0、L2 和实车预检，L1-loc 等录到 Mid-360 加 IMU 的数据以后补。

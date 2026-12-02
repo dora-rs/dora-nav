@@ -85,7 +85,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
 | `--lidar` | `livox_mid360`（默认，自带 IMU，点云格式 MID360）、`rslidar_helios16p`（没有 IMU，XYZITRR） | 档案的 `network` 字段按驱动要读的生成 |
 | `--imu` | `wit_hwt9073` | 雷达没有 IMU 时必须给；雷达有 IMU 时给了就代替雷达的 |
 
-新型号的雷达或 IMU 要先加传感器驱动（`robots/_drivers/<名字>.yaml`，`kind: lidar` / `imu`）。雷达驱动描述必须写 `point_format`（`MID360`、`XYZITRR`、`XYZI` 之一，和雷达节点真实输出的格式一致），生成器把它传给 hdl 和 super_lio。里程计 super_lio 要靠每个点的时间去畸变，只能用 `MID360` 和 `XYZITRR`；声明 `XYZI` 的雷达在档案检查（`static.profile` / `render.py`）时就报错，这种雷达要让节点输出 `MID360` 或 `XYZITRR`。
+新型号的雷达或 IMU 要先加传感器驱动（`robots/_drivers/<名字>.yaml`，`kind: lidar` / `imu`）。别的传感器（比如 2D 雷达）写新格式的描述（顶层 `module:`、`role: sensor`、`kind:`，`docs/NAV_MODULES.md`），档案的 `sensors.<名字>` 用 `{driver, mount, params}` 选它，再用 `pipeline` 选用它的模块。雷达驱动描述必须写 `point_format`（`MID360`、`XYZITRR`、`XYZI` 之一，和雷达节点真实输出的格式一致），生成器把它传给 hdl 和 super_lio。里程计 super_lio 要靠每个点的时间去畸变，只能用 `MID360` 和 `XYZITRR`；声明 `XYZI` 的雷达在档案检查（`static.profile` / `render.py`）时就报错，这种雷达要让节点输出 `MID360` 或 `XYZITRR`。
 
 ### 按车定的可选项
 
@@ -102,7 +102,7 @@ python3 tools/conformance/new_kit.py <车> --new-driver <驱动> --kinematics ac
 
 ## 5. 场地
 
-`sites/<场地>/site.yaml`：地图（`map.pcd` 点云、`map.grid_yaml` 栅格）、冷启动位姿 `start_pose`、L2 用的 `test_goals`。地图路径写绝对路径，或者相对场地目录的路径。没有地图、也没有 ROS 时，用档案的建图数据流建图（`docs/ROBOT_PROFILE.md`"做一个新场地（不用 ROS）"，工具在 `tools/map/`）。`test_goals` 怎么选见 `docs/ROBOT_KIT.md` 第 5 步（阿克曼车要能用倒车掉头）。
+`sites/<场地>/site.yaml`：地图（`map.pcd` 点云、`map.grid_yaml` 栅格）、冷启动位姿 `start_pose`、L2 用的 `test_goals`。地图路径写绝对路径，或者相对场地目录的路径。`map` 是资源表：除了 `pcd` 和 `grid_yaml`，模块描述用 `bundles` 声明的资源类型也写在这里，值是版本化地图包的 `<地图目录>/current`（`docs/ROBOT_PROFILE.md`"场地档案"）；选中的模块不需要的资源可以不写。没有地图、也没有 ROS 时，用档案的建图数据流建图（`docs/ROBOT_PROFILE.md`"做一个新场地（不用 ROS）"，工具在 `tools/map/`）。`test_goals` 怎么选见 `docs/ROBOT_KIT.md` 第 5 步（阿克曼车要能用倒车掉头）。
 
 ## 6. 检查：L0 → L1 → L2
 
@@ -169,7 +169,9 @@ python3 tools/conformance/run.py check --robot ref_ackermann --site sim_box_3p2x
 <包>/
   dora_nav_package.yaml           # 清单：包名、需要的接口版本（requires）、验收记录（verified）、提供什么（provides）
   robots/<车>/robot.yaml, kit.yaml
-  robots/_drivers/<驱动>.yaml
+  robots/_drivers/<驱动>.yaml     # 底盘、雷达、IMU 的驱动描述；新格式的传感器描述也放这里
+  modules/_catalog/<模块>.yaml    # 模块描述（定位、建图、路径来源……），可选
+  types/types.yaml                # 包自己的端口类型，可选；名字要带包的前缀
   sites/<场地>/site.yaml
   <python 包>/                    # 厂商 SDK 封装（client）、底盘适配器节点、替身
   nodes/                          # dora 和一致性工具启动用的入口脚本
@@ -178,7 +180,7 @@ python3 tools/conformance/run.py check --robot ref_ackermann --site sim_box_3p2x
 
 ### 清单 `dora_nav_package.yaml`
 
-**接口版本：`package_manifest` 1.0**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。例子（Hunter 包）：
+**接口版本：`package_manifest` 1.1**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。1.1 比 1.0 多了可选的 `depends` 和 `provides.modules`（导航模块）；用到它们的清单写 `manifest_version: "1.1"`，没用到的写 `1` 就行（1.0 的 Dora Nav 也能读）。例子（Hunter 包）：
 
 ```yaml
 manifest_version: 1                 # 清单格式（package_manifest 的大版本；"1.0" 也行）
@@ -202,11 +204,12 @@ provides:
 
 | 键 | 必填 | 说明 |
 |---|---|---|
-| `manifest_version` | 是 | 清单格式。大版本要和 Dora Nav 的 `package_manifest` 相同，小版本不能比它新 |
+| `manifest_version` | 是 | 清单格式。大版本要和 Dora Nav 的 `package_manifest` 相同，小版本不能比它新。用了 `depends` 或 `provides.modules` 就要写 `"1.1"`（写 1.0 却用了它们会被拒绝） |
 | `package` | 是 | 包名（仓库名） |
-| `requires` | 是 | 每个用到的接口的范围：`robot_profile`、`driver_description`、`chassis_contract`、`nav_api`、`bridge_json` 写 `">=a.b,<c"` 这样的范围（逗号分隔，`>=`、`>`、`<=`、`<`、`==`；不写上限会警告）；`sensor_formats` 写格式名列表。至少写包里实际有的东西：档案（`robot_profile`）、驱动描述（`driver_description`）、底盘驱动（`chassis_contract`）、雷达的点云格式（`sensor_formats`） |
+| `requires` | 是 | 每个用到的接口的范围：`robot_profile`、`driver_description`、`chassis_contract`、`nav_api`、`bridge_json`、`module_description`、`port_types` 写 `">=a.b,<c"` 这样的范围（逗号分隔，`>=`、`>`、`<=`、`<`、`==`；不写上限会警告）；`sensor_formats` 写格式名列表。至少写包里实际有的东西：档案（`robot_profile`）、驱动描述（`driver_description`）、底盘驱动（`chassis_contract`）、雷达的点云格式（`sensor_formats`） |
 | `verified` | 否 | 验收过的组合：`core: {repo, branch?, commit}`、`package_commit`、`date`、`levels`、`report`。只是记录 |
-| `provides` | 否 | 包里的 `robots`、`drivers`、`sites` |
+| `provides` | 否 | 包里的 `robots`、`drivers`、`sites`，以及（1.1）`modules` |
+| `depends` | 否 | （1.1）依赖的包：`[{package: <名>, commit: <sha>}]`，见下面"几个包一起用" |
 
 **检查：** `render.py`、`run.py check`、`run.py live` 带 `--package` 时，第一步读清单、按 `contracts/versions.yaml` 比版本，然后才读包里的档案、场地和驱动描述。不合就退出（`render.py` 退出码 2，`run.py` 2），报错写明两边的版本，例如：
 
@@ -219,9 +222,15 @@ render.py: <包>/dora_nav_package.yaml: hunter-se-dora-node requires robot_profi
 一致性报告记两边的版本：`meta.provenance.interfaces`（Dora Nav 的接口版本）、`meta.package_provenance.requires`（包要的范围）和 `manifest_version`。
 
 规则：
-- **查找**：档案、场地、驱动描述先在包里找，再在 Dora Nav 里找，所以 Dora Nav 自带的雷达、IMU 驱动可以直接复用。包里和 Dora Nav 有同名的，直接报错，包不能覆盖 Dora Nav 的东西。
+- **查找**：档案、场地、驱动描述、模块描述先在包里找，再在 Dora Nav 里找，所以 Dora Nav 自带的雷达、IMU 驱动和模块可以直接复用。包里和 Dora Nav 有同名的，直接报错，包不能覆盖 Dora Nav 的东西。
 - **路径**：包里驱动描述的相对路径（`node.path`、`config.default`、`double.program`）都相对包根。`node.path` 写一个不带 `/` 的名字时，按 PATH 查找，比如 pip 装出来的入口。
 - **输出**：渲染写到 `<工作区>/apps/<apps_dir>/`，数据流里的节点路径都是绝对路径；检查默认写到 `<工作区>/conformance/<车>/`。报告除了 Dora Nav 的版本，也记下包的路径和它自己的 git 版本（`meta.package_provenance`）。
+
+包可以提供模块和类型：
+- **模块**：`modules/_catalog/<模块>.yaml`，格式见 `docs/NAV_MODULES.md`；在 `dora_nav_package.yaml` 里写 `provides: {modules: [<模块>, …]}`。列了的模块没有这个文件，报错；目录里有文件却没列，警告。档案用 `pipeline: {<角色>: <模块>}` 选它（`docs/ROBOT_PROFILE.md`）。包里的模块不能写 `fixed: true`，也不能是骨干角色；模块描述里的相对路径（`nodes[].path`、`config.default`）相对包根。模块要的地图包资源类型，写在描述的 `bundles` 里，场地的 `map` 用它。
+- **类型**：`types/types.yaml`，每个名字要以 `<包名>.` 开头（包名里的 `-` 换成 `_`）。Dora Nav 核心的契约只引用核心的类型；包的类型不能和核心、别的包的同名。
+
+几个包一起用：`--package` 可以写多次（`render.py`、`run.py`），按给出的顺序查找，最后才查 Dora Nav；所有包和 Dora Nav 之间都不许重名（报错会列出全部命中的位置）。每个节点的路径相对于提供它的那个包。`dora_nav_package.yaml` 可以写 `depends: [{package: <名>, commit: <sha>}]`：依赖的包没用 `--package` 给出就报错（说明要加哪个包），提交号和给出的那个包的 git 版本不同、或者那个包不是 git 工作区，只是警告（不会自动下载）。包自己的类型名要以 `<包名>.` 开头（如 `my_pkg.esdf/v1`）。报告里的 `meta.packages_provenance` 是列表，每个包一项（`package`、`path`、`git_head`、`dirty`：未提交的路径），只有一个包时也是列表；`meta.package_provenance` 照 R1 只记第一个包（清单的版本和 `requires`），`meta.package_warnings` 是所有清单的警告。
 
 命令（在 Dora Nav 检出里运行）：
 

@@ -1241,3 +1241,14 @@ def test_ackermann_c4_passes_for_a_correct_driver():
     m["timeout"] = {"t_last": t_off, "t_end": t_off + 0.5 + 0.04 + 0.1 + 1.0}
     r = cc.judge_timeout(m["timeout"], ev, case.chassis_cfg)
     assert r.result == "PASS", r.evidence
+
+
+def test_case_from_profile_without_a_lidar_entry(tmp_path):
+    """A profile whose sensors table has no `lidar` (a 2D-lidar robot of a package) still gets its chassis case: the
+    chassis suite needs no lidar driver (nav modules P1b, Task 8)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                                    "profile", "tests"))
+    from test_sensors_pipeline import FRONT, make_pkg
+    layout = make_pkg(tmp_path / "pk", {"lidar2d": FRONT}, {"localization": "test_loc"})
+    case = cs.case_from_profile(layout, "twod_bot", "garage_20261121", str(tmp_path / "w"))
+    assert case.node_block["id"] and os.path.isfile(str(tmp_path / "w" / "chassis_test.json"))

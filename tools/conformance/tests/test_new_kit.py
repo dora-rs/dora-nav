@@ -112,6 +112,18 @@ def test_filled_robot_yaml_passes_the_scan_for_robot(tmp_path):
     assert todo_paths(repo, "demo") == ["demo_base:node.path", "demo_base:double.bind.params.TODO"]
 
 
+def test_todo_scan_reads_the_chassis_driver_without_a_lidar(tmp_path):
+    """A robot whose only scanner is a lidar2d (no sensors.lidar) still has its chassis driver scanned."""
+    repo = make_repo(tmp_path)
+    assert run_new_kit(repo, "demo", "--new-driver", "demo_base").returncode == 0
+    path = os.path.join(repo, "robots", "demo", "robot.yaml")
+    d = yaml.safe_load(open(path))
+    del d["sensors"]["lidar"]
+    d["sensors"]["scan"] = {"driver": "TODO_no_such_driver", "mount": [0, 0, 0, 0, 0, 0]}
+    yaml.safe_dump(d, open(path, "w"))
+    assert "demo_base:node.path" in todo_paths(repo, "demo")
+
+
 def test_second_run_refuses_with_exit_2_and_changes_nothing(tmp_path):
     repo = make_repo(tmp_path)
     assert run_new_kit(repo, "demo", "--new-driver", "demo_base").returncode == 0

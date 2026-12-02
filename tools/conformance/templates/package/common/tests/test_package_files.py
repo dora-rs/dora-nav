@@ -15,7 +15,7 @@ def load(*rel):
 
 def test_manifest_names_what_is_here():
     m = load("dora_nav_package.yaml")
-    assert m["manifest_version"] in (1, "1", "1.0") and m["package"]
+    assert str(m["manifest_version"]).split(".")[0] == "1" and m["package"]      # manifest format 1.x
     assert set(m["requires"]) >= {"robot_profile", "driver_description", "chassis_contract", "sensor_formats"}
     for robot in m["provides"].get("robots", []):
         assert load("robots", robot, "robot.yaml")["robot"] == robot

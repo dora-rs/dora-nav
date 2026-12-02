@@ -44,8 +44,8 @@ from conflib.chassis_suite import run_chassis  # noqa: E402
 from conflib.kit import KitError, load_kit  # noqa: E402
 from conflib.live import _STOP_SIGNALS, _quiet, _set_handler, _stop_handler  # noqa: E402
 from conflib.live import add_parser as add_live_parser  # noqa: E402
-from conflib.report import (EnvError, apply_exceptions, level_reached, package_provenance, provenance,  # noqa: E402
-                            summary, write_report)
+from conflib.report import (EnvError, apply_exceptions, level_reached, package_provenance,  # noqa: E402
+                            packages_provenance, provenance, summary, write_report)
 from conflib.selftest import SITE as SELFTEST_SITE  # noqa: E402
 from conflib.selftest import print_progress, run_selftest  # noqa: E402
 from conflib.sim_suite import run_sim  # noqa: E402
@@ -109,8 +109,10 @@ def cmd_check(args):
     print(summary(results))
     meta = {"robot": args.robot, "site": args.site, "requested_level": args.level, "repo": repo.core,
             "exceptions": exceptions, "time": time.time(), "provenance": provenance(repo.core)}
-    if repo.package:                   # the package's own version (git head, uncommitted paths) and what it requires
-        meta.update(package=repo.package, workspace=repo.workspace, package_provenance=package_provenance(repo))
+    if repo.package:                   # each package's version (git head, uncommitted paths) and what it requires
+        meta.update(package=repo.package, packages=list(repo.packages), workspace=repo.workspace,
+                    package_provenance=package_provenance(repo), packages_provenance=packages_provenance(repo),
+                    package_warnings=list(repo.warnings))
     report = args.report or os.path.join(work, "report.json")
     try:
         os.makedirs(os.path.dirname(os.path.abspath(report)), exist_ok=True)
@@ -184,8 +186,8 @@ def main(argv=None):
     c.add_argument("--work", help="work directory (default: $TMPDIR/conformance/<robot>)")
     c.add_argument("--report", help="report file (default: <work>/report.json)")
     c.add_argument("--repo", default=REPO, help="repository root (default: %(default)s)")
-    c.add_argument("--package", help="robot package outside the tree holding --robot / --site / its drivers "
-                   "(docs/INTEGRATION.md); needs --workspace")
+    c.add_argument("--package", action="append", help="robot package outside the tree holding --robot / --site / its drivers "
+                   "(docs/INTEGRATION.md); needs --workspace; repeat it to use several (searched in the order given)")
     c.add_argument("--workspace", help="where renders and the work directory go (default work: "
                    "<WORKSPACE>/conformance/<robot>); the tree is only read")
     c.set_defaults(fn=cmd_check)

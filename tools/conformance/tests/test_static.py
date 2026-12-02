@@ -1,5 +1,6 @@
 import os
 import shutil
+import sys
 
 import pytest
 import yaml
@@ -16,7 +17,7 @@ def by_id(results):
 def make_repo(tmp_path):
     dst = tmp_path / "repo"
     dst.mkdir()
-    for d in ("robots", "sites", "contracts"):
+    for d in ("robots", "sites", "contracts", os.path.join("modules", "_catalog"), "types"):
         shutil.copytree(os.path.join(REPO, d), str(dst / d))
     shutil.copytree(os.path.join(REPO, "tools", "profile"), str(dst / "tools" / "profile"),
                     ignore=shutil.ignore_patterns("__pycache__"))
@@ -35,7 +36,8 @@ def test_tracer_all_pass(tmp_path):
     assert all(r.result == "PASS" for r in rs), [(r.id, r.evidence) for r in rs if r.result != "PASS"]
     for k in ("static.profile", "static.render", "static.configs", "static.drivers_implemented", "static.kit",
               "static.double", "static.model", "static.rpp_safety", "static.bridge_identity", "static.golden",
-              "static.chassis_contract"):
+              "static.chassis_contract", "static.no_ros", "static.modules", "static.types",
+              "static.safety_wiring", "static.map_bundle"):
         assert k in d
 
 
@@ -308,3 +310,113 @@ def test_chassis_contract_without_state_fails(tmp_path):
 def test_hunter_chassis_contract_no_odom(tmp_path):
     r = by_id(run_static(REPO, "hunter_se", "area_3p2x4p6_20261127", str(tmp_path / "w")))["static.chassis_contract"]
     assert r.result == "PASS" and "hunter_v2 v1 (declared); outputs state (no odom: optional)" in r.evidence
+
+
+# --- nav modules P1b, Task 8: static.modules / types / safety_wiring / map_bundle ---
+
+NEW = ("static.modules", "static.types", "static.safety_wiring", "static.map_bundle")
+
+
+def test_new_checks_follow_no_ros_in_order(tmp_path):
+    rs = run_static(REPO, "tracer_mini", "garage_20261121", str(tmp_path / "w"))
+    ids = [r.id for r in rs]
+    i = ids.index("static.no_ros")
+    assert ids[i + 1:i + 5] == list(NEW)
+
+
+def test_new_checks_evidence_on_the_tracer(tmp_path):
+    d = by_id(run_static(REPO, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert all(d[k].result == "PASS" for k in NEW), [(k, d[k].evidence) for k in NEW]
+    assert "lio3d_hdl" in d["static.modules"].evidence and "localization 1" in d["static.modules"].evidence
+    assert "checked" in d["static.types"].evidence and "port inputs" in d["static.types"].evidence
+    ev = d["static.safety_wiring"].evidence
+    assert ev == "nav: check_safety passed; localization: no chassis node; mapping: no chassis node", ev
+    assert d["static.map_bundle"].evidence == "没有地图包"
+
+
+def test_all_new_checks_pass_on_the_ackermann_reference(tmp_path):
+    d = by_id(run_static(REPO, "ref_ackermann", "sim_box_3p2x4p6", str(tmp_path / "w")))
+    assert all(d[k].result == "PASS" for k in NEW), [(k, d[k].evidence) for k in NEW]
+
+
+def test_modules_fails_on_an_unsupported_contract_version(tmp_path):
+    repo = make_repo(tmp_path)
+    p = os.path.join(repo, "modules", "_catalog", "lio3d_hdl.yaml")
+    t = open(p).read()
+    assert "localization: 1" in t
+    open(p, "w").write(t.replace("localization: 1", "localization: 9"))
+    d = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert d["static.modules"].result == "FAIL" and "contract.localization" in d["static.modules"].evidence
+    assert d["static.types"].result == "FAIL"        # no module to wire: the same description error, not a crash
+
+
+def test_modules_fails_on_an_unbound_slot(tmp_path):
+    sys.path.insert(0, os.path.join(REPO, "tools", "profile", "tests"))
+    from test_sensors_pipeline import make_pkg
+    layout = make_pkg(tmp_path / "pk", {}, {"localization": "test_loc"})      # test_loc needs a lidar2d
+    d = by_id(run_static(layout, "twod_bot", "garage_20261121", str(tmp_path / "w")))
+    assert d["static.modules"].result == "FAIL" and "lidar2d" in d["static.modules"].evidence
+
+
+def test_types_fails_on_a_port_type_mismatch(tmp_path):
+    repo = make_repo(tmp_path)
+    p = os.path.join(repo, "modules", "_catalog", "pure_pursuit.yaml")
+    t = open(p).read()
+    assert "accepts: [pose.map_base/v1]" in t
+    open(p, "w").write(t.replace("accepts: [pose.map_base/v1]", "accepts: [loc.state/v1]"))
+    d = by_id(run_static(repo, "tracer_mini", "garage_20261121", str(tmp_path / "w")))
+    assert d["static.types"].result == "FAIL" and "localization.pose" in d["static.types"].evidence
+    assert d["static.modules"].result == "PASS"
+
+
+def _odom_layout(tmp_path):
+    """A package robot whose localization module reads chassis.odom: its localization and mapping flows carry the
+    chassis, listen-only (tools/profile/tests/test_flow_roles.py)."""
+    sys.path.insert(0, os.path.join(REPO, "tools", "profile", "tests"))
+    from test_flow_roles import odom_pkg
+    return odom_pkg(tmp_path)
+
+
+def test_safety_wiring_proves_the_listening_chassis(tmp_path):
+    d = by_id(run_static(_odom_layout(tmp_path / "pk"), "twod_bot", "garage_20261121", str(tmp_path / "w")))
+    r = d["static.safety_wiring"]
+    assert r.result == "PASS", r.evidence
+    assert "localization: chassis tracer listen-only (timer inputs tick; no cmd_vel / arm / estop source)" in r.evidence
+    assert "mapping: chassis tracer listen-only" in r.evidence and r.evidence.startswith("nav: check_safety passed")
+
+
+def test_safety_wiring_fails_on_an_armed_chassis_input(tmp_path):
+    layout = _odom_layout(tmp_path / "pk")
+    p = os.path.join(layout.package, "robots", "_drivers", "tracer_v2odom.yaml")
+    t = open(p).read()
+    assert "    arm: navcmd/arm\n" in t
+    open(p, "w").write(t.replace("    arm: navcmd/arm\n", "    arm: dora/timer/millis/100\n"))    # a timer "arms" it
+    d = by_id(run_static(layout, "twod_bot", "garage_20261121", str(tmp_path / "w")))
+    ev = d["static.safety_wiring"].evidence
+    assert d["static.safety_wiring"].result == "FAIL" and "arm" in ev
+    assert "mapping: " in ev and "localization: " in ev       # the listening flows are named, not only nav
+
+
+def test_safety_wiring_fails_when_the_listening_chassis_is_not_stripped(tmp_path, monkeypatch):
+    import profile_lib.assemble as asm
+    monkeypatch.setattr(asm, "listen_only", lambda block: block)
+    d = by_id(run_static(_odom_layout(tmp_path / "pk"), "twod_bot", "garage_20261121", str(tmp_path / "w")))
+    r = d["static.safety_wiring"]
+    assert r.result == "FAIL" and "mapping:" in r.evidence and "localization:" in r.evidence, r.evidence
+    assert "cmd_vel" in r.evidence
+
+
+def test_map_bundle_pass_and_fail(tmp_path):
+    sys.path.insert(0, os.path.join(REPO, "tools", "profile", "tests"))
+    from test_bundles import RTYPE, bundle_pkg
+    layout, vdir = bundle_pkg(tmp_path / "ok")
+    d = by_id(run_static(layout, "twod_bot", "box", str(tmp_path / "w")))
+    r = d["static.map_bundle"]
+    assert r.result == "PASS" and RTYPE in r.evidence and os.path.basename(vdir) in r.evidence, r.evidence
+    layout, vdir = bundle_pkg(tmp_path / "bad")
+    path = os.path.join(vdir, "map.yaml")
+    data = open(path, "rb").read()
+    open(path, "wb").write(bytes([data[0] ^ 1]) + data[1:])      # same size, the manifest's sha256 no longer matches
+    d = by_id(run_static(layout, "twod_bot", "box", str(tmp_path / "w2")))
+    r = d["static.map_bundle"]
+    assert r.result == "FAIL" and "map.yaml" in r.evidence and "sha256" in r.evidence, r.evidence

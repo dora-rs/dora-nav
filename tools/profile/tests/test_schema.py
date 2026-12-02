@@ -103,7 +103,10 @@ def test_missing_required(tmp_path, needle, field):
 def test_missing_nested_required(tmp_path):
     msg, _ = err(tmp_path, MINIMAL.replace(", max_angular: 0.6", ""))
     assert "kinematics.max_angular: missing required field" in msg
-    msg, _ = err(tmp_path, MINIMAL.split("sensors:")[0])
+    # sensors.lidar is no longer required (nav modules P1b, decision 2); a lidar entry given still needs its driver
+    p = load_robot(write(tmp_path, MINIMAL.split("sensors:")[0]))
+    assert p["sensors"] == {"lidar": None, "imu": None}
+    msg, _ = err(tmp_path, MINIMAL.split("sensors:")[0] + "sensors:\n  lidar: {mount: {xyz: [0, 0, 0]}}\n")
     assert "sensors.lidar.driver: missing required field" in msg
 
 
@@ -143,9 +146,16 @@ start_pose: {x: -0.06, y: 0.015, yaw_deg: 4.4}
     s = load_site(p)
     assert s["start_pose"] == {"x": -0.06, "y": 0.015, "yaw_deg": 4.4}
     p2 = write(tmp_path, "site: g\nmap: {pcd: a}\nstart_pose: {x: 0, y: 0, yaw_deg: 0}\n", "s2.yaml")
-    with pytest.raises(ProfileError) as e:
-        load_site(p2)
-    assert "map.grid_yaml" in str(e.value)
+    # P1b Task 3: a site's map is a resource table; neither pcd nor grid_yaml is required at load (a module that
+    # needs one says so when it is rendered), any other key is a resource type with a path
+    assert load_site(p2)["map"] == {"pcd": os.path.join(str(tmp_path), "a")}
+    p3 = write(tmp_path, "site: g\nmap: {some.map-v2: maps/current}\nstart_pose: {x: 0, y: 0}\n", "s3.yaml")
+    assert load_site(p3)["map"] == {"some.map-v2": os.path.join(str(tmp_path), "maps", "current")}
+    for bad, field in (("{Bad: x}", "map.Bad"), ("{ok: 3}", "map.ok"), ("{pcd: 3}", "map.pcd"), ("[a]", "map")):
+        p4 = write(tmp_path, "site: g\nmap: %s\nstart_pose: {x: 0, y: 0}\n" % bad, "s4.yaml")
+        with pytest.raises(ProfileError) as e:
+            load_site(p4)
+        assert field in str(e.value) and str(p4) in str(e.value), str(e.value)
 
 
 def test_driver_not_implemented_flag(tmp_path):
@@ -199,3 +209,78 @@ def test_home_relative_site_map_path_is_an_error(tmp_path, pcd, field):
     with pytest.raises(ProfileError) as e:
         load_site(p)
     assert str(e.value).startswith(p + ": " + field + ": ") and "relative to the site directory" in str(e.value)
+
+
+# --- the sensors table and pipeline: (nav modules P1b, Task 2) ---
+
+NO_SENSORS = MINIMAL.split("sensors:")[0]
+
+
+def test_sensors_table_legacy_keys_first_then_the_profile_order(tmp_path):
+    p = load_robot(write(tmp_path, NO_SENSORS + """
+sensors:
+  rear_scan: {driver: rplidar_a2m8, mount: {xyz: [-0.2, 0, 0.3]}, params: {port: /dev/null}}
+  front_scan: {driver: rplidar_a2m8, mount: {xyz: [0.2, 0, 0.3], rpy: [0, 0, 3.14]}}
+  lidar: {driver: livox_mid360, mount: {xyz: [0, 0, 0.4]}}
+"""))
+    assert list(p["sensors"]) == ["lidar", "imu", "rear_scan", "front_scan"]
+    assert p["sensors"]["imu"] is None
+    assert p["sensors"]["rear_scan"] == {"driver": "rplidar_a2m8", "mount": {"xyz": [-0.2, 0.0, 0.3], "rpy": [0.0] * 3},
+                                         "params": {"port": "/dev/null"}}
+    assert p["sensors"]["front_scan"]["params"] == {}
+    assert p["sensors"]["lidar"]["imu_accel_unit"] == "g"        # today's fields and defaults for sensors.lidar
+    assert p["pipeline"] == {}
+
+
+@pytest.mark.parametrize("sensors,field,reason", [
+    ("  rear: {mount: {xyz: [0, 0, 0]}}", "sensors.rear.driver", "missing required field"),
+    ("  rear: {driver: x}", "sensors.rear.mount", "missing required field"),
+    ("  rear: {driver: x, mount: {xyz: [0, 0, 0]}, params: [1]}", "sensors.rear.params", "expected a mapping"),
+    ("  rear: {driver: x, mount: {xyz: [0, 0, 0]}, imu_in_lidar: {xyz: [0, 0, 0]}}", "sensors.rear.imu_in_lidar",
+     "unknown field"),
+    ("  rear: {driver: x, mount: {xyz: [0, 0, 0]}, network: {}}", "sensors.rear.network", "unknown field"),
+    ("  rear: 3", "sensors.rear", "expected a mapping"),
+    ("  rear scan: {driver: x, mount: {xyz: [0, 0, 0]}}", "sensors.rear scan", "not a sensor name"),
+    ("  1st: {driver: x, mount: {xyz: [0, 0, 0]}}", "sensors.1st", "not a sensor name"),
+], ids=["driver", "mount", "params", "imu_in_lidar", "network", "not-a-mapping", "space", "digit"])
+def test_generic_sensor_entry_errors(tmp_path, sensors, field, reason):
+    msg, path = err(tmp_path, NO_SENSORS + "sensors:\n" + sensors + "\n")
+    assert msg.startswith("%s: %s: " % (path, field)) and reason in msg, msg
+
+
+def test_sensors_must_be_a_mapping(tmp_path):
+    msg, path = err(tmp_path, NO_SENSORS + "sensors: [lidar]\n")
+    assert msg.startswith(path + ": sensors: expected a mapping"), msg
+
+
+def test_separate_imu_and_imu_in_lidar_still_refused(tmp_path):
+    msg, path = err(tmp_path, MINIMAL + "    imu_in_lidar: {xyz: [0, 0, 0]}\n"
+                    "  imu: {driver: wit_hwt9073, mount: {xyz: [0, 0, 0]}}\n")
+    assert msg.startswith(path + ": sensors.imu: a separate IMU and sensors.lidar.imu_in_lidar"), msg
+
+
+def test_pipeline_loads(tmp_path):
+    p = load_robot(write(tmp_path, MINIMAL + """
+pipeline:
+  localization: loc2d
+  obstacle: scan_guard
+  bindings: {loc2d.lidar2d: front_scan}
+"""))
+    assert p["pipeline"] == {"localization": "loc2d", "obstacle": "scan_guard",
+                             "bindings": {"loc2d.lidar2d": "front_scan"}}
+
+
+@pytest.mark.parametrize("pipeline,field,reason", [
+    ("{spine: x}", "pipeline.spine", "not a role a pipeline chooses"),
+    ("{sensor: x}", "pipeline.sensor", "not a role a pipeline chooses"),
+    ("{localization: 3}", "pipeline.localization", "expected a module name"),
+    ("{localization: ''}", "pipeline.localization", "expected a module name"),
+    ("[lio3d_hdl]", "pipeline", "expected a mapping"),
+    ("{bindings: [x]}", "pipeline.bindings", "expected a mapping"),
+    ("{bindings: {loc2d: front}}", "pipeline.bindings.loc2d", "<module>.<slot>"),
+    ("{bindings: {a.b.c: front}}", "pipeline.bindings.a.b.c", "<module>.<slot>"),
+    ("{bindings: {loc2d.lidar2d: 7}}", "pipeline.bindings.loc2d.lidar2d", "expected a sensor name"),
+], ids=["spine", "sensor", "number", "empty", "list", "bindings-list", "no-dot", "two-dots", "instance-number"])
+def test_pipeline_shape_errors(tmp_path, pipeline, field, reason):
+    msg, path = err(tmp_path, MINIMAL + "pipeline: %s\n" % pipeline)
+    assert msg.startswith("%s: %s: " % (path, field)) and reason in msg, msg
