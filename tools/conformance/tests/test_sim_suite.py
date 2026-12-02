@@ -24,6 +24,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 GARAGE = [{"id": "P", "x": 0.0, "y": 1.0, "yaw_deg": 0.0}, {"id": "P5", "x": 0.0, "y": 0.0, "yaw_deg": 0.0}]
 NODES = {"sim2d", "sim_mission", "nav_command", "goal_resume", "astar_planner", "pure_pursuit", "cmd_gate",
          "viz_bridge"}
+L2_NODES = NODES - {"nav_command"} | {"navcmd", "sim_truth"}
 REAL_PORTS = re.compile(r"\b(7450|7451|9998|19998)\b")
 UUID = "01a2aaaa-0000-7000-8000-000000000001"
 
@@ -719,7 +720,8 @@ def test_run_sim_writes_configs_and_raw_logs(faked):
     assert exp["max_total_bytes_per_s"] == want["max_total_bytes_per_s"]
     with open(os.path.join(w, "conf_sim.yml")) as f:
         d = yaml.safe_load(f)
-    assert {n["id"] for n in d["nodes"]} == NODES | {"nav_api_zenoh"}      # N2's gateway (eclipse-zenoh here)
+    # nav modules P2: the L2 flow is assembled from the descriptions (navcmd, sim_truth for the Tracer's lio3d)
+    assert {n["id"] for n in d["nodes"]} == L2_NODES | {"nav_api_zenoh"}   # N2's gateway (eclipse-zenoh here)
     with open(os.path.join(w, "sim_cmds.log")) as f:
         recs = [json.loads(line) for line in f]
     tools = [r for r in recs if "argv" in r]                  # dviz_cmd / nav_ctl calls
@@ -1139,3 +1141,89 @@ def test_n2_skips_without_zenoh(faked, monkeypatch):
     flow = yaml.safe_load(open(os.path.join(faked.work, "conf_sim.yml")))
     assert "nav_api_zenoh" not in {n["id"] for n in flow["nodes"]}
     assert ("n2",) not in faked.calls
+
+
+# --- nav modules P2: the L2 dataflow assembled from the descriptions (l2_dataflow) ---
+
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+
+
+def _l2(robot, site, layout=None, **kw):
+    from profile_lib.layout import Layout
+    from render import load_profiles
+    layout = layout or Layout(REPO)
+    r, s = load_profiles(layout, robot, site)
+    flow = ss.l2_dataflow("/p2core", "/p2core", "/p2gen", "/p2work", "/p2bridge", ss.NAV_PORT, robot=r, site=s,
+                          layout=layout, **kw)
+    text = json.dumps(flow)        # placeholders, as in the ca3c953 snapshots (a placeholder cannot be a directory)
+    for a, b in (("/p2core", "@CORE@"), ("/p2gen", "@GEN@"), ("/p2work", "@WORK@"), ("/p2bridge", "@BRIDGE@")):
+        text = text.replace(a, b)
+    return json.loads(text)
+
+
+def _as_today(flow):
+    """The new flow with today's names: navcmd -> nav_command, sim_truth's sources -> sim_mission / sim2d, no sim_truth
+    node, sim_mission's trust / refine_state outputs back, its scenario a placeholder."""
+    ren = {"navcmd/": "nav_command/", "sim_truth/trust": "sim_mission/trust", "sim_truth/state": "sim_mission/refine_state",
+           "sim_truth/pose": "sim2d/map_base"}
+
+    def fix(v):
+        if isinstance(v, dict):
+            return {k: fix(x) for k, x in v.items()}
+        if isinstance(v, str):
+            for a, b in ren.items():
+                v = v.replace(a, b)
+        return v
+    out = {}
+    for n in flow["nodes"]:
+        if n["id"] == "sim_truth":
+            continue
+        n = fix(dict(n, id="nav_command" if n["id"] == "navcmd" else n["id"]))
+        if n["id"] == "sim_mission":
+            n["outputs"] = ["goal", "trust", "refine_state", "arm", "estop"]
+            n["env"] = dict(n["env"], SCENARIO="@SCENARIO@")
+        out[n["id"]] = n
+    return out
+
+
+@pytest.mark.parametrize("robot,site", [("tracer_mini", "garage_20261121"), ("ref_ackermann", "sim_box_3p2x4p6")])
+def test_l2_dataflow_matches_today_except_sim_truth(robot, site):
+    today = {n["id"]: n for n in json.load(open(os.path.join(DATA, "sim_dataflow_ca3c953_%s.json" % robot)))["nodes"]}
+    new = _as_today(_l2(robot, site))
+    assert set(new) == set(today)
+    # the one difference beyond the names: navcmd runs with its description's restart policy, as on the robot
+    today["nav_command"] = dict(today["nav_command"], restart_policy="on-failure", restart_delay=0.5,
+                                max_restart_delay=5.0)
+    for nid in today:
+        assert new[nid] == today[nid], nid
+    flow = _l2(robot, site)
+    assert [n["id"] for n in flow["nodes"]][:3] == ["sim2d", "sim_mission", "sim_truth"]
+    assert not any(n["id"] == "locrec" for n in flow["nodes"])          # nothing in the loop
+
+
+def test_l2_dataflow_uses_the_l2_mission():
+    n = {x["id"]: x for x in _l2("tracer_mini", "garage_20261121")["nodes"]}
+    assert n["sim_mission"]["env"]["SCENARIO"] == ss.MISSION_L2 and n["sim_mission"]["outputs"] == ["goal", "arm", "estop"]
+    assert json.load(open(ss.MISSION_L2))["stand_in_loc"] is False
+
+
+def _in_loop_layout(tmp_path):
+    sys.path.insert(0, os.path.join(REPO, "tools", "profile", "tests"))
+    import copy as _copy
+    from test_sensors_pipeline import FRONT, TEST_LOC, make_pkg
+    doc = _copy.deepcopy(TEST_LOC)
+    doc["sim"] = {"slots": ["lidar2d"]}
+    return make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "test_loc"}, modules=[("test_loc", doc)])
+
+
+def test_l2_dataflow_in_the_loop_records_the_localization(tmp_path):
+    layout = _in_loop_layout(tmp_path)
+    flow = _l2("twod_bot", "garage_20261121", layout=layout)
+    n = {x["id"]: x for x in flow["nodes"]}
+    bridge = {k: v["source"] for k, v in n[ss.BRIDGE_NODE]["inputs"].items()}
+    assert (bridge["pose"], bridge["trust"], bridge["refine_state"], bridge["scan"]) == \
+        ("test_loc/pose", "test_loc/trust", "test_loc/state", "sim2d/scan")
+    rec = n["locrec"]
+    assert rec["inputs"] == {"pose": "test_loc/pose", "trust": "test_loc/trust", "truth": "sim2d/sim_state"}
+    assert rec["env"]["NAVREC_OUT"] == "@WORK@/loc_rec.navrec"
+    assert n["test_loc"]["inputs"]["scan"] == {"source": "sim2d/scan_sensor", "queue_size": 4}
