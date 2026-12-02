@@ -139,7 +139,7 @@
 | `config` | 否 | 每个调参名字一项：`node`（描述里的节点 id）、`gen`（写进 `gen/` 的文件名）、`default`（中性默认配置，相对提供它的根）、`from_profile`（`配置里的路径: 档案字段`）、`required_params`（传感器实例的 `params` 必须有的键）、`extra_defaults`（带条件的额外默认值，"运动学条件"一节），再加 `derive`（引用核心有名字的派生函数，见"派生函数"一节）。`default` 和 `build` 二选一：整个文件由核心生成的配置写 `build: <名字>`（现有：`cloud_to_scan`，见 `derive.py` 的 `BUILDS`），不带参数 |
 | `double` / `replay` | 按角色 | 一致性测试用的替身或回放数据 |
 | `fixed` | 否 | `true` / `false`；只有核心的骨干模块（`spine.*`）写 `fixed: true`，包里的模块不能写 |
-| `sim` | 否 | 在 L2 里能不能跑：`{slots: [lidar2d], odom: true}`；没有这一项就用 `sim_truth` |
+| `sim` | 否 | 在 L2 里能不能跑：`{slots: [lidar2d], odom: true}`（槽位只支持 `lidar2d`）；没有这一项就用 `sim_truth`（"仿真和回放"一节） |
 
 **占位符：** 见下面"占位符"一节。
 
@@ -371,3 +371,21 @@ L0 对模块的新增检查（编号用于报告）：
 - `static.no_ros`：渲染出来的每个节点二进制的 `ldd` 结果和 RPATH / RUNPATH 里没有 `/opt/ros`；Python 节点不 import `rclpy` 或 `rospy`；节点环境里没有 `ROS_*` / `AMENT_*` 变量；包的编译缓存（`CMakeCache.txt`）不引用 `/opt/ros`。
 
 定位模块的回放检查见 `LOCALIZATION_CONTRACT.md`。
+
+## 仿真和回放（导航模块 P2）
+
+- **L2 的数据流按描述装配**（`tools/profile/profile_lib/assemble_sim.py`）：
+  - 用 nav 流程选出的模块：骨干、路径来源、跟踪器；
+  - sim2d 顶替传感器、底盘和障碍物扫描；
+  - 定位模块的描述有 `sim:` 就在环里真的跑，没有就由核心的 `sim_truth` 顶替。`sim_truth` 原样转发 sim2d 的位姿，trust 恒为 0，state 恒为 TRACKING，和 P2 以前空闲的 `sim_mission` 一样。
+- **sim2d 的端口：**
+  - `obstacle.scan` = `sim2d/scan`；
+  - `sim.truth` = `sim2d/map_base`；
+  - 模块要 `lidar2d` 时，`sensor.lidar2d.scan` = `sim2d/scan_sensor`；
+  - 模块要 odom 时，`chassis.odom` = `sim2d/odom`。
+  - 渲染器按同样的规则给 `gen/sim2d.json` 写 `scan_sensor`、`odom` 两组（`ROBOT_PROFILE.md` 的 `modules.sim2d`）。
+- **仿真里没有的端口：** 只有 `chassis.state` 可以不接（今天的 L2 也没有底盘），`cmd_gate`、`navcmd` 的这个输入在仿真里不写。别的输入缺来源照样报错。
+- **`sim.*` 端口：** 只有仿真器（L2）和回放（L1-loc）提供，任何模块都不能 `provides`。
+  - 模块对 `sim.*` 的输入是可选的，正常渲染里就不接线。例：测试模块的 `truth`。
+  - 不是可选的（例：`sim_truth` 的 `pose`），这个模块就只能在仿真里跑：档案的 `pipeline` 选它是渲染错误，`kit.yaml` 的 `stack` 也不能写它。
+- **L1-loc 也用这一套：** 被测模块的节点由 `assemble_sim.expand_module` 按回放的端口表展开（`LOCALIZATION_CONTRACT.md`）。

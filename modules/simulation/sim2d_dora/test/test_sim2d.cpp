@@ -491,7 +491,7 @@ SimConfig sensorCfg(double range_max = 12.0) {
   SimConfig c = cfg();
   c.start = {1.0, 0.0, 0.0};
   c.scan_sensor.enabled = true;
-  c.scan_sensor.mount = {0.2, 0.0, M_PI};   // on the front, looking backwards (as the Tracer's A2M8)
+  c.scan_sensor.mount = {0.2, 0.0, M_PI};   // on the front, looking backwards (a rear-facing 2D lidar)
   c.scan_sensor.n = 720;
   c.scan_sensor.range_max = range_max;
   return c;

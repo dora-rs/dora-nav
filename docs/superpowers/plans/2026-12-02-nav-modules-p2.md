@@ -581,4 +581,48 @@ def test_l1loc_bad_dataset_is_an_env_error(tmp_path)    # 缺 scan 端口的录�
 
 ## 执行记录
 
-（执行时填写）
+2026-12-02，Orin，原生执行（executing-plans），分支 `feature/nav-modules-p2`，从 `ca3c953` 开。账本在 `.superpowers/sdd/2026-12-02-nav-modules-p2/progress.md`（不进仓库），每一条决定都在那里。
+
+| 任务 | 提交 | 测试 |
+|---|---|---|
+| 1 sim2d 的 `scan_sensor` | `156715d` | sim2d gtest 35 |
+| 2 sim2d 的 `odom`，节点发两个新输出 | `66a68cd` | sim2d gtest 40；节点冒烟：`scan_sensor` 10.00 Hz，`stamp` 比接收早 0.10–0.11 s；`odom` 20.03 Hz，带 `stamp_mono` |
+| 3 `sim.*` 端口，只能在仿真里跑的模块 | `60c48b3` | tools/profile 954 |
+| 4 渲染器给 sim2d 配扫描和里程计 | `41b1b2a` | tools/profile 962，渲染矩阵 same |
+| 5 `sim_truth`，`sim_mission` 的 `stand_in_loc` | `6559ef3` | tools/conformance 1118 |
+| 6 `assemble_sim` | `82fd601` | tools/profile 968 |
+| 7 L2 用装配出的数据流，`S.loc_*` | `8084ada` | sim_suite、loc_checks、scenario 142；Tracer L2、ref_ackermann L2 和基准逐项相同 |
+| 8 带噪真值的测试模块和测试包 | `1aa55fe` | 5（含测试包的 L0 全过） |
+| 9 L1-loc 和 `make_dataset` | `21fbed2` | tools/conformance 1145（含真跑 dora 的 L1-loc） |
+| 10 验收和文档 | 本提交 | 见下 |
+
+**和计划不一样的地方：**
+- **接口版本：** `modules.sim2d` 的两组调参（`scan_sensor`、`odom`）是档案的新可选字段。指纹测试抓到了这一点，所以 `robot_profile` 1.1 → 1.2（小版本），改了 `contracts/versions.yaml`、`CHANGELOG.md`、`README.md`、`ROBOT_PROFILE.md`。计划只想到了 `module_description` 不变。
+- **场景套件不动：** 场景套件照旧用手写的 `sim_dataflow` 和 `mission_idle.json`，它的事件还在伪造 trust。L2 改用新的 `l2_dataflow` 和 `templates/mission_l2.json`（`stand_in_loc: false`）。
+- **L2 的 `navcmd`：** 带上它描述里的重启策略（`on-failure`，0.5 s，最多 5 s）。这是和今天手写的 L2 相比唯一的差别，名字的改动不算。
+- **测试包：** 多了障碍物和建图器两个替身模块，`twod_noisy` 没有 3D 雷达。原因是 `cloud_to_scan` 要 lio3d 的 `cloud.body`，默认的建图器要 3D 雷达，不这样就渲染不出来。
+- **小改动：**
+  - gtest 目标叫 `test_sim2d_dora`；
+  - 带噪真值节点的文件叫 `nodes/noisy_truth_loc.py`；
+  - 数据集的数据流叫 `conf-<robot_id>-dataset`（`dora_util` 只启动 `conf-` 开头的数据流）；
+  - `judge_loc` 收 `scans=(first, last)`；
+  - `$NAV_DATASETS` 下按文件名找数据集。
+
+**整体复验（任务 10，Orin，`vcan0` 是重启后重建的）：**
+- 编译 rc 0，ctest 541/541（531 加 sim2d 的 10 个）；
+- pytest：tools/profile 968 passed、3 skipped；tools/conformance 1145 passed、2 skipped；apps/common 加 sim_truth 121 passed；
+- `render_matrix compare`：树内、两个包都对 `90c80de` same；
+- `core_boundary.py names` 0 FAIL；`cartographer` 搜索为空。
+
+**实际跑：**
+
+| 运行 | 结果 |
+|---|---|
+| `make_dataset` | 测试包的 `twod_noisy`，3 个路点，15 s 走完 |
+| `twod_noisy` L0–L2 | 79 PASS，level L2 |
+| L1-loc（8 项全 PASS） | pose、trust、state 都是 10.02 Hz，最大间隔 0.104 s；精度 p95 0.053 m、2.20°；收敛 1.13 s；新初始位姿后 0.10 s 进入 RELOCALIZING；扫描停后没有 trust 0 |
+| L2 在环 | `S.loc_in_loop` PASS：2 个目标 SUCCEEDED；`S.loc_accuracy` PASS：p95 0.049 m、2.07°，905 个位姿 |
+| Tracer L2 | 70 PASS，检查编号、顺序、结果都和 `ca3c953` 的基准相同。基准里的 `static.golden` FAIL 只因为它在只读克隆里跑：golden 测试拷贝的文件带着只读权限，写不了 |
+| ref_ackermann L2 | 72 PASS，和基准相同 |
+| Tracer 包（`tracer-mini-dora-node` master）`agilex_tracer_mini` L2 | 69 PASS |
+| selftest | 25/25 |

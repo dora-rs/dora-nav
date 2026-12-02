@@ -33,14 +33,31 @@ python3 tools/conformance/run.py scenario <场景文件> [--seeds N] [--ideal] [
 | 等级 | 内容 | 需要 |
 |---|---|---|
 | L0 | 静态：`static.*` | 只要仓库 |
-| L1 | 底盘契约：`C1`–`C11`（比如 C3 是 `C3.cmd_match`、`C3.cmd_capped` 和反向限速、收到后退指令不许向前开的 `C3.cmd_capped_neg`；阿克曼车另有 `C3.steer_capped`、`C3.no_turn_in_place`，见下面"阿克曼"） | `vcan0`、`dora`、驱动的二进制、替身 |
-| L2 | 仿真整链：`S1`–`S3`，以及导航接口 `N1`（`docs/NAV_API.md`） | `dora`、Studio 桥（`$STUDIO_BRIDGE_DIR`）、`$DORA_NAV/build/` 里的节点 |
+| L1 | 底盘契约：`C1`–`C11`（比如 C3 是 `C3.cmd_match`、`C3.cmd_capped` 和反向限速、收到后退指令不许向前开的 `C3.cmd_capped_neg`；阿克曼车另有 `C3.steer_capped`、`C3.no_turn_in_place`，见下面"阿克曼"）；定位模块的描述有 `replay:` 时再跑 L1-loc 的 `loc.*`（`docs/LOCALIZATION_CONTRACT.md`） | `vcan0`、`dora`、驱动的二进制、替身 |
+| L2 | 仿真整链：`S1`–`S3`，以及导航接口 `N1`（`docs/NAV_API.md`）；定位模块在环时（描述有 `sim:`）再加 `S.loc_in_loop`、`S.loc_accuracy` | `dora`、Studio 桥（`$STUDIO_BRIDGE_DIR`）、`$DORA_NAV/build/` 里的节点 |
 | L3 | 录包回放（可选） | 没有实现，不参与 |
 | L4 | 实车清单：`L4.*` | 真车、用户在场、每一步用户说 go |
 
 - 顺序是 0、1、2、4。跑一个等级会连带跑所有更低的等级。
 - **SKIP 不算通过。** 没有 `approved_by` 的例外按 FAIL 处理（`kit.exception.<检查编号>`）。有 `approved_by` 的例外把 FAIL 或 SKIP 变成 `EXEMPT`，算通过。
 - 检查编号、证明的内容和对应的契约条款：`docs/ROBOT_KIT.md` 的"期望的结果"。代码在 `conflib/`：`static_checks.py`、`chassis_checks.py`（判定）、`chassis_suite.py`（L1 的运行）、`sim_checks.py` 和 `sim_suite.py`（L2）、`live.py`（L4）、`scenario_suite.py`（场景）、`selftest.py`、`stop_signals.py`（清理期间推迟停止信号）。
+
+## 定位在环和 L1-loc（导航模块 P2）
+
+- **L2：** 数据流按模块描述装配（`profile_lib/assemble_sim.py`，`conflib/sim_suite.l2_dataflow`）：
+  - 定位模块有 `sim:` 就真的在环跑，没有就由 `sim_truth` 顶替（Tracer、Hunter 照旧，结果不变）；
+  - 在环时录 `<work>/loc_rec.navrec`，判 `S.loc_in_loop`、`S.loc_accuracy`。
+  - 场景套件仍用手写的 `sim_dataflow`。
+- **L1-loc：** `conflib/loc_suite.py`，结果在 level 1，跟在底盘检查后面，工作目录 `<work>/l1loc/`。
+- **数据集：** `make_dataset.py` 在仿真里做，数据流 `conf-<robot_id>-dataset`。
+- **测试包：** `tests/fixtures/loc_noisy_pkg`（带噪真值的定位模块 `test_loc_noisy`、机器人 `twod_noisy`）。两条路都用它验证：
+
+```
+python3 tools/conformance/make_dataset.py --robot twod_noisy --site garage_20261121 \
+  --package tools/conformance/tests/fixtures/loc_noisy_pkg --workspace $TMPDIR/ws_noisy --out $TMPDIR/datasets/garage_tour.navrec
+NAV_DATASETS=$TMPDIR/datasets python3 tools/conformance/run.py check --robot twod_noisy --site garage_20261121 --level 2 \
+  --package tools/conformance/tests/fixtures/loc_noisy_pkg --workspace $TMPDIR/ws_noisy
+```
 
 ## 阿克曼
 

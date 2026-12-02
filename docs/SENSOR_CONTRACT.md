@@ -35,6 +35,12 @@
   - `scan_time` 用 SDK 报的转速算，没有就用相邻两圈的间隔；
   - 误差上限写进驱动的 README。
 - 需要"一圈的结束时刻、每个点相对时间为负"这种表示的消费者（如 `TimedPointCloudData`），在自己的节点里转换，消息里不存。
+- **sim2d 的 `scan_sensor`（导航模块 P2）：** 给在环的定位模块用。
+  - 按档案里 2D 雷达的安装位置做射线投射：`angle_min = -π`，`angle_increment = 2π/n`，逆时针；
+  - 默认 720 条、0.15–12 m、10 Hz；
+  - `stamp` = 发出时的 CLOCK_MONOTONIC − `scan_time`，`time_increment = scan_time / n`；
+  - 一圈的射线都按同一个位姿算，仿真里一圈之内车不动；
+  - 可以加高斯量程噪声。
 
 ### `scan.base/v1`
 
@@ -51,6 +57,10 @@ super_lio 和 hdl 读的 IMU JSON。
 ### `odom.wheel/v1`、`odom.wheel/v2`
 
 底盘的轮速里程计，来自底盘契约的 `odom`。`odom.wheel/v1` 的时钟是 `proc`；`odom.wheel/v2` 加了 `header.stamp_mono`，时钟是 `mono`。
+
+- **sim2d 的 `odom`（导航模块 P2）：** `odom.wheel/v2`，每拍（20 Hz）一条。
+  - 报告的 v = 真值 + 白噪声；报告的 w = `w_gain` × 真值 + 白噪声，`w_gain > 1` 模拟履带转弯打滑时多报的转角；
+  - 位姿用报告值积分。
 
 ## 障碍物扫描
 
