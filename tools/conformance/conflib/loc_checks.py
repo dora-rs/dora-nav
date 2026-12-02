@@ -17,23 +17,36 @@ def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
 
 
-def pose_errors(poses, truth):
-    """[(t, position error m, |heading error| rad)] of each pose inside the truth's time range, the truth linearly
-    interpolated (the heading along the shorter way); poses outside it are left out."""
+LATENCY_S = 0.2            # the contract: at most 0.2 s from the sensor data to the output (spec 6.2)
+
+
+def _truth_at(truth, ts, t):
+    """The truth linearly interpolated at t (the heading along the shorter way); None outside its time range."""
+    i = bisect.bisect_left(ts, t)
+    if i < len(ts) and ts[i] == t:
+        return truth[i][1:]
+    if 0 < i < len(ts):
+        (t0, x0, y0, a0), (t1, x1, y1, a1) = truth[i - 1], truth[i]
+        f = (t - t0) / (t1 - t0)
+        return x0 + f * (x1 - x0), y0 + f * (y1 - y0), a0 + f * wrap(a1 - a0)
+    return None
+
+
+def pose_errors(poses, truth, latency_s=LATENCY_S):
+    """[(t, position error m, |heading error| rad)] of each pose received at t inside the truth's time range: the
+    smallest errors against the truth over [t - latency_s, t] (the contract's latency is no error; position and
+    heading each at their best moment), the truth linearly interpolated; poses outside the range are left out."""
     truth = sorted(truth)
     ts = [x[0] for x in truth]
     out = []
     for t, x, y, yaw in poses:
-        i = bisect.bisect_left(ts, t)
-        if i < len(ts) and ts[i] == t:
-            tx, ty, tyaw = truth[i][1:]
-        elif 0 < i < len(ts):
-            (t0, x0, y0, a0), (t1, x1, y1, a1) = truth[i - 1], truth[i]
-            f = (t - t0) / (t1 - t0)
-            tx, ty, tyaw = x0 + f * (x1 - x0), y0 + f * (y1 - y0), a0 + f * wrap(a1 - a0)
-        else:
+        if _truth_at(truth, ts, t) is None:
             continue
-        out.append((t, math.hypot(x - tx, y - ty), abs(wrap(yaw - tyaw))))
+        lo = max(t - latency_s, ts[0])
+        cands = [t, lo] + ts[bisect.bisect_right(ts, lo):bisect.bisect_left(ts, t)]
+        errs = [(math.hypot(x - p[0], y - p[1]), abs(wrap(yaw - p[2]))) for p in (_truth_at(truth, ts, c) for c in cands)
+                if p is not None]
+        out.append((t, min(e[0] for e in errs), min(e[1] for e in errs)))
     return out
 
 

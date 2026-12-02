@@ -25,6 +25,32 @@ NODES = os.path.join(CONF_DIR, "nodes")
 DELAY_S = 3.0          # the replay waits this long: the module under test starts
 TAIL_S = 3.0           # after the last record: loc.lost looks at what the module says once the scans stop
 TYPES = {"scan": "scan.sensor/v1", "odom": "odom.wheel/v2", "truth": "pose.map_base/v1"}
+START_GRACE_S = 60.0   # beyond the data's own length: how long the replay may take to finish (a slow-starting module)
+MIN_SCAN_FRACTION = 0.95   # of the dataset's scans that must reach the recorder (a rare dropped message is no error)
+
+
+def wait_for_done(path, deadline_s, poll_s=0.5, clock=time.monotonic, sleep=time.sleep):
+    """True once the recording at path has the replay's done record, False when deadline_s passes first. The file is
+    being written (the recorder flushes every second); a partial last record is skipped (navrec.read_records)."""
+    from navrec import read_records
+    t0 = clock()
+    while True:
+        try:
+            if any(r.name == "done" for r in read_records(path)[1]):
+                return True
+        except (OSError, ValueError):
+            pass
+        if clock() - t0 >= deadline_s:
+            return False
+        sleep(poll_s)
+
+
+def check_replayed(dataset_scans, recorded_scans, path):
+    """EnvError when fewer than MIN_SCAN_FRACTION of the dataset's scans reached the recorder: the replay was cut short,
+    and the loc.* results would judge a different stream."""
+    if recorded_scans < MIN_SCAN_FRACTION * dataset_scans:
+        raise EnvError("L1-loc: only %d of %d scans of %s were replayed; the run was cut short (no verdict)"
+                       % (recorded_scans, dataset_scans, path))
 
 
 def dataset_path(loc):
@@ -53,6 +79,27 @@ def read_dataset(path):
         if port in ports and ports[port] not in (None, want):
             raise EnvError("L1-loc: %s: port %s is %s, expected %s" % (path, port, ports[port], want))
     return recs, {p: TYPES[p] for p in TYPES if p in ports}
+
+
+DATASET_PORTS = {"sensor.lidar2d.scan": "scan", "chassis.odom": "odom", "sim.truth": "truth"}
+
+
+def check_module_needs(loc, ports, path, flow="nav"):
+    """EnvError (before anything starts) when module loc has a required input in this flow that the replay cannot feed:
+    a port the dataset lacks (scan / odom / truth), or a port no replay gives (only those and task.initialpose)."""
+    for node in loc.get("nodes") or []:
+        for name, v in (node.get("inputs") or {}).items():
+            if not isinstance(v, dict) or "port" not in v or v.get("optional") or flow not in v.get("flows", [flow]):
+                continue
+            port = v["port"]
+            if port == "task.initialpose":
+                continue
+            if port not in DATASET_PORTS:
+                raise EnvError("L1-loc: %s.%s needs %s; a replay gives only %s and task.initialpose"
+                               % (node["id"], name, port, ", ".join(sorted(DATASET_PORTS))))
+            if DATASET_PORTS[port] not in ports:
+                raise EnvError("L1-loc: %s has no port %s, which %s.%s needs (%s)"
+                               % (path, DATASET_PORTS[port], node["id"], name, port))
 
 
 def _pose_of(rec):
@@ -88,7 +135,8 @@ def l1loc_dataflow(layout, robot, site, loc, dataset, ports, plan, work, core, g
     mod = expand_module(layout, robot, loc, table, gen, "nav", core)
     prov = loc["provides"]
     rec_in = {"pose": prov["localization.pose"]["from"], "trust": prov["localization.trust"]["from"],
-              "state": prov["localization.state"]["from"], "scan": "replay/scan", "initialpose": "loc_driver/initialpose"}
+              "state": prov["localization.state"]["from"], "scan": "replay/scan", "initialpose": "loc_driver/initialpose",
+              "done": "replay/done", "flush": "dora/timer/millis/500"}
     if "truth" in ports:
         rec_in["truth"] = "replay/truth"
     nodes = [{"id": "replay", "path": os.path.join(NODES, "replay.py"),
@@ -97,7 +145,7 @@ def l1loc_dataflow(layout, robot, site, loc, dataset, ports, plan, work, core, g
         {"id": "loc_driver", "path": os.path.join(NODES, "loc_driver.py"), "env": {"LOC_DRIVER_PLAN": json.dumps(plan)},
          "inputs": {"tick": "dora/timer/millis/50"}, "outputs": ["initialpose"]},
         {"id": "l1loc_rec", "path": os.path.join(NODES, "recorder.py"),
-         "env": {"NAVREC_OUT": os.path.join(work, "l1loc_rec.navrec"),
+         "env": {"NAVREC_OUT": os.path.join(work, "l1loc_rec.navrec"), "NAVREC_UNRECORDED": "flush",
                  "NAVREC_TYPES": json.dumps({"pose": "pose.map_base/v1", "trust": "loc.trust/v1", "state": "loc.state/v1",
                                              "scan": TYPES["scan"], "initialpose": "initialpose/v1",
                                              "truth": TYPES["truth"]})},
@@ -134,6 +182,7 @@ def run_loc(repo, robot, site, work):
         raise EnvError("L1-loc: the dataset %s of module %s is not there (looked in %s); make one with "
                        "tools/conformance/make_dataset.py" % (loc["replay"].get("dataset"), loc["module"], ", ".join(places)))
     recs, ports = read_dataset(path)
+    check_module_needs(loc, ports, path)
     wd = os.path.join(os.path.abspath(str(work)), "l1loc")
     os.makedirs(wd, exist_ok=True)
     _profile(layout, robot, site, wd)                       # the module's config in <wd>/gen
@@ -141,8 +190,12 @@ def run_loc(repo, robot, site, work):
     rec_path = os.path.join(wd, "l1loc_rec.navrec")
     if os.path.exists(rec_path):
         os.remove(rec_path)
-    flow = l1loc_dataflow(layout, robot_d, site_d, loc, os.path.abspath(path), ports, driver_plan(recs, site_d), wd, core,
-                          os.path.join(wd, "gen"))
+    from profile_lib.schema import ProfileError
+    try:
+        flow = l1loc_dataflow(layout, robot_d, site_d, loc, os.path.abspath(path), ports, driver_plan(recs, site_d), wd,
+                              core, os.path.join(wd, "gen"))
+    except ProfileError as e:   # the module cannot be wired to this replay: an environment problem, not a verdict
+        raise EnvError("L1-loc: %s cannot run on %s: %s" % (loc["module"], path, e))
     yml = os.path.join(wd, "conf_l1loc.yml")
     with open(yml, "w") as f:
         f.write("# conformance L1-loc (tools/conformance/conflib/loc_suite.py); generated, do not edit\n")
@@ -150,7 +203,14 @@ def run_loc(repo, robot, site, work):
     name = "conf-%s-l1loc" % robot_d["robot_id"]
     dora_util.start(yml, name, wd)
     try:
-        time.sleep(DELAY_S + (recs[-1].t - recs[0].t) + TAIL_S)
+        finished = wait_for_done(rec_path, DELAY_S + (recs[-1].t - recs[0].t) + START_GRACE_S)
+        if finished:
+            time.sleep(TAIL_S)          # loc.lost: what the module says once the scans have stopped
     finally:
         dora_util.stop(name)
+    if not finished:
+        raise EnvError("L1-loc: the replay of %s did not finish within %.0f s (no verdict)"
+                       % (path, DELAY_S + (recs[-1].t - recs[0].t) + START_GRACE_S))
+    from navrec import read_records
+    check_replayed(sum(r.name == "scan" for r in recs), sum(r.name == "scan" for r in read_records(rec_path)[1]), path)
     return judge_recording(rec_path)

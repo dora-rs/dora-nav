@@ -38,8 +38,8 @@
 - **sim2d 的 `scan_sensor`（导航模块 P2）：** 给在环的定位模块用。
   - 按档案里 2D 雷达的安装位置做射线投射：`angle_min = -π`，`angle_increment = 2π/n`，逆时针；
   - 默认 720 条、0.15–12 m、10 Hz；
-  - `stamp` = 发出时的 CLOCK_MONOTONIC − `scan_time`，`time_increment = scan_time / n`；
-  - 一圈的射线都按同一个位姿算，仿真里一圈之内车不动；
+  - 一圈的射线都按同一个位姿、在同一个时刻算，所以 `stamp` = 投射时的 CLOCK_MONOTONIC，`time_increment = 0`。按每条射线的时间去畸变的消费者（比如 carto2d）就什么都不用补，仿真的扫描不会被扭曲；
+  - `scan_time` 是一圈的周期；
   - 可以加高斯量程噪声。
 
 ### `scan.base/v1`

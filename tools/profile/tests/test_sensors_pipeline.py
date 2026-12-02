@@ -711,3 +711,26 @@ def test_sim2d_tuning_without_a_module_in_the_sim_is_an_error(tmp_path):
 def test_sim2d_unchanged_without_sim(tmp_path):
     sim = _sim2d(twod(tmp_path))
     assert "scan_sensor" not in sim and "odom" not in sim
+
+
+# --- P2 final review fix 6: sim: and replay: have defined keys (module_description 1.1) ---
+
+@pytest.mark.parametrize("field,value,words", [
+    ("sim", {"slots": "lidar2d"}, "sim.slots"),                       # a string, not a list
+    ("sim", {"slot": ["lidar2d"]}, "sim.slot: unknown key"),
+    ("sim", {"slots": ["lidar9"]}, "sim.slots"),
+    ("sim", {"slots": ["lidar2d"], "odom": "yes"}, "sim.odom"),
+    ("replay", {"datset": "d.navrec"}, "replay.datset: unknown key"),
+    ("replay", {}, "replay.dataset"),
+    ("replay", {"dataset": ""}, "replay.dataset"),
+])
+def test_sim_and_replay_keys_are_checked(field, value, words):
+    doc = dict(copy.deepcopy(TEST_LOC), **{field: value})
+    with pytest.raises(ProfileError) as e:
+        check_module(doc, "modules/_catalog/test_loc.yaml", TYPES)
+    assert words in str(e.value), str(e.value)
+
+
+def test_valid_sim_and_replay_pass():
+    doc = dict(copy.deepcopy(TEST_LOC), sim={"slots": ["lidar2d"], "odom": True}, replay={"dataset": "d/x.navrec"})
+    check_module(doc, "modules/_catalog/test_loc.yaml", TYPES)

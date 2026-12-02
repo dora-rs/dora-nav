@@ -2,7 +2,7 @@
 
 本文是 Dora Nav 模块机制的总览，版本 **v1**，日期 2026-11-29。设计依据：`docs/superpowers/specs/2026-11-29-nav-modules-design.md`。
 
-**接口版本：`module_description` 1.0（模块描述，"模块描述"一节）、`port_types` 1.0（端口类型注册表 `types/types.yaml`，"端口命名"一节）**（`contracts/versions.yaml`；规则见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。每个端口类型自己的版本写在名字里（`/vN`）；`port_types` 的版本管注册表本身：条目格式和核心有哪些类型。包里有模块描述、或者用了核心的端口类型时，在清单的 `requires` 里写 `module_description: ">=1.0,<2"`、`port_types: ">=1.0,<2"`（`docs/INTEGRATION.md` 第 9 节）。
+**接口版本：`module_description` 1.1（模块描述，"模块描述"一节）、`port_types` 1.0（端口类型注册表 `types/types.yaml`，"端口命名"一节）**（`contracts/versions.yaml`；规则见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。每个端口类型自己的版本写在名字里（`/vN`）；`port_types` 的版本管注册表本身：条目格式和核心有哪些类型。包里有模块描述、或者用了核心的端口类型时，在清单的 `requires` 里写 `module_description: ">=1.0,<2"`、`port_types: ">=1.0,<2"`（`docs/INTEGRATION.md` 第 9 节）。
 
 核心是一个装配导航模块的运行时：核心管导航任务、模块之间的接线、控制权和安全；定位、障碍物、路径来源、跟踪器、传感器都是模块。每类模块实现一份契约，由机器人档案选择，由渲染器按描述接线。加一个新模块，是写一份描述、在档案里选它：数据流和每个节点的配置都由渲染器按描述装配，没有核心模板可改。模块可以放在核心里，也可以放在树外的包里，和底盘包一样（可以同时用几个包，见 `docs/INTEGRATION.md` 第 9 节）。
 

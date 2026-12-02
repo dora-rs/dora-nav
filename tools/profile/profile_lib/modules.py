@@ -43,6 +43,11 @@ from .schema import KINEMATICS_TYPES, MAP_TYPE_RE, ProfileError, reserved_map_ty
 ROLES = ("chassis", "sensor", "localization", "mapper", "obstacle", "world_model", "path_source", "tracker")
 SPINE_ROLES = ("spine.navcmd", "spine.resume", "spine.gate", "spine.logger")
 SENSOR_KINDS = ("lidar3d", "lidar2d", "imu", "camera")
+# nav modules P2 (module_description 1.1): sim: the sensor slots the simulator feeds and whether wheel odometry too
+# (L2 runs the module in the loop); replay: the L1-loc dataset
+SIM_KEYS = ("slots", "odom")
+REPLAY_KEYS = ("dataset",)
+REPLAY_REQUIRED = ("dataset",)
 CONTRACTS = {"localization": (1,), "chassis": (1,), "sensor": (1,)}   # contract versions the core supports
 # role -> the contract it implements (the mapper's is the localization contract's mapping section, the obstacle's the
 # sensor contract's obstacle-scan section); path_source, tracker, world_model have none yet
@@ -289,11 +294,38 @@ def check_module(m, mfile, types):
         _str_list(mfile, "writes_maps", m["writes_maps"])
     if "bundles" in m:
         _check_bundles(m["bundles"], mfile)
-    for k in ("double", "replay", "sim"):
-        if k in m and not isinstance(m[k], dict):
-            _fail(mfile, k, "expected a mapping, got %r" % (m[k],))
+    if "double" in m and not isinstance(m["double"], dict):
+        _fail(mfile, "double", "expected a mapping, got %r" % (m["double"],))
+    if "sim" in m:
+        _check_sim(m["sim"], mfile)
+    if "replay" in m:
+        _check_replay(m["replay"], mfile)
     m.setdefault("_file", mfile)
     return m
+
+
+def _check_sim(v, mfile):
+    """sim: {slots: [<sensor kind>...], odom: true|false} (nav modules P2)."""
+    if not isinstance(v, dict):
+        _fail(mfile, "sim", "expected a mapping {slots, odom}, got %r" % (v,))
+    for k in v:
+        if k not in SIM_KEYS:
+            _fail(mfile, "sim.%s" % k, "unknown key (known: %s)" % ", ".join(SIM_KEYS))
+    if "slots" in v:
+        _str_list(mfile, "sim.slots", v["slots"], SENSOR_KINDS)
+    if "odom" in v and not isinstance(v["odom"], bool):
+        _fail(mfile, "sim.odom", "expected true or false, got %r" % (v["odom"],))
+
+
+def _check_replay(v, mfile):
+    """replay: {dataset: <file>} (nav modules P2, L1-loc)."""
+    if not isinstance(v, dict):
+        _fail(mfile, "replay", "expected a mapping {dataset}, got %r" % (v,))
+    for k in v:
+        if k not in REPLAY_KEYS:
+            _fail(mfile, "replay.%s" % k, "unknown key (known: %s)" % ", ".join(REPLAY_KEYS))
+    if not isinstance(v.get("dataset"), str) or not v["dataset"]:
+        _fail(mfile, "replay.dataset", "expected the dataset file (relative to the package), got %r" % (v.get("dataset"),))
 
 
 def _check_bundles(b, mfile):

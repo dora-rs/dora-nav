@@ -114,8 +114,8 @@ def test_without_the_check_the_same_package_fails_on_the_field(tmp_path):
                                      "Use an older Dora Nav or a newer package."]),
     ({"chassis_contract": ">=1.2,<2"}, ["requires chassis_contract >=1.2,<2", "provides chassis_contract 1.1"]),
     ({"robot_profile": ">=2.0,<3"}, ["provides robot_profile 1.2", "Use a newer Dora Nav"]),
-    ({"module_description": ">=1.1,<2"}, ["requires module_description >=1.1,<2",
-                                          "provides module_description 1.0"]),
+    ({"module_description": ">=1.2,<2"}, ["requires module_description >=1.2,<2",
+                                          "provides module_description 1.1"]),
     ({"robot_profile": ">=1.0,<2", "sensor_formats": ["XYZITRR", "AIRY2"]},
      ["requires sensor_formats AIRY2", "MID360, XYZI, XYZITRR"]),
     ({"robot_profile": ">=1.0,<2", "semantic_map": ">=1.0,<2"},
@@ -325,7 +325,7 @@ def test_report_records_versions_and_requires(tmp_path):
     assert p.returncode == 0, p.stdout + p.stderr
     meta = json.load(open(os.path.join(ws, "conformance", "pkgbot", "report.json")))["meta"]
     assert meta["provenance"]["interfaces"]["robot_profile"] == "1.2"
-    assert meta["provenance"]["interfaces"]["module_description"] == "1.0"
+    assert meta["provenance"]["interfaces"]["module_description"] == "1.1"
     assert meta["provenance"]["interfaces"]["chassis_contract"] == "1.1"
     assert meta["provenance"]["interfaces"]["sensor_formats.XYZITRR"] == "1.0"
     pp = meta["package_provenance"]

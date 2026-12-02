@@ -530,7 +530,7 @@ TEST(Sim2DScanSensor, SerializesTheContractLayout) {
   EXPECT_DOUBLE_EQ(stamp, 1234.5); EXPECT_DOUBLE_EQ(scan_time, 0.1);
   EXPECT_NEAR(f[0], -M_PI, 1e-6);                 // angle_min
   EXPECT_NEAR(f[1], 2 * M_PI / 720, 1e-7);        // angle_increment
-  EXPECT_NEAR(f[2], 0.1 / 720, 1e-9);             // time_increment = scan_time / n
+  EXPECT_FLOAT_EQ(f[2], 0.0f);                     // time_increment: every ray at the cast instant
   EXPECT_FLOAT_EQ(f[3], 0.15f); EXPECT_FLOAT_EQ(f[4], 12.0f);   // range_min, range_max
   EXPECT_EQ(n, 720u);
   float r360; std::memcpy(&r360, b.data() + 40 + 4 * 360, 4);
@@ -622,4 +622,15 @@ TEST(Sim2DScanSensor, StampIsTheMonotonicClock) {   // Review Focus 5: absolute 
   const double ref = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   EXPECT_LT(std::fabs(m - ref), 1.0);
   EXPECT_GT(m, 5.0);   // the system has been up > 5 s; a clock counted from the process start reads < 1 s here
+}
+
+// P2 final review: every ray is cast at one pose, so the scan says so (time_increment 0, stamp = that instant);
+// consumers that undo the motion within a revolution (per-ray times) then do not shear a simulated scan
+TEST(Sim2DScanSensor, RaysShareTheCastInstant) {
+  Sim2D s(sensorCfg(), twoWalls());
+  s.step(0.0);
+  const auto sc = s.scanSensor(1234.5, 0.1);
+  EXPECT_DOUBLE_EQ(sc.stamp, 1234.5);
+  EXPECT_DOUBLE_EQ(sc.scan_time, 0.1);
+  EXPECT_FLOAT_EQ(sc.time_increment, 0.0f);
 }

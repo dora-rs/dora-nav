@@ -270,9 +270,9 @@ def judge_l2_loc(results, rec_path):
     """[S.loc_in_loop, S.loc_accuracy] of a run with the localization module in the loop: the S2 goal results and the
     recording <work>/loc_rec.navrec (the module's pose and trust, sim2d's sim_state as the truth)."""
     from navrec import read_records
-    from conflib.loc_checks import judge_loc_accuracy, judge_loc_in_loop, pose_errors
+    from conflib.loc_checks import _num as is_num, format_error, judge_loc_accuracy, judge_loc_in_loop, pose_errors
     goals = {r.id: r.result for r in results if r.id.startswith("S2.goal.")}
-    poses, truth, trust = [], [], []
+    poses, truth, trust, bad = [], [], [], []
     try:
         _, recs = read_records(rec_path)
     except (OSError, ValueError):
@@ -280,17 +280,24 @@ def judge_l2_loc(results, rec_path):
     for r in recs:
         try:
             m = json.loads(bytes(r.data).decode())
-        except ValueError:
-            continue
-        if r.name == "pose":
-            q = m["pose"]["orientation"]
-            poses.append((r.t, m["pose"]["position"]["x"], m["pose"]["position"]["y"], 2 * math.atan2(q["z"], q["w"])))
-        elif r.name == "truth":
+        except (ValueError, UnicodeDecodeError):
+            m = None
+        if r.name in ("pose", "trust"):
+            why = format_error(r.name, m) if m is not None else "not JSON"
+            if why:
+                bad.append("%s at %.2f s: %s" % (r.name, r.t, why))
+            elif r.name == "pose":
+                q = m["pose"]["orientation"]
+                poses.append((r.t, m["pose"]["position"]["x"], m["pose"]["position"]["y"], 2 * math.atan2(q["z"], q["w"])))
+            else:
+                trust.append(m["status"])
+        elif r.name == "truth" and isinstance(m, dict) and all(is_num(m.get(k)) for k in ("x", "y", "yaw")):
             truth.append((r.t, m["x"], m["y"], m["yaw"]))
-        elif r.name == "trust":
-            trust.append(m.get("status"))
-    return [judge_loc_in_loop(goals, trust), judge_loc_accuracy(pose_errors(poses, truth), check_id="S.loc_accuracy",
-                                                                level=2)]
+    acc = judge_loc_accuracy(pose_errors(poses, truth), check_id="S.loc_accuracy", level=2)
+    if bad:                     # the module in the loop sent messages its contract does not allow: no accuracy PASS
+        acc = CheckResult(acc.id, acc.level, acc.clause, "FAIL", "%d malformed localization message(s), first: %s; %s"
+                          % (len(bad), bad[0], acc.evidence))
+    return [judge_loc_in_loop(goals, trust), acc]
 
 
 def zenoh_node(src, robot_id, api_port, z):

@@ -356,7 +356,7 @@ SensorScan Sim2D::scanSensor(double stamp_mono, double scan_time) const {
   out.stamp = stamp_mono; out.scan_time = scan_time;
   const double inc = 2 * M_PI / m.n;
   out.angle_min = static_cast<float>(-M_PI); out.angle_increment = static_cast<float>(inc);
-  out.time_increment = static_cast<float>(scan_time / m.n);
+  out.time_increment = 0.0f;   // every ray is cast at this one pose: they share the stamp (no motion to undo)
   out.range_min = static_cast<float>(m.range_min); out.range_max = static_cast<float>(m.range_max);
   out.ranges.assign(static_cast<size_t>(m.n), std::numeric_limits<float>::infinity());
   std::normal_distribution<double> noise(0.0, m.noise_sigma > 0 ? m.noise_sigma : 1.0);

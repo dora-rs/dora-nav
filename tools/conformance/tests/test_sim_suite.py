@@ -1227,3 +1227,19 @@ def test_l2_dataflow_in_the_loop_records_the_localization(tmp_path):
     assert rec["inputs"] == {"pose": "test_loc/pose", "trust": "test_loc/trust", "truth": "sim2d/sim_state"}
     assert rec["env"]["NAVREC_OUT"] == "@WORK@/loc_rec.navrec"
     assert n["test_loc"]["inputs"]["scan"] == {"source": "sim2d/scan_sensor", "queue_size": 4}
+
+
+def test_judge_l2_loc_survives_a_malformed_pose(tmp_path):     # final review fix 5
+    from navrec import Record, write_records
+    good = json.dumps({"header": {"timestamp": 1.0}, "pose": {"position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                                                              "orientation": {"x": 0, "y": 0, "z": 0, "w": 1}}}).encode()
+    recs = [Record(1.0, "truth", json.dumps({"x": 0.0, "y": 0.0, "yaw": 0.0}).encode()),
+            Record(1.05, "pose", good), Record(1.1, "pose", json.dumps({"header": {"timestamp": 1.1}}).encode()),
+            Record(1.15, "trust", json.dumps({"timestamp": 1.15, "status": 0, "reason": "ok"}).encode()),
+            Record(2.0, "truth", json.dumps({"x": 0.0, "y": 0.0, "yaw": 0.0}).encode())]
+    path = str(tmp_path / "loc_rec.navrec")
+    write_records(path, {"ports": {}}, recs)
+    goals = [ss.CheckResult("S2.goal.P", 2, "c", "PASS", "e")]
+    r = {x.id: x for x in ss.judge_l2_loc(goals, path)}
+    assert r["S.loc_accuracy"].result == "FAIL" and "malformed" in r["S.loc_accuracy"].evidence
+    assert r["S.loc_in_loop"].result == "PASS"

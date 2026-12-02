@@ -8,7 +8,7 @@
 //   outputs: map_base  Odometry JSON as pose_fuser (frame map, child base_footprint, twist v / w), every tick
 //            scan      LaserScan binary (nav_costmap), every 2nd tick
 //            sim_state {"timestamp","x","y","yaw","v","w","collisions","clearance","min_clearance"}, every tick
-//            scan_sensor  scan.sensor/v1 (sim2d.h SensorScan, stamp = CLOCK_MONOTONIC of the first ray), every
+//            scan_sensor  scan.sensor/v1 (sim2d.h SensorScan: every ray cast now, stamp = now, time_increment 0), every
 //                         scan_sensor.period_ticks ticks -- only with the config group scan_sensor (nav modules P2)
 //            odom      odom.wheel/v2 JSON (frame wheel_odom -> wheel_base_footprint, header.stamp_mono), every tick --
 //                         only with the config group odom
@@ -111,8 +111,8 @@ int main(int argc, char** argv) {
                                    {"twist", {{"linear", {{"x", sim.v()}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", sim.w()}}}}}}.dump());
         if (seq % 2 == 0) send(ctx, "scan", nav_costmap::serializeScan(sim.scan(t)));
         if (cfg.scan_sensor.enabled && seq % static_cast<unsigned long>(cfg.scan_sensor.period_ticks) == 0) {
-          const double scan_time = cfg.scan_sensor.period_ticks * cfg.dt;
-          send(ctx, "scan_sensor", serializeScanSensor(sim.scanSensor(monoNow() - scan_time, scan_time)));
+          const double scan_time = cfg.scan_sensor.period_ticks * cfg.dt;   // the stamp: the instant every ray is cast
+          send(ctx, "scan_sensor", serializeScanSensor(sim.scanSensor(monoNow(), scan_time)));
         }
         if (cfg.odom.enabled) {
           wheel.step(odom_last_t < 0 ? 0.0 : t - odom_last_t, sim.v(), sim.w());

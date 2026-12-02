@@ -124,3 +124,22 @@ def test_accuracy_only_while_tracking():
 def test_accuracy_without_truth_is_skip():
     res = {x.id: x for x in judge_loc(_healthy(reloc_at=10.5), [], PLAN, (0.0, 20.0))}
     assert res["loc.accuracy"].result == "SKIP" and "truth" in res["loc.accuracy"].evidence
+
+
+# --- final review fix 1: the contract allows up to 0.2 s from sensor data to output; that latency is no error ---
+
+def _turning_truth():
+    from conflib.loc_checks import wrap
+    return [(0.05 * i, 0.0, 0.0, wrap(0.6 * 0.05 * i)) for i in range(200)]      # in place at 0.6 rad/s, 20 Hz
+
+
+def test_a_lagged_perfect_localizer_is_not_an_accuracy_error():
+    truth = _turning_truth()
+    late = [(t + 0.1, x, y, a) for t, x, y, a in truth[:-4]]                    # the truth, 0.1 s late
+    assert judge_loc_accuracy(pose_errors(late, truth), check_id="S.loc_accuracy", level=2).result == "PASS"
+
+
+def test_latency_beyond_the_contract_still_counts():
+    truth = _turning_truth()
+    late = [(t + 0.3, x, y, a) for t, x, y, a in truth[:-8]]                    # 0.3 s late: 0.06 rad = 3.4 deg off
+    assert judge_loc_accuracy(pose_errors(late, truth), check_id="S.loc_accuracy", level=2).result == "FAIL"
