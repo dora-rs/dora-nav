@@ -45,3 +45,20 @@ TEST(ExecutionLease, RepeatedOrStaleFeedbackCannotCreateStopProof){
  EXPECT_TRUE(g.evidence(N+300000000).is_null());
  EXPECT_FALSE(g.rearm(2,3,N+300000000));
 }
+
+TEST(ExecutionLease, SuspendDiscontinuityLatchesBeforeNextCommand) {
+  ExecutionGate g(cfg());arm(g);auto c=context();
+  ASSERT_TRUE(g.observe_clocks(N+10000000,N+10000100,N+10000200));
+  ASSERT_TRUE(g.renew(renewal(c,1,N+100000000),N+10000200));
+  EXPECT_GT(g.filter(N+20000000,{.4,0,0},c).vx,0);
+  // Monotonic remains inside the lease, but the suspend-aware clock jumps.
+  EXPECT_FALSE(g.observe_clocks(N+20000000,N+1020000000,N+20000200));
+  EXPECT_DOUBLE_EQ(g.filter(N+20000200,{.4,0,0},c).vx,0);
+  EXPECT_FALSE(g.state()["armed"]);
+  EXPECT_EQ(g.state()["reason"],"clock_discontinuity");
+  EXPECT_FALSE(g.renew(renewal(c,2,N+110000000),N+20000200));
+  EXPECT_FALSE(g.rearm(2,3,N+20000200));
+  ASSERT_TRUE(g.observe_clocks(N+30000000,N+1030000100,N+30000200));
+  fresh(g,N+40000000);fresh(g,N+50000000);
+  EXPECT_TRUE(g.rearm(2,3,N+50000000));
+}

@@ -37,6 +37,7 @@ class GateNodeCore {
   void on_cancel_request(double t, const std::string& goal_id = "", const nlohmann::json& execution = {});
   struct Tick { Twist cmd; std::string reason, cancel_reason, cancel_goal_id; bool armed = false, estop = false, cancel = false; nlohmann::json cancel_execution; };
   Tick tick(double t, uint64_t now_ns = 0);
+  void observe_execution_clocks(uint64_t mono_before,uint64_t boottime,uint64_t mono_after);
   void enable_execution(const nlohmann::json& config);
   nlohmann::json on_execution(double t,uint64_t now,const nlohmann::json& request);
   void on_execution_localization(const nlohmann::json& sample,uint64_t now);

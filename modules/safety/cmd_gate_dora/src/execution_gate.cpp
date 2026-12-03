@@ -16,6 +16,21 @@ ExecutionGate::ExecutionGate(const J& c):cfg_(c){
   stop_linear_=number(c.at("stop_linear_m_s"));stop_angular_=number(c.at("stop_angular_rad_s"));
   const auto& n=c.at("max_goals");if(!n.is_number_integer()||n.get<int64_t>()<1||n.get<int64_t>()>4096)throw std::invalid_argument("gate capacity out of range");capacity_=n.get<size_t>();
 }
+bool ExecutionGate::observe_clocks(uint64_t before,uint64_t boot,uint64_t after) {
+  if(before>after || after>INT64_MAX || boot>INT64_MAX) {
+    stop(after,"clock_discontinuity");loc_=J();feedback_=J();stationary_start_=J();fresh_after_=after;return false;
+  }
+  // Bracket BOOTTIME with MONOTONIC reads. The offset interval accounts for
+  // scheduling between syscalls without inventing a robot-specific tolerance.
+  int64_t low=int64_t(boot)-int64_t(after),high=int64_t(boot)-int64_t(before);
+  bool stable=!clocks_seen_ || (low<=offset_high_ && high>=offset_low_);
+  if(!clocks_seen_ || !stable) {offset_low_=low;offset_high_=high;clocks_seen_=true;}
+  else {offset_low_=std::max(offset_low_,low);offset_high_=std::min(offset_high_,high);}
+  if(!stable) {
+    stop(after,"clock_discontinuity");loc_=J();feedback_=J();stationary_start_=J();fresh_after_=after;
+  }
+  return stable;
+}
 bool ExecutionGate::bind(const J& b){
   try{if(b.size()!=4)return false;for(const char* k:{"robot_id","resource","boot_id"})if(b.at(k)!=cfg_.at(k))return false;
     if(!dora_nav::execution::identifier(b.at("backend_instance")))return false;
@@ -31,7 +46,7 @@ bool ExecutionGate::scope(const J& c) const {
 bool ExecutionGate::fresh(const J& t,uint64_t now) const {
   try{if(t.size()!=3||t.at("clock_domain")!=cfg_.at("boot_id"))return false;
     auto v=uint64(t.at("value_ns")),u=uint64(t.at("uncertainty_ns"));
-    return u<=v&&v<=now&&u<=now-v&&now-(v-u)<=source_age_;
+    return u<=v&&v-u>=fresh_after_&&v<=now&&u<=now-v&&now-(v-u)<=source_age_;
   }catch(const std::exception&){return false;}
 }
 void ExecutionGate::stop(uint64_t now,const std::string& reason){

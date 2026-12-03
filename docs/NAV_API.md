@@ -4,7 +4,7 @@
 - 底盘契约规定 Dora Nav 怎么指挥车；
 - 本接口规定别人怎么指挥 Dora Nav。
 
-设计比较和决定见 `docs/superpowers/plans/2026-11-29-m3-nav-api-design.md`。**接口版本：`nav_api` 1.2**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。应答里的 `"v": 1` 是大版本，加可选的命令或字段只升小版本，`"v"` 不变。
+设计比较和决定见 `docs/superpowers/plans/2026-11-29-m3-nav-api-design.md`。**接口版本：`nav_api` 1.3**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。应答里的 `"v": 1` 是大版本，加可选的命令或字段只升小版本，`"v"` 不变。
 
 ## 传输
 
@@ -175,6 +175,17 @@ planner or the tracker. Execution metadata travels with paths, velocity outputs,
 status and scoped cancels. SDK IDs are opaque: a suffix such as `-r2` is not a
 recovery family. A cancel for one goal must not affect a successor.
 
+Since nav_api 1.3, backend snapshots have optional `result` (null when absent).
+A succeeded RPP goal snapshots `goal` (map x/y and requested yaw, or null),
+`final_pose` (map x/y/yaw with the actual pose source_id and source_timestamp),
+`tolerance` (configured position_m and yaw_rad), `completed_at` (local monotonic
+source-time object with boot ID) and `basis="dora-nav/rpp-controller"`.
+All source-time uint64 fields use decimal strings. Omitting goal yaw imposes no
+final-heading requirement. The ingress copies this result when accepting the
+terminal status; subsequent poses/goals cannot rewrite it. Missing source metadata
+leaves result absent; the SDK does not substitute a later read_state or claim a
+proven arrival. Task outcome and independently measured physical stop stay separate.
+
 The ingress journal retains history for the whole backend instance and refuses
 new goals at capacity. It never silently deletes dedup records to admit another
 motion. Restart creates a new instance and requires a freshly initialized
@@ -246,3 +257,10 @@ last observed gate state. Each source retains its original payload under `value`
 and separate `received_at_ns`. Missing source stamps stay missing. Consumers
 must validate origin, domain, uncertainty and age; the legacy cache's receive-age
 flag is not reused as evidence. This read does not mint a gate acknowledgement.
+
+The execution gate brackets a CLOCK_BOOTTIME read with CLOCK_MONOTONIC reads.
+A discontinuity in their offset latches the gate before another command can pass,
+invalidates previous source evidence and refuses renewal. Recovery needs fresh
+post-discontinuity localization/chassis evidence and an authorized epoch reset.
+This is a software fault-injection-tested defense; deployment still requires
+no suspend during operation and separately verified driver watchdogs.

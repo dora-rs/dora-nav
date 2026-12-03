@@ -18,7 +18,14 @@ RppController::RppController(ControllerParams p) : p_(std::move(p)) {
 
 void RppController::end(const std::string& state, const std::string& reason) {
   state_ = state;
-  events_.push_back({id_, state, reason, execution_});
+  nlohmann::json result;
+  if(state=="SUCCEEDED") {
+    result={{"goal",{{"frame","map"},{"x",gx_},{"y",gy_},{"yaw",gyaw_?nlohmann::json(*gyaw_):nlohmann::json()}}},
+            {"final_pose",{{"frame","map"},{"x",last_pose_.x},{"y",last_pose_.y},{"yaw",last_pose_.yaw}}},
+            {"tolerance",{{"position_m",p_.xy_goal_tolerance},{"yaw_rad",p_.yaw_goal_tolerance}}},
+            {"basis","dora-nav/rpp-controller"}};
+  }
+  events_.push_back({id_, state, reason, execution_,result});
   path_.clear();
 }
 

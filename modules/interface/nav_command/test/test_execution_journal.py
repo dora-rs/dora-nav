@@ -189,3 +189,12 @@ def test_instance_bound_control_rejects_delayed_request_after_restart():
         current=json.dumps(dict(v='nav-exec/1',id='new-call',token='secret',op=op,params=dict(params,_backend_instance='new-nav')))
         outputs,reply=handle_execution(current,j,token='secret',now_ns=60,allow_control=True)
         assert reply.get('ok') or reply.get('_deferred')
+
+
+def test_terminal_arrival_basis_is_copied_and_survives_next_goal():
+    j=journal();g=goal();j.dispatch(g,now_ns=10)
+    result=dict(goal=dict(frame='map',x=1.,y=2.,yaw=None),final_pose=dict(frame='map',x=.99,y=2.,yaw=.2,source_id='odom',source_timestamp=dict(value_ns='20',clock_domain='boot-A',uncertainty_ns='0')),tolerance=dict(position_m=.1,yaw_rad=.2),completed_at=dict(value_ns='21',clock_domain='boot-A',uncertainty_ns='0'),basis='dora-nav/rpp-controller')
+    j.on_status(dict(id=g['id'],state='SUCCEEDED',execution=g['execution'],result=result))
+    result['final_pose']['x']=999.
+    j.dispatch(goal('next'),now_ns=30)
+    assert j.lookup(g['id'])['result']['final_pose']['x']==.99

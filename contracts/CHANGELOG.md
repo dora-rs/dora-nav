@@ -1,5 +1,12 @@
 # 接口版本变更记录
 
+## 2026-12-02 SDK arrival evidence — `nav_api` 1.3
+
+Adds optional goal-bound arrival `result` to execution snapshots and RPP goal status.
+Legacy profiles retain their existing behavior; SDK success requires independently
+validated source-stamped arrival evidence. Minor version adds fields without changing
+legacy field meanings. Also detects local suspend clock discontinuities at the gate.
+
 ## SDK provider integration — `nav_api` 1.2
 
 Optional `_backend_instance` routing guard fences delayed reads/resets after a

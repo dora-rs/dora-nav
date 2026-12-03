@@ -66,7 +66,7 @@
 
 namespace pure_pursuit {
 
-struct GoalEvent { std::string id, state, reason; nlohmann::json execution; };
+struct GoalEvent { std::string id, state, reason; nlohmann::json execution; nlohmann::json result; };
 // Ackermann: ask the planner for a new path from the current pose; its answer is the path carrying replan_seq == seq
 struct ReplanRequest { std::string goal_id; int seq = 0; std::string reason; };
 

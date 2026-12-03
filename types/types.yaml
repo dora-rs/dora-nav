@@ -146,7 +146,7 @@ types:
     clock: none
     frame: null
     doc: modules/interface/nav_command/nav_command.py
-    summary: "Goal progress reported by pure_pursuit."
+    summary: "Goal progress reported by pure_pursuit; optional execution context and goal-bound arrival result (nav_api 1.3)."
   - name: path/v1
     encoding: json
     clock: none

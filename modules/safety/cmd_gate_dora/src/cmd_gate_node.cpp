@@ -105,8 +105,10 @@ int main(int argc, char** argv) {
     const std::string id(id_ptr, id_len);
     char* data; size_t len; read_dora_input_data(ev, &data, &len);
     const double t = now();
-    timespec mono{};if(clock_gettime(CLOCK_MONOTONIC,&mono)!=0){free_dora_event(ev);break;}
+    timespec before{},boot{},mono{};if(clock_gettime(CLOCK_MONOTONIC,&before)!=0 || clock_gettime(CLOCK_BOOTTIME,&boot)!=0 || clock_gettime(CLOCK_MONOTONIC,&mono)!=0){free_dora_event(ev);break;}
     const uint64_t mono_ns=uint64_t(mono.tv_sec)*1000000000ULL+uint64_t(mono.tv_nsec);
+    core.observe_execution_clocks(uint64_t(before.tv_sec)*1000000000ULL+uint64_t(before.tv_nsec),
+      uint64_t(boot.tv_sec)*1000000000ULL+uint64_t(boot.tv_nsec),mono_ns);
     try {
       if (id == "tick") {
         const auto k = core.tick(t,mono_ns);

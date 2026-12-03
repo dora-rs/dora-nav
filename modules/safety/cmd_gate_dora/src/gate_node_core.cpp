@@ -116,3 +116,10 @@ std::string startupLine(const std::string& cfg, const GateParams& p) {
 }
 
 }  // namespace cmd_gate_dora
+
+namespace cmd_gate_dora {
+void GateNodeCore::observe_execution_clocks(uint64_t before,uint64_t boot,uint64_t after) {
+  execution_now_=after;
+  if(execution_ && !execution_->observe_clocks(before,boot,after)) disarm("clock_discontinuity");
+}
+}

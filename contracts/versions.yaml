@@ -34,7 +34,7 @@ interfaces:
     formats: {MID360: "1.0", XYZITRR: "1.0", XYZI: "1.0", IMU_JSON: "1.0"}
     fingerprint: "2bd70915d31d5fb0"
   nav_api:                         # nav_command's UDP interface (replies carry "v": the major)
-    version: "1.2"
+    version: "1.3"
     owner: DORA_NAV
     doc: docs/NAV_API.md
     fingerprint: null

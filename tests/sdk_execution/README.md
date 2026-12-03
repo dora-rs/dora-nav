@@ -42,3 +42,7 @@ SDK rearm currently authorizes the final gate. This simulation explicitly starts
 its synthetic driver enabled. A real integration must supply and validate its
 physical arming/local-reset procedure and watchdog; a delayed SDK reset reply
 must not be translated blindly into an unscoped hardware arm command.
+
+Arrival returns the goal, map-frame final pose, actual source timestamp, configured
+tolerances and decision time captured by RPP; the SDK journal persists this result.
+Later live poses are not used to reconstruct historical arrival.

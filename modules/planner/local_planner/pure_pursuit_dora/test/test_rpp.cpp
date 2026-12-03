@@ -1347,3 +1347,19 @@ TEST(RppController, ExecutionOlderEpochGoalCannotPreemptCurrentTask) {
   EXPECT_FALSE(c.setGoal(0.1,"unseen-old",1,0,std::nullopt,old));
   EXPECT_EQ(c.goalId(),"B");
 }
+
+TEST(ExecutionArrival, ResultCapturesFinalPoseGoalAndConfiguredTolerance) {
+  auto p=tracer();p.use_collision_detection=false;p.xy_goal_tolerance=.12;
+  RppController ctl(p);
+  ASSERT_TRUE(ctl.setGoal(0,"arrival",1,0,std::nullopt));
+  ctl.setPath(0,"arrival",line(0,0,1,0),false,"");
+  ctl.onScan(0,scanOf({}));
+  auto out=ctl.update(.01,{.95,0,.7},0,.01);
+  auto event=std::find_if(out.events.begin(),out.events.end(),[](const auto& e){return e.state=="SUCCEEDED";});
+  ASSERT_NE(event,out.events.end());
+  EXPECT_EQ(event->result["goal"]["x"],1);
+  EXPECT_TRUE(event->result["goal"]["yaw"].is_null());
+  EXPECT_EQ(event->result["final_pose"]["x"],.95);
+  EXPECT_EQ(event->result["final_pose"]["yaw"],.7);
+  EXPECT_EQ(event->result["tolerance"]["position_m"],.12);
+}

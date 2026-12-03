@@ -86,7 +86,7 @@ class ExecutionJournal:
         record=self.records.get(goal_id)
         return dict(backend_goal_id=goal_id,backend_instance=self.backend_instance,
                     control_epoch=record['goal']['execution']['control_epoch'] if record else str(self.epoch),
-                    phase=record['phase'] if record else None)
+                    phase=record['phase'] if record else None,result=copy.deepcopy(record.get('result')) if record else None)
 
     def dispatch(self,goal,*,now_ns):
         context=validate_goal(goal)
@@ -114,7 +114,9 @@ class ExecutionJournal:
         if phase and record['phase'] not in _TERMINAL:
             if record['phase']=='cancelling':
                 if phase in _TERMINAL:record['phase']='cancelled'
-            else:record['phase']=phase
+            else:
+                record['phase']=phase
+                if phase=='succeeded':record['result']=copy.deepcopy(status.get('result'))
 
     def cancel(self,goal_id,*,backend_instance,control_epoch):
         ident(goal_id);uint(control_epoch)

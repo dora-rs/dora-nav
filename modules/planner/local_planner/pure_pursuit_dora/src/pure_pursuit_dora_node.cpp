@@ -53,6 +53,7 @@ int main(int argc, char** argv) {
   auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
   std::optional<nav_costmap::Pose2D> pose;
   double v_meas = 0, pose_t = 0;
+  json pose_source;
   unsigned long bad = 0, goals = 0;
   std::string last_why;
   while (true) {
@@ -81,6 +82,17 @@ int main(int argc, char** argv) {
         for (const auto& e : o.events) {
           json status={{"timestamp", wall()}, {"id", e.id}, {"state", e.state}, {"reason", e.reason}};
           if (!e.execution.empty()) status["execution"]=e.execution;
+          if(e.state=="SUCCEEDED" && !e.execution.empty() && !e.result.is_null() && !pose_source.is_null()) {
+            auto result=e.result;
+            result["final_pose"]["source_id"]=pose_source["source_id"];
+            result["final_pose"]["source_timestamp"]=pose_source["source_timestamp"];
+            timespec decision{};
+            if(clock_gettime(CLOCK_MONOTONIC,&decision)==0) {
+              result["completed_at"]={{"value_ns",std::to_string(uint64_t(decision.tv_sec)*1000000000ULL+uint64_t(decision.tv_nsec))},
+                {"clock_domain",e.execution["boot_id"]},{"uncertainty_ns","0"}};
+              status["result"]=result;
+            }
+          }
           send(ctx,"goal_status",status.dump());
           std::cout << "[pure_pursuit] goal " << e.id << " " << e.state << (e.reason.empty() ? "" : " (" + e.reason + ")") << std::endl;
         }
@@ -101,6 +113,9 @@ int main(int argc, char** argv) {
           pose = nav_costmap::Pose2D{j["pose"]["position"].at("x").get<double>(), j["pose"]["position"].at("y").get<double>(),
                                      std::atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))};
           pose_t = t;
+          pose_source=json();
+          if(j.contains("source_id") && j.contains("source_timestamp") && j.value("frame",std::string())=="map")
+            pose_source={{"source_id",j["source_id"]},{"source_timestamp",j["source_timestamp"]}};
           if (j.contains("twist")) v_meas = j["twist"]["linear"].value("x", v_meas);
         } else if (id == "Odometry") {
           v_meas = j.at("twist").at("linear").at("x").get<double>();

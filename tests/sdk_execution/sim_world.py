@@ -28,5 +28,5 @@ for ev in node:
         emit('state',dict(armed=True,reason='simulation',source_id='simulated-encoder',source_timestamp=source,
              valid=True,linear_speed_m_s=abs(command[0]),angular_speed_rad_s=abs(command[1]),fault_clear=True,local_reset_ready=True,simulated=True))
         emit('trust',dict(status=0,source_id='simulated-localization',source_timestamp=source,valid=True,simulated=True))
-        emit('pose',dict(pose=dict(position=dict(x=x,y=0.,z=0.),orientation=dict(x=0.,y=0.,z=0.,w=1.)),twist=dict(linear=dict(x=command[0])),x=x,y=0.,yaw=0.,source_id='simulated-localization',source_timestamp=source,valid=True,simulated=True))
+        emit('pose',dict(frame='map',pose=dict(position=dict(x=x,y=0.,z=0.),orientation=dict(x=0.,y=0.,z=0.,w=1.)),twist=dict(linear=dict(x=command[0])),x=x,y=0.,yaw=0.,source_id='simulated-localization',source_timestamp=source,valid=True,simulated=True))
         emit('refine_state',dict(state='TRACKING'))
