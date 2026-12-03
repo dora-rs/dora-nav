@@ -152,3 +152,27 @@ def test_cancel_identity_crosses_nav_command_gate_planner_and_tracker():
     assert outputs[3]['cancel_goal_id']=='A' and not outputs[3]['planner_cancelled']
     assert outputs[5]['goal_id']=='B' and not outputs[5]['active']
     assert outputs[5]['planner_cancelled']
+
+def test_execution_source_state_preserves_origin_and_never_fills_missing_stamp():
+    import json
+    from nav_command import handle_execution
+    j=journal()
+    original=dict(source_id='encoder',valid=True,source_timestamp=dict(value_ns='12',clock_domain='boot-A',uncertainty_ns='3'),linear_speed_m_s=0.0)
+    j.observe_source('chassis',original,received_at_ns=50)
+    j.observe_source('pose',dict(x=1,y=2),received_at_ns=51)
+    original['source_timestamp']['value_ns']='999'
+    raw=json.dumps(dict(v='nav-exec/1',id='state-query',token='secret',op='read_state',params={}))
+    outputs,reply=handle_execution(raw,j,token='secret',now_ns=60)
+    assert outputs==[] and reply['ok']
+    sources=reply['value']['sources']
+    assert sources['chassis']['value']['source_timestamp']['value_ns']=='12'
+    assert sources['chassis']['received_at_ns']=='50'
+    assert 'source_timestamp' not in sources['pose']['value']
+
+def test_late_active_does_not_undo_recorded_cancellation():
+    j=journal();g=goal();j.dispatch(g,now_ns=10)
+    j.cancel(g['id'],backend_instance='nav-instance',control_epoch='2')
+    j.on_status(dict(id=g['id'],state='ACTIVE',execution=g['execution']))
+    assert j.lookup(g['id'])['phase']=='cancelling'
+    j.on_status(dict(id=g['id'],state='SUCCEEDED',execution=g['execution']))
+    assert j.lookup(g['id'])['phase']=='cancelled'

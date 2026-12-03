@@ -92,3 +92,13 @@
 ### 车型包清单（→ `package_manifest` 1.0）
 
 `aefa432` 的清单只有 `package`、`dora_nav: {repo, branch, commit}`、`chassis_contract_version`、`provides`，核心只检查文件在不在。R1 的 1.0 格式见 `docs/INTEGRATION.md` 第 9 节；老格式照读（警告）。
+
+
+## 2026-12-02 — local SDK execution extension
+
+- `nav_api` 1.1: optional authenticated nav-exec/1 ingress, stable goal identities,
+  bounded reconciliation, gate renewal/retirement/revoke/reset and source evidence.
+- `chassis_contract` 1.2: optional measured feedback, source time and local readiness;
+  required only when enabling SDK execution.
+- `port_types` 1.1: nav.execution_control/v1 and nav.execution_reply/v1 with protected
+  directions. No AIEP interoperability or physical-stop acceptance claim.

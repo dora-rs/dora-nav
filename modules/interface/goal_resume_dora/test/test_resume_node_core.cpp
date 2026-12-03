@@ -208,3 +208,12 @@ TEST(ResumeNodeCore, UserCancelOfThisGoalOrItsResendForgetsIt) {
     EXPECT_TRUE(r.recover(4.25, 12.0).empty()) << which;
   }
 }
+
+TEST(ResumeNodeCore, SdkMetadataSurvivesForwardWithResumeDisabled) {
+  ResumeParams p; p.max_resumes=0; ResumeNodeCore core(p);
+  Goal g;g.id="sdk-goal";g.source="sdk";g.x=1;g.y=2;g.frame="map";g.execution={{"backend_instance","instance"},{"control_epoch","2"}};
+  auto forwarded=core.on_goal_msg(0,g);
+  EXPECT_EQ(forwarded.execution,g.execution);EXPECT_EQ(forwarded.frame,"map");
+  core.on_trust(0,0);core.on_trust(1,2);core.on_gate_cancel(2,"loc_lost");core.on_refine_state(3,"RELOCALIZING");core.on_refine_state(4,"TRACKING");core.on_trust(4,0);
+  EXPECT_FALSE(core.tick(10).has_value());
+}

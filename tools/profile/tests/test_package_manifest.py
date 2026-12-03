@@ -112,7 +112,7 @@ def test_without_the_check_the_same_package_fails_on_the_field(tmp_path):
 @pytest.mark.parametrize("requires,words", [
     ({"robot_profile": ">=0.1,<1"}, ["requires robot_profile >=0.1,<1", "provides robot_profile 1.1",
                                      "Use an older Dora Nav or a newer package."]),
-    ({"chassis_contract": ">=1.2,<2"}, ["requires chassis_contract >=1.2,<2", "provides chassis_contract 1.1"]),
+    ({"chassis_contract": ">=1.3,<2"}, ["requires chassis_contract >=1.3,<2", "provides chassis_contract 1.2"]),
     ({"robot_profile": ">=2.0,<3"}, ["provides robot_profile 1.1", "Use a newer Dora Nav"]),
     ({"module_description": ">=1.1,<2"}, ["requires module_description >=1.1,<2",
                                           "provides module_description 1.0"]),
@@ -300,7 +300,7 @@ def test_old_manifest_with_an_unknown_chassis_major_is_refused(tmp_path):
     pkg = make_package(tmp_path)
     write_manifest(pkg, OLD.replace("chassis_contract_version: 1", "chassis_contract_version: 2"))
     with pytest.raises(ProfileError, match="requires chassis_contract >=2.0,<3; this Dora Nav provides "
-                                           "chassis_contract 1.1"):
+                                           "chassis_contract 1.2"):
         Layout(REPO, pkg, str(tmp_path / "ws"))
 
 
@@ -326,7 +326,7 @@ def test_report_records_versions_and_requires(tmp_path):
     meta = json.load(open(os.path.join(ws, "conformance", "pkgbot", "report.json")))["meta"]
     assert meta["provenance"]["interfaces"]["robot_profile"] == "1.1"
     assert meta["provenance"]["interfaces"]["module_description"] == "1.0"
-    assert meta["provenance"]["interfaces"]["chassis_contract"] == "1.1"
+    assert meta["provenance"]["interfaces"]["chassis_contract"] == "1.2"
     assert meta["provenance"]["interfaces"]["sensor_formats.XYZITRR"] == "1.0"
     pp = meta["package_provenance"]
     assert pp["git_head"] is None                       # the test package is no git work tree

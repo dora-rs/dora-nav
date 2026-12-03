@@ -458,3 +458,43 @@ def write_configs(files, out_dir):
         with open(tmp, "w") as f:
             f.write(dumps_config(name, files[name]))
         os.replace(tmp, path)
+
+
+def render_execution_configs(profile):
+    """Opt-in execution overlay; no vehicle default thresholds are synthesized.
+
+    The package/harness applies these explicit configs to the ordinary spine
+    nodes and still runs check_safety on the final graph. This does not change
+    render_configs() for historical robot profiles.
+    """
+    import math
+    import re
+    p=copy.deepcopy(profile)
+    def fail(message):raise ProfileError('SDK execution profile: '+message)
+    for key in ('robot_id','resource'):
+        if not isinstance(p.get(key),str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',p[key]):fail('invalid '+key)
+    gate=p.get('gate',{})
+    durations=('lease_ns','source_max_age_ns','stop_window_ns')
+    numbers=('stop_linear_m_s','stop_angular_rad_s','max_linear_m_s','max_angular_rad_s')
+    required=set(durations+numbers+('localization_source','feedback_source','max_goals'))
+    if set(gate)!=required:fail('explicit gate parameters required; unsupported fields rejected')
+    for key in durations:
+        value=gate[key]
+        if not isinstance(value,str) or not re.fullmatch(r'[1-9][0-9]{0,19}',value) or int(value)>=2**64:fail('invalid '+key)
+    for key in numbers:
+        value=gate[key]
+        if type(value) not in (int,float) or not math.isfinite(value) or value<0:fail('invalid '+key)
+    for key in ('localization_source','feedback_source'):
+        if not isinstance(gate[key],str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',gate[key]):fail('invalid '+key)
+    if type(gate['max_goals']) is not int or not 0<gate['max_goals']<=4096:fail('invalid max_goals')
+    resume=p.get('goal_resume')
+    if not isinstance(resume,dict) or type(resume.get('max_resumes')) is not int or resume['max_resumes']!=0:fail('SDK goal_resume.max_resumes must be explicitly zero')
+    nav=p.get('navcmd',{})
+    if set(nav)!={'port','token','relay_timeout_ns','max_pending'}:fail('explicit navcmd channel configuration required')
+    if type(nav['port']) is not int or not 0<=nav['port']<=65535:fail('invalid private UDP port')
+    if not isinstance(nav['token'],str) or not nav['token'] or len(nav['token'])>8192:fail('private credential required')
+    if type(nav['relay_timeout_ns']) is not int or nav['relay_timeout_ns']<=0:fail('relay timeout required')
+    if type(nav['max_pending']) is not int or not 0<nav['max_pending']<=64:fail('invalid max_pending')
+    gate.update(robot_id=p['robot_id'],resource=p['resource'])
+    nav.update(robot_id=p['robot_id'],resource=p['resource'],max_goals=gate['max_goals'])
+    return dict(cmd_gate=dict(execution=gate),navcmd=nav,goal_resume=resume)

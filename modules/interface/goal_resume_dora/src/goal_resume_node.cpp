@@ -34,6 +34,8 @@ void send(void* ctx, const char* id, const std::string& s) {
 }
 std::string goalJson(const Goal& g) {
   json j = {{"id", g.id}, {"source", g.source}, {"x", g.x}, {"y", g.y}};
+  if (!g.frame.empty()) j["frame"]=g.frame;
+  if (!g.execution.empty()) j["execution"]=g.execution;
   if (g.has_yaw) j["yaw"] = g.yaw;
   return j.dump();
 }
@@ -85,6 +87,7 @@ int main(int argc, char** argv) {
           if (g.has_yaw) g.yaw = m["yaw"].get<double>();
           if (m.contains("id") && m["id"].is_string()) g.id = m["id"].get<std::string>();
           if (m.contains("source") && m["source"].is_string()) g.source = m["source"].get<std::string>();
+          g.frame=m.value("frame",std::string());g.execution=m.value("execution",json());
           const Goal fwd = core.on_goal_msg(t, g);
           send(ctx, "goal", goalJson(fwd));
           std::cout << "[goal_resume_dora] goal " << fwd.id << " from " << fwd.source << std::endl;

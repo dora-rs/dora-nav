@@ -23,7 +23,7 @@ interfaces:
     doc: docs/ROBOT_PROFILE.md
     fingerprint: "d7e691184e7867fc"
   chassis_contract:                # the chassis node's inputs and outputs; drivers declare the major
-    version: "1.1"                 # (chassis_contract_version: 1). 1.0 = the original v1, 1.1 = the optional rc
+    version: "1.2"                 # (chassis_contract_version: 1). 1.0 = the original v1, 1.1 = the optional rc
     owner: DORA_NAV
     doc: docs/CHASSIS_CONTRACT.md
     fingerprint: null
@@ -34,7 +34,7 @@ interfaces:
     formats: {MID360: "1.0", XYZITRR: "1.0", XYZI: "1.0", IMU_JSON: "1.0"}
     fingerprint: "2bd70915d31d5fb0"
   nav_api:                         # nav_command's UDP interface (replies carry "v": the major)
-    version: "1.0"
+    version: "1.1"
     owner: DORA_NAV
     doc: docs/NAV_API.md
     fingerprint: null
@@ -54,10 +54,10 @@ interfaces:
     doc: docs/NAV_MODULES.md
     fingerprint: "b5014d0cc22014c0"
   port_types:                      # types/types.yaml: the registry's entry format and the core's types (a type's own
-    version: "1.0"                 # version is the /vN of its name: an incompatible change is a new name)
+    version: "1.1"                 # version is the /vN of its name: an incompatible change is a new name)
     owner: DORA_NAV
     doc: docs/NAV_MODULES.md
-    fingerprint: "588f5f63a8e379d0"
+    fingerprint: "658e11ed945f4b43"
   dviz_protocol:                   # Studio's nav bridge <-> panel; owned by dorobot-studio (PROTOCOL_VERSION in
     version: "1.0"                 # crates/dviz-protocol); recorded here as the version this Dora Nav was checked with
     owner: dorobot-studio

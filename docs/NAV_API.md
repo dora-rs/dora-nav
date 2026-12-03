@@ -4,12 +4,12 @@
 - 底盘契约规定 Dora Nav 怎么指挥车；
 - 本接口规定别人怎么指挥 Dora Nav。
 
-设计比较和决定见 `docs/superpowers/plans/2026-11-29-m3-nav-api-design.md`。**接口版本：`nav_api` 1.0**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。应答里的 `"v": 1` 是大版本，加可选的命令或字段只升小版本，`"v"` 不变。
+设计比较和决定见 `docs/superpowers/plans/2026-11-29-m3-nav-api-design.md`。**接口版本：`nav_api` 1.1**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。应答里的 `"v": 1` 是大版本，加可选的命令或字段只升小版本，`"v"` 不变。
 
 ## 传输
 
 - **服务端**：`nav_command` 节点（`modules/interface/nav_command/nav_command.py`）。
-- **传输**：回环 UDP，只在本机 `127.0.0.1`。每个数据报是一个 JSON 请求，服务端回一个 JSON 应答。没有应答就当没送到，客户端要重试或报错。
+- **传输**：回环 UDP，只在本机 `127.0.0.1`。每个数据报是一个 JSON 请求，服务端回一个 JSON 应答。没有应答表示结果未知，不能据此认定未送达；运动请求须查原 ID，不使用新 ID 自动重发。
 - **两个端口：**
 
 | 端口 | 默认 | 给谁 | 规则 |
@@ -138,8 +138,8 @@ The node creates a fresh backend instance ID on startup, reads the host boot ID,
 and starts without execution authority. Its `execution_control` bind message
 does not arm anything. The profile must wire the matching gate control/state
 contract; without a gate acknowledgement admission stays disabled. The SDK
-profile/lease enforcement is delivered as the next integration step. Enabling
-this environment variable on an old dataflow is unsupported.
+the optional gate execution configuration and matching control/reply ports are required.
+Enabling this environment variable on an old dataflow is unsupported.
 
 A private request has exactly `v="nav-exec/1"`, `id`, `token`, `op`, and `params`.
 Credentials never appear in outputs, error replies, or logs. Duplicate JSON keys,
@@ -180,7 +180,7 @@ status, disarm and estop; direct goals, initial poses, arm/release and unscoped
 cancels must not bypass the execution authority. A task terminal phase or a
 cancellation acknowledgement is not physical stopped evidence. Lease, retirement,
 revocation and reset acknowledgements remain distinct from feedback; these
-additional operations are advertised only once their gate implementation exists.
+additional operations use the trusted gate channel described below.
 
 Software validation uses `tools/sdk/build_contract_tests.sh` with an explicitly
 verified `DORA_ROOT`. It builds actual node executables and the gate/planner/
@@ -188,3 +188,54 @@ tracker core tests. `execution_chain_probe` is a test-only process with an
 in-memory map, no Dora context and no driver. The Python test sends real
 nav_command outputs through this process to check cancellation identity across
 the gate, planner and tracker. None of this is physical-stop acceptance evidence.
+
+
+### SDK gate control and source evidence
+
+The private endpoint additionally supports `renew` (the full 11-field renewal),
+`retire` (the nine-field execution context), `revoke` (`control_epoch`),
+`rearm` (`expected_epoch,new_epoch,reason`), `state` and `evidence` (empty parameters).
+Renewal adds canonical uint64 `sequence` and `valid_until_ns` to the goal context.
+The relay does not reply successfully on emission: it waits for the gate's
+correlated acknowledgement. Its queue and response wait are explicitly bounded;
+`gate_result_unknown` is not a denial or a fence receipt. The gate's control
+channel cannot be wired from a tracker; `static.safety_wiring` checks both
+`nav.execution_control/v1` and `nav.execution_reply/v1` directions.
+
+The gate binds one backend instance per process lifetime and starts unarmed.
+Its own timer enforces `min(hard_deadline, valid_until, received_renewal + lease)`;
+commands never extend that deadline. Same/lower sequence, larger budget or caps,
+wrong boot/instance/epoch, overlapping goals and retired targets are rejected.
+Expired authority latches off and cannot be renewed back to life. Per-task
+retirement fences only that goal; resource revoke/fault/expiry requires an
+explicit reset. Reset checks fresh source localization, a stationary feedback
+window after fencing, fault clearance, local reset readiness and epoch transition.
+It does not issue motion or claim a hardware emergency-stop reset.
+
+`cmd_gate.json.execution` is opt-in and requires all scope, lease, source-age,
+stationary-window, speed-threshold, speed-cap, source identity and capacity fields.
+The gate reads the Linux boot ID at startup and uses absolute `CLOCK_MONOTONIC`
+nanoseconds. A configured mismatching boot ID is an error. The profile overlay
+renderer `render_execution_configs` requires explicit parameters and
+`goal_resume.max_resumes=0`; historical robot profiles are not implicitly enabled.
+The test overlay is `tests/sdk_execution/profile.yaml`, with simulation-only values.
+
+Localization and chassis producers must supply `source_id`, `source_timestamp`
+(`value_ns`, `clock_domain`, `uncertainty_ns`) and boolean `valid`. The clock domain
+must equal this host boot ID in this local milestone. External clock conversion
+belongs to a validated producer/adapter; no receive-time substitution is made.
+Missing, future, uncertain beyond the age bound, invalid or stale samples deny
+execution. A source timestamp is preserved through the relay, never synthesized
+by nav_command. The existing legacy status cache's receipt-age flag remains a
+UI diagnostic; it is not execution evidence. Hardware producer mappings and
+watchdogs still require device-specific validation.
+
+SDK integration applies `wire_execution_ports` explicitly to the assembled graph.
+It registers both control types and runs the existing safety check before and
+after wiring; the historical catalog and rendered robot graphs remain unchanged.
+
+`read_state {}` returns raw trusted `sources` (pose/localization/chassis) plus
+last observed gate state. Each source retains its original payload under `value`
+and separate `received_at_ns`. Missing source stamps stay missing. Consumers
+must validate origin, domain, uncertainty and age; the legacy cache's receive-age
+flag is not reused as evidence. This read does not mint a gate acknowledgement.

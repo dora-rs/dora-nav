@@ -18,3 +18,5 @@ apps/*/.started_name
 apps/sim_gen/
 
 /build-sdk-contract/
+
+/build-sdk-dora/

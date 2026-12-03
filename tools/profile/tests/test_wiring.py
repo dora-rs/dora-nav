@@ -199,3 +199,17 @@ def test_module_cannot_provide_sensor_ports_and_free_namespaces_are_free():
     with pytest.raises(ProfileError, match="slots"):
         collect_ports([mod("x", "localization", {"sensor.lidar3d.cloud": prov("x/c", "cloud.XYZI/v1")})], {}, {})
     assert "odom.lio" in collect_ports([mod("x", "mapper", {"odom.lio": prov("x/o", "odom.lio/v1")})], {}, {})
+
+@pytest.mark.parametrize('source', ['pure_pursuit/control', 'astar_planner/control'])
+def test_execution_control_only_from_navcmd(source):
+    nodes=_safety_nodes('ok')
+    nodes[1]['inputs']['execution_control']=source
+    with pytest.raises(ProfileError, match='execution_control'):
+        check_safety(nodes,ROLES,'drv',SAFE_PORTS)
+
+
+def test_execution_reply_only_from_gate():
+    nodes=_safety_nodes('ok')
+    nodes[2]['inputs']['execution_reply']='pure_pursuit/reply'
+    with pytest.raises(ProfileError,match='execution_reply'):
+        check_safety(nodes,ROLES,'drv',SAFE_PORTS)

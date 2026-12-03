@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <time.h>
 
 #include <nlohmann/json.hpp>
 
@@ -35,11 +36,12 @@ using namespace cmd_gate_dora;
 using nlohmann::json;
 
 namespace {
-bool loadParams(const std::string& path, GateParams& p, double& chassis_arm_grace_s) {
+bool loadParams(const std::string& path, GateParams& p, double& chassis_arm_grace_s,json& execution_config) {
   std::ifstream f(path);
   if (!f) return false;
   json j;
   try { f >> j; } catch (const std::exception&) { return false; }
+  execution_config=j.value("execution",json());
   p.stale_cmd_s = j.value("stale_cmd_s", p.stale_cmd_s);
   p.stale_status_s = j.value("stale_status_s", p.stale_status_s);
   p.cancel_after_s = j.value("cancel_after_s", p.cancel_after_s);
@@ -72,13 +74,22 @@ void send(void* ctx, const char* id, const std::string& s) {
 int main(int argc, char** argv) {
   const std::string cfg = argc > 1 ? argv[1] : std::string(CMD_GATE_DORA_DIR) + "/config/cmd_gate_default.json";
   GateParams params;
+  json execution_config;
   double chassis_arm_grace_s = 0.5;
-  if (!loadParams(cfg, params, chassis_arm_grace_s)) {
+  if (!loadParams(cfg, params, chassis_arm_grace_s,execution_config)) {
     std::cerr << "[cmd_gate_dora] cannot read parameters " << cfg << "\n";
     return 2;
   }
   std::cout << startupLine(cfg, params) << std::endl;
   GateNodeCore core(params, chassis_arm_grace_s);
+  if(!execution_config.is_null()) {
+    std::ifstream boot_file("/proc/sys/kernel/random/boot_id");std::string boot;std::getline(boot_file,boot);
+    if(boot.empty()||(execution_config.contains("boot_id")&&execution_config["boot_id"]!=boot)) {
+      std::cerr<<"[cmd_gate_dora] execution boot identity unavailable/mismatched\n";return 2;
+    }
+    execution_config["boot_id"]=boot;
+    try{core.enable_execution(execution_config);}catch(const std::exception& e){std::cerr<<"[cmd_gate_dora] invalid execution configuration: "<<e.what()<<"\n";return 2;}
+  }
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[cmd_gate_dora] no dora context\n"; return 1; }
   const auto t0 = std::chrono::steady_clock::now();
@@ -94,14 +105,18 @@ int main(int argc, char** argv) {
     const std::string id(id_ptr, id_len);
     char* data; size_t len; read_dora_input_data(ev, &data, &len);
     const double t = now();
+    timespec mono{};if(clock_gettime(CLOCK_MONOTONIC,&mono)!=0){free_dora_event(ev);break;}
+    const uint64_t mono_ns=uint64_t(mono.tv_sec)*1000000000ULL+uint64_t(mono.tv_nsec);
     try {
       if (id == "tick") {
-        const auto k = core.tick(t);
+        const auto k = core.tick(t,mono_ns);
         send(ctx, "cmd_vel", json{{"linear", {{"x", k.cmd.vx}, {"y", k.cmd.vy}, {"z", 0.0}}},
                                   {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", k.cmd.wz}}}}.dump());
-        const std::string st = k.reason + (k.armed ? "|a" : "|d") + (k.estop ? "|e" : "");
+        const std::string st = k.reason + (k.armed ? "|a" : "|d") + (k.estop ? "|e" : "")+core.execution_state().dump();
         if (st != last_state || t - last_state_t >= 1.0) {
-          send(ctx, "state", json{{"timestamp", wall()}, {"reason", k.reason}, {"armed", k.armed}, {"estop", k.estop}}.dump());
+          json state={{"timestamp", wall()}, {"reason", k.reason}, {"armed", k.armed}, {"estop", k.estop}};
+          if(!core.execution_state().is_null())state["execution"]=core.execution_state();
+          send(ctx,"state",state.dump());
           if (st != last_state) std::cout << "[cmd_gate_dora] " << k.reason << (k.armed ? " (armed)" : " (disarmed)") << std::endl;
           last_state = st; last_state_t = t;
         }
@@ -119,15 +134,19 @@ int main(int argc, char** argv) {
         const json j = json::parse(data, data + len);
         if (id == "cmd_vel") {
           const auto& lin = j.at("linear");
-          core.on_cmd(t, lin.at("x").get<double>(), lin.value("y", 0.0), j.at("angular").at("z").get<double>());
+          core.on_cmd(t, lin.at("x").get<double>(), lin.value("y", 0.0), j.at("angular").at("z").get<double>(),j.value("execution",json()));
         } else if (id == "status") {
+          core.on_execution_localization(j,mono_ns);
           core.on_status(t, j.at("status").get<int>());
         } else if (id == "estop") {
-          core.on_estop(t, j.at("estop").get<bool>());
+          core.on_estop(t, j.at("estop").get<bool>(),mono_ns);
         } else if (id == "arm") {
-          core.on_arm(t, j.at("arm").get<bool>());
+          core.on_arm(t, j.at("arm").get<bool>(),mono_ns);
         } else if (id == "chassis") {
+          core.on_execution_feedback(j,mono_ns);
           core.on_chassis(t, j.at("armed").get<bool>(), j.value("reason", std::string()));
+        } else if (id == "execution_control") {
+          send(ctx,"execution_reply",core.on_execution(t,mono_ns,j).dump());
         } else if (id == "cancel_request") {
           core.on_cancel_request(t, j.contains("goal_id") && j["goal_id"].is_string() ? j["goal_id"].get<std::string>() : std::string(), j.value("execution",json()));
         }

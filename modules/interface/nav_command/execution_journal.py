@@ -65,6 +65,9 @@ class ExecutionJournal:
         self.epoch=0
         self.armed=False
         self.records={}
+        self.retired={}
+        self.sources={}
+        self.gate_state=None
 
     def observe_gate(self,value):
         if value.get('backend_instance')!=self.backend_instance:return
@@ -72,6 +75,7 @@ class ExecutionJournal:
         if type(value.get('armed')) is not bool:raise ValueError('invalid gate acknowledgement')
         if epoch<self.epoch:return
         self.epoch,self.armed=epoch,value['armed']
+        self.gate_state=copy.deepcopy(value)
 
     def _scope(self,context):
         for key in ('robot_id','resource','boot_id','backend_instance'):
@@ -92,11 +96,12 @@ class ExecutionJournal:
         if record:
             if record['goal']!=goal:raise ValueError('goal identity/content conflict')
             return [],self.lookup(goal['id'])
+        if goal['id'] in self.retired:raise ValueError('execution target retired')
         if not self.armed or uint(context['control_epoch'])!=self.epoch or self.epoch==0:
             raise ValueError('gate authority not current')
         if type(now_ns) is not int or now_ns<0 or now_ns>=uint(context['hard_deadline_ns']):
             raise ValueError('execution deadline expired')
-        if len(self.records)>=self.max_goals:raise ValueError('execution journal capacity exhausted')
+        if len(self.records.keys()|self.retired.keys())>=self.max_goals:raise ValueError('execution journal capacity exhausted')
         # Record before returning dataflow outputs. emit failure is unknown;
         # retry never blindly re-emits a potentially delivered goal.
         self.records[goal['id']]=dict(goal=copy.deepcopy(goal),phase='accepted')
@@ -107,7 +112,9 @@ class ExecutionJournal:
         if not record or status.get('execution')!=record['goal']['execution']:return
         phase=_PHASE.get(status.get('state'))
         if phase and record['phase'] not in _TERMINAL:
-            record['phase']='cancelled' if record['phase']=='cancelling' and phase in _TERMINAL else phase
+            if record['phase']=='cancelling':
+                if phase in _TERMINAL:record['phase']='cancelled'
+            else:record['phase']=phase
 
     def cancel(self,goal_id,*,backend_instance,control_epoch):
         ident(goal_id);uint(control_epoch)
@@ -118,3 +125,26 @@ class ExecutionJournal:
         if record['phase'] in _TERMINAL:return []
         record['phase']='cancelling'
         return [('cancel_request',dict(reason='user',goal_id=goal_id,execution=copy.deepcopy(record['goal']['execution'])))]
+
+    def retire(self,context):
+        execution_identity(context);self._scope(context)
+        goal_id=context['backend_goal_id']
+        record=self.records.get(goal_id)
+        if record and record['goal']['execution']!=context:raise ValueError('retirement identity mismatch')
+        if goal_id not in self.records and goal_id not in self.retired and len(self.records.keys()|self.retired.keys())>=self.max_goals:
+            raise ValueError('execution journal capacity exhausted')
+        if goal_id in self.retired and self.retired[goal_id]!=context:raise ValueError('retirement identity mismatch')
+        self.retired[goal_id]=copy.deepcopy(context)
+        if record and record['phase'] not in _TERMINAL:record['phase']='cancelling'
+
+    def observe_source(self,part,value,*,received_at_ns):
+        if part not in {'pose','localization','chassis'}:raise ValueError('unknown source part')
+        if type(received_at_ns) is not int or received_at_ns<0:raise ValueError('invalid receipt time')
+        if not isinstance(value,dict):
+            self.sources.pop(part,None)
+            return
+        # Receipt time is separate metadata, never evidence of source freshness.
+        self.sources[part]=dict(value=copy.deepcopy(value),received_at_ns=str(received_at_ns))
+
+    def read_state(self):
+        return copy.deepcopy(dict(gate=self.gate_state,sources=self.sources))

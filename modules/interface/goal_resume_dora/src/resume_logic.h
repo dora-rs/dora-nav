@@ -9,10 +9,11 @@
 
 #include <optional>
 #include <string>
+#include <nlohmann/json.hpp>
 
 namespace goal_resume_dora {
 
-struct Goal { std::string id, source; double x = 0, y = 0, yaw = 0; bool has_yaw = true; };
+struct Goal { std::string id, source; double x = 0, y = 0, yaw = 0; bool has_yaw = true; std::string frame; nlohmann::json execution; };
 enum class Outcome { SUCCEEDED, CANCELED, ABORTED };
 
 struct ResumeParams { int max_resumes = 2; double settle_s = 1.0, min_loss_s = 1.5, pending_timeout_s = 120.0; };

@@ -257,14 +257,14 @@ def _reply(rid, cmd, result, reason, kind, outputs):
     return r
 
 
-def handle_execution(raw, journal, *, token, now_ns):
+def handle_execution(raw, journal, *, token, now_ns, allow_control=False):
     """Private Nav endpoint; only the local gateway credential may submit.
 
     Gate observations are deliberately absent from this API. The journal is fed
     those through its trusted dataflow input. A reply isn't physical stop proof.
     """
     import hmac
-    from execution_journal import ident
+    from execution_journal import ident, uint, execution_identity
     rid = None
     try:
         if not isinstance(raw, (bytes, str)) or len(raw) > 65507:
@@ -289,8 +289,10 @@ def handle_execution(raw, journal, *, token, now_ns):
         if op == "describe" and not params:
             value = dict(robot_id=journal.robot_id, resource=journal.resource, boot_id=journal.boot_id,
                          backend_instance=journal.backend_instance, control_epoch=str(journal.epoch),
-                         armed=journal.armed, operations=["describe", "dispatch", "lookup", "cancel"],
+                         armed=journal.armed, operations=["describe", "dispatch", "lookup", "cancel", "read_state"]+(["renew","retire","revoke","rearm","state","evidence"] if allow_control else []),
                          max_goals=journal.max_goals)
+        elif op == "read_state" and not params:
+            value=journal.read_state()
         elif op == "dispatch" and set(params) == {"goal"}:
             outputs, value = journal.dispatch(params["goal"], now_ns=now_ns)
         elif op == "lookup" and set(params) == {"goal_id"}:
@@ -298,6 +300,22 @@ def handle_execution(raw, journal, *, token, now_ns):
         elif op == "cancel" and set(params) == {"goal_id", "backend_instance", "control_epoch"}:
             outputs = journal.cancel(**params)
             value = journal.lookup(params["goal_id"])
+        elif allow_control and op in {"renew", "retire", "revoke", "rearm", "evidence", "state"}:
+            if op == "renew":
+                context = {k:v for k,v in params.items() if k not in {"sequence", "valid_until_ns"}}
+                execution_identity(context);journal._scope(context)
+                uint(params['sequence']);uint(params['valid_until_ns'])
+                if len(params)!=11:raise ValueError('invalid renewal')
+            elif op == "retire":journal.retire(params)
+            elif op == "revoke":
+                if set(params)!={'control_epoch'}:raise ValueError('invalid revoke')
+                uint(params['control_epoch'])
+            elif op == "rearm":
+                if set(params)!={'expected_epoch','new_epoch','reason'}:raise ValueError('invalid reset')
+                uint(params['expected_epoch']);uint(params['new_epoch'])
+                if not isinstance(params['reason'],str) or not params['reason'].strip() or len(params['reason'])>1024:raise ValueError('reset reason required')
+            elif params:raise ValueError('parameters not supported')
+            return [('execution_control', dict(id=rid,op=op,params=params))],dict(v='nav-exec/1',id=rid,_deferred=True)
         else: raise ValueError("unsupported execution operation/parameters")
         return outputs, dict(v="nav-exec/1", id=rid, ok=True, value=value)
     except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
@@ -331,15 +349,22 @@ def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic
             pass
 
 
-def drain_execution(sock, emit, journal, *, token, now_ns=time.monotonic_ns):
+def drain_execution(sock, emit, journal, *, token, now_ns=time.monotonic_ns, channel=None):
     """Bound work per tick; an emit failure leaves an unknown delivery outcome."""
+    if channel is not None:
+        for addr,reply in channel.expire(now_ns()):
+            try:sock.sendto(json.dumps(reply,allow_nan=False).encode(),addr)
+            except OSError:pass
     for _ in range(64):
         try: raw, addr = sock.recvfrom(65535)
         except BlockingIOError: return
-        outputs, reply = handle_execution(raw, journal, token=token, now_ns=now_ns())
-        for port, payload in outputs: emit(port, payload)
-        try: sock.sendto(json.dumps(reply, allow_nan=False).encode(), addr)
-        except OSError: pass
+        if channel is None:
+            outputs,reply=handle_execution(raw,journal,token=token,now_ns=now_ns());replies=[(addr,reply)]
+        else:outputs,replies=channel.receive(raw,addr,now_ns())
+        for port,payload in outputs:emit(port,payload)
+        for address,reply in replies:
+            try:sock.sendto(json.dumps(reply,allow_nan=False).encode(),address)
+            except OSError:pass
 
 
 def _decode(value):
@@ -357,6 +382,7 @@ def main():
     execution = None
     execution_sock = None
     execution_token = None
+    execution_channel = None
     if os.environ.get("NAV_EXECUTION_CONFIG"):
         from pathlib import Path
         from execution_journal import ExecutionJournal
@@ -367,6 +393,8 @@ def main():
         execution = ExecutionJournal(robot_id=config["robot_id"],resource=config["resource"],
             boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),max_goals=config["max_goals"])
         execution_sock = make_socket(int(config["port"]))
+        from execution_channel import ExecutionChannel
+        execution_channel=ExecutionChannel(execution,token=execution_token,timeout_ns=config['relay_timeout_ns'],max_pending=config['max_pending'])
     port = int(os.environ.get("NAV_COMMAND_PORT", "9998"))
     app_port = "off" if execution else os.environ.get("NAV_API_PORT", "9999")
     sock = make_socket(port)
@@ -388,8 +416,8 @@ def main():
     if execution:
         # Bind an identity without arming. The gate must acknowledge through its
         # trusted state input before any execution admission is possible.
-        emit("execution_control", dict(op="bind",robot_id=execution.robot_id,resource=execution.resource,
-             backend_instance=execution.backend_instance,boot_id=execution.boot_id))
+        emit("execution_control", dict(id="initial-bind",op="bind",params=dict(robot_id=execution.robot_id,resource=execution.resource,
+             backend_instance=execution.backend_instance,boot_id=execution.boot_id)))
         print(f"nav_command: private execution endpoint 127.0.0.1:{execution_sock.getsockname()[1]}",flush=True)
 
     for ev in node:
@@ -398,13 +426,19 @@ def main():
         if ev["id"] == "tick":
             drain(sock, emit, on_bad, OPERATOR, cache, execution_mode=execution is not None)
             if execution_sock is not None:
-                drain_execution(execution_sock,emit,execution,token=execution_token)
+                drain_execution(execution_sock,emit,execution,token=execution_token,channel=execution_channel)
             if app is not None:
                 drain(app, emit, on_bad, APP, cache)
         else:
             payload = _decode(ev["value"])
             cache.on_input(ev["id"], payload, time.monotonic())
+            if execution and ev["id"] in {"pose","trust","chassis"}:
+                execution.observe_source({"pose":"pose","trust":"localization","chassis":"chassis"}[ev["id"]],payload,received_at_ns=time.monotonic_ns())
             if execution and isinstance(payload, dict):
+                if ev["id"]=="execution_reply":
+                    for address,reply in execution_channel.finish(payload,time.monotonic_ns()):
+                        try:execution_sock.sendto(json.dumps(reply,allow_nan=False).encode(),address)
+                        except OSError:pass
                 if ev["id"] == "goal_status": execution.on_status(payload)
                 if ev["id"] == "gate" and isinstance(payload.get("execution"), dict):
                     try: execution.observe_gate(payload["execution"])

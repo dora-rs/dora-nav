@@ -131,6 +131,12 @@ def check_safety(nodes, roles, chassis_id, ports):
         role = str(roles.get(n["id"]))
         for name, v in (n.get("inputs") or {}).items():
             s = _src(v)
+            if name == "execution_control" or s == "%s/execution_control" % nav:
+                if role != "spine.gate" or name != "execution_control" or s != "%s/execution_control" % nav:
+                    _unsafe(n, name, v, 2, "execution_control must go only from navcmd to the gate")
+            if name == "execution_reply" or s == "%s/execution_reply" % gate:
+                if role != "spine.navcmd" or name != "execution_reply" or s != "%s/execution_reply" % gate:
+                    _unsafe(n, name, v, 2, "execution_reply must go only from the gate to navcmd")
             rule = 1 if protected.get(s) == "cmd_vel" else 2
             if n["id"] == chassis_id:
                 if name in allowed and s != allowed[name]:
@@ -154,3 +160,32 @@ def check_safety(nodes, roles, chassis_id, ports):
         if tracker is None or _src(v) != tracker.source:
             _unsafe(g, "cmd_vel", v, 1, "cmd_gate takes cmd_vel only from the producer of tracker.cmd_vel (%s)"
                     % (tracker.source if tracker else "none in this pipeline"))
+
+
+def wire_execution_ports(nodes, roles, chassis_id, ports):
+    """Opt-in SDK control overlay, checked before and after adding both edges.
+
+    Existing robot graphs remain byte-for-byte unchanged until the integration
+    package explicitly selects this overlay. No alternate path to the chassis
+    or arbitrary producer of execution control is admitted.
+    """
+    import copy
+    check_safety(nodes,roles,chassis_id,ports)
+    nav=[n for n in nodes if roles.get(n['id'])=='spine.navcmd']
+    gate=[n for n in nodes if roles.get(n['id'])=='spine.gate']
+    if len(nav)!=1 or len(gate)!=1:raise ProfileError('SDK execution requires exactly one navcmd and one gate')
+    out=copy.deepcopy(nodes);registered=dict(ports)
+    nav_id,gate_id=nav[0]['id'],gate[0]['id']
+    for node in out:
+        if node['id']==nav_id:
+            node.setdefault('inputs',{})['execution_reply']=gate_id+'/execution_reply'
+            outputs=node.setdefault('outputs',[])
+            if 'execution_control' not in outputs:outputs.append('execution_control')
+        elif node['id']==gate_id:
+            node.setdefault('inputs',{})['execution_control']=nav_id+'/execution_control'
+            outputs=node.setdefault('outputs',[])
+            if 'execution_reply' not in outputs:outputs.append('execution_reply')
+    registered['navcmd.execution_control']=Port(nav_id+'/execution_control','nav.execution_control/v1','navcmd')
+    registered['gate.execution_reply']=Port(gate_id+'/execution_reply','nav.execution_reply/v1','cmd_gate')
+    check_safety(out,roles,chassis_id,registered)
+    return out,registered
