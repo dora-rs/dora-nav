@@ -83,7 +83,7 @@ def _by(results):
 
 
 def test_l1loc_all_pass_on_a_healthy_module():
-    r = _by(judge_loc(_healthy(reloc_at=10.5), TRUTH20, PLAN, (0.0, 20.0)))
+    r = _by(judge_loc(_reloc(), TRUTH20, PLAN3, (0.0, 20.0)))      # three initial poses (spec 12.1; final review)
     assert r == {k: "PASS" for k in ("loc.pose_rate", "loc.trust_rate", "loc.state_rate", "loc.formats", "loc.converges",
                                      "loc.accuracy", "loc.initialpose", "loc.reconverges", "loc.lost")}
 
@@ -106,8 +106,8 @@ def test_converges_within_10s_and_fails_after():
 
 
 def test_initialpose_needs_relocalizing_or_converging_within_5s():
-    assert _by(judge_loc(_healthy(reloc_at=14.9), TRUTH20, PLAN, (0.0, 20.0)))["loc.initialpose"] == "PASS"
-    assert _by(judge_loc(_healthy(reloc_at=15.5), TRUTH20, PLAN, (0.0, 20.0)))["loc.initialpose"] == "FAIL"
+    assert _by(judge_loc(_reloc(react=4.9, back=5.5), TRUTH20, PLAN3, (0.0, 20.0)))["loc.initialpose"] == "PASS"
+    assert _by(judge_loc(_reloc(react=5.5, back=6.0), TRUTH20, PLAN3, (0.0, 20.0)))["loc.initialpose"] == "FAIL"
 
 
 def test_lost_trust_0_after_the_scans_stop_is_fail_silence_is_pass():
@@ -184,7 +184,7 @@ def test_reconverges_after_each_later_initial_pose():
 def test_a_module_lost_after_the_far_pose_fails_reconverges():   # Review Focus 4
     res = {x.id: x for x in judge_loc(_reloc(lost_after=14.0), TRUTH20, PLAN3, (0.0, 20.0))}
     ev = res["loc.reconverges"].evidence
-    assert res["loc.reconverges"].result == "FAIL" and "3 at 14.00 s" in ev and "not back within 10 s" in ev, ev
+    assert res["loc.reconverges"].result == "FAIL" and "3 at 14.00 s" in ev and "not back" in ev, ev
     assert res["loc.pose_rate"].result == "PASS"                   # the other checks are still computed
 
 
@@ -196,6 +196,35 @@ def test_tracking_before_the_module_reacts_does_not_count():
 def test_initialpose_checks_every_later_pose():
     assert _by(judge_loc(_reloc(no_react=(14.0,)), TRUTH20, PLAN3, (0.0, 20.0)))["loc.initialpose"] == "FAIL"
     assert _by(judge_loc(_reloc(), TRUTH20, PLAN3, (0.0, 20.0)))["loc.initialpose"] == "PASS"
+
+
+def test_a_recovery_after_the_far_pose_is_not_credited_to_the_near_one():
+    # final review M4: a 16 s dataset (initial poses at 1/3 and 2/3); the module stays 0.21 m off after the NEAR pose
+    # and is right again only after the FAR one -- the near pose's window ends where the far pose is sent
+    truth = [(0.1 * i, 0.01 * i, 0.0, 0.0) for i in range(0, 161)]
+    plan, out, t = [1.0, 5.3, 10.6], [], 0.0
+    while t <= 16.0 + 1e-9:
+        x, st = 0.1 * t, ("TRACKING" if t >= 2.0 else "CONVERGING")
+        if 5.6 <= t < 6.0 or 10.9 <= t < 11.5:
+            st = "RELOCALIZING"
+        if 6.0 <= t < 10.9:
+            x += 0.21
+        out += [_rec(t, "pose", _pose(x)), _rec(t, "trust", {"timestamp": t, "status": 0 if st == "TRACKING" else 2,
+                                                             "reason": "r"}),
+                _rec(t, "state", {"timestamp": t, "state": st, "reason": "r"})]
+        t = round(t + 0.1, 6)
+    res = {x.id: x for x in judge_loc(out, truth, plan, (0.0, 16.0))}
+    ev = res["loc.reconverges"].evidence
+    assert res["loc.reconverges"].result == "FAIL" and "2 at 5.30 s: not back" in ev, ev
+    assert "3 at 10.60 s: back in" in ev, ev
+
+
+def test_two_initial_poses_fail_initialpose_and_reconverges():
+    # spec 12.1: three initial poses (the start, a near and a far one); a recording with two is not enough (final review M6)
+    res = {x.id: x for x in judge_loc(_reloc(plan=[1.0, 7.0]), TRUTH20, [1.0, 7.0], (0.0, 20.0))}
+    assert res["loc.initialpose"].result == "FAIL" and "2 initial poses" in res["loc.initialpose"].evidence, \
+        res["loc.initialpose"].evidence
+    assert res["loc.reconverges"].result == "FAIL" and "2 initial poses" in res["loc.reconverges"].evidence
 
 
 def test_no_truth_skips_reconverges():
