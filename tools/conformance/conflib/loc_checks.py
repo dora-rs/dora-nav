@@ -18,6 +18,8 @@ def wrap(a):
 
 
 LATENCY_S = 0.2            # the contract: at most 0.2 s from the sensor data to the output (spec 6.2)
+LOC_READY_S = 30.0         # L2 in the loop: the module's trust must reach 0 this soon after the start pose (P3)
+_UNSET = object()
 
 
 def _truth_at(truth, ts, t):
@@ -68,10 +70,18 @@ def judge_loc_accuracy(errors, xy_m=XY_M, yaw_deg=YAW_DEG, check_id="loc.accurac
                        % (pxy, pyaw, len(errors), max(e[1] for e in errors), math.degrees(max(e[2] for e in errors))))
 
 
-def judge_loc_in_loop(goal_results, trust_statuses, level=2):
+def judge_loc_in_loop(goal_results, trust_statuses, level=2, pose_count=None, ready_s=_UNSET):
     """S.loc_in_loop: with the real localization module in the loop, every S2 goal of the site succeeded (goal_results:
-    {S2.goal.<id>: result}) and the module's trust reached 0 at least once (trust_statuses: the recorded statuses)."""
+    {S2.goal.<id>: result}) and the module's trust reached 0 at least once (trust_statuses: the recorded statuses).
+    The first cause is the reason (P2 minor 7): no pose recorded at all (pose_count 0), then no trust 0 within
+    LOC_READY_S of the start pose (ready_s None; not given: L2 sent no start pose), then the goals, then the trust."""
     clause = "the test goals reached with the localization module in the loop"
+    if pose_count == 0:
+        return CheckResult("S.loc_in_loop", level, clause, "FAIL",
+                           "no localization.pose recorded (the module did not run or did not publish)")
+    if ready_s is None:
+        return CheckResult("S.loc_in_loop", level, clause, "FAIL", "the module's trust did not reach 0 within %g s of "
+                           "the start pose (nav_ctl initialpose)" % LOC_READY_S)
     if not goal_results:
         return CheckResult("S.loc_in_loop", level, clause, "FAIL", "the site has no test_goals to drive to")
     bad = sorted(k for k, r in goal_results.items() if r != "PASS")
@@ -81,8 +91,9 @@ def judge_loc_in_loop(goal_results, trust_statuses, level=2):
         return CheckResult("S.loc_in_loop", level, clause, "FAIL",
                            "the module's trust never reached 0 (%d trust messages recorded)" % len(trust_statuses))
     return CheckResult("S.loc_in_loop", level, clause, "PASS",
-                       "%d goals SUCCEEDED; trust 0 in %d of %d messages"
-                       % (len(goal_results), trust_statuses.count(0), len(trust_statuses)))
+                       "%d goals SUCCEEDED; trust 0 in %d of %d messages%s"
+                       % (len(goal_results), trust_statuses.count(0), len(trust_statuses),
+                          "" if ready_s is _UNSET else "; trust 0 %.2f s after the start pose" % ready_s))
 
 
 # --- L1-loc (spec 11.2, docs/LOCALIZATION_CONTRACT.md): the module's recorded outputs against the contract ---

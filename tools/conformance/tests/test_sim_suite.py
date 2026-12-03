@@ -393,6 +393,8 @@ class FakeStack:
         self.gateway_up = True
         self.gateway_open = False        # a gateway that takes status without the token (it must not)
         self.gateway_no_limit = False    # a gateway without the goal rate limit
+        # nav modules P3: a localization module in the loop, as nav_ctl status shows it
+        self.loc_trust = 0               # the localization part's trust status (0: trusted)
 
     def sleep(self, s):
         self.clock += s
@@ -480,6 +482,9 @@ class FakeStack:
                 self.armed = False
             elif cmd == "release":
                 self.estop = False
+            elif cmd == "status":
+                st = {"localization": {"status": self.loc_trust, "reason": "r", "age_s": 0.1}, "stale": []}
+                return {"rc": 0, "stdout": json.dumps(st, indent=1) + "\n", "stderr": ""}
             return {"rc": 0, "stdout": "ok\n", "stderr": ""}
         assert argv[0] == os.path.join(self.studio, "examples", "dviz_cmd")
         a = self.args(argv)
@@ -1243,3 +1248,82 @@ def test_judge_l2_loc_survives_a_malformed_pose(tmp_path):     # final review fi
     r = {x.id: x for x in ss.judge_l2_loc(goals, path)}
     assert r["S.loc_accuracy"].result == "FAIL" and "malformed" in r["S.loc_accuracy"].evidence
     assert r["S.loc_in_loop"].result == "PASS"
+
+
+# --- nav modules P3: a localization module in the loop gets the start pose before arm, and L2 waits for its trust ---
+
+def _in_loop(monkeypatch):
+    """tracer_mini's L2 as if its localization module ran in the loop (the sim assembly's in_loop flag)."""
+    import profile_lib.assemble_sim as asm
+    orig = asm.assemble_sim
+    monkeypatch.setattr(asm, "assemble_sim", lambda *a, **k: orig(*a, **k)._replace(in_loop=True))
+
+
+def _marks(st):
+    with open(os.path.join(st.work, "sim_marks.json")) as f:
+        return json.load(f)
+
+
+def test_in_loop_l2_sends_the_start_pose_before_arm(faked, monkeypatch):
+    _in_loop(monkeypatch)
+    go(faked)
+    ctl = [c[1] for c in faked.calls if c[0] == "ctl"]
+    assert ctl[0] == "initialpose" and ctl.index("status") < ctl.index("arm"), ctl
+    argv = next(a for a in faked.argvs if a[0] == sys.executable and a[2] == "initialpose")
+    assert argv[3:6] == ["-0.06", "0.015", "4.4"], argv          # garage_20261121's start_pose
+    ready = _marks(faked)["loc_ready_s"]
+    assert ready is not None and 0 <= ready <= 1.0, ready
+
+
+def test_loc_ready_wait_is_bounded():
+    clock, calls = [0.0], []
+
+    def ctl(args):
+        calls.append(list(args))
+        clock[0] += 0.2
+        if args[0] == "status":
+            return {"rc": 0, "stdout": json.dumps({"localization": {"status": 2, "reason": "r", "age_s": 0.1},
+                                                   "stale": []})}
+        return {"rc": 0, "stdout": "ok\n"}
+
+    def sleep(t):
+        clock[0] += t
+    site = {"start_pose": {"x": 1.0, "y": -2.0, "yaw_deg": 90.0}}
+    assert ss.ready_localization(ctl, site, clock=lambda: clock[0], sleep=sleep) is None
+    assert calls[0] == ["initialpose", "1", "-2", "90"] and clock[0] >= ss.LOC_READY_S
+    assert clock[0] < ss.LOC_READY_S + 2 and sum(c == ["status"] for c in calls) >= 30
+
+
+def test_a_stale_trust_0_is_not_ready():
+    clock = [0.0]
+
+    def ctl(args):
+        clock[0] += 0.2
+        return {"rc": 0, "stdout": json.dumps({"localization": {"status": 0, "reason": "r", "age_s": 9.0},
+                                               "stale": ["localization"]})}
+    site = {"start_pose": {"x": 0, "y": 0, "yaw_deg": 0}}
+    assert ss.ready_localization(ctl, site, clock=lambda: clock[0], sleep=lambda t: clock.__setitem__(0, clock[0] + t)) \
+        is None
+
+
+def test_sim_truth_l2_sends_no_initial_pose(faked):
+    go(faked)
+    assert not [c for c in faked.calls if c[:2] in (("ctl", "initialpose"), ("ctl", "status"))]
+    assert "loc_ready_s" not in _marks(faked)
+
+
+def test_loc_in_loop_reports_a_missing_pose_first():
+    from conflib.loc_checks import judge_loc_in_loop
+    r = judge_loc_in_loop({"S2.goal.P": "FAIL"}, [], pose_count=0, ready_s=None)
+    assert r.result == "FAIL" and r.evidence == "no localization.pose recorded (the module did not run or did not publish)"
+
+
+def test_loc_in_loop_reports_no_trust_after_the_start_pose():
+    from conflib.loc_checks import judge_loc_in_loop
+    r = judge_loc_in_loop({"S2.goal.P": "FAIL"}, [2, 2], pose_count=50, ready_s=None)
+    assert r.result == "FAIL" and "goals not reached" not in r.evidence
+    assert r.evidence == "the module's trust did not reach 0 within 30 s of the start pose (nav_ctl initialpose)"
+    ok = judge_loc_in_loop({"S2.goal.P": "PASS"}, [2, 0, 0], pose_count=50, ready_s=1.25)
+    assert ok.result == "PASS" and "trust 0 1.25 s after the start pose" in ok.evidence, ok.evidence
+    old = judge_loc_in_loop({"S2.goal.P": "FAIL"}, [0])              # sim_truth's call: no pose count, no ready
+    assert old.result == "FAIL" and old.evidence == "goals not reached: S2.goal.P"
