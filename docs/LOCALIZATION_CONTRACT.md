@@ -76,18 +76,26 @@ L1-loc（回放）：把回放数据喂给定位模块，单独跑，不跑别�
 - **限度（套件里的默认值）：**
   - 频率在第一条消息到最后一条扫描之间算：pose、trust ≥ 5 Hz 且间隔 ≤ 0.3 s，state ≥ 1 Hz 且间隔 ≤ 1.0 s；
   - `loc.converges`：第一次初始位姿后 ≤ 10 s；
+  - 录到的初始位姿少于三次（起点、近、远），`loc.initialpose` 和 `loc.reconverges` 都 FAIL（规格 12.1）；
   - `loc.initialpose`：后两次初始位姿各自之后 ≤ 5 s；
   - `loc.reconverges`：后两次初始位姿各自之后 ≤ 10 s，出现一条 TRACKING、此前最近的 trust 是 0、误差在
     0.10 m 和 3° 以内的位姿；从模块的反应（第一个 RELOCALIZING 或 CONVERGING）算起才数，反应之前那几条可能还是旧的估计；
     evidence 的时刻从第一条扫描算起；
+  - 这两项的时间窗都截到下一次初始位姿（或最后一条扫描）为止：数据短时窗口会重叠，远偏移之后的恢复不能算到近偏移头上；
   - `loc.lost`：最后一条扫描 1 s 以后不能再有 trust 0；
   - `loc.accuracy`：TRACKING 期间位置误差 p95 ≤ 0.10 m、朝向 p95 ≤ 3°。
 - **找不到数据集在底盘套件之前就报**（导航模块 P3），省得底盘套件白跑一遍。
+- **数据集属于录它的车和场地：** `make_dataset` 把 `--robot`、`--site` 写进文件的 meta（`robot`、`site`）。跑 L1 的车或场地
+  和它不同，9 项 `loc.*` 都是 SKIP，evidence 写明录的是哪个、这次是哪个：别的场地的扫描对着这个场地的地图定位，结果没有意义
+  （SKIP 不算过，这一级就不到 L1；确实要这样，在 kit 里写例外）。meta 里没有这两项的数据集（P3 以前录的，或别的录制工具录的）
+  照旧回放。
 - **做数据集：** `tools/conformance/make_dataset.py --robot <车> --site <场地> [--package <包>]... --workspace <工作区> --out <文件> [--waypoints "x,y;..."] [--final-yaw-deg D]`。它在仿真里开一圈（`sim_tour`，路点默认是场地的 `test_goals` 再回起点；给了 `--final-yaw-deg` 就最后原地转到这个朝向），录下 `scan`、`odom`（模块要的话）和 `truth`。一圈里撞过墙（sim2d 报的碰撞次数大于 0）是环境错误：路点离墙太近，数据不能用。
+  它先录到 `<文件>.partial`，成功了才改名成 `<文件>`；失败时原来的数据集不动，录到的留在 `.partial` 里供查看（L1-loc 不会读到）。
 
 L2 在仿真里跑。描述里有 `sim:` 的定位模块在环里真的跑（`NAV_MODULES.md`"仿真和回放"）。这时 S2 在上电（`nav_ctl arm`）
 之前先用 `nav_ctl initialpose` 发场地的 `start_pose`，再每 0.5 s 看一次 `nav_ctl status`，等定位那一项 trust 变 0
-（不是过期的），最多 30 s（导航模块 P3；实车上人也是这么做的）。L2 多出两项：
+（不是过期的），最多 30 s（导航模块 P3；实车上人也是这么做的）。头几次查到的可能还是发之前的 trust 0，所以模块先要有反应
+（发之后见到过不是 0 的 trust），之后的 0 才算；5 s（模块对初始位姿的反应时限）里一直是 0 的，也算就绪（它本来就在那里）。L2 多出两项：
 - `S.loc_in_loop`：S2 的每个目标都 SUCCEEDED，而且模块的 trust 到过 0。不过时只报第一个原因，按这个顺序：一条
   `localization.pose` 都没录到（模块没跑或没发）；发起点位姿后 30 s 内 trust 没变 0；目标没到；trust 从没 0。过了时
   evidence 写 trust 在发起点位姿后多少秒变 0；
