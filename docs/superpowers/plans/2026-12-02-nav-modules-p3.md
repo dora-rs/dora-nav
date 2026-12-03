@@ -423,7 +423,8 @@ Expected: 全过。
 | 4 L1-loc 重定位、`loc.reconverges` | `343f0e3` | 81（含真跑 dora 的 L1-loc，9 项） |
 | 5 L2 在环先发起点位姿、等 trust | `cfeb467` | 131；`twod_noisy` L0–L2 80 PASS |
 | 6 两个包：carto 的 `replay:`、Tracer 的 `sim_garage_carto` | carto `2be2c46`、Tracer `f5e3458` | 包测试 111 passed、5 skipped |
-| 7 真跑验收、文档 | `85ccd27`、`10b9c20`、`b325f38`、`a603b20`、本提交；Tracer `d2ac43b`（`claims: 2`），carto `3cf60ff`（`verified`） | 见下 |
+| 7 真跑验收、文档 | `85ccd27`、`10b9c20`、`b325f38`、`a603b20`、`b2fda64`；Tracer `d2ac43b`（`claims: 2`），carto `3cf60ff`（`verified`） | 见下 |
+| 终审修正 | `e64ad7d`、`836afd9`、`d1f643f`、`9ad6eaf`、本提交；Tracer `2c92130`、carto `3045779`（`verified` 指到 `9ad6eaf`） | 见"终审" |
 
 **任务 7 真跑时找到并修掉的三个问题（都先有失败的测试）：**
 - **L1-loc 没填模块的占位符：** 第一次跑 carto2d 的 L1-loc 就停了（`CARTO_MODE: unknown placeholder @FLOW_MODE@`）。L1-loc 展开模块时只给了 `@GEN@`。现在 L2 和 L1-loc 共用 `assemble_sim.nav_subst`（`85ccd27`）。
@@ -452,3 +453,17 @@ Expected: 全过。
 - `render_matrix compare`：树内、两个包都对 `90c80de` same；`core_boundary.py names` 0 FAIL；核心里搜这个名字，只剩规则自己的测试 `tools/profile/tests/test_contract_docs.py`；
 - `tracer_mini` L2 70 PASS，`ref_ackermann` L2 72 PASS（`sim_box_3p2x4p6`），Tracer 包（3D）L2 69 PASS，`twod_noisy` 重录数据集后 L0–L2 80 PASS，selftest 25/25；
 - 两个包（`DORA_NAV_CORE` 指向这个核心）：Tracer 112 passed、4 skipped（只剩要 vcan0 的 4 个；`sim_garage_carto` 的渲染测试有了地图，跑了）；carto 27 passed，C++ ctest 12/12。carto 的测试默认找的核心太旧（module_description 1.0），包现在要 1.1，会按版本拒绝，所以要设 `DORA_NAV_CORE`。
+
+**终审（新开的审查，Opus，只读）：** "With fixes"，0 Critical、3 Important、12 Minor。按效果重新定级：3 个 Important 不变；Minor 里有两个会让检查放过有毛病的模块，升成 Important。五个都修了，每个先有失败的测试：
+- **L2 的就绪等待收了发起点位姿之前的 trust 0**（`e64ad7d`）：头几次 `nav_ctl status` 还是旧的 trust 0，`twod_noisy` 报"0.27 s"，其实模块那时还在 trust 2。现在先要见到模块有反应（发之后有过不是 0 的 trust），之后的 0 才算；5 s 里一直是 0 的也算就绪。重跑 `twod_noisy`：1.51 s。
+- **重定位的时间窗重叠、两次初始位姿就够**（`836afd9`）：数据短时，近偏移的 10 s 窗口伸过了远偏移，远偏移后的恢复被记到近偏移头上；规格 12.1 要三次，代码两次就放行。现在每个窗口截到下一次初始位姿（或最后一条扫描），少于三次两项都 FAIL。
+- **失败的运行把地图、数据集留在别人读的地方**（`d1f643f`）：建图模块收到 Stop 照样存图，`current` 就指到了失败的那一版；`make_dataset` 先删旧数据集再录。现在 `make_sim_map` 失败时把 `current` 改回去（失败的版本留在 `versions/` 里看），`make_dataset` 先录到 `.partial`，成功才改名。
+- **数据集不认场地**（`d1f643f`）：`make_dataset` 把 `--robot`、`--site` 写进 meta，L1-loc 只给录它的车和场地回放，别处 9 项 `loc.*` 是 SKIP 并写明原因。没有这两项的数据集照旧回放。
+- 其余 Minor 记在账本里，没改；文档见 `9ad6eaf`。
+
+**终审修正后的复验：**
+- pytest：tools/conformance 加 sim_truth、apps/common 1311 passed、2 skipped（多了 8 个测试）；tools/profile 985 passed、3 skipped；
+- 重新生成仿真车库（`versions/20261203T044835Z`，数据集 meta 是 `agilex_tracer_mini_2d` / `sim_garage_carto`），`agilex_tracer_mini_2d` L0–L2 **80 PASS、0 FAIL、0 SKIP，level L2**：位姿 10.00 Hz，L1-loc 精度 p95 0.010 m、0.40°，近、远两次 0.47 s、2.32 s 回来；L2 在环 trust 在起点位姿后 2.76 s 到 0，精度 p95 0.009 m、0.36°；
+- `twod_noisy` 重录后 L0–L2 80 PASS；
+- 同一辆车在实车场地 `tracer_garage_carto` 跑 L1：44 PASS、9 项 `loc.*` SKIP（数据集是 `sim_garage_carto` 的），level L0。按设计如此；P4 要在这个场地认领更高等级，得先定 L2（仿真场地）和 L4（实车场地）怎么对上；
+- 两个包：Tracer 112 passed、4 skipped，carto 包文件测试 8 passed。
