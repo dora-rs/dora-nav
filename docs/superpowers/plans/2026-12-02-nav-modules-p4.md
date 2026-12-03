@@ -317,3 +317,25 @@ Expected: 81 PASS，level L2，`report.json` 在 `ws/tracer2d_<短号>/conforman
 - [ ] **Step 1:** 先改测试里的 `claims` 期望（如果有），跑，确认失败。
 - [ ] **Step 2:** 改 kit、记录、README；跑包的测试（`DORA_NAV_CORE=` 部署的核心）全过；部署的核心里 L0 的 `static.kit` PASS "claims 4"。
 - [ ] **Step 3:** Commit、推送、开 PR → `master`；用户 go 以后合并。Orin 不再切（决定 7）。
+
+---
+
+## 执行记录（任务 1–4，2026-12-02 至 12-03，本会话直接执行）
+
+| 任务 | 提交 | 内容 |
+|---|---|---|
+| 1 | 核心 `1d32653` | `site.yaml` 的 `replay:`（`replay_table`、`load_site` 变绝对路径）；`robot_profile` 1.4（指纹 `7f79149d406152ef`） |
+| 2 | 核心 `a7e6043` | L1-loc 先用场地给的数据集（不在就是环境错误，不退回模块的）；L0 `static.site_replay`（只在场地有 `replay:` 时）；三篇文档 |
+| 3 | Tracer `e972551`（`feature/garage-carto-l4`，从 `9aed412`） | `tracer_garage_carto` 去掉 `grid_yaml`、写 `replay`；`sim_garage_carto` 写 `replay`；清单 `>=1.4`；`tools/garage_carto_dataset.sh`；README |
+
+**和计划不一样的地方：**
+- 任务 1 的提交多了 `tools/conformance/tests/test_scenario_suite.py`（它的"未来的包"要 `>=1.4`，升到 1.4 以后改成 `>=1.5`）。
+- 任务 3 多改了一处钉着 `>=1.3` 的老测试，多加了一条测试 `test_tracer_garage_carto_plans_on_the_bundle_s_grid`（渲染实车场地：规划器、sim2d、Studio 桥的 `map_yaml` 都是地图包钉住的版本里的 `map.yaml`）。
+- 任务 4 没有重跑两个 2D 场地：树和任务 3 第 7、8 步测的一样。
+- 错误消息给的命令带上了 `--out <场地写的文件>`，照着就能录到场地要的位置。
+
+**实际结果：**
+- 数据集 `tracer_mini_2d_garage_carto.navrec`（2026-12-02 23:43）：meta `agilex_tracer_mini_2d` / `tracer_garage_carto`，50 s，碰撞 0，最近 0.471 m。
+- **`tracer_garage_carto` L0–L2：81 PASS、0 FAIL、0 SKIP，level L2**（设计第 6 节第一个风险没有发生）：`loc.*` 9 项 PASS（精度 p95 0.012 m / 0.24°）；`S.loc_in_loop` 908 条里 863 条 trust 0，起点后 2.71 s 到 0；`S.loc_accuracy` p95 0.011 m / 0.22°。
+- `sim_garage_carto` L0–L2：81 PASS，level L2（`loc.accuracy` p95 0.010 m，`S.loc_accuracy` p95 0.009 m）。
+- 复验（核心 `a7e6043`、Tracer `e972551`）：ctest 546/546；`tools/profile` 991 passed、3 skipped；`tools/conformance` + sim_truth + apps/common 1317 passed、2 skipped；渲染矩阵 tree / packages same；`core_boundary names` rc 0；核心里 `cartographer`、`carto2d` 出现的文件和 `88ae13d` 一样，P4 一处没加；`tracer_mini` L2 70、`ref_ackermann` L2 72、Tracer 包（3D）L2 69、`twod_noisy` L0–L2 80、selftest 25/25。
