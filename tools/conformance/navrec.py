@@ -51,6 +51,11 @@ class Writer:
 
     def add(self, t, name, data):
         self._f.write(_pack(t, name, data))
+        self.flush_if_due()
+
+    def flush_if_due(self):
+        """Flush when a second has passed since the last flush, with or without a new record (a reader polling the
+        file sees the last records even when nothing else arrives)."""
         now = time.monotonic()
         if now - self._last >= FLUSH_EVERY_S:
             self._f.flush()

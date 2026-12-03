@@ -6,9 +6,11 @@ scripted events. Every input and every sent message is logged as JSON lines with
 
 env SCENARIO: JSON file
   {"goals": [{"id","x","y","yaw"?}], "start_delay_s": 1.0, "dwell_s": 2.0, "arm_at_s": 0.5, "timeout_s": 240,
-   "trust_period_s": 0.1, "refine_period_s": 0.5, "give_up_s": 30,
+   "trust_period_s": 0.1, "refine_period_s": 0.5, "give_up_s": 30, "stand_in_loc": true,
    "events": [{"name", "goal": <id> , "after_s": <s after that goal's first ACTIVE> | "t": <s>,
                "set": {"trust": 0|2, "trust_silent": bool, "refine": "TRACKING"|..., "estop": bool, "arm": bool}}]}
+stand_in_loc false: never sends trust / refine_state (L2 since nav modules P2: sim_truth or the module in the loop
+provides them; the events' trust / refine settings then change nothing).
 env OUT_DIR: log.jsonl and done.json (written once when every goal ended or on timeout) go here.
 inputs : tick (timer), goal_status (controller), sim_state, gate_cmd (cmd_gate/cmd_vel), gate_state, cancel (cmd_gate),
          fwd_goal (goal_resume/goal)
@@ -34,6 +36,7 @@ next_goal_t = sc.get("start_delay_s", 1.0)
 pending = [dict(e) for e in sc.get("events", [])]
 last_trust = last_refine = -1e9
 armed_sent = finished = False
+stand_in = sc.get("stand_in_loc", True)    # the trust / refine_state stand-in (false in L2 since nav modules P2)
 
 
 def now():
@@ -91,9 +94,9 @@ for ev in node:
                         last_trust = -1e9   # a changed status goes out on this tick, not at the next period
                     if k == "refine":
                         last_refine = -1e9
-    if not state["trust_silent"] and t - last_trust >= sc.get("trust_period_s", 0.1) - 1e-6:
+    if stand_in and not state["trust_silent"] and t - last_trust >= sc.get("trust_period_s", 0.1) - 1e-6:
         send("trust", {"timestamp": t, "status": state["trust"], "reason": "sim_mission"}); last_trust = t
-    if t - last_refine >= sc.get("refine_period_s", 0.5) - 1e-6:
+    if stand_in and t - last_refine >= sc.get("refine_period_s", 0.5) - 1e-6:
         send("refine_state", {"timestamp": t, "state": state["refine"], "reason": "sim_mission"}); last_refine = t
     # goals: next one dwell_s after the previous ended; a goal that never succeeds is given up after give_up_s
     if gi < len(goals):

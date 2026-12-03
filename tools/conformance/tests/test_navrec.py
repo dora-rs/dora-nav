@@ -86,3 +86,17 @@ def test_port_entries_unknown_type_is_an_error_null_is_no_shift():
     with pytest.raises(ValueError) as e:
         port_entries({"scan": "scan.sensor/V1"}, types)
     assert "scan" in str(e.value) and "scan.sensor/V1" in str(e.value)
+
+
+def test_flush_if_due_flushes_without_a_new_record(tmp_path, monkeypatch):    # P2 final review: L1-loc polls the file
+    import navrec
+    clock = {"t": 100.0}
+    monkeypatch.setattr(navrec.time, "monotonic", lambda: clock["t"])
+    path = str(tmp_path / "f.navrec")
+    w = navrec.Writer(path, {"ports": {}})
+    w.add(100.1, "done", b"")                           # within the second: still buffered
+    assert [r.name for r in navrec.read_records(path)[1]] == []
+    clock["t"] = 101.5
+    w.flush_if_due()                                   # no new record, but a second has passed
+    assert [r.name for r in navrec.read_records(path)[1]] == ["done"]
+    w.close()

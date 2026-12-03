@@ -15,6 +15,7 @@ Port = namedtuple("Port", "source type module")   # source = "<node>/<output>"
 DOC = "docs/NAV_MODULES.md"
 ROLE_NAMESPACES = ("chassis", "localization", "obstacle", "path_source", "tracker", "world_model")
 SPINE_NAMESPACES = ("task", "gate", "navcmd")
+SIM_NAMESPACE = "sim"     # nav modules P2: sim.* ports exist only in the simulator (L2) or a replay (L1-loc)
 ARM_OUTPUTS = ("arm", "estop", "release")   # outputs of the spine.navcmd node nobody else may consume
 
 
@@ -57,6 +58,9 @@ def _check_namespace(m, port):
     role = m.get("role", "")
     if seg == "sensor":
         _fail(m["_file"], "provides.%s" % port, "sensor.* ports come only from sensor slots, a module cannot provide them")
+    elif seg == SIM_NAMESPACE:
+        _fail(m["_file"], "provides.%s" % port, "sim.* ports come only from the simulator or a replay (L2, L1-loc); "
+              "a module cannot provide them")
     elif seg in ROLE_NAMESPACES:
         if role != seg and seg not in (m.get("also") or []):
             _fail(m["_file"], "provides.%s" % port, "the %s.* ports belong to role %s; this module is role %s "

@@ -12,8 +12,8 @@ from profile_lib.versions import Version, parse_range, parse_version, satisfied
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 # R1's 1.0 baseline, then nav modules C4 (contracts/CHANGELOG.md "1.1"): robot_profile, driver_description and
 # package_manifest one minor up, module_description and port_types new
-PLAN = {"robot_profile": "1.1", "driver_description": "1.1", "chassis_contract": "1.1", "sensor_formats": "1.0",
-        "nav_api": "1.0", "package_manifest": "1.1", "bridge_json": "1.0", "module_description": "1.0",
+PLAN = {"robot_profile": "1.2", "driver_description": "1.1", "chassis_contract": "1.1", "sensor_formats": "1.0",
+        "nav_api": "1.0", "package_manifest": "1.1", "bridge_json": "1.0", "module_description": "1.1",
         "port_types": "1.0", "dviz_protocol": "1.0"}
 
 
@@ -24,7 +24,7 @@ def v():
 
 def test_every_interface_has_a_version_and_an_owner(v):
     assert set(v["interfaces"]) == set(PLAN)
-    assert {k: str(e["version"]) for k, e in v["interfaces"].items()} == PLAN    # R1, then nav modules C4
+    assert {k: str(e["version"]) for k, e in v["interfaces"].items()} == PLAN    # R1, then nav modules C4, P2
     assert set(versions.REQUIRABLE) == set(PLAN) - {"package_manifest", "dviz_protocol"}
     assert v["interfaces"]["dviz_protocol"]["owner"] == "dorobot-studio"
     assert {e["owner"] for k, e in v["interfaces"].items() if k != "dviz_protocol"} == {"DORA_NAV"}

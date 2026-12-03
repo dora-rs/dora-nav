@@ -12,11 +12,11 @@
 #              fingerprint.
 # doc          the document; its head names the same version (checked by test_versions.py).
 interfaces:
-  robot_profile:                   # robots/<robot>/robot.yaml, sites/<site>/site.yaml (1.1: nav modules, C4)
-    version: "1.1"
+  robot_profile:                   # robots/<robot>/robot.yaml, sites/<site>/site.yaml (1.1: nav modules, C4; 1.2: P2)
+    version: "1.2"
     owner: DORA_NAV
     doc: docs/ROBOT_PROFILE.md
-    fingerprint: "cf43e3f7d7d5acc5"
+    fingerprint: "1e3cba640d14a3c3"
   driver_description:              # robots/_drivers/<driver>.yaml (1.1: odom_type; module: = a module description)
     version: "1.1"
     owner: DORA_NAV
@@ -49,10 +49,10 @@ interfaces:
     doc: docs/ROBOT_PROFILE.md
     fingerprint: "a8d016533b203b49"
   module_description:              # modules/_catalog/<module>.yaml (core or package), new-format driver descriptions
-    version: "1.0"
+    version: "1.1"                 # 1.1: sim: / replay: keys, the reserved sim.* port namespace (nav modules P2)
     owner: DORA_NAV
     doc: docs/NAV_MODULES.md
-    fingerprint: "b5014d0cc22014c0"
+    fingerprint: "1e3ab2125b609cb4"
   port_types:                      # types/types.yaml: the registry's entry format and the core's types (a type's own
     version: "1.0"                 # version is the /vN of its name: an incompatible change is a new name)
     owner: DORA_NAV

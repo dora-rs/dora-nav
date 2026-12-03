@@ -3,6 +3,7 @@ import os
 
 import yaml
 
+from profile_lib.modules import sim_only
 from profile_lib.schema import _find_duplicate
 
 EVENTS = ("base_silent", "rc_override", "base_fault")
@@ -64,8 +65,9 @@ def _layout_of(repo):
 
 def stack_choices(repo):
     """The values kit.yaml's `stack` takes: "lio3d" (the old value) and the name of every module with role
-    localization (or `also` localization) in modules/_catalog of the tree and of each package, sorted. The stack is
-    shown in reports; it changes no render."""
+    localization (or `also` localization) in modules/_catalog of the tree and of each package, sorted, except the
+    sim-only ones (sim_truth: profile_lib.modules.sim_only, nav modules P2). The stack is shown in reports; it changes
+    no render."""
     out = {"lio3d"}
     for root in _layout_of(repo).roots():
         cat = os.path.join(root, "modules", "_catalog")
@@ -78,7 +80,8 @@ def stack_choices(repo):
             except (OSError, yaml.YAMLError):
                 continue
             if isinstance(m, dict) and m.get("module") == f[:-5] and (
-                    m.get("role") == "localization" or "localization" in (m.get("also") if isinstance(m.get("also"), list) else [])):
+                    m.get("role") == "localization" or "localization" in (m.get("also") if isinstance(m.get("also"), list) else [])) \
+                    and not sim_only(m):
                 out.add(f[:-5])
     return sorted(out)
 

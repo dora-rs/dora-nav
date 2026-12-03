@@ -12,14 +12,14 @@
 
 | 接口 | 文档 | 版本 | 负责方 | 说明 |
 |---|---|---|---|---|
-| `robot_profile` 机器人档案和场地档案 | `docs/ROBOT_PROFILE.md` | 1.1 | DORA_NAV | `robot.yaml`、`site.yaml`；1.1 加了传感器表、`pipeline`、场地资源表（导航模块） |
+| `robot_profile` 机器人档案和场地档案 | `docs/ROBOT_PROFILE.md` | 1.2 | DORA_NAV | `robot.yaml`、`site.yaml`；1.1 加了传感器表、`pipeline`、场地资源表（导航模块）；1.2 加了 `modules.sim2d` 的 `scan_sensor`、`odom`（导航模块 P2） |
 | `driver_description` 驱动描述 | `docs/ROBOT_PROFILE.md` "驱动描述" | 1.1 | DORA_NAV | `robots/_drivers/<驱动>.yaml`；1.1 加了底盘的 `odom_type`，顶层有 `module:` 的按模块描述读 |
 | `chassis_contract` 底盘接口约定 | `docs/CHASSIS_CONTRACT.md` | 1.1 | DORA_NAV | 1.0 = 原来的 v1；1.1 加了 `state` 里可选的 `rc`。驱动描述的 `chassis_contract_version: 1` 写的是大版本 |
 | `sensor_formats` 传感器输出格式 | `contracts/sensor_formats.md` | 1.0 | DORA_NAV | MID360 1.0、XYZITRR 1.0、XYZI 1.0、IMU JSON 1.0 |
 | `nav_api` 导航接口 | `docs/NAV_API.md` | 1.0 | DORA_NAV | 应答里的 `"v": 1` 是大版本 |
 | `package_manifest` 车型包清单 | `docs/INTEGRATION.md` 第 9 节 | 1.1 | DORA_NAV | `dora_nav_package.yaml` 的 `manifest_version`；1.1 加了 `depends`、`provides.modules` |
 | `bridge_json` Studio 桥配置 | `docs/ROBOT_PROFILE.md` "生成的文件" | 1.0 | DORA_NAV（生成） | 生成的 `bridge.json` 带 `"format": "1.0"`；Studio 的 nav 桥遇到不认识的大版本就拒绝启动 |
-| `module_description` 模块描述 | `docs/NAV_MODULES.md` "模块描述" | 1.0 | DORA_NAV | `modules/_catalog/<模块>.yaml`（核心或包里）、新格式的传感器描述 |
+| `module_description` 模块描述 | `docs/NAV_MODULES.md` "模块描述" | 1.1 | DORA_NAV | `modules/_catalog/<模块>.yaml`（核心或包里）、新格式的传感器描述；1.1 加了 `sim:`、`replay:` 的键和保留的 `sim.*` 端口（导航模块 P2） |
 | `port_types` 端口类型注册表 | `docs/NAV_MODULES.md` "端口命名" | 1.0 | DORA_NAV | `types/types.yaml` 的条目格式和核心的类型；每个类型的版本写在名字里（`/vN`） |
 | `dviz_protocol` dviz 协议 | dorobot-studio `crates/dviz-protocol` | 1.0 | dorobot-studio | Studio 的 `PROTOCOL_VERSION`，桥在 `nav/status` 里带 `protocol`；这里只记核心验证时用的版本 |
 

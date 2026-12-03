@@ -199,3 +199,12 @@ def test_module_cannot_provide_sensor_ports_and_free_namespaces_are_free():
     with pytest.raises(ProfileError, match="slots"):
         collect_ports([mod("x", "localization", {"sensor.lidar3d.cloud": prov("x/c", "cloud.XYZI/v1")})], {}, {})
     assert "odom.lio" in collect_ports([mod("x", "mapper", {"odom.lio": prov("x/o", "odom.lio/v1")})], {}, {})
+
+
+# --- nav modules P2: sim.* ports come only from the simulator or a replay ---
+
+def test_a_module_cannot_provide_sim_ports():
+    m = mod("fake_truth", "localization", {"sim.truth": prov("fake/truth", "pose.map_base/v1")})
+    with pytest.raises(ProfileError) as e:
+        collect_ports([m], {}, {})
+    assert "provides.sim.truth" in str(e.value) and "sim.* ports" in str(e.value), str(e.value)

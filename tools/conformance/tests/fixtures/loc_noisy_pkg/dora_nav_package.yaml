@@ -1,0 +1,13 @@
+# Test package of the conformance kit (nav modules P2): a noisy-truth localization module, a 2D lidar stand-in and a
+# robot that uses them, to run L1-loc and L2 with a localization module in the loop. Not a real robot.
+manifest_version: "1.1"
+package: loc-noisy-test
+requires:
+  robot_profile: ">=1.1,<2"        # sensors table, pipeline
+  driver_description: ">=1.1,<2"   # robots/_drivers/test_lidar2d.yaml is a module description
+  module_description: ">=1.1,<2"   # sim: and replay: (module_description 1.1)
+  port_types: ">=1.0,<2"           # scan.sensor/v1, pose.map_base/v1, loc.*
+provides:
+  robots: [twod_noisy]
+  drivers: [test_lidar2d]
+  modules: [test_loc_noisy, test_obstacle2d, test_mapper2d]

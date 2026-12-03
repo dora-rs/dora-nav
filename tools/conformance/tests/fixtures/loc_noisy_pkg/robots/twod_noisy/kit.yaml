@@ -1,0 +1,6 @@
+# the test package's kit (nav modules P2)
+kit_version: 1
+robot: twod_noisy
+stack: test_loc_noisy
+claims: 2
+exceptions: []

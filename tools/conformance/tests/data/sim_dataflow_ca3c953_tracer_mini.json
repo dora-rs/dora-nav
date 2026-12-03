@@ -1,0 +1,175 @@
+{
+ "nodes": [
+  {
+   "args": "@GEN@/sim2d.json",
+   "id": "sim2d",
+   "inputs": {
+    "cmd_vel": "cmd_gate/cmd_vel",
+    "tick": "dora/timer/millis/50"
+   },
+   "outputs": [
+    "map_base",
+    "scan",
+    "sim_state"
+   ],
+   "path": "@CORE@/build/modules/simulation/sim2d_dora/sim2d_dora_node"
+  },
+  {
+   "env": {
+    "SCENARIO": "@SCENARIO@"
+   },
+   "id": "sim_mission",
+   "inputs": {
+    "cancel": "cmd_gate/cancel",
+    "fwd_goal": "goal_resume/goal",
+    "gate_cmd": "cmd_gate/cmd_vel",
+    "gate_state": "cmd_gate/state",
+    "goal_status": "pure_pursuit/goal_status",
+    "sim_state": "sim2d/sim_state",
+    "tick": "dora/timer/millis/50"
+   },
+   "outputs": [
+    "goal",
+    "trust",
+    "refine_state",
+    "arm",
+    "estop"
+   ],
+   "path": "@CORE@/modules/simulation/sim2d_dora/scripts/sim_mission.py"
+  },
+  {
+   "env": {
+    "NAV_API_PORT": "19999",
+    "NAV_COMMAND_PORT": "19997",
+    "NAV_ROBOT_ID": "tracer"
+   },
+   "id": "nav_command",
+   "inputs": {
+    "gate": "cmd_gate/state",
+    "goal_status": "pure_pursuit/goal_status",
+    "pose": "sim2d/map_base",
+    "tick": "dora/timer/millis/100",
+    "trust": "sim_mission/trust"
+   },
+   "outputs": [
+    "arm",
+    "estop",
+    "goal",
+    "initialpose",
+    "cancel_request"
+   ],
+   "path": "@CORE@/modules/interface/nav_command/nav_command.py"
+  },
+  {
+   "args": "@GEN@/goal_resume.json",
+   "id": "goal_resume",
+   "inputs": {
+    "gate_cancel": "cmd_gate/cancel",
+    "goal": "nav_command/goal",
+    "goal_status": "pure_pursuit/goal_status",
+    "refine_state": "sim_mission/refine_state",
+    "tick": "dora/timer/millis/100",
+    "trust": "sim_mission/trust"
+   },
+   "outputs": [
+    "goal"
+   ],
+   "path": "@CORE@/build/modules/interface/goal_resume_dora/goal_resume_dora_node"
+  },
+  {
+   "args": "@GEN@/astar_planner.json",
+   "id": "astar_planner",
+   "inputs": {
+    "cancel": "cmd_gate/cancel",
+    "goal": "goal_resume/goal",
+    "goal_status": "pure_pursuit/goal_status",
+    "pose": "sim2d/map_base",
+    "scan": "sim2d/scan",
+    "tick": "dora/timer/millis/100"
+   },
+   "outputs": [
+    "path",
+    "costmap"
+   ],
+   "path": "@CORE@/build/modules/planner/global_planner/astar_planner_dora/astar_planner_dora_node"
+  },
+  {
+   "args": "@GEN@/pure_pursuit.json",
+   "id": "pure_pursuit",
+   "inputs": {
+    "cancel": "cmd_gate/cancel",
+    "goal": "goal_resume/goal",
+    "path": "astar_planner/path",
+    "pose": "sim2d/map_base",
+    "scan": "sim2d/scan",
+    "tick": "dora/timer/millis/50"
+   },
+   "outputs": [
+    "cmd_vel",
+    "goal_status"
+   ],
+   "path": "@CORE@/build/modules/planner/local_planner/pure_pursuit_dora/pure_pursuit_dora_node"
+  },
+  {
+   "args": "@GEN@/cmd_gate.json",
+   "id": "cmd_gate",
+   "inputs": {
+    "arm": "nav_command/arm",
+    "cancel_request": "nav_command/cancel_request",
+    "cmd_vel": "pure_pursuit/cmd_vel",
+    "estop": "nav_command/estop",
+    "status": "sim_mission/trust",
+    "tick": "dora/timer/millis/50"
+   },
+   "outputs": [
+    "cmd_vel",
+    "state",
+    "cancel"
+   ],
+   "path": "@CORE@/build/modules/safety/cmd_gate_dora/cmd_gate_dora_node"
+  },
+  {
+   "args": "@WORK@/bridge_conf.json",
+   "id": "viz_bridge",
+   "inputs": {
+    "costmap": {
+     "queue_size": 2,
+     "source": "astar_planner/costmap"
+    },
+    "gate_state": {
+     "queue_size": 2,
+     "source": "cmd_gate/state"
+    },
+    "goal": {
+     "queue_size": 2,
+     "source": "goal_resume/goal"
+    },
+    "goal_status": {
+     "queue_size": 2,
+     "source": "pure_pursuit/goal_status"
+    },
+    "path": {
+     "queue_size": 2,
+     "source": "astar_planner/path"
+    },
+    "pose": {
+     "queue_size": 2,
+     "source": "sim2d/map_base"
+    },
+    "refine_state": {
+     "queue_size": 2,
+     "source": "sim_mission/refine_state"
+    },
+    "scan": {
+     "queue_size": 2,
+     "source": "sim2d/scan"
+    },
+    "trust": {
+     "queue_size": 2,
+     "source": "sim_mission/trust"
+    }
+   },
+   "path": "@BRIDGE@"
+  }
+ ]
+}

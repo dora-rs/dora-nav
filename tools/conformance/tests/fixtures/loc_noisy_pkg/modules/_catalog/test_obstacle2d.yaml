@@ -1,0 +1,14 @@
+# The test package's obstacle scan stand-in (nav modules P2): never runs in the conformance kit, where sim2d provides
+# obstacle.scan; it only gives the robot a renderable nav flow without a 3D lidar.
+module: test_obstacle2d
+role: obstacle
+contract: {sensor: 1}
+flows: [nav]
+provides:
+  obstacle.scan: {from: obstacle2d/scan, type: scan.base/v1}
+nodes:
+  - id: obstacle2d
+    path: nodes/test_obstacle2d.py
+    inputs:
+      scan: {port: sensor.lidar2d.scan, accepts: [scan.sensor/v1], queue_size: 4}
+    outputs: [scan]

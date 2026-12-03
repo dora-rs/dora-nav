@@ -60,4 +60,26 @@ L1-loc（回放）：把回放数据喂给定位模块，单独跑，不跑别�
 
 数据集放在包里，或者 `NAV_DATASETS` 指向的目录。录制用核心的录制节点 `tools/conformance/nodes/recorder.py`：按端口把原始字节和接收时间写进文件，二进制也照存；回放工具 `tools/conformance/nodes/replay.py` 按原来的时间把它们发回去。`nav_logger` 的日志不能当回放数据，它把二进制消息只记成 `{"raw_bytes": n}`。
 
-L2 在仿真里跑。lio3d 目前只要求 L0、L2 和实车预检，L1-loc 等录到 Mid-360 加 IMU 的数据以后补。
+**怎么跑 L1-loc（导航模块 P2）：**
+- **数据集：** 定位模块的描述写 `replay: {dataset: <文件>}`，`run.py check --level 1`（以及更高的等级）就在底盘的 L1 之后跑 L1-loc，结果算 level 1，编号 `loc.*`。没有 `replay:` 的模块（今天的 lio3d）不出 `loc.*` 结果。
+- **找数据集：** 先在模块所在的包（或树）里按相对路径找，再找 `$NAV_DATASETS/<文件名>`。
+- **数据集是环境问题，不是判定：** 找不到、不是 navrec v1、没有 `scan` 端口、端口类型不对，都是环境错误（退出码 2），不算 FAIL。
+- **端口：** 数据集里 `scan`（`scan.sensor/v1`）必须有；可选 `odom`（`odom.wheel/v2`）、`truth`（`pose.map_base/v1`）。没有 `truth` 时 `loc.accuracy` 是 SKIP。
+- **怎么跑：** 数据流 `conf-<robot_id>-l1loc`：
+  - 回放节点把数据按原来的间隔发出，`mono` 时钟的时间戳平移成"现在"；
+  - 被测模块单独跑：`sensor.lidar2d.scan`、`chassis.odom`、`sim.truth` 接回放，`task.initialpose` 接 `loc_driver`；
+  - `loc_driver` 在数据开始 0.5 s 和数据中点各给一次初始位姿：那一刻的真值，没有真值就用场地的 `start_pose`；
+  - 录制节点录下模块的三个输出、扫描、初始位姿和真值，判定只用录制的接收时间。
+- **限度（套件里的默认值）：**
+  - 频率在第一条消息到最后一条扫描之间算：pose、trust ≥ 5 Hz 且间隔 ≤ 0.3 s，state ≥ 1 Hz 且间隔 ≤ 1.0 s；
+  - `loc.converges`：第一次初始位姿后 ≤ 10 s；
+  - `loc.initialpose`：第二次初始位姿后 ≤ 5 s；
+  - `loc.lost`：最后一条扫描 1 s 以后不能再有 trust 0；
+  - `loc.accuracy`：TRACKING 期间位置误差 p95 ≤ 0.10 m、朝向 p95 ≤ 3°。
+- **做数据集：** `tools/conformance/make_dataset.py --robot <车> --site <场地> [--package <包>]... --workspace <工作区> --out <文件>`。它在仿真里开一圈（`sim_tour`，路点默认是场地的 `test_goals` 再回起点），录下 `scan`、`odom`（模块要的话）和 `truth`。
+
+L2 在仿真里跑。描述里有 `sim:` 的定位模块在环里真的跑（`NAV_MODULES.md`"仿真和回放"），L2 多出两项：
+- `S.loc_in_loop`：S2 的每个目标都 SUCCEEDED，而且模块的 trust 到过 0；
+- `S.loc_accuracy`：全程的位置和朝向误差，限度同上，对照 sim2d 的真值。
+
+没有 `sim:` 的模块由 `sim_truth` 顶替，不出这两项。lio3d 目前只要求 L0、L2 和实车预检，L1-loc 等录到 Mid-360 加 IMU 的数据以后补。

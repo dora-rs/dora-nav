@@ -1,9 +1,11 @@
 // Sim2D: unicycle kinematics, command timeout, grid ray-cast scan (binned like cloud_to_scan, base frame), collision
 // counting against the world = map occupied cells - clear polygons + active boxes.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -475,4 +477,160 @@ TEST(SimConfig, LoadsSelfPointsAndSelfFilter) {
   SimConfig none;
   ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_self_none.json", std::string("{") + kFp + "}"), none, err)) << err;
   EXPECT_TRUE(none.self_points.points.empty()); EXPECT_TRUE(none.scan.self_filter.empty());
+}
+
+// --- nav modules P2: a 2D lidar scan in the sensor frame (scan.sensor/v1, docs/SENSOR_CONTRACT.md) ---
+namespace {
+// walls: x in [3.0, 3.05) (column 80) and x in [-0.5, -0.45) (column 10); the robot at (1, 0, 0)
+OccupancyGrid twoWalls() {
+  auto g = freeMap();
+  for (int y = 0; y < g.height; ++y) { g.at(80, y) = 100; g.at(10, y) = 100; }
+  return g;
+}
+SimConfig sensorCfg(double range_max = 12.0) {
+  SimConfig c = cfg();
+  c.start = {1.0, 0.0, 0.0};
+  c.scan_sensor.enabled = true;
+  c.scan_sensor.mount = {0.2, 0.0, M_PI};   // on the front, looking backwards (a rear-facing 2D lidar)
+  c.scan_sensor.n = 720;
+  c.scan_sensor.range_max = range_max;
+  return c;
+}
+}  // namespace
+
+TEST(Sim2DScanSensor, SeesTheWallAtTheMountedRangeAndBearing) {
+  Sim2D s(sensorCfg(), twoWalls());
+  s.step(0.0);
+  const auto sc = s.scanSensor(1000.0, 0.1);
+  ASSERT_EQ(sc.ranges.size(), 720u);
+  EXPECT_NEAR(sc.angle_min, -M_PI, 1e-6);
+  EXPECT_NEAR(sc.angle_increment, 2 * M_PI / 720, 1e-6);
+  // sensor angle 0 (i = n/2) is the sensor's +x: the world's -x for this mount -> the wall at x = -0.45, from x = 1.2
+  EXPECT_NEAR(sc.ranges[360], 1.65, 0.05);
+  // sensor angle -pi (i = 0) is the sensor's -x: the world's +x -> the wall at x = 3.0
+  EXPECT_NEAR(sc.ranges[0], 1.8, 0.05);
+}
+
+TEST(Sim2DScanSensor, OutOfRangeIsInfinity) {
+  Sim2D s(sensorCfg(0.5), twoWalls());
+  s.step(0.0);
+  const auto sc = s.scanSensor(1000.0, 0.1);
+  for (float r : sc.ranges) EXPECT_TRUE(std::isinf(r) && r > 0);
+}
+
+TEST(Sim2DScanSensor, SerializesTheContractLayout) {
+  Sim2D s(sensorCfg(), twoWalls());
+  s.step(0.0);
+  const auto sc = s.scanSensor(1234.5, 0.1);
+  const std::string b = serializeScanSensor(sc);
+  ASSERT_EQ(b.size(), 40u + 4u * 720u);
+  double stamp, scan_time; float f[5]; uint32_t n;
+  std::memcpy(&stamp, b.data(), 8); std::memcpy(&scan_time, b.data() + 8, 8);
+  std::memcpy(f, b.data() + 16, 20); std::memcpy(&n, b.data() + 36, 4);
+  EXPECT_DOUBLE_EQ(stamp, 1234.5); EXPECT_DOUBLE_EQ(scan_time, 0.1);
+  EXPECT_NEAR(f[0], -M_PI, 1e-6);                 // angle_min
+  EXPECT_NEAR(f[1], 2 * M_PI / 720, 1e-7);        // angle_increment
+  EXPECT_FLOAT_EQ(f[2], 0.0f);                     // time_increment: every ray at the cast instant
+  EXPECT_FLOAT_EQ(f[3], 0.15f); EXPECT_FLOAT_EQ(f[4], 12.0f);   // range_min, range_max
+  EXPECT_EQ(n, 720u);
+  float r360; std::memcpy(&r360, b.data() + 40 + 4 * 360, 4);
+  EXPECT_FLOAT_EQ(r360, sc.ranges[360]);
+}
+
+TEST(SimConfig, LoadsScanSensor) {
+  SimConfig c; std::string err;
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_scansensor_test.json", std::string("{") + kFp + R"(,
+    "scan_sensor":{"mount":[0.08,0.0,180],"n":360,"range_min":0.2,"range_max":10.0,"noise_sigma":0.01,"period_ticks":4}})"), c, err)) << err;
+  EXPECT_TRUE(c.scan_sensor.enabled);
+  EXPECT_DOUBLE_EQ(c.scan_sensor.mount[0], 0.08); EXPECT_NEAR(c.scan_sensor.mount[2], M_PI, 1e-12);
+  EXPECT_EQ(c.scan_sensor.n, 360); EXPECT_DOUBLE_EQ(c.scan_sensor.range_min, 0.2);
+  EXPECT_DOUBLE_EQ(c.scan_sensor.range_max, 10.0); EXPECT_DOUBLE_EQ(c.scan_sensor.noise_sigma, 0.01);
+  EXPECT_EQ(c.scan_sensor.period_ticks, 4);
+  SimConfig d;
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_scansensor_test2.json", std::string("{") + kFp + "}"), d, err)) << err;
+  EXPECT_FALSE(d.scan_sensor.enabled);
+}
+
+TEST(SimConfig, BadScanSensorIsAnError) {
+  auto load = [&](const std::string& g, std::string& err) {
+    SimConfig c;
+    return loadSimConfig(writeTmp("sim2d_badscansensor_test.json", std::string("{") + kFp + ",\"scan_sensor\":" + g + "}"), c, err);
+  };
+  std::string err;
+  EXPECT_FALSE(load(R"({"mount":[0,0,0],"rate_hz":10})", err)); EXPECT_NE(err.find("scan_sensor.rate_hz"), std::string::npos) << err;
+  EXPECT_FALSE(load(R"({"mount":[0,0,0],"n":0})", err)); EXPECT_NE(err.find("scan_sensor"), std::string::npos) << err;
+  EXPECT_FALSE(load(R"({"mount":[0,0,0],"range_min":2,"range_max":1})", err)); EXPECT_NE(err.find("scan_sensor"), std::string::npos) << err;
+  EXPECT_FALSE(load(R"({"mount":[0,0,0],"period_ticks":0})", err)); EXPECT_NE(err.find("scan_sensor"), std::string::npos) << err;
+  EXPECT_FALSE(load(R"({"n":360})", err)); EXPECT_NE(err.find("scan_sensor.mount"), std::string::npos) << err;
+}
+
+// --- nav modules P2: wheel odometry (odom.wheel/v2), the monotonic clock of the new outputs ---
+TEST(WheelOdom, IdealFollowsTheTruth) {
+  Sim2D s(cfg(), freeMap());
+  WheelOdom o(OdomConfig{true, 1.0, 0.0, 0.0, 1});
+  double last = 0.0;
+  for (double t = 0.0; t <= 6.0 + 1e-9; t += 0.05) {
+    s.setCmd(t, t < 3.0 ? 0.3 : 0.2, t < 3.0 ? 0.0 : 0.4);
+    s.step(t);
+    o.step(t - last, s.v(), s.w());
+    last = t;
+  }
+  // the sim integrates the speed of each step; the odometry integrates the same (v, w) over the same dt
+  EXPECT_NEAR(o.pose().x, s.pose().x, 1e-9); EXPECT_NEAR(o.pose().y, s.pose().y, 1e-9);
+  EXPECT_NEAR(o.pose().yaw, s.pose().yaw, 1e-9);
+}
+
+TEST(WheelOdom, WGainScalesTheTurning) {
+  WheelOdom o(OdomConfig{true, 1.136, 0.0, 0.0, 1});
+  for (int i = 0; i < 100; ++i) o.step(0.05, 0.0, (M_PI / 2) / 5.0);   // 90 deg in place over 5 s
+  EXPECT_NEAR(o.pose().yaw * 180 / M_PI, 102.24, 0.1);
+  EXPECT_NEAR(o.w(), 1.136 * (M_PI / 2) / 5.0, 1e-12);
+}
+
+TEST(WheelOdom, NoiseIsSeeded) {
+  auto run = [](unsigned seed) {
+    WheelOdom o(OdomConfig{true, 1.0, 0.02, 0.01, seed});
+    for (int i = 0; i < 200; ++i) o.step(0.05, 0.3, 0.2);
+    return o.pose();
+  };
+  const auto a = run(5), b = run(5), c = run(6);
+  EXPECT_DOUBLE_EQ(a.x, b.x); EXPECT_DOUBLE_EQ(a.yaw, b.yaw);
+  EXPECT_NE(a.x, c.x);
+}
+
+TEST(SimConfig, LoadsOdomAndRejectsBadOdom) {
+  SimConfig c; std::string err;
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_odom_test.json", std::string("{") + kFp +
+      R"(,"odom":{"w_gain":1.136,"sigma_v":0.01,"sigma_w":0.02,"seed":9}})"), c, err)) << err;
+  EXPECT_TRUE(c.odom.enabled); EXPECT_DOUBLE_EQ(c.odom.w_gain, 1.136);
+  EXPECT_DOUBLE_EQ(c.odom.sigma_v, 0.01); EXPECT_DOUBLE_EQ(c.odom.sigma_w, 0.02); EXPECT_EQ(c.odom.seed, 9u);
+  SimConfig d;
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_odom_test2.json", std::string("{") + kFp + "}"), d, err)) << err;
+  EXPECT_FALSE(d.odom.enabled);
+  auto bad = [&](const char* g) {
+    SimConfig e;
+    return !loadSimConfig(writeTmp("sim2d_badodom_test.json", std::string("{") + kFp + ",\"odom\":" + g + "}"), e, err) &&
+           err.find("odom") != std::string::npos;
+  };
+  EXPECT_TRUE(bad(R"({"gain":1.1})")) << err;
+  EXPECT_TRUE(bad(R"({"w_gain":0})")) << err;
+  EXPECT_TRUE(bad(R"({"sigma_v":-0.1})")) << err;
+}
+
+TEST(Sim2DScanSensor, StampIsTheMonotonicClock) {   // Review Focus 5: absolute CLOCK_MONOTONIC, not since process start
+  const double m = monoNow();
+  const double ref = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  EXPECT_LT(std::fabs(m - ref), 1.0);
+  EXPECT_GT(m, 5.0);   // the system has been up > 5 s; a clock counted from the process start reads < 1 s here
+}
+
+// P2 final review: every ray is cast at one pose, so the scan says so (time_increment 0, stamp = that instant);
+// consumers that undo the motion within a revolution (per-ray times) then do not shear a simulated scan
+TEST(Sim2DScanSensor, RaysShareTheCastInstant) {
+  Sim2D s(sensorCfg(), twoWalls());
+  s.step(0.0);
+  const auto sc = s.scanSensor(1234.5, 0.1);
+  EXPECT_DOUBLE_EQ(sc.stamp, 1234.5);
+  EXPECT_DOUBLE_EQ(sc.scan_time, 0.1);
+  EXPECT_FLOAT_EQ(sc.time_increment, 0.0f);
 }

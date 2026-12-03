@@ -357,6 +357,12 @@ def _seed(v):
     return v
 
 
+def _positive_int(v):
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise _Fail("expected an integer >= 1, got %r" % (v,))
+    return v
+
+
 SIM2D_TUNING = "sim2d"      # modules.sim2d: the simulator's realism (SIM2D_SPEC), read by render_configs._render_sim2d
 
 # modules.sim2d (optional): realism of the 2D simulator used by L2 (sim2d_dora, SimConfig in sim2d.h). Both groups
@@ -387,6 +393,21 @@ SIM2D_SPEC = {
         "points": Field(_point_list, required=True),
         "dropout": Field(_probability, default=_MISSING),
     }),
+    # nav modules P2: the simulated 2D lidar and wheel odometry of a localization module that runs in the sim (its
+    # description's sim: {slots: [lidar2d], odom: true}); the mount comes from the profile's lidar2d sensor
+    "scan_sensor": _Optional({
+        "n": Field(_positive_int, default=_MISSING),
+        "range_min": Field(_nonneg, default=_MISSING),
+        "range_max": Field(_positive, default=_MISSING),
+        "noise_sigma": Field(_nonneg, default=_MISSING),     # m, Gaussian range noise
+        "period_ticks": Field(_positive_int, default=_MISSING),   # one scan every N ticks of 50 ms
+    }),
+    "odom": _Optional({
+        "w_gain": Field(_positive, default=_MISSING),         # reported / true turning rate (a tracked base > 1)
+        "sigma_v": Field(_nonneg, default=_MISSING),         # m/s
+        "sigma_w": Field(_nonneg, default=_MISSING),         # rad/s
+        "seed": Field(_seed, default=_MISSING),
+    }),
 }
 
 
@@ -395,6 +416,9 @@ def validate_sim2d(value, fail):
     the field relative to modules.sim2d."""
     if not isinstance(value, dict):
         fail("", "expected a mapping, got %r" % (value,))
+    if isinstance(value.get("scan_sensor"), dict) and "mount" in value["scan_sensor"]:
+        fail("scan_sensor.mount", "is derived from the profile; set the lidar2d sensor's mount (sensors.<name>.mount) "
+                                  "instead")
     out = _validate(SIM2D_SPEC, value, "", fail)
     return {k: v for k, v in out.items() if v is not None}
 

@@ -1,0 +1,13 @@
+# A 2D lidar stand-in of the test package: the description of a lidar2d sensor whose node never runs in the conformance
+# kit (sim2d simulates the scan in L2, a replay plays it in L1-loc). Its node only says so and exits.
+module: test_lidar2d
+role: sensor
+kind: lidar2d
+contract: {sensor: 1}
+flows: [nav, localization, mapping]
+provides:
+  scan: {from: "@SELF@/scan", type: scan.sensor/v1}
+nodes:
+  - id: "@SELF@"
+    path: nodes/test_lidar2d.py
+    outputs: [scan]

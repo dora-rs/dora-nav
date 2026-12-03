@@ -1,0 +1,25 @@
+# The noisy-truth localization (nav modules P2 acceptance): the truth (sim.truth, only the simulator or a replay has
+# it) plus Gaussian noise, published per scan as the localization contract asks. It needs scans to say anything: no
+# scan for 0.5 s, nothing is sent (untrusted). States WAIT_DATA -> RELOCALIZING -> CONVERGING -> TRACKING; an
+# initialpose starts again at RELOCALIZING. Outside the simulator it has no truth and publishes no pose.
+module: test_loc_noisy
+role: localization
+contract: {localization: 1}
+flows: [nav, localization]
+requires:
+  slots: [lidar2d]
+provides:
+  localization.pose: {from: loc/pose, type: pose.map_base/v1}
+  localization.trust: {from: loc/trust, type: loc.trust/v1}
+  localization.state: {from: loc/state, type: loc.state/v1}
+nodes:
+  - id: loc
+    path: nodes/noisy_truth_loc.py
+    inputs:
+      scan: {port: sensor.lidar2d.scan, accepts: [scan.sensor/v1], queue_size: 4}
+      truth: {port: sim.truth, accepts: [pose.map_base/v1], optional: true}
+      initialpose: {port: task.initialpose, accepts: [initialpose/v1], flows: [nav, localization]}
+      tick: dora/timer/millis/100
+    outputs: [pose, trust, state]
+sim: {slots: [lidar2d]}
+replay: {dataset: datasets/garage_tour.navrec}

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <deque>
 #include <random>
 #include <string>
@@ -22,6 +23,57 @@ namespace sim2d_dora {
 // centre, size, yaw (rad); exists for t_on <= t < t_off and, with trigger_dist > 0, only from the first moment the
 // robot (base_footprint) comes closer than trigger_dist to its centre (a box that "appears" in front of the robot)
 struct Box { double x = 0, y = 0, w = 0, h = 0, yaw = 0, t_on = 0, t_off = 1e18, trigger_dist = 0; };
+
+// Host CLOCK_MONOTONIC in seconds (steady_clock is CLOCK_MONOTONIC on Linux): the clock of scan_sensor's stamp and
+// odom's header.stamp_mono (docs/SENSOR_CONTRACT.md: the whole system's monotonic clock, not since the process start).
+inline double monoNow() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// odom (nav modules P2, optional): wheel odometry as a chassis reports it (odom.wheel/v2). The reported speeds are
+// v_true + N(0, sigma_v) and w_gain * w_true + N(0, sigma_w) (a tracked base over-reports turning: w_gain > 1); the
+// pose integrates the reported speeds.
+struct OdomConfig {
+  bool enabled = false;                      // the JSON group "odom" is there
+  double w_gain = 1.0, sigma_v = 0, sigma_w = 0;
+  unsigned seed = 1;
+};
+
+class WheelOdom {
+ public:
+  explicit WheelOdom(OdomConfig cfg);
+  void step(double dt, double v_true, double w_true);   // the exact arc of Sim2D::step, with the reported speeds
+  nav_costmap::Pose2D pose() const { return pose_; }
+  double v() const { return v_; }
+  double w() const { return w_; }
+
+ private:
+  OdomConfig cfg_;
+  nav_costmap::Pose2D pose_{};
+  double v_ = 0, w_ = 0;
+  std::mt19937 rng_;
+  std::normal_distribution<double> n01_{0.0, 1.0};
+};
+
+struct ScanSensorConfig {
+  bool enabled = false;                      // the JSON group "scan_sensor" is there
+  std::array<double, 3> mount{0, 0, 0};      // x, y (m), yaw (rad) in base_footprint
+  int n = 720;
+  double range_min = 0.15, range_max = 12.0, noise_sigma = 0.0;
+  int period_ticks = 2;
+};
+
+// One revolution of a 2D lidar in the sensor frame (scan.sensor/v1): ray i at angle_min + i * angle_increment, counter-
+// clockwise from the sensor's +x, taken at stamp + i * time_increment (CLOCK_MONOTONIC s); no return = +inf.
+struct SensorScan {
+  double stamp = 0, scan_time = 0;
+  float angle_min = 0, angle_increment = 0, time_increment = 0, range_min = 0, range_max = 0;
+  std::vector<float> ranges;
+};
+
+// scan.sensor/v1, little-endian: f64 stamp, f64 scan_time, f32 angle_min, f32 angle_increment, f32 time_increment,
+// f32 range_min, f32 range_max, u32 n, n x f32 ranges (40 + 4 n bytes)
+std::string serializeScanSensor(const SensorScan& s);
 
 struct SimConfig {
   std::string map_yaml;
@@ -65,6 +117,12 @@ struct SimConfig {
     std::vector<std::array<double, 2>> points;
     double dropout = 0;
   } self_points;
+  // scan_sensor (nav modules P2, optional): a 2D lidar in its own frame, scan.sensor/v1 (docs/SENSOR_CONTRACT.md), for
+  // a localization module that runs in the loop. mount: x, y (m) and yaw (rad) of the sensor in base_footprint (the
+  // profile's lidar2d instance); n rays over 360 deg from -pi, range_min / range_max (outside: +inf), Gaussian
+  // range noise noise_sigma (own generator, seed pose_error.seed + 7), one scan every period_ticks ticks.
+  ScanSensorConfig scan_sensor;
+  OdomConfig odom;
 };
 
 // JSON: {"map_yaml", "start":[x,y,yaw_deg], "footprint":[[x,y]..], "sensor_xy":[x,y], "cmd_timeout_s", "dt",
@@ -78,6 +136,10 @@ struct SimConfig {
 //        an unknown key, a negative value, v_gain <= 0 or tau_s <= 0 is a load error),
 //        "self_points":{"points":[[x,y]..] (required, >= 1), "dropout": 0 <= p < 1} (optional; unknown key = error)}
 //        "scan" also takes "self_filter":[[x,y]..] (>= 3 vertices; the polygon cloud_to_scan drops points in)
+//        "scan_sensor":{"mount":[x,y,yaw_deg] (required), "n", "range_min", "range_max", "noise_sigma", "period_ticks"}
+//        (optional: present = enabled; unknown key, n < 1, range_min >= range_max or period_ticks < 1 = error)
+//        "odom":{"w_gain", "sigma_v", "sigma_w", "seed"} (optional: present = enabled; unknown key, w_gain <= 0 or a
+//        negative sigma = error)
 bool loadSimConfig(const std::string& path, SimConfig& out, std::string& err);
 
 class Sim2D {
@@ -91,6 +153,10 @@ class Sim2D {
   double v() const { return v_; }
   double w() const { return w_; }
   nav_costmap::LaserScan scan(double t) const;
+  // the scan_sensor ray-cast at the current pose: every ray at this one pose, so time_increment is 0 and stamp_mono is
+  // that instant for all of them (a consumer that undoes the motion within a revolution has nothing to undo);
+  // scan_time: the revolution's length (the scan period)
+  SensorScan scanSensor(double stamp_mono, double scan_time) const;
   int collisions() const { return collisions_; }
   double minClearance() const { return min_clearance_; }  // running minimum over all steps
   double clearance() const { return clearance_; }         // at the last step
@@ -111,6 +177,7 @@ class Sim2D {
   std::mt19937 rng_;
   std::normal_distribution<double> n01_{0.0, 1.0};
   mutable std::mt19937 self_rng_;  // self_points dropout (scan() is const)
+  mutable std::mt19937 sensor_rng_;  // scan_sensor range noise (scanSensor() is const)
   int collisions_ = 0;
   double min_clearance_ = 1e9, clearance_ = 1e9;
   std::vector<bool> box_on_, triggered_;

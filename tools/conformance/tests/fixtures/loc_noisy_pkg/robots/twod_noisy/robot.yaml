@@ -1,0 +1,88 @@
+# Test robot of the conformance kit's test package (nav modules P2): the in-tree tracer_mini (chassis) with a 2D lidar stand-in and the noisy-truth localization in place of lio3d. Not a real robot.
+robot: twod_noisy
+robot_id: twod_noisy
+apps_dir: twod_noisy
+dataflow_name: twod-noisy-nav
+base:
+  footprint:
+  - - 0.09
+    - 0.2
+  - - 0.09
+    - -0.2
+  - - -0.31
+    - -0.2
+  - - -0.31
+    - 0.2
+  base_link:
+    xyz:
+    - -0.11
+    - 0
+    - 0.065
+    rpy:
+    - 0
+    - 0
+    - 0
+kinematics:
+  type: differential
+  max_linear: 0.2
+  max_angular: 0.6
+  min_linear: 0.0
+  rotate_to_heading:
+    min_angle: 0.785
+  final_heading:
+    min_angular_vel: 0.15
+    gain: 1.5
+chassis:
+  driver: tracer_agilex
+  node_id: tracer
+  params:
+    port: can_usb
+sensors:
+  front2d:
+    driver: test_lidar2d
+    mount:
+      xyz:
+      - 0.08
+      - 0.0
+      - 0.2
+      rpy:
+      - 0
+      - 0
+      - 3.141592653589793
+    params: {}
+obstacles:
+  z_band:
+  - 0.1
+  - 0.6
+  range:
+  - 0.15
+  - 8.0
+modules:
+  pure_pursuit:
+    lookahead_dist: 0.6
+    min_lookahead_dist: 0.3
+    max_lookahead_dist: 0.9
+    regulated_linear_scaling_min_speed: 0.1
+    min_approach_linear_velocity: 0.1
+    use_collision_detection: true
+    xy_goal_tolerance: 0.05
+    yaw_goal_tolerance: 0.1396
+    path_timeout_s: 2.5
+    scan_timeout_s: 1.0
+    pose_timeout_s: 0.5
+  astar_planner:
+    inflation_radius: 0.55
+    goal_tolerance: 0.3
+    replan_period_s: 1.0
+    resample_m: 0.1
+    unknown_is_lethal: true
+    clearance_radius: 0.35
+    clearance_penalty: 1000
+bringup:
+  conflicting_user_units:
+  - superlio-loc
+  - tracer-loc
+pipeline:
+  localization: test_loc_noisy
+  obstacle: test_obstacle2d
+  mapper: test_mapper2d
