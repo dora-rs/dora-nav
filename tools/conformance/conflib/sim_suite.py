@@ -57,7 +57,7 @@ import yaml
 from conflib import dora_util, stop_signals
 import importlib.util
 from conflib.report import CheckResult, EnvError
-from conflib.loc_checks import LOC_READY_S
+from conflib.loc_checks import LIMITS as LOC_LIMITS, LOC_READY_S
 from conflib.sim_checks import SIM_WIRED, allow_event_publishes, derive_expect, sim_bridge_config
 from conflib.static_checks import check_work_dir
 
@@ -125,6 +125,7 @@ DC_SLACK_S = 15.0               # dviz_cmd beyond its own wait: Zenoh open, the 
 LISTEN_MARGIN_S = 5.0           # S3.robot_id is judged only if the bridge listened this long before the window's end
 CTL_TIMEOUT_S = 10.0            # nav_ctl waits 1 s for nav_command
 LOC_POLL_S = 0.5                # in the loop: nav_ctl status this often until the module's trust is 0 (LOC_READY_S)
+LOC_REACT_S = LOC_LIMITS["initialpose_s"]   # a module reacts to an initial pose within this (contract)
 API_TIMEOUT_S = 1.0             # N1: a reply within 0.5 s (docs/NAV_API.md), 0.5 s slack
 N1_ACTIVE_WITHIN_S = 3.0        # N1.cancel: the accepted goal shows ACTIVE in the status
 N1_CANCEL_WITHIN_S = 1.0        # N1.cancel: CANCELED (user) in the status (docs/NAV_API.md 时限)
@@ -791,27 +792,34 @@ def _num_arg(v):
     return "%.10g" % v
 
 
-def _loc_trusted(stdout):
-    """nav_ctl status's output: the localization part fresh with trust 0."""
+def _loc_status(stdout):
+    """nav_ctl status's output: the localization part's trust status when it is fresh, else None."""
     try:
         st = json.loads(stdout)
-        return st["localization"]["status"] == 0 and "localization" not in (st.get("stale") or [])
+        return None if "localization" in (st.get("stale") or []) else st["localization"]["status"]
     except (ValueError, KeyError, TypeError):
-        return False
+        return None
 
 
 def ready_localization(ctl, site, clock=None, sleep=None):
     """A localization module in the loop gets the site's start pose (nav_ctl initialpose X Y YAW_DEG), then nav_ctl
-    status every LOC_POLL_S until the module's trust is 0 (fresh): the seconds from the send, or None after
-    LOC_READY_S. ctl(args) runs nav_ctl with args and returns {"rc", "stdout"}. Only sends and measures; the
-    judgement is S.loc_in_loop's (judge_l2_loc)."""
+    status every LOC_POLL_S until the module's trust is 0 (fresh) AFTER it took the start pose: the seconds from the
+    send, or None after LOC_READY_S. The first polls can still show the trust 0 from before the send (final review
+    I1), so a trust 0 counts once the module reacted (a fresh trust other than 0 since the send), or once LOC_REACT_S
+    (the contract's initialpose_s) passed without a reaction (a module already at that pose need not drop). ctl(args)
+    runs nav_ctl with args and returns {"rc", "stdout"}. Only sends and measures; the judgement is S.loc_in_loop's
+    (judge_l2_loc)."""
     clock, sleep = clock or _now, sleep or _sleep
     sp = site["start_pose"]
     t0 = clock()
     ctl(["initialpose", _num_arg(sp["x"]), _num_arg(sp["y"]), _num_arg(sp["yaw_deg"])])
+    reacted = False
     while True:
         r = ctl(["status"])
-        if r.get("rc") == 0 and _loc_trusted(r.get("stdout") or ""):
+        status = _loc_status(r.get("stdout") or "") if r.get("rc") == 0 else None
+        if status is not None and status != 0:
+            reacted = True
+        elif status == 0 and (reacted or clock() - t0 >= LOC_REACT_S):
             return round(clock() - t0, 2)
         if clock() - t0 >= LOC_READY_S:
             return None

@@ -395,6 +395,8 @@ class FakeStack:
         self.gateway_no_limit = False    # a gateway without the goal rate limit
         # nav modules P3: a localization module in the loop, as nav_ctl status shows it
         self.loc_trust = 0               # the localization part's trust status (0: trusted)
+        self.loc_after_initialpose = [2, 2]   # the next status polls after an initialpose: the module reacts
+        self._loc_queue = []
 
     def sleep(self, s):
         self.clock += s
@@ -482,8 +484,11 @@ class FakeStack:
                 self.armed = False
             elif cmd == "release":
                 self.estop = False
+            elif cmd == "initialpose":
+                self._loc_queue = list(self.loc_after_initialpose)
             elif cmd == "status":
-                st = {"localization": {"status": self.loc_trust, "reason": "r", "age_s": 0.1}, "stale": []}
+                trust = self._loc_queue.pop(0) if self._loc_queue else self.loc_trust
+                st = {"localization": {"status": trust, "reason": "r", "age_s": 0.1}, "stale": []}
                 return {"rc": 0, "stdout": json.dumps(st, indent=1) + "\n", "stderr": ""}
             return {"rc": 0, "stdout": "ok\n", "stderr": ""}
         assert argv[0] == os.path.join(self.studio, "examples", "dviz_cmd")
@@ -1272,7 +1277,39 @@ def test_in_loop_l2_sends_the_start_pose_before_arm(faked, monkeypatch):
     argv = next(a for a in faked.argvs if a[0] == sys.executable and a[2] == "initialpose")
     assert argv[3:6] == ["-0.06", "0.015", "4.4"], argv          # garage_20261121's start_pose
     ready = _marks(faked)["loc_ready_s"]
-    assert ready is not None and 0 <= ready <= 1.0, ready
+    assert ready is not None and 0 < ready <= 3.0, ready
+
+
+def _status_ctl(clock, statuses):
+    """nav_ctl stand-in: each call takes 0.2 s; status answers the next of statuses (fresh), then the last again."""
+    calls = []
+
+    def ctl(args):
+        calls.append(list(args))
+        clock[0] += 0.2
+        if args[0] == "status":
+            s = statuses.pop(0) if len(statuses) > 1 else statuses[0]
+            return {"rc": 0, "stdout": json.dumps({"localization": {"status": s, "reason": "r", "age_s": 0.1},
+                                                   "stale": []})}
+        return {"rc": 0, "stdout": "ok\n"}
+    return ctl, calls
+
+
+def test_a_trust_0_from_before_the_start_pose_does_not_count():
+    # final review I1: the first poll can still show the trust 0 the module had before it took the start pose
+    clock = [0.0]
+    ctl, _ = _status_ctl(clock, [0, 2, 2, 0])
+    site = {"start_pose": {"x": 0, "y": 0, "yaw_deg": 0}}
+    ready = ss.ready_localization(ctl, site, clock=lambda: clock[0], sleep=lambda t: clock.__setitem__(0, clock[0] + t))
+    assert ready == 2.5, ready     # the 0 after the 2s (polls at 0.4, 1.1, 1.8, 2.5), not the first one
+
+
+def test_a_module_that_never_drops_its_trust_is_ready_after_the_reaction_window():
+    clock = [0.0]
+    ctl, _ = _status_ctl(clock, [0])
+    site = {"start_pose": {"x": 0, "y": 0, "yaw_deg": 0}}
+    ready = ss.ready_localization(ctl, site, clock=lambda: clock[0], sleep=lambda t: clock.__setitem__(0, clock[0] + t))
+    assert ss.LOC_REACT_S == 5.0 and ss.LOC_REACT_S <= ready < ss.LOC_REACT_S + 1.0, ready
 
 
 def test_loc_ready_wait_is_bounded():
