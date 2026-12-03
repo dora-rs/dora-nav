@@ -18,8 +18,11 @@ Requests and their messages:
   {"cmd":"initialpose","x","y","yaw"}          -> initialpose {"header":{"timestamp","frame_id":"map"},"pose":{...},
                                                               "source":"manual"}  (loc_refine / hdl / loc_trust format)
   {"cmd":"cancel","goal_id"?}                  -> cancel_request {"reason":"user","goal_id"?} (cmd_gate cancels the
-                                                  goal, reason "user", and stays armed)
-  {"cmd":"status"}                             -> nothing; the reply carries "status" (StatusCache.snapshot)
+                                                  goal, reason "user", and stays armed; with a goal_id, the gate's
+                                                  cancel carries it and the controller, the planners and goal_resume
+                                                  act on it only while their goal is that goal or a resend of it)
+  {"cmd":"status"}                             -> nothing; the reply carries "status" (StatusCache.snapshot: the
+                                                  latest goal, and the last RECENT_GOALS goals newest first)
 Reply: {"v":1,"id":<the request's id>,"cmd","result":"ok"|"not_allowed"|"not_armed"|"estop_active"|"gate_unknown"|
 "not_active"|"bad_request","reason","ok":result=="ok"} (+ "goal_id" for an accepted goal, "status" for status, and on the
 operator port "outputs"). Anything that is not a valid request is counted, dropped and answered bad_request.
@@ -28,6 +31,7 @@ Inputs feeding the status (all optional; a flow without one reports that part nu
 (pure_pursuit), pose (pose_fuser/map_base), trust (loc_trust/status), gate (cmd_gate/state), chassis (the chassis node's
 state); tick drives the sockets. NAV_ROBOT_ID names the robot in the status.
 """
+import collections
 import json
 import math
 import os
@@ -42,7 +46,18 @@ STALE_S = 2.0                             # a status part older than this is lis
 PARTS = ("goal", "pose", "localization", "gate", "chassis")
 INPUT_PART = {"goal_status": "goal", "pose": "pose", "trust": "localization", "gate": "gate", "chassis": "chassis"}
 REQ_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
-RESEND_RE = re.compile(r"-r\d+$")         # goal_resume resends a goal as <id>-r<n>
+RECENT_GOALS = 8                          # goals kept in the status (a preempted goal's end outlives its successor)
+
+
+def same_goal(gid, goal_id):
+    """gid (a goal_status id) is goal_id itself or a goal_resume resend of it, <goal_id>-r<n>. A user's own id may
+    end in -r<n> too ("dock-r2"): it matches itself exactly."""
+    if not isinstance(gid, str) or not isinstance(goal_id, str) or not gid or not goal_id:
+        return False
+    if gid == goal_id:
+        return True
+    rest = gid[len(goal_id) + 2:]
+    return gid.startswith(goal_id + "-r") and rest.isascii() and rest.isdigit()
 
 
 def _num(v):
@@ -123,6 +138,7 @@ class StatusCache:
     def __init__(self, robot_id=None):
         self.robot_id = robot_id
         self.parts = {}                        # part -> (value, t)
+        self.goals = collections.OrderedDict()  # goal id -> (its latest status, t), the last updated last
 
     def on_input(self, input_id, msg, t):
         """One dataflow message (decoded JSON). Unknown inputs and malformed messages are ignored."""
@@ -148,6 +164,11 @@ class StatusCache:
         except (KeyError, TypeError, ValueError):
             return
         self.parts[part] = (v, t)
+        if part == "goal":
+            self.goals.pop(v["id"], None)
+            self.goals[v["id"]] = (v, t)
+            while len(self.goals) > RECENT_GOALS:
+                self.goals.popitem(last=False)
 
     def part(self, name, t):
         """(value, age_s) or (None, None)."""
@@ -168,6 +189,7 @@ class StatusCache:
             out[name] = dict(v, age_s=round(age, 3))
             if name != "goal" and age > STALE_S:
                 out["stale"].append(name)
+        out["recent_goals"] = [dict(v, age_s=round(max(0.0, t - t0), 3)) for v, t0 in reversed(self.goals.values())]
         return out
 
     def goal_refusal(self, t):
@@ -189,7 +211,7 @@ class StatusCache:
 
 # --- requests -------------------------------------------------------------------------------------------------------
 
-def handle(raw, kind, cache, t):
+def handle(raw, kind, cache, t, *, execution_mode=False):
     """One datagram from port kind (OPERATOR / APP): ([(output_id, payload)], reply dict). Never raises."""
     try:
         c = _request(raw)
@@ -204,6 +226,8 @@ def handle(raw, kind, cache, t):
             pass
         return [], _reply(rid, None, "bad_request", "not a valid request (docs/NAV_API.md)", kind, [])
     rid, k = c.get("id"), c["cmd"]
+    if execution_mode and k not in ("status", "disarm", "estop"):
+        return [], _reply(rid, k, "not_allowed", "execution profile requires its private gateway interface", kind, [])
     if kind == APP:
         if k in APP_REFUSED:
             return [], _reply(rid, k, "not_allowed", "%s is for the people at the robot (operator port)" % k, kind, [])
@@ -213,7 +237,7 @@ def handle(raw, kind, cache, t):
                 return [], _reply(rid, k, refusal[0], refusal[1], kind, [])
     if k == "cancel" and c.get("goal_id") and cache is not None:
         active = cache.active_goal(t)
-        if active is None or RESEND_RE.sub("", active["id"]) != c["goal_id"]:
+        if active is None or not same_goal(active["id"], c["goal_id"]):
             return [], _reply(rid, k, "not_active", "goal %s is not the active goal (%s)"
                               % (c["goal_id"], active["id"] if active else "none active"), kind, [])
     outs = _outputs(c)
@@ -233,6 +257,54 @@ def _reply(rid, cmd, result, reason, kind, outputs):
     return r
 
 
+def handle_execution(raw, journal, *, token, now_ns):
+    """Private Nav endpoint; only the local gateway credential may submit.
+
+    Gate observations are deliberately absent from this API. The journal is fed
+    those through its trusted dataflow input. A reply isn't physical stop proof.
+    """
+    import hmac
+    from execution_journal import ident
+    rid = None
+    try:
+        if not isinstance(raw, (bytes, str)) or len(raw) > 65507:
+            raise ValueError("execution frame bound exceeded")
+        def unique(pairs):
+            value = {}
+            for key, item in pairs:
+                if key in value: raise ValueError("duplicate execution field")
+                value[key] = item
+            return value
+        def reject_constant(value): raise ValueError("non-finite JSON number")
+        request = json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
+        if not isinstance(request, dict) or set(request) != {"v", "id", "token", "op", "params"}:
+            raise ValueError("invalid execution envelope")
+        rid = ident(request["id"])
+        if request["v"] != "nav-exec/1" or not isinstance(request["params"], dict):
+            raise ValueError("unsupported execution version/parameters")
+        if not token or not isinstance(request["token"], str) or not hmac.compare_digest(token, request["token"]):
+            raise ValueError("unauthorized")
+        op, params = request["op"], request["params"]
+        outputs = []
+        if op == "describe" and not params:
+            value = dict(robot_id=journal.robot_id, resource=journal.resource, boot_id=journal.boot_id,
+                         backend_instance=journal.backend_instance, control_epoch=str(journal.epoch),
+                         armed=journal.armed, operations=["describe", "dispatch", "lookup", "cancel"],
+                         max_goals=journal.max_goals)
+        elif op == "dispatch" and set(params) == {"goal"}:
+            outputs, value = journal.dispatch(params["goal"], now_ns=now_ns)
+        elif op == "lookup" and set(params) == {"goal_id"}:
+            value = journal.lookup(params["goal_id"])
+        elif op == "cancel" and set(params) == {"goal_id", "backend_instance", "control_epoch"}:
+            outputs = journal.cancel(**params)
+            value = journal.lookup(params["goal_id"])
+        else: raise ValueError("unsupported execution operation/parameters")
+        return outputs, dict(v="nav-exec/1", id=rid, ok=True, value=value)
+    except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
+        # No raw data or credential is reflected into errors or logs.
+        return [], dict(v="nav-exec/1", id=rid, ok=False, error="invalid, unauthorized or unavailable execution request")
+
+
 def make_socket(port):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.bind(("127.0.0.1", port))
@@ -240,7 +312,7 @@ def make_socket(port):
     return s
 
 
-def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic):
+def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic, *, execution_mode=False):
     """Read every pending datagram: emit(out, payload) for each message its request sends, then reply to its sender.
     If emit raises, the exception propagates before the reply (an undelivered command is never acknowledged)."""
     while True:
@@ -248,7 +320,7 @@ def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic
             raw, addr = sock.recvfrom(4096)
         except BlockingIOError:
             return
-        outs, reply = handle(raw, kind, cache, now())
+        outs, reply = handle(raw, kind, cache, now(), execution_mode=execution_mode)
         for out, payload in outs:
             emit(out, payload)
         if reply["result"] == "bad_request" and on_bad:
@@ -257,6 +329,17 @@ def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic
             sock.sendto(json.dumps(reply).encode(), addr)
         except OSError:
             pass
+
+
+def drain_execution(sock, emit, journal, *, token, now_ns=time.monotonic_ns):
+    """Bound work per tick; an emit failure leaves an unknown delivery outcome."""
+    for _ in range(64):
+        try: raw, addr = sock.recvfrom(65535)
+        except BlockingIOError: return
+        outputs, reply = handle_execution(raw, journal, token=token, now_ns=now_ns())
+        for port, payload in outputs: emit(port, payload)
+        try: sock.sendto(json.dumps(reply, allow_nan=False).encode(), addr)
+        except OSError: pass
 
 
 def _decode(value):
@@ -271,8 +354,21 @@ def main():
     import numpy as np
     import pyarrow as pa
     from dora import Node
+    execution = None
+    execution_sock = None
+    execution_token = None
+    if os.environ.get("NAV_EXECUTION_CONFIG"):
+        from pathlib import Path
+        from execution_journal import ExecutionJournal
+        config = json.loads(Path(os.environ["NAV_EXECUTION_CONFIG"]).read_text())
+        execution_token = config["token"]
+        if not isinstance(execution_token, str) or not execution_token or len(execution_token)>8192:
+            raise ValueError("explicit execution credential required")
+        execution = ExecutionJournal(robot_id=config["robot_id"],resource=config["resource"],
+            boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),max_goals=config["max_goals"])
+        execution_sock = make_socket(int(config["port"]))
     port = int(os.environ.get("NAV_COMMAND_PORT", "9998"))
-    app_port = os.environ.get("NAV_API_PORT", "9999")
+    app_port = "off" if execution else os.environ.get("NAV_API_PORT", "9999")
     sock = make_socket(port)
     app = make_socket(int(app_port)) if app_port.lower() != "off" else None
     cache = StatusCache(os.environ.get("NAV_ROBOT_ID") or None)
@@ -289,15 +385,30 @@ def main():
         bad[0] += 1
         print(f"nav_command: dropped a bad command ({bad[0]} so far): {raw[:120]!r}", flush=True)
 
+    if execution:
+        # Bind an identity without arming. The gate must acknowledge through its
+        # trusted state input before any execution admission is possible.
+        emit("execution_control", dict(op="bind",robot_id=execution.robot_id,resource=execution.resource,
+             backend_instance=execution.backend_instance,boot_id=execution.boot_id))
+        print(f"nav_command: private execution endpoint 127.0.0.1:{execution_sock.getsockname()[1]}",flush=True)
+
     for ev in node:
         if ev["type"] != "INPUT":
             continue
         if ev["id"] == "tick":
-            drain(sock, emit, on_bad, OPERATOR, cache)
+            drain(sock, emit, on_bad, OPERATOR, cache, execution_mode=execution is not None)
+            if execution_sock is not None:
+                drain_execution(execution_sock,emit,execution,token=execution_token)
             if app is not None:
                 drain(app, emit, on_bad, APP, cache)
         else:
-            cache.on_input(ev["id"], _decode(ev["value"]), time.monotonic())
+            payload = _decode(ev["value"])
+            cache.on_input(ev["id"], payload, time.monotonic())
+            if execution and isinstance(payload, dict):
+                if ev["id"] == "goal_status": execution.on_status(payload)
+                if ev["id"] == "gate" and isinstance(payload.get("execution"), dict):
+                    try: execution.observe_gate(payload["execution"])
+                    except (ValueError, TypeError): execution.armed = False
 
 
 if __name__ == "__main__":

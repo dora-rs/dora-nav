@@ -13,7 +13,10 @@
 
 #include <string>
 
+#include <deque>
+
 #include "gate_logic.h"
+#include "dora_nav/execution_contract.hpp"
 
 namespace cmd_gate_dora {
 
@@ -26,8 +29,11 @@ class GateNodeCore {
   void on_estop(double t, bool on);
   void on_arm(double t, bool arm);
   void on_chassis(double t, bool armed, const std::string& reason);
-  void on_cancel_request(double t);
-  struct Tick { Twist cmd; std::string reason, cancel_reason; bool armed = false, estop = false, cancel = false; };
+  // A user's cancel (navigation interface): goal_id "" = whatever goal is active, else only that goal (or a resend
+  // of it): the consumers (controller, planners, goal_resume) check it. One per tick, in order; a disarm / e-stop
+  // cancels every goal and drops the queued ones; a loc_lost cancel in the same tick goes first.
+  void on_cancel_request(double t, const std::string& goal_id = "", const nlohmann::json& execution = {});
+  struct Tick { Twist cmd; std::string reason, cancel_reason, cancel_goal_id; bool armed = false, estop = false, cancel = false; nlohmann::json cancel_execution; };
   Tick tick(double t);
 
  private:
@@ -36,6 +42,9 @@ class GateNodeCore {
   double chassis_arm_grace_s_, armed_since_ = 0;
   bool armed_ = false, estop_ = false;
   std::string pending_cancel_;  // reason of a disarm not yet announced; empty: none
+  struct UserCancel { std::string goal_id; nlohmann::json execution; };
+  std::deque<UserCancel> user_cancels_;  // user cancel requests not yet sent: their goal_id ("" = any)
+  static constexpr size_t max_user_cancels = 8;
   std::string repeat_reason_;   // the announced disarm's reason, repeated once at repeat_at_ while still disarmed
   double repeat_at_ = 0;
   static constexpr double cancel_repeat_s = 0.2;

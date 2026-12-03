@@ -91,19 +91,20 @@ int main(int argc, char** argv) {
           const std::string gid = j.contains("id") && j["id"].is_string() ? j["id"].get<std::string>() : "g" + std::to_string(++goals);
           std::optional<double> yaw;
           if (j.contains("yaw") && j["yaw"].is_number()) yaw = j["yaw"].get<double>();
-          core.onGoal(t, gid, j.at("x").get<double>(), j.at("y").get<double>(), yaw);
+          core.onGoal(t, gid, j.at("x").get<double>(), j.at("y").get<double>(), yaw, j.value("execution",json()));
           std::cout << "[hybrid_astar] goal " << gid << " (" << j["x"] << ", " << j["y"] << ", yaw "
                     << (yaw ? std::to_string(*yaw) : std::string("from the robot")) << ")" << std::endl;
         } else if (id == "cancel") {
-          core.onCancel(t);
-          std::cout << "[hybrid_astar] cancelled" << std::endl;
+          const std::string gid = j.contains("goal_id") && j["goal_id"].is_string() ? j["goal_id"].get<std::string>() : std::string();
+          if (core.onCancel(t, gid, j.value("execution",json()))) std::cout << "[hybrid_astar] cancelled" << std::endl;
+          else std::cout << "[hybrid_astar] cancel of " << gid << " ignored: not the goal being planned" << std::endl;
         } else if (id == "replan") {
           core.onReplan(t, j.value("goal_id", std::string()), j.value("seq", -1));
           std::cout << "[hybrid_astar] replan " << j.value("seq", -1) << " (" << j.value("reason", std::string("?"))
                     << ") for " << j.value("goal_id", std::string("?")) << std::endl;
         } else if (id == "goal_status") {
           const std::string st = j.value("state", "");
-          if (st == "SUCCEEDED" || st == "ABORTED" || st == "CANCELED") core.onGoalEnded(t, j.value("id", ""));
+          if (st == "SUCCEEDED" || st == "ABORTED" || st == "CANCELED") core.onGoalEnded(t, j.value("id", ""), j.value("execution",json()));
         }
       }
       if (auto path = core.tick(t)) {

@@ -17,8 +17,9 @@ void GateNodeCore::on_chassis(double t, bool armed, const std::string& reason) {
 
 void GateNodeCore::on_cmd(double t, double vx, double vy, double wz) { logic_.on_cmd(t, vx, vy, wz); }
 
-void GateNodeCore::on_cancel_request(double) {
-  if (armed_ && pending_cancel_.empty()) pending_cancel_ = "user";  // a disarm / e-stop in the same tick wins
+void GateNodeCore::on_cancel_request(double, const std::string& goal_id, const nlohmann::json& execution) {
+  if (!execution.empty() && !dora_nav::execution::valid(execution,goal_id)) return;
+  if (armed_ && user_cancels_.size() < max_user_cancels) user_cancels_.push_back({goal_id,execution});
 }
 
 void GateNodeCore::on_status(double t, int code) { logic_.on_status(t, code); }
@@ -43,9 +44,13 @@ GateNodeCore::Tick GateNodeCore::tick(double t) {
   std::string why = pending_cancel_;
   if (!why.empty()) {
     repeat_reason_ = why; repeat_at_ = t + cancel_repeat_s;
+    user_cancels_.clear();  // a disarm / e-stop cancels every goal: a disarm in the same tick wins
   } else if (!repeat_reason_.empty() && (armed_ || t >= repeat_at_ - 1e-9)) {
     if (!armed_) why = repeat_reason_;  // still disarmed: repeat once; re-armed meanwhile: drop it
     repeat_reason_.clear();
+  }
+  if (why.empty() && !loc_lost && !user_cancels_.empty()) {  // a user's cancel; after a loc_lost one in this tick
+    why = "user"; k.cancel_goal_id = user_cancels_.front().goal_id; k.cancel_execution=user_cancels_.front().execution; user_cancels_.pop_front();
   }
   k.cancel = loc_lost || !why.empty();
   k.cancel_reason = !why.empty() ? why : (loc_lost ? "loc_lost" : "");

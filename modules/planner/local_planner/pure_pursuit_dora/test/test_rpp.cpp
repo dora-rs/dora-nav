@@ -1264,3 +1264,86 @@ TEST(AckermannNearGoal, FeedbackShortArcReachesItsHeading) {  // a 0.4 m arc at 
     EXPECT_LE(std::hypot(r.pose.x - e[0], r.pose.y - e[1]), 0.10) << "dir " << dir;
   }
 }
+
+// Review 2026-11-29 (Codex): a user's cancel of goal A that arrives after goal B must not end B.
+TEST(Rpp, CancelNamingAnEarlierGoalIgnored) {
+  RppController c(tracer());
+  c.setGoal(0.0, "g1", 2.0, 0.0, 0.0);
+  c.setGoal(0.1, "g2", 2.0, 0.0, 0.0); c.setPath(0.1, "g2", line(0, 0, 2, 0), false, ""); c.onScan(0.1, scanOf({}));
+  c.update(0.1, {0, 0, 0}, 0.0);
+  c.cancel(0.15, "user", "g1");
+  auto o = c.update(0.15, {0, 0, 0}, 0.0);
+  EXPECT_TRUE(o.events.empty()); EXPECT_GT(o.v, 0.0);
+  c.cancel(0.2, "user", "g2");
+  o = c.update(0.2, {0, 0, 0}, 0.0);
+  ASSERT_EQ(o.events.size(), 1u);
+  EXPECT_EQ(o.events[0].id, "g2"); EXPECT_EQ(o.events[0].state, "CANCELED"); EXPECT_EQ(o.events[0].reason, "user");
+  EXPECT_EQ(o.v, 0.0);
+}
+
+TEST(Rpp, CancelNamingTheGoalEndsItsResend) {
+  RppController c(tracer());
+  c.setGoal(0.0, "g1-r1", 2.0, 0.0, 0.0); c.setPath(0.0, "g1-r1", line(0, 0, 2, 0), false, ""); c.onScan(0.0, scanOf({}));
+  c.update(0.0, {0, 0, 0}, 0.0);
+  c.cancel(0.05, "user", "g1");
+  const auto o = c.update(0.05, {0, 0, 0}, 0.0);
+  ASSERT_EQ(o.events.size(), 1u); EXPECT_EQ(o.events[0].id, "g1-r1"); EXPECT_EQ(o.events[0].state, "CANCELED");
+}
+
+TEST(Rpp, SameGoal) {
+  EXPECT_TRUE(sameGoal("g1", "g1")); EXPECT_TRUE(sameGoal("g1-r2", "g1")); EXPECT_TRUE(sameGoal("dock-r2", "dock-r2"));
+  EXPECT_TRUE(sameGoal("dock-r2-r1", "dock-r2"));
+  EXPECT_FALSE(sameGoal("g1", "g1-r2")); EXPECT_FALSE(sameGoal("g1-r", "g1")); EXPECT_FALSE(sameGoal("g10", "g1"));
+  EXPECT_FALSE(sameGoal("g1-rx", "g1")); EXPECT_FALSE(sameGoal("", "g1")); EXPECT_FALSE(sameGoal("g1", ""));
+}
+
+namespace {
+nlohmann::json executionMeta(const std::string& id) {
+  return {{"robot_id","r1"},{"resource","base"},{"task_id","task-A"},{"backend_goal_id",id},
+          {"backend_instance","nav-instance"},{"control_epoch","2"},{"boot_id","boot-A"},
+          {"hard_deadline_ns","1000000000"},{"limits",{{"linear_speed_m_s",0.2},{"angular_speed_rad_s",0.3}}}};
+}
+}
+
+TEST(RppController, ExecutionReplayKeepsTrackingAndTerminalCannotRestart) {
+  auto p=tracer(); p.scan_timeout_s=0; p.use_collision_detection=false;
+  RppController c(p); auto execution=executionMeta("dock-r2");
+  ASSERT_TRUE(c.setGoal(0.0,"dock-r2",2.0,0.0,std::nullopt,execution));
+  c.setPath(0.0,"dock-r2",line(0,0,2,0),false,"",{},-1,execution);
+  auto first=c.update(0.0,{0,0,0},0.0); ASSERT_GT(first.v,0.0);
+  EXPECT_EQ(first.execution,execution); ASSERT_FALSE(first.events.empty());
+  EXPECT_EQ(first.events.back().execution,execution);
+  EXPECT_FALSE(c.setGoal(0.1,"dock-r2",2.0,0.0,std::nullopt,execution));
+  auto next=c.update(0.1,{0,0,0},0.0); EXPECT_GT(next.v,0.0); EXPECT_TRUE(next.events.empty());
+  auto wrong=execution; wrong["control_epoch"]="1";
+  c.cancel(0.2,"user","dock-r2",wrong); EXPECT_TRUE(c.active());
+  c.cancel(0.2,"user","dock",execution); EXPECT_TRUE(c.active());
+  c.cancel(0.3,"user","dock-r2",execution); EXPECT_FALSE(c.active());
+  EXPECT_FALSE(c.setGoal(0.4,"dock-r2",2.0,0.0,std::nullopt,execution));
+  EXPECT_FALSE(c.active());
+}
+TEST(RppController, ExecutionRejectsStalePathAndUnscopedGoal) {
+  auto p=tracer(); p.scan_timeout_s=0; p.use_collision_detection=false;
+  RppController c(p); auto execution=executionMeta("A");
+  ASSERT_TRUE(c.setGoal(0.0,"A",2,0,std::nullopt,execution));
+  auto old=execution; old["control_epoch"]="1";
+  c.setPath(0.0,"A",line(0,0,2,0),false,"",{},-1,old);
+  EXPECT_DOUBLE_EQ(c.update(0.0,{0,0,0},0).v,0.0);
+  EXPECT_FALSE(c.setGoal(0.1,"legacy",3,0,std::nullopt));
+  EXPECT_EQ(c.goalId(),"A");
+}
+
+TEST(RppController, ExecutionCancelBeforeGoalRetiresTheDelayedTarget) {
+  RppController c(tracer());auto b=executionMeta("B");auto a=executionMeta("A");
+  ASSERT_TRUE(c.setGoal(0.0,"B",2,0,std::nullopt,b));
+  c.cancel(0.1,"user","A",a);ASSERT_TRUE(c.active());EXPECT_EQ(c.goalId(),"B");
+  EXPECT_FALSE(c.setGoal(0.2,"A",1,0,std::nullopt,a));
+  EXPECT_EQ(c.goalId(),"B");
+}
+TEST(RppController, ExecutionOlderEpochGoalCannotPreemptCurrentTask) {
+  RppController c(tracer());auto b=executionMeta("B");b["control_epoch"]="3";
+  ASSERT_TRUE(c.setGoal(0.0,"B",2,0,std::nullopt,b));
+  auto old=executionMeta("unseen-old");
+  EXPECT_FALSE(c.setGoal(0.1,"unseen-old",1,0,std::nullopt,old));
+  EXPECT_EQ(c.goalId(),"B");
+}

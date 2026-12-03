@@ -4,7 +4,7 @@
 //            robot's file is rendered over it by tools/profile, apps/<robot>/gen/pure_pursuit.json)
 //   inputs : goal {"id"?,"x","y","yaw"?}, path (astar_planner / hybrid_astar: poses {"x","y","dir"?}, dir -1 = reverse,
 //            used with allow_reversing), pose (pose_fuser map_base / hdl pose JSON; twist.linear.x
-//            when present is the measured speed), cancel {"reason"?} (cmd_gate), scan (LaserScan binary, base frame),
+//            when present is the measured speed), cancel {"reason"?,"goal_id"?} (cmd_gate; with goal_id: only that goal or its resends), scan (LaserScan binary, base frame),
 //            tick (timer, 50 ms); legacy: timer (= tick), Odometry (twist.linear.x)
 //   outputs: cmd_vel {"linear":{"x"},"angular":{"z"}} every tick (zeros when idle / stopped),
 //            goal_status {"timestamp","id","state":"ACTIVE"|"SUCCEEDED"|"ABORTED"|"CANCELED","reason"} on changes,
@@ -69,7 +69,9 @@ int main(int argc, char** argv) {
       if (id == "tick" || id == "timer") {
         RppController::Output o;
         if (pose) o = ctl.update(t, *pose, v_meas, pose_t);
-        send(ctx, "cmd_vel", json{{"linear", {{"x", o.v}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", o.w}}}}.dump());
+        json velocity={{"linear", {{"x", o.v}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", o.w}}}};
+        if (!o.execution.empty()) velocity["execution"]=o.execution;
+        send(ctx,"cmd_vel",velocity.dump());
         if (o.replan) {
           send(ctx, "replan", json{{"timestamp", wall()}, {"goal_id", o.replan->goal_id}, {"seq", o.replan->seq},
                                    {"reason", o.replan->reason}}.dump());
@@ -77,7 +79,9 @@ int main(int argc, char** argv) {
                     << o.replan->goal_id << std::endl;
         }
         for (const auto& e : o.events) {
-          send(ctx, "goal_status", json{{"timestamp", wall()}, {"id", e.id}, {"state", e.state}, {"reason", e.reason}}.dump());
+          json status={{"timestamp", wall()}, {"id", e.id}, {"state", e.state}, {"reason", e.reason}};
+          if (!e.execution.empty()) status["execution"]=e.execution;
+          send(ctx,"goal_status",status.dump());
           std::cout << "[pure_pursuit] goal " << e.id << " " << e.state << (e.reason.empty() ? "" : " (" + e.reason + ")") << std::endl;
         }
         if (o.why != last_why && ctl.active()) {
@@ -104,7 +108,7 @@ int main(int argc, char** argv) {
           const std::string gid = j.contains("id") && j["id"].is_string() ? j["id"].get<std::string>() : "g" + std::to_string(++goals);
           std::optional<double> yaw;
           if (j.contains("yaw") && j["yaw"].is_number()) yaw = j["yaw"].get<double>();
-          ctl.setGoal(t, gid, j.at("x").get<double>(), j.at("y").get<double>(), yaw);
+          ctl.setGoal(t, gid, j.at("x").get<double>(), j.at("y").get<double>(), yaw, j.value("execution",json()));
         } else if (id == "path") {
           std::vector<std::array<double, 2>> poses;
           std::vector<int> dirs;  // optional per pose (hybrid_astar: -1 reverse); none = forward (astar_planner)
@@ -114,9 +118,9 @@ int main(int argc, char** argv) {
           }
           const std::string gid = j.contains("goal_id") ? j["goal_id"].get<std::string>() : ctl.goalId();
           const int rseq = j.contains("replan_seq") && j["replan_seq"].is_number_integer() ? j["replan_seq"].get<int>() : -1;
-          ctl.setPath(t, gid, poses, j.value("error", false), j.value("reason", std::string()), dirs, rseq);
+          ctl.setPath(t, gid, poses, j.value("error", false), j.value("reason", std::string()), dirs, rseq, j.value("execution",json()));
         } else if (id == "cancel") {
-          ctl.cancel(t, j.value("reason", std::string("cancel")));
+          ctl.cancel(t, j.value("reason", std::string("cancel")), j.contains("goal_id") && j["goal_id"].is_string() ? j["goal_id"].get<std::string>() : std::string(), j.value("execution",json()));
         }
       }
     } catch (const std::exception& e) {

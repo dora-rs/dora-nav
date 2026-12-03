@@ -1,0 +1,120 @@
+"""Nav-local acceptance/reconciliation, independent of robot vendors and SDK packages.
+
+The gateway remains the durable task authority. This bounded journal lives only
+for one backend process instance. A restart changes that identity and starts
+without authority; old requests cannot become fresh work after history is lost.
+No value here is physical stop evidence. Gate input is trusted dataflow input,
+never an application-supplied acknowledgement.
+"""
+import copy
+import math
+import re
+import uuid
+
+_ID=re.compile(r'[A-Za-z0-9_.:-]{1,128}')
+_UINT=re.compile(r'(0|[1-9][0-9]{0,19})')
+_TERMINAL={'succeeded','failed','cancelled','timed_out'}
+_PHASE={'ACTIVE':'running','SUCCEEDED':'succeeded','ABORTED':'failed','CANCELED':'cancelled'}
+
+
+def ident(value):
+    if not isinstance(value,str) or not _ID.fullmatch(value):raise ValueError('invalid execution identity')
+    return value
+
+
+def uint(value):
+    if not isinstance(value,str) or not _UINT.fullmatch(value) or int(value)>=2**64:
+        raise ValueError('expected canonical uint64 string')
+    return int(value)
+
+
+def number(value):
+    if type(value) not in (int,float) or not math.isfinite(value):raise ValueError('expected finite number')
+    return value
+
+
+def execution_identity(value):
+    required={'robot_id','resource','task_id','backend_goal_id','backend_instance','control_epoch','boot_id','hard_deadline_ns','limits'}
+    if not isinstance(value,dict) or set(value)!=required:raise ValueError('invalid execution metadata fields')
+    for key in required-{'control_epoch','hard_deadline_ns','limits'}:ident(value[key])
+    uint(value['control_epoch']);uint(value['hard_deadline_ns'])
+    limits=value['limits']
+    if not isinstance(limits,dict) or set(limits)!={'linear_speed_m_s','angular_speed_rad_s'}:
+        raise ValueError('invalid execution limits')
+    if any(number(v)<0 for v in limits.values()):raise ValueError('negative execution limits')
+    return value
+
+
+def validate_goal(goal):
+    if not isinstance(goal,dict) or not {'id','source','frame','x','y','execution'}<=set(goal) or set(goal)-{'id','source','frame','x','y','yaw','execution'}:
+        raise ValueError('invalid execution goal fields')
+    if goal['source']!='sdk' or not isinstance(goal['frame'],str) or not goal['frame']:raise ValueError('invalid execution source/frame')
+    ident(goal['id']);number(goal['x']);number(goal['y'])
+    if 'yaw' in goal:number(goal['yaw'])
+    context=execution_identity(goal['execution'])
+    if context['backend_goal_id']!=goal['id']:raise ValueError('goal identity mismatch')
+    return context
+
+
+class ExecutionJournal:
+    def __init__(self,*,robot_id,resource,boot_id,backend_instance=None,max_goals):
+        self.robot_id,self.resource,self.boot_id=map(ident,(robot_id,resource,boot_id))
+        self.backend_instance=ident(backend_instance or str(uuid.uuid4()))
+        if type(max_goals) is not int or not 0<max_goals<=4096:raise ValueError('explicit positive journal capacity required')
+        self.max_goals=max_goals
+        self.epoch=0
+        self.armed=False
+        self.records={}
+
+    def observe_gate(self,value):
+        if value.get('backend_instance')!=self.backend_instance:return
+        epoch=uint(value.get('control_epoch'))
+        if type(value.get('armed')) is not bool:raise ValueError('invalid gate acknowledgement')
+        if epoch<self.epoch:return
+        self.epoch,self.armed=epoch,value['armed']
+
+    def _scope(self,context):
+        for key in ('robot_id','resource','boot_id','backend_instance'):
+            if context[key]!=getattr(self,key):raise ValueError('execution scope/instance mismatch')
+
+    def lookup(self,goal_id):
+        ident(goal_id)
+        record=self.records.get(goal_id)
+        return dict(backend_goal_id=goal_id,backend_instance=self.backend_instance,
+                    control_epoch=record['goal']['execution']['control_epoch'] if record else str(self.epoch),
+                    phase=record['phase'] if record else None)
+
+    def dispatch(self,goal,*,now_ns):
+        context=validate_goal(goal)
+        if goal['frame']!='map':raise ValueError('unsupported execution frame')
+        self._scope(context)
+        record=self.records.get(goal['id'])
+        if record:
+            if record['goal']!=goal:raise ValueError('goal identity/content conflict')
+            return [],self.lookup(goal['id'])
+        if not self.armed or uint(context['control_epoch'])!=self.epoch or self.epoch==0:
+            raise ValueError('gate authority not current')
+        if type(now_ns) is not int or now_ns<0 or now_ns>=uint(context['hard_deadline_ns']):
+            raise ValueError('execution deadline expired')
+        if len(self.records)>=self.max_goals:raise ValueError('execution journal capacity exhausted')
+        # Record before returning dataflow outputs. emit failure is unknown;
+        # retry never blindly re-emits a potentially delivered goal.
+        self.records[goal['id']]=dict(goal=copy.deepcopy(goal),phase='accepted')
+        return [('goal',copy.deepcopy(goal))],self.lookup(goal['id'])
+
+    def on_status(self,status):
+        record=self.records.get(status.get('id'))
+        if not record or status.get('execution')!=record['goal']['execution']:return
+        phase=_PHASE.get(status.get('state'))
+        if phase and record['phase'] not in _TERMINAL:
+            record['phase']='cancelled' if record['phase']=='cancelling' and phase in _TERMINAL else phase
+
+    def cancel(self,goal_id,*,backend_instance,control_epoch):
+        ident(goal_id);uint(control_epoch)
+        if backend_instance!=self.backend_instance:raise ValueError('execution instance mismatch')
+        record=self.records.get(goal_id)
+        if not record:return []
+        if record['goal']['execution']['control_epoch']!=control_epoch:raise ValueError('execution epoch mismatch')
+        if record['phase'] in _TERMINAL:return []
+        record['phase']='cancelling'
+        return [('cancel_request',dict(reason='user',goal_id=goal_id,execution=copy.deepcopy(record['goal']['execution'])))]

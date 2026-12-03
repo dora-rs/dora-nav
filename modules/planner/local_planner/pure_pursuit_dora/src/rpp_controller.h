@@ -51,6 +51,7 @@
 // starting over on it; an error answer, none in time, or N used up: ABORTED "final_heading". max_curvature > 0 clamps kappa in the Ackermann mode only (the differential path
 // never reads it; default 0 = off).
 #pragma once
+#include "dora_nav/execution_contract.hpp"
 
 #include <array>
 #include <cmath>
@@ -65,20 +66,21 @@
 
 namespace pure_pursuit {
 
-struct GoalEvent { std::string id, state, reason; };
+struct GoalEvent { std::string id, state, reason; nlohmann::json execution; };
 // Ackermann: ask the planner for a new path from the current pose; its answer is the path carrying replan_seq == seq
 struct ReplanRequest { std::string goal_id; int seq = 0; std::string reason; };
 
 class RppController {
  public:
   explicit RppController(ControllerParams p);
-  void setGoal(double t, const std::string& id, double x, double y, std::optional<double> yaw);
+  bool setGoal(double t, const std::string& id, double x, double y, std::optional<double> yaw, const nlohmann::json& execution = {});
   // dirs: per pose +1 forward / -1 reverse (the direction driven to reach it); empty = all forward
   void setPath(double t, const std::string& goal_id, const std::vector<std::array<double, 2>>& poses, bool error,
-               const std::string& reason, const std::vector<int>& dirs = {}, int replan_seq = -1);
-  void cancel(double t, const std::string& reason);
+               const std::string& reason, const std::vector<int>& dirs = {}, int replan_seq = -1, const nlohmann::json& execution = {});
+  // goal_id "" (the gate's own cancels): the active goal; else only if the active goal is goal_id or a resend of it
+  void cancel(double t, const std::string& reason, const std::string& goal_id = "", const nlohmann::json& execution = {});
   void onScan(double t, const nav_costmap::LaserScan& scan);
-  struct Output { double v = 0, w = 0; std::vector<GoalEvent> events; std::string why; std::optional<ReplanRequest> replan; };
+  struct Output { double v = 0, w = 0; std::vector<GoalEvent> events; std::string why; std::optional<ReplanRequest> replan; nlohmann::json execution; };
   // pose_t: when the pose was received (default t = fresh)
   Output update(double t, const nav_costmap::Pose2D& pose, double v_meas, std::optional<double> pose_t = std::nullopt);
   bool active() const { return state_ == "ACTIVE"; }
@@ -87,6 +89,8 @@ class RppController {
   int replanRequests() const { return replan_seq_; }  // replan requests so far (all goals)
 
  private:
+  dora_nav::execution::GoalGuard execution_goals_;
+  nlohmann::json execution_;
   void end(const std::string& state, const std::string& reason);
   bool collisionAhead(double v, double w) const;
   // Ackermann mode
@@ -124,7 +128,7 @@ class RppController {
   std::vector<GoalEvent> events_;
   struct PendingPath {
     std::string id; std::vector<std::array<double, 2>> poses; bool error; std::string reason; double t;
-    std::vector<int> dirs;
+    std::vector<int> dirs; nlohmann::json execution;
   };
   std::optional<PendingPath> pending_path_;
   std::vector<int> dirs_;
@@ -145,5 +149,8 @@ class RppController {
   double anchor_herr_ = 0;                             // the anchor's heading error to the goal
   nav_costmap::Pose2D last_pose_{0, 0, 0};
 };
+
+// id is goal_id itself or a goal_resume resend of it (<goal_id>-r<n>); as nav_command.same_goal (docs/NAV_API.md).
+bool sameGoal(const std::string& id, const std::string& goal_id);
 
 }  // namespace pure_pursuit

@@ -18,6 +18,24 @@ import sys
 import time
 
 TERMINAL = ("SUCCEEDED", "ABORTED", "CANCELED")
+
+
+def _same_goal(gid, goal_id):
+    """gid is goal_id itself or a goal_resume resend of it (<goal_id>-r<n>); as nav_command.same_goal."""
+    if not isinstance(gid, str) or not gid or not goal_id:
+        return False
+    rest = gid[len(goal_id) + 2:]
+    return gid == goal_id or (gid.startswith(goal_id + "-r") and rest.isascii() and rest.isdigit())
+
+
+def _newest_of(status, goal_id):
+    """The newest status of goal_id or of a resend of it: from status["recent_goals"] (newest first; a goal preempted
+    between two polls is still there), else status["goal"] (a nav_command without recent_goals). None if absent."""
+    st = status or {}
+    for g in list(st.get("recent_goals") or []) + ([st["goal"]] if st.get("goal") else []):
+        if isinstance(g, dict) and _same_goal(g.get("id"), goal_id):
+            return g
+    return None
 OPEN = ("estop", "disarm")                       # the gateway takes these without a token
 
 
@@ -91,8 +109,8 @@ class ZenohNavClient:
     def wait_goal(self, goal_id, states=TERMINAL, timeout=60.0, poll_s=0.3):
         deadline = time.monotonic() + timeout
         while True:
-            g = (self.status() or {}).get("goal")
-            if g and (g["id"] == goal_id or g["id"].startswith(goal_id + "-r")) and g["state"] in states:
+            g = _newest_of(self.status(), goal_id)
+            if g and g.get("state") in states:
                 return g
             if time.monotonic() >= deadline:
                 return None

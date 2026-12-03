@@ -9,19 +9,23 @@
 #include <string>
 
 #include "global_planner.h"
+#include "dora_nav/execution_contract.hpp"
 
 namespace astar_planner {
 
 class PlannerCore {
  public:
   PlannerCore(GlobalPlanner& planner, double replan_period_s);
-  void onGoal(double t, const std::string& id, double x, double y);
-  void onCancel(double t);
-  void onGoalEnded(double t, const std::string& id);
+  bool onGoal(double t, const std::string& id, double x, double y, const nlohmann::json& execution = {});
+  // goal_id "" (the gate's own cancels): stop; else only if planning goal_id or a resend of it. True if stopped.
+  bool onCancel(double t, const std::string& goal_id = "", const nlohmann::json& execution = {});
+  void onGoalEnded(double t, const std::string& id, const nlohmann::json& execution = {});
   void onPose(double t, const nav_costmap::Pose2D& pose);
   std::optional<std::string> tick(double t);
 
  private:
+  dora_nav::execution::GoalGuard execution_goals_;
+  nlohmann::json execution_;
   GlobalPlanner& planner_;
   double period_;
   std::optional<nav_costmap::Pose2D> pose_;

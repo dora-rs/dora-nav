@@ -1,11 +1,22 @@
 // ResumeLogic -- superlio_nav/goal_resume.py ported line by line (see resume_logic.h).
 #include "resume_logic.h"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace goal_resume_dora {
 
 namespace {
+bool sameGoal(const std::string& id, const std::string& goal_id) {
+  if (id.empty() || goal_id.empty()) return false;
+  if (id == goal_id) return true;
+  const size_t n = goal_id.size();
+  if (id.size() <= n + 2 || id.compare(0, n, goal_id) != 0 || id.compare(n, 2, "-r") != 0) return false;
+  return std::all_of(id.begin() + static_cast<long>(n) + 2, id.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
+}
+// one of the two ids is the other or a resend of it
+bool related(const std::string& a, const std::string& b) { return sameGoal(a, b) || sameGoal(b, a); }
+
 const char* lower(Outcome o) { return o == Outcome::SUCCEEDED ? "succeeded" : o == Outcome::CANCELED ? "canceled" : "aborted"; }
 }  // namespace
 
@@ -56,8 +67,13 @@ void ResumeLogic::on_goal_ended(double t, Outcome outcome) {
   }
 }
 
-void ResumeLogic::on_operator_cancel(double, const std::string& reason) {
-  if (goal_) forget("gate cancel: " + reason);
+void ResumeLogic::on_operator_cancel(double, const std::string& reason, const std::string& goal_id) {
+  if (!goal_) return;
+  if (!goal_id.empty() && !related(goal_->id, goal_id)) {  // a user's cancel of an earlier goal
+    last_decision_ = "kept (gate cancel of " + goal_id + ")";
+    return;
+  }
+  forget("gate cancel: " + reason);
 }
 
 std::optional<Goal> ResumeLogic::should_resend(double t) {

@@ -1,5 +1,7 @@
 #include "hybrid_core.h"
 
+#include <algorithm>
+
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -7,6 +9,17 @@
 #include <nlohmann/json.hpp>
 
 namespace hybrid_astar {
+
+namespace {
+// id is goal_id itself or a goal_resume resend of it (<goal_id>-r<n>); as nav_command.same_goal.
+bool sameGoal(const std::string& id, const std::string& goal_id) {
+  if (id.empty() || goal_id.empty()) return false;
+  if (id == goal_id) return true;
+  const size_t n = goal_id.size();
+  if (id.size() <= n + 2 || id.compare(0, n, goal_id) != 0 || id.compare(n, 2, "-r") != 0) return false;
+  return std::all_of(id.begin() + static_cast<long>(n) + 2, id.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
+}
+}  // namespace
 
 std::string describePlan(const nlohmann::json& m, double plan_ms, int iterations) {
   char tail[96];
@@ -42,17 +55,29 @@ nlohmann::json planInfo(const nlohmann::json& m) {
 
 HybridCore::HybridCore(HybridPlanner& p, double period, double resend) : planner_(p), period_(period), resend_(resend) {}
 
-void HybridCore::onGoal(double, const std::string& id, double x, double y, std::optional<double> yaw) {
+bool HybridCore::onGoal(double, const std::string& id, double x, double y, std::optional<double> yaw, const nlohmann::json& execution) {
+  if (!execution_goals_.admit(id,x,y,yaw,execution)) return false;
+  execution_=execution;
   goal_id_ = id; gx_ = x; gy_ = y; gyaw_ = yaw; active_ = true; planned_ = false; replan_seq_.reset();
+  return true;
 }
 
 void HybridCore::onReplan(double, const std::string& goal_id, int seq) {
   if (active_ && planned_ && goal_id == goal_id_) replan_seq_ = seq;
 }
 
-void HybridCore::onCancel(double) { active_ = false; }
+bool HybridCore::onCancel(double, const std::string& goal_id, const nlohmann::json& execution) {
+  if (!execution.empty()) execution_goals_.retire(goal_id,execution);
+  if (!execution_.empty()) { if (!dora_nav::execution::scoped_cancel(goal_id_,execution_,goal_id,execution)) return false; }
+  else if (!execution.empty()) return false;
+  if (!goal_id.empty() && !sameGoal(goal_id_, goal_id)) return false;  // an earlier goal's cancel
+  active_ = false;
+  return true;
+}
 
-void HybridCore::onGoalEnded(double, const std::string& id) { if (id == goal_id_) active_ = false; }
+void HybridCore::onGoalEnded(double, const std::string& id, const nlohmann::json& execution) {
+  if (execution==execution_ && id==goal_id_) active_=false;
+}
 
 void HybridCore::onPose(double, const nav_costmap::Pose2D& pose) { pose_ = pose; }
 
@@ -65,6 +90,7 @@ std::optional<std::string> HybridCore::tick(double t) {
     last_send_t_ = t;
     nlohmann::json j = {{"header", {{"timestamp", t}, {"seq", ++seq_}, {"frame_id", "map"}}}, {"goal_id", goal_id_},
                         {"poses", last_poses_}, {"error", false}};
+    if (!execution_.empty()) j["execution"]=execution_;
     return j.dump();
   }
   if (!answer && planned_ && (period_ <= 0 || t - last_plan_t_ < period_ - 1e-9)) return std::nullopt;
@@ -92,7 +118,8 @@ std::optional<std::string> HybridCore::tick(double t) {
   if (r.final_approach) j["final_approach"] = true;  // ends with the final approach (hybrid_planner.h)
   if (answer) j["replan_seq"] = *answer;
   if (!answer || r.ok) { last_ok_ = r.ok; last_poses_ = j["poses"]; }  // a failed replan keeps the last good plan
-  return j.dump();
+  if (!execution_.empty()) j["execution"]=execution_;
+    return j.dump();
 }
 
 }  // namespace hybrid_astar

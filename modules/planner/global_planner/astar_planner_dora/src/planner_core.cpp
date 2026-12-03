@@ -1,18 +1,43 @@
 #include "planner_core.h"
 
+#include <algorithm>
+
 #include <nlohmann/json.hpp>
 
 namespace astar_planner {
 
+namespace {
+// id is goal_id itself or a goal_resume resend of it (<goal_id>-r<n>); as nav_command.same_goal.
+bool sameGoal(const std::string& id, const std::string& goal_id) {
+  if (id.empty() || goal_id.empty()) return false;
+  if (id == goal_id) return true;
+  const size_t n = goal_id.size();
+  if (id.size() <= n + 2 || id.compare(0, n, goal_id) != 0 || id.compare(n, 2, "-r") != 0) return false;
+  return std::all_of(id.begin() + static_cast<long>(n) + 2, id.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
+}
+}  // namespace
+
 PlannerCore::PlannerCore(GlobalPlanner& p, double period) : planner_(p), period_(period) {}
 
-void PlannerCore::onGoal(double, const std::string& id, double x, double y) {
+bool PlannerCore::onGoal(double, const std::string& id, double x, double y, const nlohmann::json& execution) {
+  if (!execution_goals_.admit(id,x,y,std::nullopt,execution)) return false;
+  execution_=execution;
   goal_id_ = id; gx_ = x; gy_ = y; active_ = true; planned_ = false;
+  return true;
 }
 
-void PlannerCore::onCancel(double) { active_ = false; }
+bool PlannerCore::onCancel(double, const std::string& goal_id, const nlohmann::json& execution) {
+  if (!execution.empty()) execution_goals_.retire(goal_id,execution);
+  if (!execution_.empty()) { if (!dora_nav::execution::scoped_cancel(goal_id_,execution_,goal_id,execution)) return false; }
+  else if (!execution.empty()) return false;
+  if (!goal_id.empty() && !sameGoal(goal_id_, goal_id)) return false;  // an earlier goal's cancel
+  active_ = false;
+  return true;
+}
 
-void PlannerCore::onGoalEnded(double, const std::string& id) { if (id == goal_id_) active_ = false; }
+void PlannerCore::onGoalEnded(double, const std::string& id, const nlohmann::json& execution) {
+  if (execution==execution_ && id==goal_id_) active_=false;
+}
 
 void PlannerCore::onPose(double, const nav_costmap::Pose2D& pose) { pose_ = pose; }
 
@@ -29,6 +54,7 @@ std::optional<std::string> PlannerCore::tick(double t) {
                       {"poses", nlohmann::json::array()}, {"error", !r.ok}};
   for (const auto& p : r.poses) j["poses"].push_back({{"x", p[0]}, {"y", p[1]}});
   if (!r.ok) j["reason"] = r.reason;
+  if (!execution_.empty()) j["execution"]=execution_;
   return j.dump();
 }
 

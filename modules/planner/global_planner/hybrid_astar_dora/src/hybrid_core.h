@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include "hybrid_planner.h"
+#include "dora_nav/execution_contract.hpp"
 
 namespace hybrid_astar {
 
@@ -38,9 +39,10 @@ nlohmann::json planInfo(const nlohmann::json& path_msg);
 class HybridCore {
  public:
   HybridCore(HybridPlanner& planner, double replan_period_s, double resend_period_s = 0);
-  void onGoal(double t, const std::string& id, double x, double y, std::optional<double> yaw);
-  void onCancel(double t);
-  void onGoalEnded(double t, const std::string& id);
+  bool onGoal(double t, const std::string& id, double x, double y, std::optional<double> yaw, const nlohmann::json& execution = {});
+  // goal_id "" (the gate's own cancels): stop; else only if planning goal_id or a resend of it. True if stopped.
+  bool onCancel(double t, const std::string& goal_id = "", const nlohmann::json& execution = {});
+  void onGoalEnded(double t, const std::string& id, const nlohmann::json& execution = {});
   void onPose(double t, const nav_costmap::Pose2D& pose);
   void onReplan(double t, const std::string& goal_id, int seq);
   std::optional<std::string> tick(double t);
@@ -51,6 +53,8 @@ class HybridCore {
   int lastIterations() const { return iterations_; }
 
  private:
+  dora_nav::execution::GoalGuard execution_goals_;
+  nlohmann::json execution_;
   HybridPlanner& planner_;
   double period_, resend_;
   std::optional<nav_costmap::Pose2D> pose_;

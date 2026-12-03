@@ -25,7 +25,8 @@ class ResumeLogic {
   void on_trust(double t, bool ok);
   void on_refine_state(double t, const std::string& state);
   void on_goal_ended(double t, Outcome outcome);
-  void on_operator_cancel(double t, const std::string& reason);  // Plan 7 M5b: disarm / estop / chassis -> forget
+  // Plan 7 M5b: disarm / estop / chassis / user -> forget; a user cancel naming another goal (goal_id) keeps it
+  void on_operator_cancel(double t, const std::string& reason, const std::string& goal_id = "");
   std::optional<Goal> should_resend(double t);
   int resumes() const { return resumes_; }
   const ResumeParams& params() const { return p_; }

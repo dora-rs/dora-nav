@@ -12,10 +12,11 @@
 //            chassis (optional) {"armed":bool,"reason",...} (the chassis driver's state, docs/CHASSIS_CONTRACT.md:
 //            not armed once chassis_arm_grace_s after arming -> the gate disarms too), tick (dora/timer/millis/50),
 //            cancel_request (optional) {"reason"?,"goal_id"?} (nav_command, docs/NAV_API.md): cancel the goal while
-//            armed, reason "user"; the gate stays armed
+//            armed, reason "user", goal_id passed on; the gate stays armed
 //   outputs: cmd_vel (every tick, zeros included), state {"timestamp","reason","armed","estop"} (on change + every 1 s),
 //            cancel {"timestamp","reason"}: "loc_lost" (once per loss episode), "disarm" / "estop" /
-//                   "chassis:<chassis reason>" (once per armed -> disarmed transition), "user" (a cancel_request)
+//                   "chassis:<chassis reason>" (once per armed -> disarmed transition), "user" (a cancel_request;
+//                   with its "goal_id" when it named one: the consumers then cancel only that goal or its resends)
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -105,11 +106,14 @@ int main(int argc, char** argv) {
           last_state = st; last_state_t = t;
         }
         if (k.cancel) {
-          send(ctx, "cancel", json{{"timestamp", wall()}, {"reason", k.cancel_reason}}.dump());
+          json c{{"timestamp", wall()}, {"reason", k.cancel_reason}};
+          if (!k.cancel_goal_id.empty()) c["goal_id"] = k.cancel_goal_id;
+          if (!k.cancel_execution.empty()) c["execution"]=k.cancel_execution;
+          send(ctx, "cancel", c.dump());
           if (k.cancel_reason == "loc_lost")
             std::cout << "[cmd_gate_dora] localization lost for " << params.cancel_after_s << " s: goal cancelled" << std::endl;
           else
-            std::cout << "[cmd_gate_dora] " << (k.cancel_reason == "user" ? std::string("user cancel") : "disarmed (" + k.cancel_reason + ")") << ": goal cancelled" << std::endl;
+            std::cout << "[cmd_gate_dora] " << (k.cancel_reason == "user" ? "user cancel" + (k.cancel_goal_id.empty() ? std::string() : " of " + k.cancel_goal_id) : "disarmed (" + k.cancel_reason + ")") << ": goal cancelled" << std::endl;
         }
       } else if (len > 0) {
         const json j = json::parse(data, data + len);
@@ -125,7 +129,7 @@ int main(int argc, char** argv) {
         } else if (id == "chassis") {
           core.on_chassis(t, j.at("armed").get<bool>(), j.value("reason", std::string()));
         } else if (id == "cancel_request") {
-          core.on_cancel_request(t);
+          core.on_cancel_request(t, j.contains("goal_id") && j["goal_id"].is_string() ? j["goal_id"].get<std::string>() : std::string(), j.value("execution",json()));
         }
       }
     } catch (const std::exception& e) {

@@ -187,3 +187,24 @@ TEST(ResumeNodeCore, LocLostGateCancelKeepsResume) {
   ASSERT_EQ(re.size(), 1u);
   EXPECT_EQ(re[0].id, g.id + "-r1");
 }
+
+// Review 2026-11-29 (Codex): a user's cancel names its goal; one naming an earlier goal leaves this one resumable.
+TEST(ResumeNodeCore, UserCancelOfAnEarlierGoalKeepsResume) {
+  Rig r; const Goal g = r.startAndLose(1.0, 1.5);
+  r.c.on_gate_cancel(4.1, "user", "earlier");
+  r.c.on_gate_cancel(4.2, "loc_lost");
+  r.c.on_goal_status(4.2, g.id, "CANCELED");
+  const auto re = r.recover(4.2, 12.0);
+  ASSERT_EQ(re.size(), 1u);
+  EXPECT_EQ(re[0].id, g.id + "-r1");
+}
+
+TEST(ResumeNodeCore, UserCancelOfThisGoalOrItsResendForgetsIt) {
+  for (const std::string which : {"goal", "resend", "any"}) {
+    Rig r; const Goal g = r.startAndLose(1.0, 1.5);
+    const std::string gid = which == "goal" ? g.id : which == "resend" ? g.id + "-r1" : std::string();
+    r.c.on_gate_cancel(4.2, "user", gid);
+    r.c.on_goal_status(4.25, g.id, "CANCELED");
+    EXPECT_TRUE(r.recover(4.25, 12.0).empty()) << which;
+  }
+}

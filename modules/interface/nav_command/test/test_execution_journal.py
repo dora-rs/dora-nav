@@ -1,0 +1,154 @@
+"""Native Nav execution acceptance journal; no SDK dependency and no motion driver."""
+import copy
+import importlib
+import os
+import sys
+import pytest
+sys.path.insert(0,os.path.join(os.path.dirname(__file__),'..'))
+
+
+def goal(identity='goal-A',epoch='2',instance='nav-instance'):
+    return dict(id=identity,source='sdk',frame='map',x=1.0,y=2.0,
+                execution=dict(robot_id='r1',resource='base',task_id='task-A',backend_goal_id=identity,
+                    backend_instance=instance,control_epoch=epoch,boot_id='boot-A',hard_deadline_ns='1000',
+                    limits=dict(linear_speed_m_s=0.2,angular_speed_rad_s=0.3)))
+
+
+def journal(capacity=4,instance='nav-instance'):
+    cls=importlib.import_module('execution_journal').ExecutionJournal
+    j=cls(robot_id='r1',resource='base',boot_id='boot-A',backend_instance=instance,max_goals=capacity)
+    # Trusted gate input, not a field accepted from an app request.
+    j.observe_gate(dict(backend_instance=instance,control_epoch='2',armed=True))
+    return j
+
+
+def test_duplicate_goal_never_emitted_twice_and_changed_goal_rejected():
+    j=journal();g=goal()
+    outputs,reply=j.dispatch(g,now_ns=10)
+    assert outputs==[('goal',g)] and reply['phase']=='accepted'
+    assert j.dispatch(copy.deepcopy(g),now_ns=20)==([],reply)
+    changed=copy.deepcopy(g);changed['x']=3.0
+    with pytest.raises(ValueError,match='conflict'):j.dispatch(changed,now_ns=20)
+
+
+def test_terminal_query_survives_new_goal_and_replay_does_not_revive():
+    j=journal();g=goal('dock-r2')
+    j.dispatch(g,now_ns=10)
+    j.on_status(dict(id='dock-r2',state='SUCCEEDED',execution=g['execution']))
+    j.dispatch(goal('other'),now_ns=20)
+    assert j.lookup('dock-r2')['phase']=='succeeded'
+    assert j.dispatch(g,now_ns=2000)==([],j.lookup('dock-r2'))
+    assert j.lookup('unknown')['phase'] is None
+    # Late ACTIVE cannot overwrite a terminal result.
+    j.on_status(dict(id='dock-r2',state='ACTIVE',execution=g['execution']))
+    assert j.lookup('dock-r2')['phase']=='succeeded'
+
+
+def test_old_instance_epoch_deadline_and_unarmed_requests_rejected():
+    j=journal()
+    for g in [goal(epoch='1'),goal(instance='previous')]:
+        with pytest.raises(ValueError):j.dispatch(g,now_ns=10)
+    with pytest.raises(ValueError):j.dispatch(goal(),now_ns=1000)
+    j.observe_gate(dict(backend_instance='nav-instance',control_epoch='2',armed=False))
+    with pytest.raises(ValueError):j.dispatch(goal(),now_ns=10)
+    restarted=journal(instance='restarted')
+    with pytest.raises(ValueError):restarted.dispatch(goal(),now_ns=10)
+    assert restarted.lookup('goal-A')['phase'] is None
+
+
+def test_history_full_refuses_new_goal_instead_of_forgetting_dedup():
+    j=journal(capacity=1);g=goal()
+    j.dispatch(g,now_ns=10)
+    j.on_status(dict(id='goal-A',state='SUCCEEDED',execution=g['execution']))
+    with pytest.raises(ValueError,match='capacity'):j.dispatch(goal('B'),now_ns=20)
+    assert j.dispatch(g,now_ns=20)[0]==[]
+
+
+def test_target_cancel_keeps_opaque_identity_and_ignores_unrelated_status():
+    j=journal();a=goal('dock-r2');j.dispatch(a,now_ns=10)
+    outputs=j.cancel('dock-r2',backend_instance='nav-instance',control_epoch='2')
+    assert outputs==[('cancel_request',dict(reason='user',goal_id='dock-r2',execution=a['execution']))]
+    assert j.lookup('dock-r2')['phase']=='cancelling'
+    j.on_status(dict(id='dock-r2-r1',state='CANCELED',execution=a['execution']))
+    assert j.lookup('dock-r2')['phase']=='cancelling'
+    assert j.cancel('unknown',backend_instance='nav-instance',control_epoch='2')==[]
+    wrong=copy.deepcopy(a['execution']);wrong['control_epoch']='1'
+    j.on_status(dict(id='dock-r2',state='CANCELED',execution=wrong))
+    assert j.lookup('dock-r2')['phase']=='cancelling'
+
+
+@pytest.mark.parametrize('field,value',[('control_epoch',True),('control_epoch',2),('control_epoch','02'),
+                                       ('hard_deadline_ns',str(2**64)),('hard_deadline_ns','-1')])
+def test_execution_integer_wire_values_are_strict(field,value):
+    j=journal();g=goal();g['execution'][field]=value
+    with pytest.raises(ValueError):j.dispatch(g,now_ns=10)
+
+
+def test_private_execution_handler_uses_journal_and_authenticates():
+    import json
+    nc=importlib.import_module('nav_command')
+    j=journal();g=goal()
+    def call(op,params,token='secret'):
+        return nc.handle_execution(json.dumps(dict(v='nav-exec/1',id='call-1',token=token,op=op,params=params)).encode(),j,token='secret',now_ns=10)
+    outputs,reply=call('dispatch',dict(goal=g))
+    assert outputs==[('goal',g)] and reply['ok'] and reply['value']['phase']=='accepted'
+    assert call('dispatch',dict(goal=g))[0]==[]
+    assert call('lookup',dict(goal_id='goal-A'))[1]['value']['phase']=='accepted'
+    assert not call('lookup',dict(goal_id='goal-A'),token='wrong')[1]['ok']
+    assert 'secret' not in json.dumps(call('dispatch',dict(goal=g),token='wrong'))
+    # An app cannot forge the trusted dataflow gate acknowledgement.
+    assert not call('observe_gate',dict(backend_instance='nav-instance',control_epoch='3',armed=True))[1]['ok']
+    assert j.epoch==2
+    forged=b'{"v":"nav-exec/1","id":"a","id":"b","token":"secret","op":"describe","params":{}}'
+    assert not nc.handle_execution(forged,j,token='secret',now_ns=10)[1]['ok']
+
+
+def test_execution_udp_dispatch_and_legacy_bypass_are_separate():
+    import json,socket
+    nc=importlib.import_module('nav_command');j=journal();emitted=[]
+    server=nc.make_socket(0)
+    client=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);client.settimeout(1)
+    try:
+        raw=json.dumps(dict(v='nav-exec/1',id='call-1',token='secret',op='dispatch',params=dict(goal=goal()))).encode()
+        client.sendto(raw,server.getsockname())
+        nc.drain_execution(server,lambda port,value:emitted.append((port,value)),j,token='secret',now_ns=lambda:10)
+        response=json.loads(client.recv(65507))
+        assert response['ok'] and emitted==[('goal',goal())]
+        client.sendto(raw,server.getsockname())
+        nc.drain_execution(server,lambda port,value:emitted.append((port,value)),j,token='secret',now_ns=lambda:20)
+        assert json.loads(client.recv(65507))['ok'] and len(emitted)==1
+        for command in ('goal','arm','release','initialpose','cancel'):
+            outputs,response=nc.handle(json.dumps(dict(cmd=command,x=1,y=2,yaw=0)),nc.OPERATOR,None,0,execution_mode=True)
+            assert not outputs and not response['ok']
+        for command in ('disarm','estop'):
+            assert nc.handle(json.dumps(dict(cmd=command)),nc.OPERATOR,None,0,execution_mode=True)[1]['ok']
+    finally:client.close();server.close()
+
+
+def test_execution_rejects_unsupported_frame():
+    j=journal();g=goal();g['frame']='odom'
+    with pytest.raises(ValueError,match='frame'):j.dispatch(g,now_ns=10)
+
+
+def test_cancel_identity_crosses_nav_command_gate_planner_and_tracker():
+    import json,subprocess
+    from pathlib import Path
+    nc=importlib.import_module('nav_command');j=journal()
+    a=goal('A');b=goal('B');b['execution']['task_id']='task-B'
+    def request(op,params):
+        raw=json.dumps(dict(v='nav-exec/1',id='call-1',token='secret',op=op,params=params)).encode()
+        outputs,reply=nc.handle_execution(raw,j,token='secret',now_ns=10)
+        assert reply['ok'];return [dict(event=port,value=value) for port,value in outputs]
+    commands=request('dispatch',dict(goal=a))
+    commands+=request('cancel',dict(goal_id='A',backend_instance='nav-instance',control_epoch='2'))
+    commands+=request('dispatch',dict(goal=b)) # B arrives before the gate emits A's queued cancel.
+    commands.append(dict(event='tick'))
+    commands+=request('cancel',dict(goal_id='B',backend_instance='nav-instance',control_epoch='2'))
+    commands.append(dict(event='tick'))
+    probe=Path(__file__).resolve().parents[4]/'build-sdk-contract/tools/sdk/execution_chain_probe'
+    result=subprocess.run([str(probe)],input='\n'.join(map(json.dumps,commands))+'\n',text=True,capture_output=True,timeout=10,check=True)
+    outputs=[json.loads(line) for line in result.stdout.splitlines()]
+    assert outputs[3]['goal_id']=='B' and outputs[3]['active']
+    assert outputs[3]['cancel_goal_id']=='A' and not outputs[3]['planner_cancelled']
+    assert outputs[5]['goal_id']=='B' and not outputs[5]['active']
+    assert outputs[5]['planner_cancelled']
