@@ -340,6 +340,6 @@ Expected: 81 PASS，level L2，`report.json` 在 `ws/tracer2d_<短号>/conforman
 - `sim_garage_carto` L0–L2：81 PASS，level L2（`loc.accuracy` p95 0.010 m，`S.loc_accuracy` p95 0.009 m）。
 - 复验（核心 `a7e6043`、Tracer `e972551`）：ctest 546/546；`tools/profile` 991 passed、3 skipped；`tools/conformance` + sim_truth + apps/common 1317 passed、2 skipped；渲染矩阵 tree / packages same；`core_boundary names` rc 0；核心里 `cartographer`、`carto2d` 出现的文件和 `88ae13d` 一样，P4 一处没加；`tracer_mini` L2 70、`ref_ackermann` L2 72、Tracer 包（3D）L2 69、`twod_noisy` L0–L2 80、selftest 25/25。
 
-**终审（Opus，整个分支）：** 没有 Critical、Important；九条 Minor，按对用户的影响重评后修六条（一次修正，`e2e` 见下），三条记下不修：
+**终审（Opus，整个分支）：** 没有 Critical、Important；九条 Minor，按对用户的影响重评后修六条（一次修正：核心 `14cfe34`、Tracer `85a2edf`；之后 `tools/profile` 995 passed、3 skipped，`tools/conformance` + sim_truth + apps/common 1318 passed、2 skipped，包 114 passed、4 skipped，渲染矩阵 tree / packages same），三条记下不修：
 - 修：1 `replay` 的键按模块名的规则（`ID_RE`），并进 `robot_profile` 指纹（新指纹 `96f122813ad0308a`，1.4 还没发布）；2 `static.site_replay` 的证据里标出这个树和包里没有的模块名（拼错的键不再悄悄 PASS）；6 环境错误给的命令带上这次运行的 `--package`；8 `replay:` 下面全注释掉等于 `{}`（和 `map:` 一样，不挡车上的渲染）；3 Tracer README 关于两个场地的旧说法；4 Tracer README 写明换图以后要重录数据集。
 - 不修（Minor）：5 脚本的输出路径和场地写的路径是两处；7 `loc_suite.py` 模块说明、`sim_garage_carto.sh` 一行注释没跟上；9 `load_site` 里多余的一次 `dict()`。
