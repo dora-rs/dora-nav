@@ -2,7 +2,7 @@
 """loc_driver -- sends initial poses at planned times (L1-loc, nav modules P2): what a person does with nav_ctl
 initialpose, in the format of nav_command's initialpose (initialpose/v1, source "l1loc").
 
-env    LOC_DRIVER_PLAN  JSON [{"t": seconds after this node started, "pose": [x, y, yaw_rad]}, ...]
+env    LOC_DRIVER_PLAN  JSON [{"t": seconds after this node started, "pose": [x, y, yaw_rad], "kind": optional label}, ...]
 inputs tick (dora/timer/millis/50)
 outputs initialpose"""
 import json
@@ -34,7 +34,8 @@ def main():
                 p = plan.pop(0)
                 node.send_output("initialpose", pa.array(np.frombuffer(
                     json.dumps(message(p["pose"], time.time())).encode(), np.uint8)))
-                print("loc_driver: initialpose %s" % (p["pose"],), flush=True)
+                print("loc_driver: initialpose %s%s" % (p.get("kind", "") + " " if p.get("kind") else "", p["pose"]),
+                      flush=True)
 
 
 if __name__ == "__main__":

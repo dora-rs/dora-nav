@@ -12,7 +12,7 @@
 
 | 接口 | 文档 | 版本 | 负责方 | 说明 |
 |---|---|---|---|---|
-| `robot_profile` 机器人档案和场地档案 | `docs/ROBOT_PROFILE.md` | 1.2 | DORA_NAV | `robot.yaml`、`site.yaml`；1.1 加了传感器表、`pipeline`、场地资源表（导航模块）；1.2 加了 `modules.sim2d` 的 `scan_sensor`、`odom`（导航模块 P2） |
+| `robot_profile` 机器人档案和场地档案 | `docs/ROBOT_PROFILE.md` | 1.3 | DORA_NAV | `robot.yaml`、`site.yaml`；1.1 加了传感器表、`pipeline`、场地资源表（导航模块）；1.2 加了 `modules.sim2d` 的 `scan_sensor`、`odom`（导航模块 P2）；1.3 加了 `modules.sim2d.scan_sensor.dropout`（导航模块 P3） |
 | `driver_description` 驱动描述 | `docs/ROBOT_PROFILE.md` "驱动描述" | 1.1 | DORA_NAV | `robots/_drivers/<驱动>.yaml`；1.1 加了底盘的 `odom_type`，顶层有 `module:` 的按模块描述读 |
 | `chassis_contract` 底盘接口约定 | `docs/CHASSIS_CONTRACT.md` | 1.1 | DORA_NAV | 1.0 = 原来的 v1；1.1 加了 `state` 里可选的 `rc`。驱动描述的 `chassis_contract_version: 1` 写的是大版本 |
 | `sensor_formats` 传感器输出格式 | `contracts/sensor_formats.md` | 1.0 | DORA_NAV | MID360 1.0、XYZITRR 1.0、XYZI 1.0、IMU JSON 1.0 |

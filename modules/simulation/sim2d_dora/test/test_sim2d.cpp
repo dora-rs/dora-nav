@@ -501,7 +501,7 @@ SimConfig sensorCfg(double range_max = 12.0) {
 TEST(Sim2DScanSensor, SeesTheWallAtTheMountedRangeAndBearing) {
   Sim2D s(sensorCfg(), twoWalls());
   s.step(0.0);
-  const auto sc = s.scanSensor(1000.0, 0.1);
+  const auto sc = s.scanSensor(1000.0);
   ASSERT_EQ(sc.ranges.size(), 720u);
   EXPECT_NEAR(sc.angle_min, -M_PI, 1e-6);
   EXPECT_NEAR(sc.angle_increment, 2 * M_PI / 720, 1e-6);
@@ -514,20 +514,20 @@ TEST(Sim2DScanSensor, SeesTheWallAtTheMountedRangeAndBearing) {
 TEST(Sim2DScanSensor, OutOfRangeIsInfinity) {
   Sim2D s(sensorCfg(0.5), twoWalls());
   s.step(0.0);
-  const auto sc = s.scanSensor(1000.0, 0.1);
+  const auto sc = s.scanSensor(1000.0);
   for (float r : sc.ranges) EXPECT_TRUE(std::isinf(r) && r > 0);
 }
 
 TEST(Sim2DScanSensor, SerializesTheContractLayout) {
   Sim2D s(sensorCfg(), twoWalls());
   s.step(0.0);
-  const auto sc = s.scanSensor(1234.5, 0.1);
+  const auto sc = s.scanSensor(1234.5);
   const std::string b = serializeScanSensor(sc);
   ASSERT_EQ(b.size(), 40u + 4u * 720u);
   double stamp, scan_time; float f[5]; uint32_t n;
   std::memcpy(&stamp, b.data(), 8); std::memcpy(&scan_time, b.data() + 8, 8);
   std::memcpy(f, b.data() + 16, 20); std::memcpy(&n, b.data() + 36, 4);
-  EXPECT_DOUBLE_EQ(stamp, 1234.5); EXPECT_DOUBLE_EQ(scan_time, 0.1);
+  EXPECT_DOUBLE_EQ(stamp, 1234.5); EXPECT_DOUBLE_EQ(scan_time, 0.0);   // the sweep takes no time
   EXPECT_NEAR(f[0], -M_PI, 1e-6);                 // angle_min
   EXPECT_NEAR(f[1], 2 * M_PI / 720, 1e-7);        // angle_increment
   EXPECT_FLOAT_EQ(f[2], 0.0f);                     // time_increment: every ray at the cast instant
@@ -625,12 +625,59 @@ TEST(Sim2DScanSensor, StampIsTheMonotonicClock) {   // Review Focus 5: absolute 
 }
 
 // P2 final review: every ray is cast at one pose, so the scan says so (time_increment 0, stamp = that instant);
-// consumers that undo the motion within a revolution (per-ray times) then do not shear a simulated scan
+// consumers that undo the motion within a revolution (per-ray times) then do not shear a simulated scan. The sweep's
+// duration (scan_time, SENSOR_CONTRACT) is 0 too, so a consumer that ends the sweep at stamp + scan_time ends it at the
+// cast instant: with the period there (P2), carto2d timed each scan a period late and dropped every scan that came a
+// little under one period after the previous one (its points were earlier than that scan's end; P3: 5 Hz poses
+// from 10 Hz scans).
 TEST(Sim2DScanSensor, RaysShareTheCastInstant) {
   Sim2D s(sensorCfg(), twoWalls());
   s.step(0.0);
-  const auto sc = s.scanSensor(1234.5, 0.1);
+  const auto sc = s.scanSensor(1234.5);
   EXPECT_DOUBLE_EQ(sc.stamp, 1234.5);
-  EXPECT_DOUBLE_EQ(sc.scan_time, 0.1);
+  EXPECT_DOUBLE_EQ(sc.scan_time, 0.0);
   EXPECT_FLOAT_EQ(sc.time_increment, 0.0f);
+}
+
+// --- nav modules P3: scan dropout (spec 15: the simulated scan must not be ideal) ---
+TEST(Sim2DScanSensor, DropoutBlanksAboutThatFractionOfTheHits) {
+  auto cfg = sensorCfg(); cfg.scan_sensor.dropout = 0.25;
+  Sim2D s(cfg, twoWalls()); s.step(0.0);
+  Sim2D ideal(sensorCfg(), twoWalls()); ideal.step(0.0);
+  const auto a = s.scanSensor(1.0), b = ideal.scanSensor(1.0);
+  int hits = 0, blanked = 0;
+  for (size_t i = 0; i < b.ranges.size(); ++i) {
+    if (!std::isfinite(b.ranges[i])) continue;
+    ++hits; blanked += std::isinf(a.ranges[i]) ? 1 : 0;
+  }
+  ASSERT_GT(hits, 100);
+  EXPECT_NEAR(double(blanked) / hits, 0.25, 0.07);
+}
+
+TEST(Sim2DScanSensor, NoDropoutIsTheIdealScanBitForBit) {
+  auto cfg = sensorCfg(); cfg.scan_sensor.noise_sigma = 0.02; cfg.scan_sensor.dropout = 0.0;
+  auto ref = sensorCfg(); ref.scan_sensor.noise_sigma = 0.02;
+  Sim2D a(cfg, twoWalls()), b(ref, twoWalls()); a.step(0.0); b.step(0.0);
+  for (int k = 0; k < 3; ++k) {
+    const auto x = a.scanSensor(1.0), y = b.scanSensor(1.0);
+    ASSERT_EQ(x.ranges.size(), y.ranges.size());
+    for (size_t i = 0; i < x.ranges.size(); ++i)
+      ASSERT_TRUE(x.ranges[i] == y.ranges[i] || (std::isinf(x.ranges[i]) && std::isinf(y.ranges[i]))) << i;
+  }
+}
+
+TEST(SimConfig, LoadsScanSensorDropout) {
+  SimConfig c; std::string err;
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_dropout_test.json", std::string("{") + kFp + R"(,
+    "scan_sensor":{"mount":[0.08,0.0,180],"dropout":0.05}})"), c, err)) << err;
+  EXPECT_DOUBLE_EQ(c.scan_sensor.dropout, 0.05);
+}
+
+TEST(SimConfig, DropoutOutOfRangeIsALoadError) {
+  for (const char* v : {"1.0", "-0.1"}) {
+    SimConfig c; std::string err;
+    EXPECT_FALSE(loadSimConfig(writeTmp("sim2d_baddropout_test.json", std::string("{") + kFp +
+                                        R"(,"scan_sensor":{"mount":[0,0,0],"dropout":)" + v + "}}"), c, err)) << v;
+    EXPECT_NE(err.find("dropout"), std::string::npos) << err;
+  }
 }

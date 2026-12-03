@@ -2,6 +2,13 @@
 
 规则见 `contracts/README.md`。每次升版本在最上面加一节：日期、接口和新版本、改了什么、属于小版本还是大版本、对车型包的影响。
 
+## robot_profile 1.3（2026-12-02，导航模块 P3：定位模块在仿真里建图和回放）
+
+- `robot_profile` 1.3（小）：`modules.sim2d.scan_sensor` 多一个可选键 `dropout`：仿真 2D 雷达的每条射线有回波时，以这个概率读成没有回波（+inf），`0 <= dropout < 1`。规格第 15 节的风险"仿真扫描太理想"：距离噪声（`noise_sigma`）以外再加丢点。只调 L2 的仿真器。
+- **兼容：** 不写 `dropout` 的档案渲染结果不变（`gen/sim2d.json` 里没有这个键，sim2d 按 0 算，扫描逐位相同）。用了 `dropout` 的车型包要在 `requires` 写 `robot_profile: ">=1.3,<2"`：1.2 的 Dora Nav 不认识这个键，会按版本拒绝，而不是在渲染时报"未知键"。
+- **不变：** 其余接口。
+- **sim2d 的行为（接口不变）：** `scan_sensor` 的 `scan_time` 从周期（0.1 s）改为 0。射线本来就都在 `stamp` 这一刻投射（`time_increment = 0`），`scan_time` 是一圈的时长，所以是 0；按 `stamp + scan_time` 算一圈结束的消费者以前会晚一个周期（见 `docs/SENSOR_CONTRACT.md`）。用旧版本录的数据集里还是 0.1，要用 `make_dataset` 重录。
+
 ## module_description 1.1（2026-12-02，导航模块 P2，终审修正）
 
 - `module_description` 1.1（小）：两个早就能写、但以前没有意义的字段有了意义；另外 `sim.*` 端口成了保留名。

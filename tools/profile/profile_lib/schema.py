@@ -400,6 +400,7 @@ SIM2D_SPEC = {
         "range_min": Field(_nonneg, default=_MISSING),
         "range_max": Field(_positive, default=_MISSING),
         "noise_sigma": Field(_nonneg, default=_MISSING),     # m, Gaussian range noise
+        "dropout": Field(_probability, default=_MISSING),    # P3 (robot_profile 1.3): a hit reads no return
         "period_ticks": Field(_positive_int, default=_MISSING),   # one scan every N ticks of 50 ms
     }),
     "odom": _Optional({

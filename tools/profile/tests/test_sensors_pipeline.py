@@ -734,3 +734,26 @@ def test_sim_and_replay_keys_are_checked(field, value, words):
 def test_valid_sim_and_replay_pass():
     doc = dict(copy.deepcopy(TEST_LOC), sim={"slots": ["lidar2d"], "odom": True}, replay={"dataset": "d/x.navrec"})
     check_module(doc, "modules/_catalog/test_loc.yaml", TYPES)
+
+
+# --- nav modules P3: scan dropout (robot_profile 1.3) ---
+
+def test_scan_sensor_dropout_reaches_sim2d_json(tmp_path):
+    sim = _sim2d(make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "test_loc"}, modules=[("test_loc", SIM_LOC)],
+                          patch=_tune({"scan_sensor": {"dropout": 0.05}})))
+    assert sim["scan_sensor"]["dropout"] == 0.05
+
+
+def test_scan_sensor_without_dropout_renders_as_before(tmp_path):
+    sim = _sim2d(make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "test_loc"}, modules=[("test_loc", SIM_LOC)]))
+    assert "dropout" not in sim["scan_sensor"]
+
+
+@pytest.mark.parametrize("bad", [-0.1, 1.0, "x", True])
+def test_scan_sensor_dropout_out_of_range_is_refused(tmp_path, bad):   # Review Focus 5
+    layout = make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "test_loc"}, modules=[("test_loc", SIM_LOC)],
+                      patch=_tune({"scan_sensor": {"dropout": bad}}))
+    with pytest.raises(ProfileError) as e:
+        _sim2d(layout)
+    msg = str(e.value)
+    assert "modules.sim2d.scan_sensor.dropout" in msg and "unknown" not in msg, msg   # refused for its value, not its name

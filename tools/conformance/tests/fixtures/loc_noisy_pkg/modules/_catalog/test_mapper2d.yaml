@@ -1,5 +1,7 @@
-# The test package's mapper stand-in (nav modules P2): never runs in the conformance kit; it only gives the robot a
-# renderable mapping flow without a 3D lidar (L0 checks every flow).
+# The test package's mapper (nav modules P2 stand-in; P3: a real node for make_sim_map's tests). It maps nothing: when
+# dora stops it, it writes a test_map2d bundle (map.txt = the origin and how many scans it got) the way a real mapper's
+# map store does (versions/<UTC>/ + manifest.yaml, then `current` switched atomically), or nothing when
+# TEST_MAPPER_SAVE is "0" (a mapper whose save failed).
 module: test_mapper2d
 role: mapper
 contract: {localization: 1}
@@ -7,8 +9,17 @@ flows: [mapping]
 requires:
   slots: [lidar2d]
 provides: {}
+writes_maps: [test_map2d]
+bundles:
+  test_map2d:
+    files: [map.txt]
 nodes:
   - id: mapper2d
     path: nodes/test_mapper2d.py
+    env:
+      NAV_MAP_OUT: "@MAP_OUT@"
+      MAPPER_ORIGIN: "@MAP_ORIGIN@"
+      TEST_MAPPER_SAVE: "1"
     inputs:
       scan: {port: sensor.lidar2d.scan, accepts: [scan.sensor/v1], queue_size: 4}
+sim: {slots: [lidar2d], odom: false}

@@ -111,8 +111,7 @@ int main(int argc, char** argv) {
                                    {"twist", {{"linear", {{"x", sim.v()}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", sim.w()}}}}}}.dump());
         if (seq % 2 == 0) send(ctx, "scan", nav_costmap::serializeScan(sim.scan(t)));
         if (cfg.scan_sensor.enabled && seq % static_cast<unsigned long>(cfg.scan_sensor.period_ticks) == 0) {
-          const double scan_time = cfg.scan_sensor.period_ticks * cfg.dt;   // the stamp: the instant every ray is cast
-          send(ctx, "scan_sensor", serializeScanSensor(sim.scanSensor(monoNow(), scan_time)));
+          send(ctx, "scan_sensor", serializeScanSensor(sim.scanSensor(monoNow())));   // the stamp: every ray's instant
         }
         if (cfg.odom.enabled) {
           wheel.step(odom_last_t < 0 ? 0.0 : t - odom_last_t, sim.v(), sim.w());

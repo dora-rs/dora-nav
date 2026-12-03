@@ -14,7 +14,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 FIX = os.path.join(HERE, "fixtures", "loc_noisy_pkg")
 SITE = "garage_20261121"
 IDS = ("loc.pose_rate", "loc.trust_rate", "loc.state_rate", "loc.formats", "loc.converges", "loc.accuracy",
-       "loc.initialpose", "loc.lost")
+       "loc.initialpose", "loc.reconverges", "loc.lost")
 
 
 def _layout(tmp_path):
@@ -36,6 +36,10 @@ def test_l1loc_on_the_noisy_module_passes(tmp_path, monkeypatch):
     ds = tmp_path / "datasets"
     assert make_dataset.main(["--robot", "twod_noisy", "--site", SITE, "--package", FIX, "--workspace", str(tmp_path / "ws"),
                               "--out", str(ds / "garage_tour.navrec"), "--seconds", "20"]) == 0
+    from navrec import read_records
+    meta, _ = read_records(str(ds / "garage_tour.navrec"))
+    assert meta.get("robot") == "twod_noisy" and meta.get("site") == SITE, meta      # final review I3
+    assert not os.path.exists(str(ds / "garage_tour.navrec.partial"))               # final review I2: renamed
     monkeypatch.setenv("NAV_DATASETS", str(ds))
     res = loc_suite.run_loc(_layout(tmp_path), "twod_noisy", SITE, str(tmp_path / "w"))
     assert {r.id: r.result for r in res} == {i: "PASS" for i in IDS}, [(r.id, r.result, r.evidence) for r in res]
@@ -54,6 +58,22 @@ def test_l1loc_bad_dataset_is_an_env_error(tmp_path, monkeypatch):    # Review F
     with pytest.raises(EnvError) as e:
         loc_suite.run_loc(_layout(tmp_path), "twod_noisy", SITE, str(tmp_path / "w"))
     assert "no port scan" in str(e.value) and "garage_tour.navrec" in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("robot,site,named", [("twod_noisy", "sim_elsewhere", "sim_elsewhere"),
+                                              ("some_other_robot", SITE, "some_other_robot")])
+def test_l1loc_skips_a_dataset_recorded_for_another_site_or_robot(tmp_path, monkeypatch, robot, site, named):
+    # final review I3: the module's replay dataset was recorded in one world (site) with one robot's sensors; replayed
+    # on another site the module localizes those scans against the wrong map -- the loc.* checks are SKIP, with why
+    from navrec import Record, write_records
+    ds = tmp_path / "datasets"
+    ds.mkdir()
+    write_records(str(ds / "garage_tour.navrec"), {"ports": {"scan": "scan.sensor/v1"}, "robot": robot, "site": site},
+                  [Record(1.0, "scan", b"\0" * 44)])
+    monkeypatch.setenv("NAV_DATASETS", str(ds))
+    res = loc_suite.run_loc(_layout(tmp_path), "twod_noisy", SITE, str(tmp_path / "w"))
+    assert [r.id for r in res] == list(IDS) and {r.result for r in res} == {"SKIP"}, [(r.id, r.result) for r in res]
+    assert named in res[0].evidence and "garage_tour.navrec" in res[0].evidence, res[0].evidence
 
 
 def test_l1loc_missing_dataset_is_an_env_error(tmp_path, monkeypatch):
@@ -139,3 +159,15 @@ def test_the_recorder_records_the_replay_s_done(tmp_path):
                                     [{"t": 1.0, "pose": [0, 0, 0]}], str(tmp_path), REPO, str(tmp_path / "gen"))
     rec = {n["id"]: n for n in flow["nodes"]}["l1loc_rec"]
     assert rec["inputs"]["done"] == "replay/done"
+
+
+def test_l1loc_fills_the_module_s_placeholders_like_l2(tmp_path):     # P3: carto2d's @FLOW_MODE@, @MAP_<TYPE>@
+    from profile_lib.assemble import plan
+    from render import load_profiles
+    layout = _layout(tmp_path)
+    robot, site = load_profiles(layout, "twod_noisy", SITE)
+    loc = dict(plan(robot, layout, "nav").chosen)["localization"]
+    flow = loc_suite.l1loc_dataflow(layout, robot, site, loc, "/d.navrec", {"scan": "scan.sensor/v1"},
+                                    [{"t": 1.0, "pose": [0, 0, 0]}], str(tmp_path), REPO, str(tmp_path / "gen"))
+    env = {n["id"]: n for n in flow["nodes"]}["loc"]["env"]
+    assert env["LOC_FLOW"] == "nav" and env["LOC_ROBOT"] == robot["robot_id"], env

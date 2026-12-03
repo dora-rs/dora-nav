@@ -60,6 +60,7 @@ struct ScanSensorConfig {
   std::array<double, 3> mount{0, 0, 0};      // x, y (m), yaw (rad) in base_footprint
   int n = 720;
   double range_min = 0.15, range_max = 12.0, noise_sigma = 0.0;
+  double dropout = 0.0;                      // P3: a hit ray reads no return (+inf) with this probability, 0 <= p < 1
   int period_ticks = 2;
 };
 
@@ -117,7 +118,7 @@ struct SimConfig {
     std::vector<std::array<double, 2>> points;
     double dropout = 0;
   } self_points;
-  // scan_sensor (nav modules P2, optional): a 2D lidar in its own frame, scan.sensor/v1 (docs/SENSOR_CONTRACT.md), for
+  // scan_sensor (nav modules P2, optional; dropout P3): a 2D lidar in its own frame, scan.sensor/v1 (docs/SENSOR_CONTRACT.md), for
   // a localization module that runs in the loop. mount: x, y (m) and yaw (rad) of the sensor in base_footprint (the
   // profile's lidar2d instance); n rays over 360 deg from -pi, range_min / range_max (outside: +inf), Gaussian
   // range noise noise_sigma (own generator, seed pose_error.seed + 7), one scan every period_ticks ticks.
@@ -154,9 +155,9 @@ class Sim2D {
   double w() const { return w_; }
   nav_costmap::LaserScan scan(double t) const;
   // the scan_sensor ray-cast at the current pose: every ray at this one pose, so time_increment is 0 and stamp_mono is
-  // that instant for all of them (a consumer that undoes the motion within a revolution has nothing to undo);
-  // scan_time: the revolution's length (the scan period)
-  SensorScan scanSensor(double stamp_mono, double scan_time) const;
+  // that instant for all of them (a consumer that undoes the motion within a revolution has nothing to undo), and the
+  // sweep takes no time: scan_time 0 (SENSOR_CONTRACT: the sweep's duration; a consumer ends it at stamp + scan_time)
+  SensorScan scanSensor(double stamp_mono) const;
   int collisions() const { return collisions_; }
   double minClearance() const { return min_clearance_; }  // running minimum over all steps
   double clearance() const { return clearance_; }         // at the last step
