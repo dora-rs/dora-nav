@@ -413,4 +413,42 @@ Expected: 全过。
 
 ## 执行记录
 
-（执行时填写。）
+2026-12-02，Orin，原生执行（executing-plans），分支 `feature/nav-modules-p3`，从 `4646197` 开。账本在 `.superpowers/sdd/2026-12-02-nav-modules-p3/progress.md`（不进仓库），每一条决定都在那里。两个包在部署检出的独立克隆里改（`git clone --no-hardlinks`，不动部署检出）：`dora-nav-cartographer` 分支 `feature/sim-loop`，`tracer-mini-dora-node` 分支 `feature/sim-garage-carto`。
+
+| 任务 | 提交 | 测试 |
+|---|---|---|
+| 1 sim2d 的丢点（`robot_profile` 1.3） | `ad7e23f` | sim2d gtest、tools/profile 982 |
+| 2 `sim_tour` 停在终点朝向、报碰撞 | `bed3f59` | 20 |
+| 3 `make_sim_map` | `1b80d1b` | 9（含真跑 dora 的建图） |
+| 4 L1-loc 重定位、`loc.reconverges` | `343f0e3` | 81（含真跑 dora 的 L1-loc，9 项） |
+| 5 L2 在环先发起点位姿、等 trust | `cfeb467` | 131；`twod_noisy` L0–L2 80 PASS |
+| 6 两个包：carto 的 `replay:`、Tracer 的 `sim_garage_carto` | carto `2be2c46`、Tracer `f5e3458` | 包测试 111 passed、5 skipped |
+| 7 真跑验收、文档 | `85ccd27`、`10b9c20`、`b325f38`、`a603b20`、本提交；Tracer `d2ac43b`（`claims: 2`），carto `3cf60ff`（`verified`） | 见下 |
+
+**任务 7 真跑时找到并修掉的三个问题（都先有失败的测试）：**
+- **L1-loc 没填模块的占位符：** 第一次跑 carto2d 的 L1-loc 就停了（`CARTO_MODE: unknown placeholder @FLOW_MODE@`）。L1-loc 展开模块时只给了 `@GEN@`。现在 L2 和 L1-loc 共用 `assemble_sim.nav_subst`（`85ccd27`）。
+- **仿真建出的地图转了约 11 度：** `sim_tour` 从第一个节拍就开始走，carto2d 比 sim2d 晚 0.6 s 才开始建图，那时车已经在转向，地图的第一个节点不在起点，而地图的 T 是起点。L1-loc 的误差正好是真值绕起点转了 +11 度。现在 `sim_tour` 先停着，建图模块说 `TRACKING` 后再停 1 s 才走（没有状态输出的建图模块停 5 s，`10b9c20`）。修后精度从 p95 0.628 m、11.31° 到 0.019 m、0.47°。
+- **10 Hz 的扫描只出 5 Hz 的位姿，`nav/status` 13.2 Hz：** sim2d 的 `scan_sensor` 把所有射线放在 `stamp` 这一刻（`time_increment = 0`），`scan_time` 却填了周期 0.1 s。契约里 `scan_time` 是一圈的时长，carto2d 按 `stamp + scan_time` 算一圈的结束，所以每圈晚了一个周期，下一圈只要早到一点（定时器抖动），它的点就都早于上一圈的结束，被 Cartographer 的 range data collator 整圈丢掉（515 圈里 252 次 "Dropped N earlier points"）。同一个原因让 carto2d 的 trust 在 0 和 2（`waiting_odom`）之间来回跳，桥的 `nav/status` 每次变化都发，就超了 10 Hz。改的是 sim2d：`scan_time` 是 0（`b325f38`）。先试过改 carto2d（一圈结束取最后一条射线的时间，同 cartographer_ros），能修好丢圈，但 carto 的 `Engine.LocalizesAgainstSubmapsUnfinishedAtSave` 翻了：这个测试 10 s 内有没有约束取决于扫描的亚毫秒相位（扫了 8 个独立相位，2 个没有约束），只是旧代码碰巧落在过的那个相位上。所以 carto 包不改，这件事记给 carto 包。`S1.streams` 不用改上限，`sim_checks` 没动。
+
+**和计划不一样的地方：**
+- 夹具里的建图模块不加 `localization.state`：`localization.*` 端口属于定位角色（安全规则 1），它的 dora 测试走"没有就绪信号就停 5 s"的路径；等就绪的路径由单元测试和 carto2d 真建图覆盖。
+- `contracts/CHANGELOG.md` 里 `robot_profile` 1.3 的标题原来点了 Cartographer 的名字，改成中性的（核心里不出现这个名字）。
+- 两个包的 `verified` 记录放在任务 7，用真跑的结果写。
+- carto 克隆的 `build/` 原来是指向部署检出的符号链接，现在是自己的目录（`build/node` 在这里编，`build/prefix` 只读地链到部署检出的 Cartographer 库）。carto 的 C++ 在 P3 没改，和部署的 `dbbb521` 相同。
+
+**实际跑（任务 7）：**
+
+| 运行 | 结果 |
+|---|---|
+| `make_sim_map`（`tools/sim_garage_carto.sh`） | `current -> versions/20261203T024817Z`，6 个路点，碰撞 0，最小间隙 0.27 m；`sim_tour: start after 1.09 s (mapper ready, hold 1 s)`；地图包 5 个文件，`map.carto.yaml` 的 T 是 (-0.06, 0.015, 4.4) |
+| `make_dataset` | `tracer_mini_2d_sim_garage.navrec`，52 s 走完 |
+| `agilex_tracer_mini_2d` L0–L2（`sim_garage_carto`，三个包） | **80 PASS、0 FAIL、0 SKIP，level L2** |
+| 其中 L1-loc（9 项全 PASS） | 位姿 10.00 Hz、trust 10.14 Hz、state 2.10 Hz；0.39 s 收敛；精度 p95 0.007 m、0.26°（482 个位姿）；近、远两次初始位姿后 0.47 s、2.31 s 回来；扫描停后没有 trust 0 |
+| 其中 L2 在环 | `S.loc_in_loop`：P、P5 两个目标 SUCCEEDED，912 条 trust 里 866 条是 0，起点位姿后 2.74 s trust 到 0；`S.loc_accuracy`：p95 0.011 m、0.22°（908 个位姿）；`S1.streams` 全满足 |
+
+**整体复验（任务 7 第 3 步，单独跑，不并行）：**
+- 编译 rc 0，ctest 546/546；
+- pytest：tools/profile 985 passed、3 skipped（第一遍 1 个失败：`b325f38` 在 `SENSOR_CONTRACT.md` 里写了外部库的名字，`test_contract_docs` 抓到了，`a603b20` 改掉）；tools/conformance 加 sim_truth、apps/common 1303 passed、2 skipped；sim2d gtest 45；
+- `render_matrix compare`：树内、两个包都对 `90c80de` same；`core_boundary.py names` 0 FAIL；核心里搜这个名字，只剩规则自己的测试 `tools/profile/tests/test_contract_docs.py`；
+- `tracer_mini` L2 70 PASS，`ref_ackermann` L2 72 PASS（`sim_box_3p2x4p6`），Tracer 包（3D）L2 69 PASS，`twod_noisy` 重录数据集后 L0–L2 80 PASS，selftest 25/25；
+- 两个包（`DORA_NAV_CORE` 指向这个核心）：Tracer 112 passed、4 skipped（只剩要 vcan0 的 4 个；`sim_garage_carto` 的渲染测试有了地图，跑了）；carto 27 passed，C++ ctest 12/12。carto 的测试默认找的核心太旧（module_description 1.0），包现在要 1.1，会按版本拒绝，所以要设 `DORA_NAV_CORE`。

@@ -42,14 +42,21 @@ python3 tools/conformance/run.py scenario <场景文件> [--seeds N] [--ideal] [
 - **SKIP 不算通过。** 没有 `approved_by` 的例外按 FAIL 处理（`kit.exception.<检查编号>`）。有 `approved_by` 的例外把 FAIL 或 SKIP 变成 `EXEMPT`，算通过。
 - 检查编号、证明的内容和对应的契约条款：`docs/ROBOT_KIT.md` 的"期望的结果"。代码在 `conflib/`：`static_checks.py`、`chassis_checks.py`（判定）、`chassis_suite.py`（L1 的运行）、`sim_checks.py` 和 `sim_suite.py`（L2）、`live.py`（L4）、`scenario_suite.py`（场景）、`selftest.py`、`stop_signals.py`（清理期间推迟停止信号）。
 
-## 定位在环和 L1-loc（导航模块 P2）
+## 定位在环和 L1-loc（导航模块 P2、P3）
 
 - **L2：** 数据流按模块描述装配（`profile_lib/assemble_sim.py`，`conflib/sim_suite.l2_dataflow`）：
   - 定位模块有 `sim:` 就真的在环跑，没有就由 `sim_truth` 顶替（Tracer、Hunter 照旧，结果不变）；
+  - 在环时 S2 上电前先 `nav_ctl initialpose` 发场地的 `start_pose`，等 `nav_ctl status` 的定位 trust 变 0，最多 30 s
+    （`sim_suite.ready_localization`；`sim_marks.json` 的 `loc_ready_s`，没等到是 null）；
   - 在环时录 `<work>/loc_rec.navrec`，判 `S.loc_in_loop`、`S.loc_accuracy`。
   - 场景套件仍用手写的 `sim_dataflow`。
-- **L1-loc：** `conflib/loc_suite.py`，结果在 level 1，跟在底盘检查后面，工作目录 `<work>/l1loc/`。
+- **L1-loc：** `conflib/loc_suite.py`，结果在 level 1，跟在底盘检查后面，工作目录 `<work>/l1loc/`；数据集找不到在底盘
+  检查之前就报（退出码 2）。三次初始位姿（起点、近偏移、远偏移），9 项 `loc.*`，含 `loc.reconverges`。
 - **数据集：** `make_dataset.py` 在仿真里做，数据流 `conf-<robot_id>-dataset`。
+- **仿真建图：** `make_sim_map.py` 用档案的建图模块（描述要有 `sim:`）在仿真里建一个地图包，数据流
+  `conf-<robot_id>-simmap`，成功的条件是 `--out` 的 `current` 换成一个核对得过的新版本（`docs/NAV_MODULES.md`"仿真和回放"）。
+- **一圈：** 两个工具都用 `nodes/sim_tour.py` 开路点（`conflib/tour.py`），`--final-yaw-deg` 让它最后原地转到这个朝向；
+  一圈里 sim2d 报过碰撞就是环境错误（退出码 2），路点要离墙远一些。
 - **测试包：** `tests/fixtures/loc_noisy_pkg`（带噪真值的定位模块 `test_loc_noisy`、机器人 `twod_noisy`）。两条路都用它验证：
 
 ```
@@ -157,8 +164,9 @@ sudo ip link set up vcan0
 |---|---|
 | `run.py` | 入口 |
 | `new_kit.py` | 脚手架 |
+| `make_dataset.py`、`make_sim_map.py` | 在仿真里做 L1-loc 的数据集、用档案的建图模块建地图包（"定位在环和 L1-loc"） |
 | `conflib/` | 检查、运行、报告、自检、L4 |
-| `nodes/` | L1 用的 Dora 测试节点：`contract_probe.py`（代替安全门发指令并记录 `state`）、`state_monitor.py`；场景用的 `scenario_recorder.py`（只记录） |
+| `nodes/` | L1 用的 Dora 测试节点：`contract_probe.py`（代替安全门发指令并记录 `state`）、`state_monitor.py`；场景用的 `scenario_recorder.py`（只记录）；L1-loc 和仿真工具用的 `sim_tour.py`（开路点）、`loc_driver.py`（发初始位姿） |
 | `selftest/minimal_tracer_driver.py` | 自检的参考驱动，带 12 种可以打开的错误（`BAD=B1`…`B12`；`B12` 收到后退指令时向前开） |
 | `selftest/minimal_ackermann_driver.py`、`fake_ackermann_base.py`、`ackermann_can.py`、`ref_ackermann_default.json` | 阿克曼参考车 `robots/ref_ackermann` 的驱动、替身、协议和默认配置。**协议是自编的测试协议，不对应任何真实硬件**。驱动带 3 种可以打开的错误（`BAD=B13` 不限转向角、`B14` 倒车不限到 `max_reverse`、`B15` 收到 v = 0、w ≠ 0 时往前挪着转） |
 | `templates/mission_idle.json` | L2 里空闲的定位任务 |

@@ -389,3 +389,21 @@ L0 对模块的新增检查（编号用于报告）：
   - 模块对 `sim.*` 的输入是可选的，正常渲染里就不接线。例：测试模块的 `truth`。
   - 不是可选的（例：`sim_truth` 的 `pose`），这个模块就只能在仿真里跑：档案的 `pipeline` 选它是渲染错误，`kit.yaml` 的 `stack` 也不能写它。
 - **L1-loc 也用这一套：** 被测模块的节点由 `assemble_sim.expand_module` 按回放的端口表展开（`LOCALIZATION_CONTRACT.md`）。
+- **在环的定位模块先拿起点位姿（导航模块 P3）：** L2 在上电之前用 `nav_ctl initialpose` 发场地的 `start_pose`，等模块
+  trust 变 0，最多 30 s（`LOCALIZATION_CONTRACT.md`"一致性检查"）。`sim_truth` 不用，L2 也不发。
+- **在仿真里建图（导航模块 P3）：** `tools/conformance/make_sim_map.py --robot <车> --site <场地> [--package <包>]...
+  --out <地图目录> [--waypoints "x,y;..."] [--final-yaw-deg D]`。
+  - 场地是"世界"：sim2d 按它的 `map.grid_yaml` 合成扫描，从它的 `start_pose` 出发；场地的地图包不读（要建的那张图可以还不存在，
+    `assemble.sim2d_config`）。
+  - 建图模块是档案 mapping 流程选的那个（`assemble_sim.assemble_sim_mapping`），它的描述必须有 `sim:`，否则报
+    `… has no sim: -- it cannot map in the simulator`。输入接 sim2d 的端口，规则同上；`@MAP_OUT@` 是 `--out`，
+    `@MAP_ORIGIN@` 是场地的 `start_pose`，所以新地图的坐标系 T 把它放进场地坐标系。
+  - `sim_tour` 开路点（默认场地的 `test_goals` 再回起点），最后原地转到 `--final-yaw-deg`（默认起点朝向），地图的最后一个
+    节点就在起点，定位模块不给初始位姿时也从这里开始。撞过墙是环境错误。
+  - `sim_tour` 先停在起点（发零速度），等建图模块就绪再走：建图模块有 `localization.state` 输出时，等它第一次说 `TRACKING`，
+    再多停 1 s（`READY_HOLD_S`）；没有这个输出时，从第一个 `sim_state` 起停 5 s（`BLIND_HOLD_S`）。这样地图的第一个节点
+    也在起点：P3 里 carto2d 比 sim2d 晚 0.6 s 才开始建图，`sim_tour` 已经开始转向，地图整体转了约 11 度，而 T 仍是起点。
+    日志里有 `sim_tour: start after <秒> s (...)`。
+  - 然后停数据流，给建图模块 `--save-timeout`（默认 180 s）存图（它收到 Stop 才存）。只有 `<地图目录>/current` 换成了一个
+    新版本、并且这个版本过得了地图包的核对（manifest、sha256），才算成功；没写新版本、写了不完整的版本，都是退出码 2。
+  - 例：Tracer 包的 `sim_garage_carto`（`tools/sim_garage_carto.sh` 先建图、再录 L1-loc 的数据集）。
