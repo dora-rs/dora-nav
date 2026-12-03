@@ -627,8 +627,9 @@ TEST(Sim2DScanSensor, StampIsTheMonotonicClock) {   // Review Focus 5: absolute 
 // P2 final review: every ray is cast at one pose, so the scan says so (time_increment 0, stamp = that instant);
 // consumers that undo the motion within a revolution (per-ray times) then do not shear a simulated scan. The sweep's
 // duration (scan_time, SENSOR_CONTRACT) is 0 too, so a consumer that ends the sweep at stamp + scan_time ends it at the
-// cast instant: with the period there (P2), carto2d timed each scan a period late, and Cartographer's range data
-// collator dropped every scan that came a little under one period after the previous one (P3: 5 Hz poses from 10 Hz).
+// cast instant: with the period there (P2), carto2d timed each scan a period late and dropped every scan that came a
+// little under one period after the previous one (its points were earlier than that scan's end; P3: 5 Hz poses
+// from 10 Hz scans).
 TEST(Sim2DScanSensor, RaysShareTheCastInstant) {
   Sim2D s(sensorCfg(), twoWalls());
   s.step(0.0);
