@@ -1056,6 +1056,18 @@ def site_grid_yaml(robot, site, repo, pipeline=None):
     return resolve_site(site, _site_file(site), mods, "nav")["grid_yaml"]
 
 
+def sim2d_config(robot, site, layout, module, pipeline=None):
+    """gen/sim2d.json for `module` (a localization module in the nav flow, or the mapper of a simulated mapping run,
+    make_sim_map; nav modules P3) on `site` as the world: its map.grid_yaml and start_pose. Unlike assemble_configs the
+    site's map bundles are not resolved: the world of a mapping run need not have the map being made. The chassis
+    driver's config gives cmd_timeout_s, the profile's bindings sensor_xy, as in assemble_configs."""
+    layout = as_layout(layout)
+    p = plan(robot, layout, "nav", pipeline)
+    _, chassis_doc = _render_driver("chassis", robot["chassis"]["driver"], "chassis.driver", robot, site, layout)
+    return _render_sim2d(robot, site, chassis_doc, layout, _sim_bindings(p.bindings, [(None, module)]),
+                         (site.get("map") or {}).get("grid_yaml"), loc=module)
+
+
 def _sim_bindings(bindings, chosen):
     """The lidar slots sim2d's sensor_xy reads: the pipeline-wide binding, else the first chosen module's own (ORDER:
     the localization module first) -- a kind with several instances is bound per module only."""

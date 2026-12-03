@@ -19,6 +19,7 @@ from .bundles import placeholder, resolve_site
 from .modules import load_module, resolve_when
 from .render_dataflow import _site_file
 from .render_configs import sim_needs
+from .schema import ProfileError
 from .wiring import Port, collect_ports
 
 SimAssembly = namedtuple("SimAssembly", "nodes ports localization in_loop")
@@ -71,6 +72,31 @@ def _sim2d_node(core, gen, scan, odom):
     return {"id": "sim2d", "path": os.path.join(core, SIM2D_PATH), "args": os.path.join(gen, "sim2d.json"),
             "inputs": {"cmd_vel": "cmd_gate/cmd_vel", "tick": "dora/timer/millis/50"},
             "outputs": ["map_base", "scan", "sim_state"] + (["scan_sensor"] if scan else []) + (["odom"] if odom else [])}
+
+
+def assemble_sim_mapping(robot, site, layout, core, gen, map_dir):
+    """SimAssembly(nodes, ports, localization = the mapper's name, in_loop True) of a simulated mapping run
+    (make_sim_map, nav modules P3): sim2d on the site's world, driven by the conformance kit's sim_tour (its cmd_vel
+    input is "sim_tour/cmd_vel"; the caller adds that node), and the profile's mapper (plan's mapping flow) with its
+    inputs on sim2d's ports. The mapper's description must have sim:. The mapping starts at the site's start_pose,
+    which is also the map origin (@MAP_ORIGIN@), so the map's frame T puts the new map into the site's frame;
+    @MAP_OUT@ is map_dir, @FLOW_MODE@ mapping."""
+    p = plan(robot, layout, "mapping")
+    mapper = dict(p.chosen).get("mapper")
+    if mapper is None:
+        raise ProfileError("robots/%s/robot.yaml: the mapping flow has no mapper" % robot["robot"])
+    if not mapper.get("sim"):
+        raise ProfileError("%s: sim: the mapper %s has no sim: -- it cannot map in the simulator"
+                           % (mapper["_file"], mapper["module"]))
+    scan, odom = sim_needs(mapper)
+    ports = sim_ports(scan, odom)
+    sp = site["start_pose"]
+    subst = {"@ROBOT_ID@": robot["robot_id"], "@FLOW_MODE@": "mapping", "@MAP_OUT@": map_dir,
+             "@MAP_ORIGIN@": origin_text((sp["x"], sp["y"], sp["yaw_deg"]), "mapping")}
+    sim = _sim2d_node(core, gen, scan, odom)
+    sim["inputs"]["cmd_vel"] = "sim_tour/cmd_vel"
+    return SimAssembly([sim] + expand_module(layout, robot, mapper, ports, gen, "mapping", core, subst), ports,
+                       mapper["module"], True)
 
 
 def assemble_sim(robot, site, repo, core, gen, pipeline=None):
