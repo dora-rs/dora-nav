@@ -13,7 +13,8 @@ pose; it starts only once the mapper is ready (map_tour), so the map's first nod
 stops the dataflow with --save-timeout (default 180 s) of grace: the mapper saves on Stop (spec 12.1:
 the final optimization takes time). The run succeeds only when DIR/current then points at a NEW version that passes
 the bundle check (manifest, sha256; profile_lib/bundles.resolve_bundle). A tour that hit the world, did not finish
-within --seconds (default 300), or a mapper that wrote no new version: EnvError, exit 2. Needs a running dora
+within --seconds (default 300), or a mapper that wrote no new version: EnvError, exit 2; a version the failed run's
+mapper did write is kept, but DIR/current is put back to what it was. Needs a running dora
 coordinator and the built sim2d; dataflow conf-<robot_id>-simmap; never touches a car's dataflow."""
 import argparse
 import json
@@ -66,6 +67,21 @@ def _current(out):
     return os.readlink(link) if os.path.islink(link) else None
 
 
+def _put_back(out, before):
+    """<out>/current back to before (None: no current link), atomically like a mapper's own switch: a failed run's
+    version must not be the one consumers read (final review I2; the mapper saves on Stop, whatever the tour did)."""
+    link = os.path.join(out, "current")
+    if before is None:
+        if os.path.islink(link):
+            os.unlink(link)
+        return
+    tmp = link + ".put_back"
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    os.symlink(before, tmp)
+    os.replace(tmp, link)
+
+
 def main(argv=None):
     a = parse_args(argv)
     from profile_lib.assemble import plan, sim2d_config
@@ -109,18 +125,24 @@ def main(argv=None):
             done, collisions, clearance = wait_tour(os.path.join(logs, "log_sim_tour.jsonl"), a.seconds)
         finally:
             dora_util.stop(name, grace_s=a.save_timeout)    # the mapper saves on Stop
-        check_tour(done, collisions, clearance, "make_sim_map")
-        if not done:
-            raise EnvError("make_sim_map: the tour did not finish within %.0f s; %s holds a map of a partial tour at "
-                           "best" % (a.seconds, out))
         after = _current(out)
-        if after is None or after == before:
-            raise EnvError("make_sim_map: %s: the mapper wrote no new version (see %s)" % (out, logs))
-        rtype = (mapper.get("writes_maps") or [None])[0]
         try:
-            resolve_bundle(os.path.join(out, "current"), mapper["bundles"][rtype], "make_sim_map: %s" % out, rtype)
-        except ProfileError as e:
-            raise EnvError("make_sim_map: the new version is not a complete bundle: %s" % e)
+            check_tour(done, collisions, clearance, "make_sim_map")
+            if not done:
+                raise EnvError("make_sim_map: the tour did not finish within %.0f s" % a.seconds)
+            if after is None or after == before:
+                raise EnvError("make_sim_map: %s: the mapper wrote no new version (see %s)" % (out, logs))
+            rtype = (mapper.get("writes_maps") or [None])[0]
+            try:
+                resolve_bundle(os.path.join(out, "current"), mapper["bundles"][rtype], "make_sim_map: %s" % out, rtype)
+            except ProfileError as e:
+                raise EnvError("make_sim_map: the new version is not a complete bundle: %s" % e)
+        except EnvError as e:
+            if after is None or after == before:
+                raise
+            _put_back(out, before)
+            raise EnvError("%s; %s/current put back to %s (this run's %s is kept to look at)"
+                           % (e, out, before or "nothing", after))
         print("make_sim_map: %s/current -> %s (%d waypoints, collisions %d, min clearance %s m)"
               % (out, after, len(wps), collisions or 0, "%.2f" % clearance if clearance is not None else "?"))
         return 0

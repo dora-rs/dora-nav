@@ -38,7 +38,7 @@ def waypoints(site, text):
     return [(g["x"], g["y"]) for g in site.get("test_goals") or []] + [(sp["x"], sp["y"])]
 
 
-def dataset_flow(core, gen, out, wps, odom, final_yaw_deg=None):
+def dataset_flow(core, gen, out, wps, odom, final_yaw_deg=None, meta=None):
     rec_in = {"scan": "sim2d/scan_sensor", "truth": "sim2d/map_base"}
     types = {"scan": "scan.sensor/v1", "truth": "pose.map_base/v1"}
     if odom:
@@ -49,7 +49,8 @@ def dataset_flow(core, gen, out, wps, odom, final_yaw_deg=None):
          "outputs": ["map_base", "scan", "sim_state", "scan_sensor"] + (["odom"] if odom else [])},
         tour_node(wps, final_yaw_deg),
         {"id": "recorder", "path": os.path.join(HERE, "nodes", "recorder.py"),
-         "env": {"NAVREC_OUT": out, "NAVREC_TYPES": json.dumps(types)}, "inputs": rec_in}]}
+         "env": {"NAVREC_OUT": out, "NAVREC_TYPES": json.dumps(types), "NAVREC_META": json.dumps(meta or {})},
+         "inputs": rec_in}]}
 
 
 def parse_args(argv=None):
@@ -84,13 +85,16 @@ def main(argv=None):
             raise EnvError("%s: its localization module has no sim: {slots: [lidar2d]}: sim2d simulates no 2D lidar, "
                            "there is nothing to record" % a.robot)
         out = os.path.abspath(a.out)
+        partial = out + ".partial"       # recorded beside the dataset, renamed onto it only on success (final review I2)
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        if os.path.exists(out):
-            os.remove(out)
+        if os.path.exists(partial):
+            os.remove(partial)
         wps = waypoints(site, a.waypoints)
         yml = os.path.join(work, "dataset.yml")
         with open(yml, "w") as f:
-            yaml.safe_dump(dataset_flow(os.environ.get("DORA_NAV") or REPO, gen, out, wps, "odom" in sim, a.final_yaw_deg), f,
+            # the robot and the site the dataset belongs to: L1-loc replays it only for them (final review I3)
+            yaml.safe_dump(dataset_flow(os.environ.get("DORA_NAV") or REPO, gen, partial, wps, "odom" in sim,
+                                        a.final_yaw_deg, {"robot": a.robot, "site": a.site}), f,
                            sort_keys=False, default_flow_style=False)
         name = "conf-%s-dataset" % robot["robot_id"]
         uuid = dora_util.start(yml, name, work)
@@ -100,7 +104,11 @@ def main(argv=None):
             done, collisions, clearance = wait_tour(log, a.seconds)
         finally:
             dora_util.stop(name)
-        check_tour(done, collisions, clearance, "make_dataset")
+        try:
+            check_tour(done, collisions, clearance, "make_dataset")
+        except EnvError as e:
+            raise EnvError("%s; the recording is kept in %s, %s is unchanged" % (e, partial, out))
+        os.replace(partial, out)
         print("make_dataset: %s, %d waypoints, %s after %.0f s" % (out, len(wps), "toured" if done else "stopped",
                                                                    time.monotonic() - t0))
         return 0

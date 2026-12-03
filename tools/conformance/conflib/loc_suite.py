@@ -18,8 +18,8 @@ import time
 import yaml
 
 from conflib import dora_util
-from conflib.loc_checks import LIMITS, judge_loc, wrap
-from conflib.report import EnvError
+from conflib.loc_checks import LIMITS, LOC_IDS, judge_loc, wrap
+from conflib.report import CheckResult, EnvError
 
 CONF_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODES = os.path.join(CONF_DIR, "nodes")
@@ -66,7 +66,7 @@ def dataset_path(loc):
 
 
 def read_dataset(path):
-    """(records, {port: type}) of a navrec dataset with a scan port; EnvError naming what is wrong (Review Focus 3)."""
+    """(records, {port: type}, meta) of a navrec dataset with a scan port; EnvError naming what is wrong (Review Focus 3)."""
     from navrec import read_records
     try:
         meta, recs = read_records(path)
@@ -79,7 +79,20 @@ def read_dataset(path):
     for port, want in TYPES.items():
         if port in ports and ports[port] not in (None, want):
             raise EnvError("L1-loc: %s: port %s is %s, expected %s" % (path, port, ports[port], want))
-    return recs, {p: TYPES[p] for p in TYPES if p in ports}
+    return recs, {p: TYPES[p] for p in TYPES if p in ports}, meta
+
+
+def recorded_elsewhere(meta, robot, site, path):
+    """Why the dataset at path, recorded for another robot or site, is not replayed here, or None. make_dataset writes
+    the robot and the site into the meta (P3, final review I3): the scans are that world's, the module would localize
+    them against this site's map. A dataset without them (older, or another recorder's) is replayed as before."""
+    for key, here in (("site", site), ("robot", robot)):
+        there = meta.get(key)
+        if there is not None and there != here:
+            return ("%s was recorded for %s %s, this run is %s %s: L1-loc replays a dataset only for the robot and the "
+                    "site it was recorded for (make_dataset.py --robot %s --site %s makes one here)"
+                    % (path, key, there, key, here, robot, site))
+    return None
 
 
 DATASET_PORTS = {"sensor.lidar2d.scan": "scan", "chassis.odom": "odom", "sim.truth": "truth"}
@@ -205,7 +218,11 @@ def run_loc(repo, robot, site, work):
     path = check_dataset(layout, robot, site)
     if path is None:
         return []
-    recs, ports = read_dataset(path)
+    recs, ports, meta = read_dataset(path)
+    elsewhere = recorded_elsewhere(meta, robot, site, path)
+    if elsewhere:
+        return [CheckResult(i, 1, "L1-loc: the replay of module %s's dataset" % loc["module"], "SKIP", elsewhere)
+                for i in LOC_IDS]
     check_module_needs(loc, ports, path)
     wd = os.path.join(os.path.abspath(str(work)), "l1loc")
     os.makedirs(wd, exist_ok=True)

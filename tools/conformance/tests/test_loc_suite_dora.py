@@ -36,6 +36,10 @@ def test_l1loc_on_the_noisy_module_passes(tmp_path, monkeypatch):
     ds = tmp_path / "datasets"
     assert make_dataset.main(["--robot", "twod_noisy", "--site", SITE, "--package", FIX, "--workspace", str(tmp_path / "ws"),
                               "--out", str(ds / "garage_tour.navrec"), "--seconds", "20"]) == 0
+    from navrec import read_records
+    meta, _ = read_records(str(ds / "garage_tour.navrec"))
+    assert meta.get("robot") == "twod_noisy" and meta.get("site") == SITE, meta      # final review I3
+    assert not os.path.exists(str(ds / "garage_tour.navrec.partial"))               # final review I2: renamed
     monkeypatch.setenv("NAV_DATASETS", str(ds))
     res = loc_suite.run_loc(_layout(tmp_path), "twod_noisy", SITE, str(tmp_path / "w"))
     assert {r.id: r.result for r in res} == {i: "PASS" for i in IDS}, [(r.id, r.result, r.evidence) for r in res]
@@ -54,6 +58,22 @@ def test_l1loc_bad_dataset_is_an_env_error(tmp_path, monkeypatch):    # Review F
     with pytest.raises(EnvError) as e:
         loc_suite.run_loc(_layout(tmp_path), "twod_noisy", SITE, str(tmp_path / "w"))
     assert "no port scan" in str(e.value) and "garage_tour.navrec" in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("robot,site,named", [("twod_noisy", "sim_elsewhere", "sim_elsewhere"),
+                                              ("some_other_robot", SITE, "some_other_robot")])
+def test_l1loc_skips_a_dataset_recorded_for_another_site_or_robot(tmp_path, monkeypatch, robot, site, named):
+    # final review I3: the module's replay dataset was recorded in one world (site) with one robot's sensors; replayed
+    # on another site the module localizes those scans against the wrong map -- the loc.* checks are SKIP, with why
+    from navrec import Record, write_records
+    ds = tmp_path / "datasets"
+    ds.mkdir()
+    write_records(str(ds / "garage_tour.navrec"), {"ports": {"scan": "scan.sensor/v1"}, "robot": robot, "site": site},
+                  [Record(1.0, "scan", b"\0" * 44)])
+    monkeypatch.setenv("NAV_DATASETS", str(ds))
+    res = loc_suite.run_loc(_layout(tmp_path), "twod_noisy", SITE, str(tmp_path / "w"))
+    assert [r.id for r in res] == list(IDS) and {r.result for r in res} == {"SKIP"}, [(r.id, r.result) for r in res]
+    assert named in res[0].evidence and "garage_tour.navrec" in res[0].evidence, res[0].evidence
 
 
 def test_l1loc_missing_dataset_is_an_env_error(tmp_path, monkeypatch):

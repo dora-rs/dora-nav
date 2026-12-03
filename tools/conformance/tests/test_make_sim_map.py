@@ -72,3 +72,20 @@ def test_make_sim_map_holds_the_tour_for_a_mapper_without_state(tmp_path):
     logs = [os.path.join(dp, f) for dp, _, fs in os.walk(str(tmp_path / "ws")) for f in fs if f == "log_sim_tour.jsonl"]
     text = open(logs[0]).read()
     assert "sim_tour: start after" in text and "no ready input, hold 5 s" in text, text
+
+
+def _run_short(pkg, ws, out):     # stops before the tour can start (BLIND_HOLD_S 5 s): "did not finish"
+    return make_sim_map.main(["--robot", "twod_noisy", "--site", "garage_20261121", "--package", pkg, "--workspace", ws,
+                              "--out", out, "--waypoints", "0.4,0.0", "--seconds", "3", "--save-timeout", "20"])
+
+
+def test_a_failed_map_run_leaves_current_as_it_was(tmp_path):     # final review I2
+    out, ws = str(tmp_path / "maps" / "sim_test"), str(tmp_path / "ws")
+    assert _run(FIX, ws, out) == 0
+    before = os.readlink(os.path.join(out, "current"))
+    assert _run_short(FIX, ws, out) == 2
+    assert os.readlink(os.path.join(out, "current")) == before        # the mapper saved on Stop; put back
+    assert len(os.listdir(os.path.join(out, "versions"))) == 2        # the failed run's version is kept to look at
+    fresh = str(tmp_path / "maps" / "sim_fresh")
+    assert _run_short(FIX, str(tmp_path / "ws2"), fresh) == 2
+    assert not os.path.lexists(os.path.join(fresh, "current"))         # no map before: none after a failed run
