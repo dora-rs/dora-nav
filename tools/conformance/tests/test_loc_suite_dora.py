@@ -14,7 +14,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 FIX = os.path.join(HERE, "fixtures", "loc_noisy_pkg")
 SITE = "garage_20261121"
 IDS = ("loc.pose_rate", "loc.trust_rate", "loc.state_rate", "loc.formats", "loc.converges", "loc.accuracy",
-       "loc.initialpose", "loc.lost")
+       "loc.initialpose", "loc.reconverges", "loc.lost")
 
 
 def _layout(tmp_path):

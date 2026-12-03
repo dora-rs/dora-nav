@@ -6,8 +6,9 @@ The module runs only when its description has replay: {dataset: <file>}: the fil
 scan (scan.sensor/v1), optionally odom (odom.wheel/v2) and truth (pose.map_base/v1); make_dataset.py makes one in the
 simulator. The dataflow conf-<robot_id>-l1loc: replay (the recording, live stamps), the module (assemble_sim.
 expand_module: sensor.lidar2d.scan, chassis.odom, sim.truth from the replay, task.initialpose from loc_driver),
-loc_driver (an initial pose 0.5 s into the data and one at its middle, each the truth there, or the site's start pose
-without truth) and a recorder of everything the judgement needs (<work>/l1loc/l1loc_rec.navrec). A missing or wrong
+loc_driver (three initial poses, driver_plan: the truth 0.5 s into the data, then at 1/3 and 2/3 of it the truth
+plus LIMITS reloc_near / reloc_far -- a wrong guess the module must relocalize from (nav modules P3); the site's start
+pose instead of the truth without one) and a recorder of everything the judgement needs (<work>/l1loc/l1loc_rec.navrec). A missing or wrong
 dataset is an EnvError (exit 2), not a FAIL."""
 import json
 import math
@@ -17,7 +18,7 @@ import time
 import yaml
 
 from conflib import dora_util
-from conflib.loc_checks import judge_loc
+from conflib.loc_checks import LIMITS, judge_loc, wrap
 from conflib.report import EnvError
 
 CONF_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -108,9 +109,12 @@ def _pose_of(rec):
     return [m["pose"]["position"]["x"], m["pose"]["position"]["y"], 2 * math.atan2(q["z"], q["w"])]
 
 
-def driver_plan(recs, site):
-    """The two initial poses (times after loc_driver's start = the replay's start + DELAY_S): 0.5 s into the data and
-    at its middle, each the recorded truth there (the site's start pose without truth)."""
+def driver_plan(recs, site, limits=None):
+    """The three initial poses [{"t", "pose", "kind"}] (t after loc_driver's start = the replay's start + DELAY_S):
+    "start" 0.5 s into the data, the recorded truth there; "near" at 1/3 and "far" at 2/3 of the data, the truth there
+    plus limits reloc_near / reloc_far ((dx m, dy m, dyaw deg) in the site's frame). Without truth the site's start
+    pose stands in for it."""
+    lim = dict(LIMITS, **(limits or {}))
     t0, t1 = recs[0].t, recs[-1].t
     truth = [r for r in recs if r.name == "truth"]
 
@@ -119,8 +123,13 @@ def driver_plan(recs, site):
             sp = site["start_pose"]
             return [sp["x"], sp["y"], math.radians(sp["yaw_deg"])]
         return _pose_of(min(truth, key=lambda r: abs(r.t - t)))
-    a, b = t0 + 0.5, (t0 + t1) / 2
-    return [{"t": DELAY_S + (a - t0), "pose": pose_near(a)}, {"t": DELAY_S + (b - t0), "pose": pose_near(b)}]
+
+    def off(pose, d):
+        return [pose[0] + d[0], pose[1] + d[1], wrap(pose[2] + math.radians(d[2]))]
+    a, b, c = t0 + 0.5, t0 + (t1 - t0) / 3, t0 + 2 * (t1 - t0) / 3
+    return [{"t": DELAY_S + (a - t0), "pose": pose_near(a), "kind": "start"},
+            {"t": DELAY_S + (b - t0), "pose": off(pose_near(b), lim["reloc_near"]), "kind": "near"},
+            {"t": DELAY_S + (c - t0), "pose": off(pose_near(c), lim["reloc_far"]), "kind": "far"}]
 
 
 def l1loc_dataflow(layout, robot, site, loc, dataset, ports, plan, work, core, gen):
@@ -166,21 +175,36 @@ def judge_recording(path):
     return judge_loc(outs, truth, plan, (scans[0], scans[-1]))
 
 
-def run_loc(repo, robot, site, work):
-    """The loc.* results (level 1) of the robot's localization module, [] when its description has no replay:."""
+def _module(repo, robot, site):
+    """(layout, robot dict, site dict, the localization module of the nav flow or None)."""
     from profile_lib.assemble import plan as make_plan
     from profile_lib.layout import as_layout
     from render import load_profiles
-    from conflib.sim_suite import _profile
     layout = as_layout(repo)
     robot_d, site_d = load_profiles(layout, robot, site)
-    loc = dict(make_plan(robot_d, layout, "nav").chosen).get("localization")
+    return layout, robot_d, site_d, dict(make_plan(robot_d, layout, "nav").chosen).get("localization")
+
+
+def check_dataset(repo, robot, site):
+    """The dataset of the robot's localization module (None when it has no replay:); EnvError when it is not there
+    (run.run_level1 asks before the chassis suite runs; P2 minor 13)."""
+    loc = _module(repo, robot, site)[3]
     if loc is None or not loc.get("replay"):
-        return []
+        return None
     path, places = dataset_path(loc)
     if path is None:
         raise EnvError("L1-loc: the dataset %s of module %s is not there (looked in %s); make one with "
                        "tools/conformance/make_dataset.py" % (loc["replay"].get("dataset"), loc["module"], ", ".join(places)))
+    return path
+
+
+def run_loc(repo, robot, site, work):
+    """The loc.* results (level 1) of the robot's localization module, [] when its description has no replay:."""
+    from conflib.sim_suite import _profile
+    layout, robot_d, site_d, loc = _module(repo, robot, site)
+    path = check_dataset(layout, robot, site)
+    if path is None:
+        return []
     recs, ports = read_dataset(path)
     check_module_needs(loc, ports, path)
     wd = os.path.join(os.path.abspath(str(work)), "l1loc")

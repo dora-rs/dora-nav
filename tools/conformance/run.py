@@ -60,8 +60,10 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 # (chassis_suite / sim_suite: environment problems are EnvError, exit 2).
 def run_level1(repo, robot, site, work):
     """L1: the chassis contract on the double (chassis_suite), then L1-loc when the localization module has replay:
-    (loc_suite; nav modules P2)."""
-    from conflib.loc_suite import run_loc
+    (loc_suite; nav modules P2). A missing dataset is found before the chassis suite runs (check_dataset; nav modules
+    P3)."""
+    from conflib.loc_suite import check_dataset, run_loc
+    check_dataset(repo, robot, site)
     return run_chassis(repo, robot, site, work) + run_loc(repo, robot, site, work)
 
 

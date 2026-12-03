@@ -89,7 +89,10 @@ def judge_loc_in_loop(goal_results, trust_statuses, level=2):
 
 STATES = ("WAIT_DATA", "RELOCALIZING", "CONVERGING", "TRACKING", "FAILED")
 LIMITS = {"pose_hz": 5.0, "pose_gap_s": 0.3, "trust_hz": 5.0, "trust_gap_s": 0.3, "state_hz": 1.0, "state_gap_s": 1.0,
-          "converge_s": 10.0, "initialpose_s": 5.0, "lost_s": 1.0, "xy_m": XY_M, "yaw_deg": YAW_DEG}
+          "converge_s": 10.0, "initialpose_s": 5.0, "lost_s": 1.0, "xy_m": XY_M, "yaw_deg": YAW_DEG,
+          # the later initial poses of L1-loc (nav modules P3, spec 12.1): (dx m, dy m, dyaw deg) added to the truth
+          # in the site's frame -- the module must relocalize from a wrong guess back to the truth
+          "reloc_near": (0.15, -0.15, 5.0), "reloc_far": (0.7, 0.7, -15.0)}
 
 
 def _num(v):
@@ -129,11 +132,15 @@ def _rate(cid, times, first, last, hz, max_gap, what, level):
                        "%.2f Hz over %.1f s, largest gap %.3f s" % (rate, times[-1] - times[0], max(gaps)))
 
 
+def _yaw(m):
+    return 2 * math.atan2(m["pose"]["orientation"]["z"], m["pose"]["orientation"]["w"])
+
+
 def judge_loc(recs, truth, plan, scans, limits=None, level=1):
-    """The eight loc.* results of an L1-loc run. recs: [(t, output, raw bytes)] of the module's pose / trust / state
+    """The nine loc.* results of an L1-loc run. recs: [(t, output, raw bytes)] of the module's pose / trust / state
     (the recorder's receive clock); truth: [(t, x, y, yaw)] on the same clock ([] when the data has none: loc.accuracy
-    SKIP); plan: the initialpose send times (the first starts loc.converges, the second loc.initialpose); scans:
-    (first, last) receive time of the replayed scans."""
+    and loc.reconverges SKIP); plan: the initialpose send times (the first starts loc.converges, each later one is
+    judged by loc.initialpose and loc.reconverges); scans: (first, last) receive time of the replayed scans."""
     lim = dict(LIMITS, **(limits or {}))
     first, last = scans
     msgs, bad = {"pose": [], "trust": [], "state": []}, []
@@ -166,23 +173,30 @@ def judge_loc(recs, truth, plan, scans, limits=None, level=1):
                            "after %.2f s" % (ok_t - p1) if ok_t is not None else "never trusted and TRACKING"))
     if truth:
         tracked = [(t, m) for t, m in msgs["pose"] if state_at(t) == "TRACKING"]
-        poses = [(t, m["pose"]["position"]["x"], m["pose"]["position"]["y"],
-                  2 * math.atan2(m["pose"]["orientation"]["z"], m["pose"]["orientation"]["w"])) for t, m in tracked]
+        poses = [(t, m["pose"]["position"]["x"], m["pose"]["position"]["y"], _yaw(m)) for t, m in tracked]
         out.append(judge_loc_accuracy(pose_errors(poses, truth), lim["xy_m"], lim["yaw_deg"], "loc.accuracy", level))
     else:
         out.append(CheckResult("loc.accuracy", level, "accuracy against the truth", "SKIP",
                                "the dataset has no truth (a recording from a real robot)"))
-    if len(plan) >= 2:
-        p2 = plan[1]
-        hit = next((t for t, s in states if p2 <= t <= p2 + lim["initialpose_s"] and s in ("RELOCALIZING", "CONVERGING")),
-                   None)
-        out.append(CheckResult("loc.initialpose", level, "RELOCALIZING or CONVERGING within %g s of a new initial pose"
-                               % lim["initialpose_s"], "PASS" if hit is not None else "FAIL",
-                               "after %.2f s" % (hit - p2) if hit is not None else "no such state within %g s"
-                               % lim["initialpose_s"]))
+    def reacts(p):      # the first RELOCALIZING / CONVERGING within initialpose_s of the initial pose sent at p
+        return next((t for t, s in states if p <= t <= p + lim["initialpose_s"] and s in ("RELOCALIZING", "CONVERGING")),
+                    None)
+
+    def label(k, p):    # initial pose k (1-based) at its time after the first scan
+        return "%d at %.2f s" % (k, p - first)
+
+    later = list(enumerate(plan, 1))[1:]
+    clause = "RELOCALIZING or CONVERGING within %g s of each later initial pose" % lim["initialpose_s"]
+    if later:
+        hits = [(k, p, reacts(p)) for k, p in later]
+        miss = [(k, p) for k, p, h in hits if h is None]
+        out.append(CheckResult("loc.initialpose", level, clause, "FAIL" if miss else "PASS",
+                               "; ".join("initial pose %s: no such state within %g s" % (label(k, p), lim["initialpose_s"])
+                                         for k, p in miss) if miss else
+                               "; ".join("initial pose %s: after %.2f s" % (label(k, p), h - p) for k, p, h in hits)))
     else:
-        out.append(CheckResult("loc.initialpose", level, "RELOCALIZING or CONVERGING after a new initial pose", "FAIL",
-                               "no second initial pose was sent"))
+        out.append(CheckResult("loc.initialpose", level, clause, "FAIL", "no second initial pose was sent"))
+    out.append(_reconverges(msgs, truth, later, reacts, label, state_at, lim, level))
     late = [t for t, m in msgs["trust"] if t > last + lim["lost_s"] and m["status"] == 0]
     out.append(CheckResult("loc.lost", level, "no trust 0 later than %g s after the scans stop" % lim["lost_s"],
                            "FAIL" if late else "PASS",
@@ -190,3 +204,37 @@ def judge_loc(recs, truth, plan, scans, limits=None, level=1):
                            "%d trust message(s) after the last scan, none 0 after %g s"
                            % (sum(t > last for t, _ in msgs["trust"]), lim["lost_s"])))
     return out
+
+
+def _reconverges(msgs, truth, later, reacts, label, state_at, lim, level):
+    """loc.reconverges: after each later initial pose p (a wrong guess, LIMITS reloc_near / reloc_far), from the module's
+    first RELOCALIZING / CONVERGING (else p) to p + converge_s, a pose while TRACKING, with the latest trust 0, within
+    xy_m and yaw_deg of the truth (pose_errors). A TRACKING pose before the module reacted does not count: it may be
+    the old estimate."""
+    clause = ("back to the truth (<= %.2f m, %.1f deg), TRACKING with trust 0, within %g s of each later initial pose"
+              % (lim["xy_m"], lim["yaw_deg"], lim["converge_s"]))
+    if not truth:
+        return CheckResult("loc.reconverges", level, clause, "SKIP",
+                           "the dataset has no truth (a recording from a real robot)")
+    if not later:
+        return CheckResult("loc.reconverges", level, clause, "FAIL", "no second initial pose was sent")
+    trust_t = [t for t, _ in msgs["trust"]]
+
+    def trusted(t):
+        i = bisect.bisect_right(trust_t, t + 1e-9)
+        return i > 0 and msgs["trust"][i - 1][1]["status"] == 0
+
+    parts, ok = [], True
+    for k, p in later:
+        s = reacts(p)
+        s = p if s is None else s
+        cands = [(t, m["pose"]["position"]["x"], m["pose"]["position"]["y"], _yaw(m)) for t, m in msgs["pose"]
+                 if s <= t <= p + lim["converge_s"] and state_at(t) == "TRACKING" and trusted(t)]
+        back = next((t for t, exy, eyaw in pose_errors(cands, truth)
+                     if exy <= lim["xy_m"] and math.degrees(eyaw) <= lim["yaw_deg"]), None)
+        if back is None:
+            ok = False
+            parts.append("initial pose %s: not back within %g s" % (label(k, p), lim["converge_s"]))
+        else:
+            parts.append("initial pose %s: back in %.2f s" % (label(k, p), back - p))
+    return CheckResult("loc.reconverges", level, clause, "PASS" if ok else "FAIL", "; ".join(parts))

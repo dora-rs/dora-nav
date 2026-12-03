@@ -85,7 +85,7 @@ def _by(results):
 def test_l1loc_all_pass_on_a_healthy_module():
     r = _by(judge_loc(_healthy(reloc_at=10.5), TRUTH20, PLAN, (0.0, 20.0)))
     assert r == {k: "PASS" for k in ("loc.pose_rate", "loc.trust_rate", "loc.state_rate", "loc.formats", "loc.converges",
-                                     "loc.accuracy", "loc.initialpose", "loc.lost")}
+                                     "loc.accuracy", "loc.initialpose", "loc.reconverges", "loc.lost")}
 
 
 def test_rates_pass_at_10hz_and_fail_with_a_0_4s_gap():
@@ -143,3 +143,88 @@ def test_latency_beyond_the_contract_still_counts():
     truth = _turning_truth()
     late = [(t + 0.3, x, y, a) for t, x, y, a in truth[:-8]]                    # 0.3 s late: 0.06 rad = 3.4 deg off
     assert judge_loc_accuracy(pose_errors(late, truth), check_id="S.loc_accuracy", level=2).result == "FAIL"
+
+
+# --- nav modules P3: relocalization (spec 12.1: three initial poses, a near and a far one, each back to the truth) ---
+
+from collections import namedtuple  # noqa: E402
+
+from conflib.loc_checks import LIMITS  # noqa: E402
+
+PLAN3 = [1.0, 7.0, 14.0]
+
+
+def _reloc(plan=PLAN3, react=0.3, back=1.5, lost_after=None, stale=0.0, t1=20.0, no_react=()):
+    """A module at 10 Hz on TRUTH20: TRACKING from 2.0; after each later initial pose p: still TRACKING (correct) until
+    p + react, RELOCALIZING until p + back, then TRACKING with the right pose -- except after lost_after, where it
+    goes on TRACKING 1 m off; and no RELOCALIZING at all after the poses in no_react."""
+    out, t = [], 0.0
+    while t <= t1 + 1e-9:
+        st, x = ("TRACKING" if t >= 2.0 else "CONVERGING"), 0.1 * t
+        for p in plan[1:]:
+            if p in no_react:
+                continue
+            if p + react <= t < p + back:
+                st = "RELOCALIZING"
+            if lost_after is not None and p == lost_after and t >= p + back:
+                x += 1.0
+        out += [_rec(t, "pose", _pose(x)), _rec(t, "trust", {"timestamp": t, "status": 0 if st == "TRACKING" else 2,
+                                                             "reason": "r"}),
+                _rec(t, "state", {"timestamp": t, "state": st, "reason": "r"})]
+        t = round(t + 0.1, 6)
+    return out
+
+
+def test_reconverges_after_each_later_initial_pose():
+    res = {x.id: x for x in judge_loc(_reloc(), TRUTH20, PLAN3, (0.0, 20.0))}
+    assert res["loc.reconverges"].result == "PASS", res["loc.reconverges"].evidence
+    assert "2 at 7.00 s" in res["loc.reconverges"].evidence and "3 at 14.00 s" in res["loc.reconverges"].evidence
+
+
+def test_a_module_lost_after_the_far_pose_fails_reconverges():   # Review Focus 4
+    res = {x.id: x for x in judge_loc(_reloc(lost_after=14.0), TRUTH20, PLAN3, (0.0, 20.0))}
+    ev = res["loc.reconverges"].evidence
+    assert res["loc.reconverges"].result == "FAIL" and "3 at 14.00 s" in ev and "not back within 10 s" in ev, ev
+    assert res["loc.pose_rate"].result == "PASS"                   # the other checks are still computed
+
+
+def test_tracking_before_the_module_reacts_does_not_count():
+    res = {x.id: x for x in judge_loc(_reloc(react=0.3, back=2.0), TRUTH20, PLAN3, (0.0, 20.0))}
+    assert "back in 2.00 s" in res["loc.reconverges"].evidence, res["loc.reconverges"].evidence
+
+
+def test_initialpose_checks_every_later_pose():
+    assert _by(judge_loc(_reloc(no_react=(14.0,)), TRUTH20, PLAN3, (0.0, 20.0)))["loc.initialpose"] == "FAIL"
+    assert _by(judge_loc(_reloc(), TRUTH20, PLAN3, (0.0, 20.0)))["loc.initialpose"] == "PASS"
+
+
+def test_no_truth_skips_reconverges():
+    assert _by(judge_loc(_reloc(), [], PLAN3, (0.0, 20.0)))["loc.reconverges"] == "SKIP"
+
+
+def test_judge_loc_gives_nine_results():
+    assert [x.id for x in judge_loc(_reloc(), TRUTH20, PLAN3, (0.0, 20.0))] == [
+        "loc.pose_rate", "loc.trust_rate", "loc.state_rate", "loc.formats", "loc.converges", "loc.accuracy",
+        "loc.initialpose", "loc.reconverges", "loc.lost"]
+
+
+Rec = namedtuple("Rec", "t name data")
+
+
+def _truth_rec(t, x, y, yaw):
+    q = {"x": 0.0, "y": 0.0, "z": math.sin(yaw / 2), "w": math.cos(yaw / 2)}
+    return Rec(t, "truth", json.dumps({"header": {"timestamp": t}, "pose": {"position": {"x": x, "y": y, "z": 0.0},
+                                                                             "orientation": q}}).encode())
+
+
+def test_driver_plan_has_the_start_a_near_and_a_far_pose():
+    from conflib.loc_suite import DELAY_S, driver_plan
+    recs = [_truth_rec(100.0 + 0.5 * i, 0.1 * i, 0.0, 0.0) for i in range(0, 61)]     # 30 s of data
+    plan = driver_plan(recs, {"start_pose": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0}})
+    assert [p["kind"] for p in plan] == ["start", "near", "far"]
+    assert [round(p["t"], 3) for p in plan] == [DELAY_S + 0.5, DELAY_S + 10.0, DELAY_S + 20.0]
+    nx, ny, nyaw = LIMITS["reloc_near"]
+    fx, fy, fyaw = LIMITS["reloc_far"]
+    assert plan[1]["pose"] == pytest.approx([2.0 + nx, 0.0 + ny, math.radians(nyaw)])
+    assert plan[2]["pose"] == pytest.approx([4.0 + fx, 0.0 + fy, math.radians(fyaw)])
+    assert LIMITS["reloc_near"] == (0.15, -0.15, 5.0) and LIMITS["reloc_far"] == (0.7, 0.7, -15.0)
