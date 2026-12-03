@@ -109,7 +109,7 @@ bool loadSimConfig(const std::string& path, SimConfig& c, std::string& err) {
     }
     if (j.contains("scan_sensor")) {
       const auto& a = j["scan_sensor"];
-      if (!known(a, "scan_sensor", {"mount", "n", "range_min", "range_max", "noise_sigma", "period_ticks"})) return false;
+      if (!known(a, "scan_sensor", {"mount", "n", "range_min", "range_max", "noise_sigma", "dropout", "period_ticks"})) return false;
       if (!a.contains("mount") || !a["mount"].is_array() || a["mount"].size() != 3) {
         err = path + ": scan_sensor.mount: expected [x, y, yaw_deg]"; return false;
       }
@@ -118,8 +118,11 @@ bool loadSimConfig(const std::string& path, SimConfig& c, std::string& err) {
       o.mount = {a["mount"].at(0).get<double>(), a["mount"].at(1).get<double>(), a["mount"].at(2).get<double>() * kDeg};
       o.n = a.value("n", o.n); o.range_min = a.value("range_min", o.range_min); o.range_max = a.value("range_max", o.range_max);
       o.noise_sigma = a.value("noise_sigma", o.noise_sigma); o.period_ticks = a.value("period_ticks", o.period_ticks);
-      if (!(o.n >= 1 && o.range_min >= 0 && o.range_min < o.range_max && o.noise_sigma >= 0 && o.period_ticks >= 1)) {
-        err = path + ": scan_sensor: needs n >= 1, 0 <= range_min < range_max, noise_sigma >= 0, period_ticks >= 1";
+      o.dropout = a.value("dropout", o.dropout);
+      if (!(o.n >= 1 && o.range_min >= 0 && o.range_min < o.range_max && o.noise_sigma >= 0 && o.period_ticks >= 1 &&
+            o.dropout >= 0 && o.dropout < 1)) {
+        err = path + ": scan_sensor: needs n >= 1, 0 <= range_min < range_max, noise_sigma >= 0, period_ticks >= 1, "
+              "0 <= dropout < 1";
         return false;
       }
     }
@@ -360,13 +363,16 @@ SensorScan Sim2D::scanSensor(double stamp_mono, double scan_time) const {
   out.range_min = static_cast<float>(m.range_min); out.range_max = static_cast<float>(m.range_max);
   out.ranges.assign(static_cast<size_t>(m.n), std::numeric_limits<float>::infinity());
   std::normal_distribution<double> noise(0.0, m.noise_sigma > 0 ? m.noise_sigma : 1.0);
+  std::uniform_real_distribution<double> u01(0.0, 1.0);
   for (int i = 0; i < m.n; ++i) {
     const double a = pose_.yaw + m.mount[2] - M_PI + i * inc, dx = std::cos(a), dy = std::sin(a);
     for (double d = 0.0; d <= m.range_max; d += r / 2) {
       const double wx = sx + d * dx, wy = sy + d * dy;
       if (!worldCell(static_cast<int>(std::floor((wx - grid_.origin_x) / r)), static_cast<int>(std::floor((wy - grid_.origin_y) / r)))) continue;
       const double range = m.noise_sigma > 0 ? d + noise(sensor_rng_) : d;
-      if (range >= m.range_min && range <= m.range_max) out.ranges[static_cast<size_t>(i)] = static_cast<float>(range);
+      // the noise is drawn first, the dropout after it: with dropout 0 the scan is the one without the key, bit for bit
+      const bool dropped = m.dropout > 0 && u01(sensor_rng_) < m.dropout;
+      if (!dropped && range >= m.range_min && range <= m.range_max) out.ranges[static_cast<size_t>(i)] = static_cast<float>(range);
       break;
     }
   }

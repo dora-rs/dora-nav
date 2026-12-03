@@ -634,3 +634,46 @@ TEST(Sim2DScanSensor, RaysShareTheCastInstant) {
   EXPECT_DOUBLE_EQ(sc.scan_time, 0.1);
   EXPECT_FLOAT_EQ(sc.time_increment, 0.0f);
 }
+
+// --- nav modules P3: scan dropout (spec 15: the simulated scan must not be ideal) ---
+TEST(Sim2DScanSensor, DropoutBlanksAboutThatFractionOfTheHits) {
+  auto cfg = sensorCfg(); cfg.scan_sensor.dropout = 0.25;
+  Sim2D s(cfg, twoWalls()); s.step(0.0);
+  Sim2D ideal(sensorCfg(), twoWalls()); ideal.step(0.0);
+  const auto a = s.scanSensor(1.0, 0.1), b = ideal.scanSensor(1.0, 0.1);
+  int hits = 0, blanked = 0;
+  for (size_t i = 0; i < b.ranges.size(); ++i) {
+    if (!std::isfinite(b.ranges[i])) continue;
+    ++hits; blanked += std::isinf(a.ranges[i]) ? 1 : 0;
+  }
+  ASSERT_GT(hits, 100);
+  EXPECT_NEAR(double(blanked) / hits, 0.25, 0.07);
+}
+
+TEST(Sim2DScanSensor, NoDropoutIsTheIdealScanBitForBit) {
+  auto cfg = sensorCfg(); cfg.scan_sensor.noise_sigma = 0.02; cfg.scan_sensor.dropout = 0.0;
+  auto ref = sensorCfg(); ref.scan_sensor.noise_sigma = 0.02;
+  Sim2D a(cfg, twoWalls()), b(ref, twoWalls()); a.step(0.0); b.step(0.0);
+  for (int k = 0; k < 3; ++k) {
+    const auto x = a.scanSensor(1.0, 0.1), y = b.scanSensor(1.0, 0.1);
+    ASSERT_EQ(x.ranges.size(), y.ranges.size());
+    for (size_t i = 0; i < x.ranges.size(); ++i)
+      ASSERT_TRUE(x.ranges[i] == y.ranges[i] || (std::isinf(x.ranges[i]) && std::isinf(y.ranges[i]))) << i;
+  }
+}
+
+TEST(SimConfig, LoadsScanSensorDropout) {
+  SimConfig c; std::string err;
+  ASSERT_TRUE(loadSimConfig(writeTmp("sim2d_dropout_test.json", std::string("{") + kFp + R"(,
+    "scan_sensor":{"mount":[0.08,0.0,180],"dropout":0.05}})"), c, err)) << err;
+  EXPECT_DOUBLE_EQ(c.scan_sensor.dropout, 0.05);
+}
+
+TEST(SimConfig, DropoutOutOfRangeIsALoadError) {
+  for (const char* v : {"1.0", "-0.1"}) {
+    SimConfig c; std::string err;
+    EXPECT_FALSE(loadSimConfig(writeTmp("sim2d_baddropout_test.json", std::string("{") + kFp +
+                                        R"(,"scan_sensor":{"mount":[0,0,0],"dropout":)" + v + "}}"), c, err)) << v;
+    EXPECT_NE(err.find("dropout"), std::string::npos) << err;
+  }
+}
