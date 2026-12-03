@@ -54,3 +54,21 @@ def test_an_old_current_is_not_taken_for_a_new_map(tmp_path, capsys):   # Review
     capsys.readouterr()
     assert _run(_not_saving(tmp_path), str(tmp_path / "ws2"), out) == 2
     assert "wrote no new version" in capsys.readouterr().err
+
+
+def test_the_map_tour_waits_for_a_mapper_that_reports_its_state():   # P3 Task 7: the first node is the start pose
+    m = {"module": "x", "provides": {"localization.state": {"from": "carto/state", "type": "loc.state/v1"}}}
+    n = make_sim_map.map_tour(m, [(1.0, 0.0)], 4.4)
+    assert n["inputs"]["ready"] == "carto/state" and n["env"]["SIM_TOUR_HOLD_S"] == "%g" % make_sim_map.READY_HOLD_S
+    n = make_sim_map.map_tour({"module": "y", "provides": {}}, [(1.0, 0.0)], 4.4)
+    assert "ready" not in n["inputs"] and n["env"]["SIM_TOUR_HOLD_S"] == "%g" % make_sim_map.BLIND_HOLD_S
+
+
+def test_make_sim_map_holds_the_tour_for_a_mapper_without_state(tmp_path):
+    # the fixture's mapper is role mapper only: no localization.state (safety rule 1), so the tour holds BLIND_HOLD_S;
+    # the ready path (carto2d, role localization also mapper) is map_tour's unit test above and the real sim map run
+    out = str(tmp_path / "maps" / "sim_test")
+    assert _run(FIX, str(tmp_path / "ws"), out) == 0
+    logs = [os.path.join(dp, f) for dp, _, fs in os.walk(str(tmp_path / "ws")) for f in fs if f == "log_sim_tour.jsonl"]
+    text = open(logs[0]).read()
+    assert "sim_tour: start after" in text and "no ready input, hold 5 s" in text, text

@@ -84,3 +84,30 @@ def test_make_dataset_uses_the_shared_tour_with_the_final_yaw():
     assert tour == tour_node([(1.0, -0.3)], 4.4)
     a = make_dataset.parse_args(["--robot", "r", "--site", "s", "--out", "/o.navrec", "--final-yaw-deg", "4.4"])
     assert a.final_yaw_deg == 4.4
+
+
+# --- P3 Task 7: a mapping tour starts only once the mapper is ready (its first node is the start pose) ---
+
+from sim_tour import may_start  # noqa: E402
+
+
+def test_with_a_ready_input_it_waits_for_ready_then_holds():
+    assert not may_start(10.0, t_first_state=0.0, ready_at=None, wait_ready=True, hold_s=1.0)   # never ready: no move
+    assert not may_start(10.5, t_first_state=0.0, ready_at=10.0, wait_ready=True, hold_s=1.0)
+    assert may_start(11.0, t_first_state=0.0, ready_at=10.0, wait_ready=True, hold_s=1.0)
+
+
+def test_without_a_ready_input_it_holds_from_the_first_state():
+    assert not may_start(4.9, t_first_state=0.0, ready_at=None, wait_ready=False, hold_s=5.0)
+    assert may_start(5.0, t_first_state=0.0, ready_at=None, wait_ready=False, hold_s=5.0)
+    assert not may_start(5.0, t_first_state=None, ready_at=None, wait_ready=False, hold_s=0.0)
+    assert may_start(0.0, t_first_state=0.0, ready_at=None, wait_ready=False, hold_s=0.0)   # make_dataset: at once
+
+
+def test_tour_node_wires_ready_and_the_hold():
+    n = tour_node([(1.0, 0.0)], 4.4, hold_s=1.0, ready="carto/state")
+    assert n["inputs"]["ready"] == "carto/state" and n["env"]["SIM_TOUR_WAIT_READY"] == "1"
+    assert n["env"]["SIM_TOUR_HOLD_S"] == "1"
+    plain = tour_node([(1.0, 0.0)])
+    assert "ready" not in plain["inputs"] and "SIM_TOUR_WAIT_READY" not in plain["env"]
+    assert "SIM_TOUR_HOLD_S" not in plain["env"]

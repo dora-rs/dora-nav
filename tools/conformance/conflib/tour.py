@@ -12,14 +12,21 @@ NODES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DONE_RE = re.compile(r"sim_tour: done, collisions (\d+), min_clearance (\S+) m")
 
 
-def tour_node(waypoints, final_yaw_deg=None):
+def tour_node(waypoints, final_yaw_deg=None, hold_s=0.0, ready=None):
     """sim_tour's node: drives sim2d (its cmd_vel goes to sim2d's cmd_vel) around waypoints [(x, y), ...], then turns
-    to final_yaw_deg when given."""
+    to final_yaw_deg when given. It first stands still: hold_s after `ready` (a loc.state/v1 source, the mapper's
+    state) says TRACKING when given, else hold_s after its first sim_state."""
     env = {"SIM_TOUR_WAYPOINTS": json.dumps([[float(x), float(y)] for x, y in waypoints])}
     if final_yaw_deg is not None:
         env["SIM_TOUR_FINAL_YAW_DEG"] = "%.10g" % final_yaw_deg
-    return {"id": "sim_tour", "path": os.path.join(NODES, "sim_tour.py"), "env": env,
-            "inputs": {"tick": "dora/timer/millis/50", "sim_state": "sim2d/sim_state"}, "outputs": ["cmd_vel"]}
+    if hold_s:
+        env["SIM_TOUR_HOLD_S"] = "%g" % hold_s
+    inputs = {"tick": "dora/timer/millis/50", "sim_state": "sim2d/sim_state"}
+    if ready:
+        inputs["ready"] = ready
+        env["SIM_TOUR_WAIT_READY"] = "1"
+    return {"id": "sim_tour", "path": os.path.join(NODES, "sim_tour.py"), "env": env, "inputs": inputs,
+            "outputs": ["cmd_vel"]}
 
 
 def read_tour_log(text):

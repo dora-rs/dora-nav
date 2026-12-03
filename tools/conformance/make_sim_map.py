@@ -9,7 +9,8 @@ The site is the world: sim2d ray-casts its map.grid_yaml and starts at its start
 it runs in the mapping flow with @MAP_OUT@ = DIR and the map origin = the site's start_pose, so the bundle's frame
 puts the new map into the site's frame. sim_tour drives the waypoints (default: the site's test_goals, then back to
 the start pose) and turns to --final-yaw-deg (default: the start pose's heading), so the map's last node is the start
-pose. Then dora stops the dataflow with --save-timeout (default 180 s) of grace: the mapper saves on Stop (spec 12.1:
+pose; it starts only once the mapper is ready (map_tour), so the map's first node is the start pose too. Then dora
+stops the dataflow with --save-timeout (default 180 s) of grace: the mapper saves on Stop (spec 12.1:
 the final optimization takes time). The run succeeds only when DIR/current then points at a NEW version that passes
 the bundle check (manifest, sha256; profile_lib/bundles.resolve_bundle). A tour that hit the world, did not finish
 within --seconds (default 300), or a mapper that wrote no new version: EnvError, exit 2. Needs a running dora
@@ -30,6 +31,20 @@ from conflib import dora_util  # noqa: E402
 from conflib.report import EnvError  # noqa: E402
 from conflib.tour import check_tour, tour_node, wait_tour  # noqa: E402
 from make_dataset import waypoints  # noqa: E402
+
+
+READY_HOLD_S = 1.0    # after the mapper says TRACKING: a few more scans at the start pose before the tour moves
+BLIND_HOLD_S = 5.0    # a mapper without a localization.state output: stand still this long first
+
+
+def map_tour(mapper, wps, final_yaw_deg):
+    """sim_tour for a mapping run: it must not move before the mapper took its first node (the map origin is the
+    start pose; P3 Task 7: carto2d started 0.6 s after sim2d, the tour had turned ~11 deg, the map came out rotated).
+    With the mapper's localization.state: wait for TRACKING, then READY_HOLD_S; else BLIND_HOLD_S."""
+    state = ((mapper.get("provides") or {}).get("localization.state") or {}).get("from")
+    if state:
+        return tour_node(wps, final_yaw_deg, hold_s=READY_HOLD_S, ready=state)
+    return tour_node(wps, final_yaw_deg, hold_s=BLIND_HOLD_S)
 
 
 def parse_args(argv=None):
@@ -84,7 +99,7 @@ def main(argv=None):
         yml = os.path.join(work, "simmap.yml")
         with open(yml, "w") as f:
             f.write("# make_sim_map (tools/conformance/make_sim_map.py); generated, do not edit\n")
-            yaml.safe_dump({"nodes": assembly.nodes + [tour_node(wps, final_yaw)]}, f, sort_keys=False,
+            yaml.safe_dump({"nodes": assembly.nodes + [map_tour(mapper, wps, final_yaw)]}, f, sort_keys=False,
                            default_flow_style=False)
         before = _current(out)
         name = "conf-%s-simmap" % robot["robot_id"]
