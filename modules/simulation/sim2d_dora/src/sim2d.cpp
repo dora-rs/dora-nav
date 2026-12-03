@@ -351,12 +351,12 @@ void WheelOdom::step(double dt, double v_true, double w_true) {
   }
 }
 
-SensorScan Sim2D::scanSensor(double stamp_mono, double scan_time) const {
+SensorScan Sim2D::scanSensor(double stamp_mono) const {
   const auto& m = cfg_.scan_sensor;
   const double c = std::cos(pose_.yaw), s = std::sin(pose_.yaw), r = grid_.resolution;
   const double sx = pose_.x + c * m.mount[0] - s * m.mount[1], sy = pose_.y + s * m.mount[0] + c * m.mount[1];
   SensorScan out;
-  out.stamp = stamp_mono; out.scan_time = scan_time;
+  out.stamp = stamp_mono; out.scan_time = 0.0;   // the sweep's duration: every ray at stamp (not the period)
   const double inc = 2 * M_PI / m.n;
   out.angle_min = static_cast<float>(-M_PI); out.angle_increment = static_cast<float>(inc);
   out.time_increment = 0.0f;   // every ray is cast at this one pose: they share the stamp (no motion to undo)

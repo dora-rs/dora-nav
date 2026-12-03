@@ -155,9 +155,9 @@ class Sim2D {
   double w() const { return w_; }
   nav_costmap::LaserScan scan(double t) const;
   // the scan_sensor ray-cast at the current pose: every ray at this one pose, so time_increment is 0 and stamp_mono is
-  // that instant for all of them (a consumer that undoes the motion within a revolution has nothing to undo);
-  // scan_time: the revolution's length (the scan period)
-  SensorScan scanSensor(double stamp_mono, double scan_time) const;
+  // that instant for all of them (a consumer that undoes the motion within a revolution has nothing to undo), and the
+  // sweep takes no time: scan_time 0 (SENSOR_CONTRACT: the sweep's duration; a consumer ends it at stamp + scan_time)
+  SensorScan scanSensor(double stamp_mono) const;
   int collisions() const { return collisions_; }
   double minClearance() const { return min_clearance_; }  // running minimum over all steps
   double clearance() const { return clearance_; }         // at the last step
