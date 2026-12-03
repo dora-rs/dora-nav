@@ -10,7 +10,13 @@ sending oversized commands after cancellation. A separate lease issuer sends
 one renewal and exits. The gate must cap the commands, expire the lease on its
 own timer, output zero and reject resurrection. A synthetic world reports
 simulated source-stamped feedback; its origin is preserved through read_state.
-This test is not a full navigation planner simulation.
+The lease-issuer test deliberately uses a faulty tracker. `prepare(...,
+planner=True)` additionally builds a graph with the real A* global planner and
+RPP controller over an empty synthetic map; `sim_world.py` supplies the same
+source-stamped synthetic localization/chassis feedback in the standard pose
+shape. The SDK repository's cross-process suite exercises arrival through that
+graph, and gateway death through the persistent-tracker graph. Both retain the
+simulation label and enforce the configured deadlines without retrying motion.
 
 Prerequisites are a matching Dora CLI, C SDK and Python node binding. The tested
 dependency build is Dora source `668e59f2bbae38378f7e3d06226881ff37caabf6`

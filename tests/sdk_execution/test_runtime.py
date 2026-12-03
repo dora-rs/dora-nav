@@ -19,7 +19,7 @@ def free_udp():
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
         sock.bind(('127.0.0.1',0));return sock.getsockname()[1]
 
-def prepare(tmp,python):
+def prepare(tmp,python,*,planner=False):
     profile=yaml.safe_load((ROOT/'tests/sdk_execution/profile.yaml').read_text())
     # Runtime margins differ from the deterministic 100ms fake-clock vector.
     profile['gate']['lease_ns']='300000000'
@@ -38,7 +38,22 @@ def prepare(tmp,python):
       node('cmd_gate','modules/safety/cmd_gate_dora/cmd_gate_dora_node',dict(cmd_vel='tracker/cmd_vel',status='world/trust',chassis='world/state',arm='navcmd/arm',estop='navcmd/estop',cancel_request='navcmd/cancel_request',execution_control='navcmd/execution_control',tick='dora/timer/millis/20'),['cmd_vel','state','cancel','execution_reply']),
       py('world',ROOT/'tests/sdk_execution/sim_world.py',dict(cmd_vel='cmd_gate/cmd_vel',arm='navcmd/arm',estop='navcmd/estop',tick='dora/timer/millis/10'),['state','trust','pose','refine_state'],env=dict(SDK_SIM_LOG=str(tmp/'velocity.jsonl'))),
     ]
-    roles=dict(navcmd='spine.navcmd',goal_resume='spine.resume',tracker='tracker',cmd_gate='spine.gate',world='chassis')
+    if planner:
+        # Empty synthetic map: real planning/controller software, no sensor or
+        # physical clearance claim. Existing fixtures keep the faulty tracker.
+        (tmp/'map.pgm').write_bytes(b'P5\n100 100\n255\n'+bytes([255])*10000)
+        (tmp/'map.yaml').write_text('image: map.pgm\nresolution: 0.1\norigin: [-5.0, -5.0, 0.0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n')
+        astar=json.loads((ROOT/'modules/planner/global_planner/astar_planner_dora/config/astar_planner_config.json').read_text())
+        astar.update(map_yaml=str(tmp/'map.yaml'),robot_radius=.1,inflation_radius=.1,resample_m=.1)
+        (tmp/'planner.json').write_text(json.dumps(astar))
+        rpp=json.loads((ROOT/'modules/planner/local_planner/pure_pursuit_dora/config/pure_pursuit_default.json').read_text())
+        rpp.update(xy_goal_tolerance=.05,desired_linear_vel=.2,lookahead_dist=.2,min_lookahead_dist=.2,approach_velocity_scaling_dist=.15)
+        (tmp/'tracker.json').write_text(json.dumps(rpp))
+        nodes=[n for n in nodes if n['id']!='tracker']
+        nodes.append(node('planner','modules/planner/global_planner/astar_planner_dora/astar_planner_dora_node',dict(pose='world/pose',goal='goal_resume/goal',cancel='cmd_gate/cancel',goal_status='tracker/goal_status',tick='dora/timer/millis/50'),['path']))
+        nodes.append(node('tracker','modules/planner/local_planner/pure_pursuit_dora/pure_pursuit_dora_node',dict(goal='goal_resume/goal',path='planner/path',pose='world/pose',cancel='cmd_gate/cancel',tick='dora/timer/millis/20'),['cmd_vel','goal_status']))
+    roles=dict(navcmd='spine.navcmd' ,goal_resume='spine.resume',tracker='tracker',cmd_gate='spine.gate',world='chassis')
+    if planner:roles['planner']='path_source'
     nodes,ports=wire_execution_ports(nodes,roles,'world',{'tracker.cmd_vel':Port('tracker/cmd_vel','cmd_vel/v1','fixture')})
     check_safety(nodes,roles,'world',ports)
     flow=tmp/'dataflow.yaml';flow.write_text(yaml.safe_dump(dict(nodes=nodes),sort_keys=False))
@@ -112,3 +127,12 @@ def test_real_gate_stops_after_issuer_disappears_while_tracker_keeps_sending(tmp
             try:proc.wait(timeout=8)
             except subprocess.TimeoutExpired:os.killpg(proc.pid,signal.SIGKILL);proc.wait(timeout=3)
         log.close()
+
+
+def test_planner_fixture_uses_actual_astar_and_rpp(tmp_path):
+    flow,_=prepare(tmp_path,sys.executable,planner=True)
+    nodes={n['id']:n for n in yaml.safe_load(flow.read_text())['nodes']}
+    assert nodes['planner']['path'].endswith('/astar_planner_dora_node')
+    assert nodes['tracker']['path'].endswith('/pure_pursuit_dora_node')
+    assert nodes['tracker']['inputs']['path']=='planner/path'
+    assert nodes['cmd_gate']['inputs']['cmd_vel']=='tracker/cmd_vel'
