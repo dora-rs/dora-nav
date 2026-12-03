@@ -308,9 +308,15 @@ def test_site_without_replay_has_an_empty_table(tmp_path):
     ("replay: [a]\n", "replay", "expected a mapping"),
     ("replay: {test_loc_noisy: ''}\n", "replay.test_loc_noisy", "expected a dataset file"),
     ("replay: {'bad/name': x.navrec}\n", "replay.bad/name", "not a module name"),
+    ("replay: {1abc: x.navrec}\n", "replay.1abc", "not a module name"),        # final review 1: module names are ids
+    ("replay: {a.b: x.navrec}\n", "replay.a.b", "not a module name"),
     ("replay: {m: ~/x.navrec}\n", "replay.m", "expected an absolute path or one relative to the site directory"),
-], ids=["list", "empty", "bad-name", "tilde"])
+], ids=["list", "empty", "bad-name", "digit-first", "dot", "tilde"])
 def test_site_replay_refuses_bad_entries(tmp_path, body, field, reason):
     with pytest.raises(ProfileError) as e:
         load_site(_write_site(tmp_path, body))
     assert ": %s: " % field in str(e.value) and reason in str(e.value), str(e.value)
+
+
+def test_site_replay_with_every_entry_commented_out_is_empty(tmp_path):    # final review 8: like an empty map:
+    assert load_site(_write_site(tmp_path, "replay:\n  # carto2d: rec/tour.navrec\n"))["replay"] == {}

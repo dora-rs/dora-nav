@@ -283,6 +283,7 @@ def _check_site_replay(repo, robot_d, site_d):
     module is used by L1-loc, so that module must replay (a replay: in its description); entries for other modules
     wait for a profile that chooses them."""
     from profile_lib.assemble import plan
+    from profile_lib.schema import ProfileError
     loc = dict(plan(robot_d, repo, "nav").chosen).get("localization")
     name = loc["module"] if loc else None
     where = "sites/%s/site.yaml: replay" % site_d["site"]
@@ -291,8 +292,14 @@ def _check_site_replay(repo, robot_d, site_d):
             return _r("static.site_replay", "FAIL", "%s.%s: module %s has no replay: in its description, L1-loc "
                                                     "never replays it" % (where, name, name))
         return _r("static.site_replay", "PASS", "%s -> %s" % (name, site_d["replay"][name]))
+    def known(m):               # a module of this tree or its packages (a typo in a key shows here, not as a PASS)
+        try:
+            return os.path.exists(repo.module(m)[0])
+        except ProfileError:   # found twice: it exists
+            return True
+    entries = ["%s%s" % (k, "" if known(k) else " (no such module here)") for k in sorted(site_d["replay"])]
     return _r("static.site_replay", "PASS", "no entry for %s; entries: %s"
-              % (name or "a localization module", ", ".join(sorted(site_d["replay"]))))
+              % (name or "a localization module", ", ".join(entries)))
 
 
 def run_static(repo, robot, site, work):

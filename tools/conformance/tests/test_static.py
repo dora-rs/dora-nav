@@ -455,3 +455,11 @@ def test_site_replay_for_another_module_passes(tmp_path):    # Review Focus 4
     r = rs["static.site_replay"]
     assert r.result == "PASS" and "no entry for test_loc_noisy" in r.evidence and "some_other_module" in r.evidence, \
         r.evidence
+
+
+def test_site_replay_marks_an_entry_that_names_no_module_here(tmp_path):    # final review 2: a typo is visible
+    rs = by_id(run_static(_site_with_replay(tmp_path, "{test_loc_noisey: /abs/x.navrec, lio3d_hdl: /abs/y.navrec}"),
+                          "twod_noisy", "garage_replay", str(tmp_path / "w")))
+    r = rs["static.site_replay"]
+    assert r.result == "PASS" and "test_loc_noisey (no such module here)" in r.evidence, r.evidence
+    assert "lio3d_hdl (no such module here)" not in r.evidence and "lio3d_hdl" in r.evidence, r.evidence

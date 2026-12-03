@@ -237,6 +237,7 @@ def field_tables():
     rp.append("site.map reserved: " + ",".join(schema.RESERVED_MAP_TYPES))
     rp.append("site.map type: " + schema.MAP_TYPE_RE.pattern)
     rp.append("sensors name: " + schema.SENSOR_NAME_RE.pattern)
+    rp.append("site.replay module: " + schema.MODULE_KEY_RE.pattern)
     tables["robot_profile"] = rp
     dd = _spec_lines(schema.DRIVER_SPEC, "driver", [])
     dd.append("keys: " + ",".join(render_dataflow.DRIVER_KEYS))

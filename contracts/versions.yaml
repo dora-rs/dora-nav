@@ -16,7 +16,7 @@ interfaces:
     version: "1.4"
     owner: DORA_NAV
     doc: docs/ROBOT_PROFILE.md
-    fingerprint: "7f79149d406152ef"
+    fingerprint: "96f122813ad0308a"
   driver_description:              # robots/_drivers/<driver>.yaml (1.1: odom_type; module: = a module description)
     version: "1.1"
     owner: DORA_NAV

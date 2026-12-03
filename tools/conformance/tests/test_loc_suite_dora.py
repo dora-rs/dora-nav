@@ -216,7 +216,7 @@ def test_l1loc_missing_site_dataset_is_an_env_error_without_fallback(tmp_path, m
     with pytest.raises(EnvError) as e:
         loc_suite.check_dataset(lay, "twod_noisy", "garage_replay")
     for want in ("sites/garage_replay/site.yaml", "replay.test_loc_noisy", "rec/not_recorded.navrec",
-                 "make_dataset.py --robot twod_noisy --site garage_replay"):
+                 "make_dataset.py --robot twod_noisy --site garage_replay --package %s " % (tmp_path / "pkg")):
         assert want in str(e.value), str(e.value)
 
 

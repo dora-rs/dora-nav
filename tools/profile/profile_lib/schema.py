@@ -101,17 +101,20 @@ def single_key_list(v):
     return list(v)
 
 
-MODULE_KEY_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")      # a module description's module: name
+MODULE_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")      # a module name (modules.py checks module: with this rule)
 
 
 def replay_table(v):
     """site.replay (nav modules P4): {<module name>: <dataset file>}, the L1-loc dataset this site gives a localization
     module, used before the module's own replay.dataset. load_site makes each path absolute, like map:."""
+    if v is None:                     # replay: with every entry commented out, like an empty map:
+        return {}
     if not isinstance(v, dict):
         raise _Fail("expected a mapping of dataset files by module name, got %r" % (v,))
     for name, path in v.items():
         if not isinstance(name, str) or not MODULE_KEY_RE.fullmatch(name):
-            raise _Fail("not a module name (letters, digits, _ . -; a module description's module:)", ".%s" % (name,))
+            raise _Fail("not a module name (a letter or _, then letters, digits, _ or -; a module description's "
+                        "module:)", ".%s" % (name,))
         if not isinstance(path, str) or not path:
             raise _Fail("expected a dataset file (a path), got %r" % (path,), ".%s" % name)
     return dict(v)

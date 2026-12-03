@@ -208,3 +208,8 @@ def test_bad_ranges(bad):
 def test_missing_versions_file_is_a_clear_error(tmp_path):
     with pytest.raises(schema.ProfileError, match="before R1 has no interface versions"):
         versions.load_versions(str(tmp_path))
+
+
+def test_the_robot_profile_fingerprint_covers_the_site_replay_key_rule():    # P4 final review 1
+    from profile_lib import schema
+    assert "site.replay module: " + schema.MODULE_KEY_RE.pattern in versions.field_tables()["robot_profile"]

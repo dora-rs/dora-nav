@@ -206,14 +206,15 @@ def _module(repo, robot, site):
 def check_dataset(repo, robot, site):
     """The dataset of the robot's localization module (None when it has no replay:); EnvError when it is not there
     (run.run_level1 asks before the chassis suite runs; P2 minor 13)."""
-    site_d, loc = _module(repo, robot, site)[2:]
+    repo, _, site_d, loc = _module(repo, robot, site)          # repo: the layout (as_layout)
     if loc is None or not loc.get("replay"):
         return None
     path, places = dataset_path(loc, site_d)
     if path is None and loc["module"] in site_d["replay"]:
+        pkgs = "".join(" --package %s" % p for p in repo.packages)   # this run's packages (the site may be one's)
         raise EnvError("L1-loc: the dataset %s that sites/%s/site.yaml gives module %s (replay.%s) is not there; make "
-                       "one with tools/conformance/make_dataset.py --robot %s --site %s --out %s"
-                       % (places[0], site, loc["module"], loc["module"], robot, site, places[0]))
+                       "one with tools/conformance/make_dataset.py --robot %s --site %s%s --out %s"
+                       % (places[0], site, loc["module"], loc["module"], robot, site, pkgs, places[0]))
     if path is None:
         raise EnvError("L1-loc: the dataset %s of module %s is not there (looked in %s); make one with "
                        "tools/conformance/make_dataset.py" % (loc["replay"].get("dataset"), loc["module"], ", ".join(places)))
