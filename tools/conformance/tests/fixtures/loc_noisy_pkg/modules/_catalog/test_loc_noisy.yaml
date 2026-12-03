@@ -15,6 +15,9 @@ provides:
 nodes:
   - id: loc
     path: nodes/noisy_truth_loc.py
+    env:                     # unused by the node; placeholders a real module's node reads (P3: carto2d's mode, map)
+      LOC_FLOW: "@FLOW_MODE@"
+      LOC_ROBOT: "@ROBOT_ID@"
     inputs:
       scan: {port: sensor.lidar2d.scan, accepts: [scan.sensor/v1], queue_size: 4}
       truth: {port: sim.truth, accepts: [pose.map_base/v1], optional: true}

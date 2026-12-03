@@ -139,3 +139,15 @@ def test_the_recorder_records_the_replay_s_done(tmp_path):
                                     [{"t": 1.0, "pose": [0, 0, 0]}], str(tmp_path), REPO, str(tmp_path / "gen"))
     rec = {n["id"]: n for n in flow["nodes"]}["l1loc_rec"]
     assert rec["inputs"]["done"] == "replay/done"
+
+
+def test_l1loc_fills_the_module_s_placeholders_like_l2(tmp_path):     # P3: carto2d's @FLOW_MODE@, @MAP_<TYPE>@
+    from profile_lib.assemble import plan
+    from render import load_profiles
+    layout = _layout(tmp_path)
+    robot, site = load_profiles(layout, "twod_noisy", SITE)
+    loc = dict(plan(robot, layout, "nav").chosen)["localization"]
+    flow = loc_suite.l1loc_dataflow(layout, robot, site, loc, "/d.navrec", {"scan": "scan.sensor/v1"},
+                                    [{"t": 1.0, "pose": [0, 0, 0]}], str(tmp_path), REPO, str(tmp_path / "gen"))
+    env = {n["id"]: n for n in flow["nodes"]}["loc"]["env"]
+    assert env["LOC_FLOW"] == "nav" and env["LOC_ROBOT"] == robot["robot_id"], env

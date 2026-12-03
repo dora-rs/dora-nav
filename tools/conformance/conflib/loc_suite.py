@@ -133,7 +133,7 @@ def driver_plan(recs, site, limits=None):
 
 
 def l1loc_dataflow(layout, robot, site, loc, dataset, ports, plan, work, core, gen):
-    from profile_lib.assemble_sim import expand_module
+    from profile_lib.assemble_sim import expand_module, nav_subst
     from profile_lib.wiring import Port
     table = {"task.initialpose": Port("loc_driver/initialpose", "initialpose/v1", "loc_driver"),
              "sensor.lidar2d.scan": Port("replay/scan", TYPES["scan"], "replay")}
@@ -141,7 +141,7 @@ def l1loc_dataflow(layout, robot, site, loc, dataset, ports, plan, work, core, g
         table["chassis.odom"] = Port("replay/odom", TYPES["odom"], "replay")
     if "truth" in ports:
         table["sim.truth"] = Port("replay/truth", TYPES["truth"], "replay")
-    mod = expand_module(layout, robot, loc, table, gen, "nav", core)
+    mod = expand_module(layout, robot, loc, table, gen, "nav", core, nav_subst(robot, site, [loc]))   # as L2 (P3)
     prov = loc["provides"]
     rec_in = {"pose": prov["localization.pose"]["from"], "trust": prov["localization.trust"]["from"],
               "state": prov["localization.state"]["from"], "scan": "replay/scan", "initialpose": "loc_driver/initialpose",

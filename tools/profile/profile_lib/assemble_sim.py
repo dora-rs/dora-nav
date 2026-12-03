@@ -74,6 +74,18 @@ def _sim2d_node(core, gen, scan, odom):
             "outputs": ["map_base", "scan", "sim_state"] + (["scan_sensor"] if scan else []) + (["odom"] if odom else [])}
 
 
+def nav_subst(robot, site, modules):
+    """The placeholders of `modules` run in the nav flow on `site` (L2's simulation, L1-loc's replay; nav modules P3):
+    @ROBOT_ID@, @FLOW_MODE@ nav, empty @MAP_OUT@, the default @MAP_ORIGIN@, the site's @MAP_PCD@ when it has one, and
+    each map bundle the modules need resolved to its verified version directory (resolve_site; None: no site)."""
+    res = resolve_site(site, _site_file(site), modules, "nav") if site is not None else {"resources": {}}
+    subst = {"@ROBOT_ID@": robot["robot_id"], "@FLOW_MODE@": "nav", "@MAP_OUT@": "", "@MAP_ORIGIN@": origin_text(None, "nav")}
+    if site is not None and site["map"].get("pcd") is not None:
+        subst["@MAP_PCD@"] = site["map"]["pcd"]
+    subst.update({placeholder(t): d for t, d in res["resources"].items()})
+    return subst
+
+
 def assemble_sim_mapping(robot, site, layout, core, gen, map_dir):
     """SimAssembly(nodes, ports, localization = the mapper's name, in_loop True) of a simulated mapping run
     (make_sim_map, nav modules P3): sim2d on the site's world, driven by the conformance kit's sim_tour (its cmd_vel
@@ -115,12 +127,7 @@ def assemble_sim(robot, site, repo, core, gen, pipeline=None):
     ports = collect_ports(modules, {}, {})
     ports.update(sim_ports(scan, odom))
 
-    res = resolve_site(site, _site_file(site), modules, "nav") if site is not None else {"resources": {}}
-    subst = {"@ROBOT_ID@": robot["robot_id"], "@FLOW_MODE@": "nav", "@MAP_OUT@": "", "@MAP_ORIGIN@": origin_text(None, "nav")}
-    if site is not None and site["map"].get("pcd") is not None:
-        subst["@MAP_PCD@"] = site["map"]["pcd"]
-    subst.update({placeholder(t): d for t, d in res["resources"].items()})
-
+    subst = nav_subst(robot, site, modules)
     nodes = [_sim2d_node(core, gen, scan, odom)]
     for m in modules:
         nodes += expand_module(layout, robot, m, ports, gen, "nav", core, subst)
