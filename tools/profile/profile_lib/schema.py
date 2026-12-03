@@ -101,6 +101,22 @@ def single_key_list(v):
     return list(v)
 
 
+MODULE_KEY_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")      # a module description's module: name
+
+
+def replay_table(v):
+    """site.replay (nav modules P4): {<module name>: <dataset file>}, the L1-loc dataset this site gives a localization
+    module, used before the module's own replay.dataset. load_site makes each path absolute, like map:."""
+    if not isinstance(v, dict):
+        raise _Fail("expected a mapping of dataset files by module name, got %r" % (v,))
+    for name, path in v.items():
+        if not isinstance(name, str) or not MODULE_KEY_RE.fullmatch(name):
+            raise _Fail("not a module name (letters, digits, _ . -; a module description's module:)", ".%s" % (name,))
+        if not isinstance(path, str) or not path:
+            raise _Fail("expected a dataset file (a path), got %r" % (path,), ".%s" % name)
+    return dict(v)
+
+
 def goal_list(v):
     if not isinstance(v, list):
         raise _Fail("expected a list of {id, x, y, yaw_deg}, got %r" % (v,))
@@ -450,6 +466,7 @@ SITE_SPEC = {
         "yaw_deg": Field(_num, default=0.0),
     },
     "test_goals": Field(goal_list, default=[]),    # conformance sim goals: [{id, x, y, yaw_deg}] in the map frame
+    "replay": Field(replay_table, default={}),     # L1-loc datasets by module name (nav modules P4; robot_profile 1.4)
 }
 
 DRIVER_SPEC = {
@@ -698,16 +715,20 @@ def load_robot(path):
 
 
 def load_site(path):
-    """The site. map.<resource> (pcd, grid_yaml, a bundle's <dir>/current): absolute, or relative to the site's own directory (sites/<site>/); a relative
-    one is made absolute here, so every consumer (renderer, conformance, Studio bridge) gets an absolute path (the
-    nodes run in apps/<apps_dir>/, where a relative path would resolve to the wrong place)."""
+    """The site. map.<resource> (pcd, grid_yaml, a bundle's <dir>/current) and replay.<module> (an L1-loc dataset, nav
+    modules P4): absolute, or relative to the site's own directory (sites/<site>/); a relative one is made absolute
+    here, so every consumer (renderer, conformance, Studio bridge) gets an absolute path (the nodes run in
+    apps/<apps_dir>/, where a relative path would resolve to the wrong place)."""
     s, fail = _load(path, SITE_SPEC)
     here = os.path.dirname(os.path.abspath(str(path)))
-    for key, v in list(s["map"].items()):
-        if not os.path.isabs(v):
-            if v.startswith("~") or "\n" in v:
-                fail("map." + key, "expected an absolute path or one relative to the site directory, got %r" % v)
-            s["map"][key] = os.path.normpath(os.path.join(here, v))
+    s["replay"] = dict(s["replay"])        # never the shared default
+    for table in ("map", "replay"):
+        for key, v in list(s[table].items()):
+            if not os.path.isabs(v):
+                if v.startswith("~") or "\n" in v:
+                    fail("%s.%s" % (table, key), "expected an absolute path or one relative to the site directory, "
+                                                 "got %r" % v)
+                s[table][key] = os.path.normpath(os.path.join(here, v))
     return s
 
 

@@ -284,3 +284,33 @@ pipeline:
 def test_pipeline_shape_errors(tmp_path, pipeline, field, reason):
     msg, path = err(tmp_path, MINIMAL + "pipeline: %s\n" % pipeline)
     assert msg.startswith("%s: %s: " % (path, field)) and reason in msg, msg
+
+
+# nav modules P4: a site names the L1-loc dataset of a localization module (replay: {<module>: <file>}), like its map
+def _write_site(tmp_path, body):
+    d = tmp_path / "sites" / "s"
+    d.mkdir(parents=True)
+    (d / "site.yaml").write_text("site: s\nstart_pose: {x: 0, y: 0}\n" + body)
+    return str(d / "site.yaml")
+
+
+def test_site_replay_paths_become_absolute(tmp_path):
+    s = load_site(_write_site(tmp_path, "replay:\n  test_loc_noisy: rec/tour.navrec\n  other: /abs/x.navrec\n"))
+    assert s["replay"] == {"test_loc_noisy": str(tmp_path / "sites" / "s" / "rec" / "tour.navrec"),
+                           "other": "/abs/x.navrec"}
+
+
+def test_site_without_replay_has_an_empty_table(tmp_path):
+    assert load_site(_write_site(tmp_path, ""))["replay"] == {}
+
+
+@pytest.mark.parametrize("body,field,reason", [
+    ("replay: [a]\n", "replay", "expected a mapping"),
+    ("replay: {test_loc_noisy: ''}\n", "replay.test_loc_noisy", "expected a dataset file"),
+    ("replay: {'bad/name': x.navrec}\n", "replay.bad/name", "not a module name"),
+    ("replay: {m: ~/x.navrec}\n", "replay.m", "expected an absolute path or one relative to the site directory"),
+], ids=["list", "empty", "bad-name", "tilde"])
+def test_site_replay_refuses_bad_entries(tmp_path, body, field, reason):
+    with pytest.raises(ProfileError) as e:
+        load_site(_write_site(tmp_path, body))
+    assert ": %s: " % field in str(e.value) and reason in str(e.value), str(e.value)
