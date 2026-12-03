@@ -278,6 +278,30 @@ def _check_map_bundle(repo, robot_d, site_d):
                                                                     "; ".join(found)))
 
 
+def _check_site_replay(repo, robot_d, site_d):
+    """site.yaml replay: (nav modules P4) names an L1-loc dataset by module. An entry for the chosen localization
+    module is used by L1-loc, so that module must replay (a replay: in its description); entries for other modules
+    wait for a profile that chooses them."""
+    from profile_lib.assemble import plan
+    from profile_lib.schema import ProfileError
+    loc = dict(plan(robot_d, repo, "nav").chosen).get("localization")
+    name = loc["module"] if loc else None
+    where = "sites/%s/site.yaml: replay" % site_d["site"]
+    if name in site_d["replay"]:
+        if not loc.get("replay"):
+            return _r("static.site_replay", "FAIL", "%s.%s: module %s has no replay: in its description, L1-loc "
+                                                    "never replays it" % (where, name, name))
+        return _r("static.site_replay", "PASS", "%s -> %s" % (name, site_d["replay"][name]))
+    def known(m):               # a module of this tree or its packages (a typo in a key shows here, not as a PASS)
+        try:
+            return os.path.exists(repo.module(m)[0])
+        except ProfileError:   # found twice: it exists
+            return True
+    entries = ["%s%s" % (k, "" if known(k) else " (no such module here)") for k in sorted(site_d["replay"])]
+    return _r("static.site_replay", "PASS", "no entry for %s; entries: %s"
+              % (name or "a localization module", ", ".join(entries)))
+
+
 def run_static(repo, robot, site, work):
     """L0 results (all level 0). Never raises on a broken profile: static.profile FAILs with the error and the
     checks that need a loaded profile are left out."""
@@ -325,6 +349,8 @@ def run_static(repo, robot, site, work):
     results.append(_guard("static.types", lambda: _check_types(repo, robot_d)))
     results.append(_guard("static.safety_wiring", lambda: _check_safety_wiring(repo, robot_d, site_d, work)))
     results.append(_guard("static.map_bundle", lambda: _check_map_bundle(repo, robot_d, site_d)))
+    if site_d["replay"]:      # only a site that names datasets has the check: no other robot's L0 count changes
+        results.append(_guard("static.site_replay", lambda: _check_site_replay(repo, robot_d, site_d)))
 
     gen = os.path.join(str(work), "gen")
 

@@ -22,6 +22,20 @@ def _layout(tmp_path):
     return Layout(REPO, [FIX], str(tmp_path / "ws"))
 
 
+def _replay_site(tmp_path, replay):
+    """The fixture package plus a site garage_replay (garage_20261121's map and poses) with the given replay: table
+    (nav modules P4: a site names the L1-loc dataset of a localization module)."""
+    import shutil
+    from profile_lib.layout import Layout
+    pkg = tmp_path / "pkg"
+    shutil.copytree(FIX, str(pkg))
+    (pkg / "sites" / "garage_replay").mkdir(parents=True)
+    with open(os.path.join(REPO, "sites", SITE, "site.yaml")) as f:
+        text = f.read().replace("site: %s" % SITE, "site: garage_replay")
+    (pkg / "sites" / "garage_replay" / "site.yaml").write_text(text + "replay: %s\n" % replay)
+    return Layout(REPO, [str(pkg)], str(tmp_path / "ws"))
+
+
 def _coordinator():
     try:
         dora_util.running()
@@ -171,3 +185,44 @@ def test_l1loc_fills_the_module_s_placeholders_like_l2(tmp_path):     # P3: cart
                                     [{"t": 1.0, "pose": [0, 0, 0]}], str(tmp_path), REPO, str(tmp_path / "gen"))
     env = {n["id"]: n for n in flow["nodes"]}["loc"]["env"]
     assert env["LOC_FLOW"] == "nav" and env["LOC_ROBOT"] == robot["robot_id"], env
+
+
+def test_l1loc_uses_the_site_s_dataset_over_the_module_s(tmp_path, monkeypatch):    # P4, Review Focus 2
+    # both are another site's recordings (so no dataflow runs); the SKIP must name the site's file, not the module's
+    from navrec import Record, write_records
+    ds = tmp_path / "datasets"
+    ds.mkdir()
+    write_records(str(ds / "garage_tour.navrec"), {"ports": {"scan": "scan.sensor/v1"}, "robot": "twod_noisy",
+                                                   "site": "module_site"}, [Record(1.0, "scan", b"\0" * 44)])
+    site_file = tmp_path / "site_rec.navrec"
+    write_records(str(site_file), {"ports": {"scan": "scan.sensor/v1"}, "robot": "twod_noisy", "site": "site_site"},
+                  [Record(1.0, "scan", b"\0" * 44)])
+    monkeypatch.setenv("NAV_DATASETS", str(ds))
+    lay = _replay_site(tmp_path, "{test_loc_noisy: %s}" % site_file)
+    assert loc_suite.check_dataset(lay, "twod_noisy", "garage_replay") == str(site_file)
+    res = loc_suite.run_loc(lay, "twod_noisy", "garage_replay", str(tmp_path / "w"))
+    assert [r.id for r in res] == list(IDS) and {r.result for r in res} == {"SKIP"}, [(r.id, r.result) for r in res]
+    assert str(site_file) in res[0].evidence and "site_site" in res[0].evidence, res[0].evidence
+
+
+def test_l1loc_missing_site_dataset_is_an_env_error_without_fallback(tmp_path, monkeypatch):    # P4, Review Focus 1
+    from navrec import Record, write_records
+    ds = tmp_path / "datasets"
+    ds.mkdir()          # the module's own dataset is there and fits, but the site named another file
+    write_records(str(ds / "garage_tour.navrec"), {"ports": {"scan": "scan.sensor/v1"}, "robot": "twod_noisy",
+                                                   "site": "garage_replay"}, [Record(1.0, "scan", b"\0" * 44)])
+    monkeypatch.setenv("NAV_DATASETS", str(ds))
+    lay = _replay_site(tmp_path, "{test_loc_noisy: rec/not_recorded.navrec}")
+    with pytest.raises(EnvError) as e:
+        loc_suite.check_dataset(lay, "twod_noisy", "garage_replay")
+    for want in ("sites/garage_replay/site.yaml", "replay.test_loc_noisy", "rec/not_recorded.navrec",
+                 "make_dataset.py --robot twod_noisy --site garage_replay --package %s " % (tmp_path / "pkg")):
+        assert want in str(e.value), str(e.value)
+
+
+def test_l1loc_site_replay_for_another_module_keeps_the_module_s_dataset(tmp_path, monkeypatch):  # Review Focus 5
+    monkeypatch.setenv("NAV_DATASETS", str(tmp_path / "nothing"))
+    lay = _replay_site(tmp_path, "{some_other_module: /abs/x.navrec}")
+    with pytest.raises(EnvError) as e:
+        loc_suite.check_dataset(lay, "twod_noisy", "garage_replay")
+    assert "the dataset datasets/garage_tour.navrec of module test_loc_noisy is not there" in str(e.value), str(e.value)

@@ -2,6 +2,12 @@
 
 规则见 `contracts/README.md`。每次升版本在最上面加一节：日期、接口和新版本、改了什么、属于小版本还是大版本、对车型包的影响。
 
+## robot_profile 1.4（2026-12-02，导航模块 P4：场地写自己的回放数据集）
+
+- `robot_profile` 1.4（小）：`site.yaml` 多一个可选表 `replay: {<模块名>: <数据集文件>}`，值是绝对路径或相对场地目录（和 `map` 一样，加载时换成绝对路径）。L1-loc 先看场地有没有给选中的定位模块写数据集：写了就只用它（文件不在是环境错误，消息写明场地文件和 `replay.<模块>`），没写照旧找模块描述的 `replay.dataset`。L0 多一项 `static.site_replay`，只在场地有 `replay:` 时出现：写了选中的定位模块、而它的描述没有 `replay:` 时 FAIL。
+- **兼容：** 不写 `replay` 的场地什么都不变（L1-loc 照旧，L0 不多一项）。用了 `replay` 的车型包要在 `requires` 写 `robot_profile: ">=1.4,<2"`。
+- **不变：** 其余接口；`make_dataset.py` 不变（数据集的 meta 照旧记 `robot`、`site`，L1-loc 照旧在场地或车对不上时 SKIP）。
+
 ## robot_profile 1.3（2026-12-02，导航模块 P3：定位模块在仿真里建图和回放）
 
 - `robot_profile` 1.3（小）：`modules.sim2d.scan_sensor` 多一个可选键 `dropout`：仿真 2D 雷达的每条射线有回波时，以这个概率读成没有回波（+inf），`0 <= dropout < 1`。规格第 15 节的风险"仿真扫描太理想"：距离噪声（`noise_sigma`）以外再加丢点。只调 L2 的仿真器。

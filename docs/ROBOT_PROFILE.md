@@ -2,7 +2,7 @@
 
 DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写一处，一个场地的地图只写一处，生成器 `tools/profile/render.py` 由它们生成数据流、每个节点的配置、可视化桥的配置和开机参数。节点照旧读自己的配置文件；共用的导航模块、开机脚本和 Studio 都不按车改。
 
-**接口版本：`robot_profile` 1.3（档案和场地）、`driver_description` 1.1（驱动描述）、`bridge_json` 1.0（生成的 `bridge.json`）**（`contracts/versions.yaml`；什么时候升小版本、大版本，见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。车型包在清单里声明它需要的范围（`docs/INTEGRATION.md` 第 9 节）。
+**接口版本：`robot_profile` 1.4（档案和场地）、`driver_description` 1.1（驱动描述）、`bridge_json` 1.0（生成的 `bridge.json`）**（`contracts/versions.yaml`；什么时候升小版本、大版本，见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。车型包在清单里声明它需要的范围（`docs/INTEGRATION.md` 第 9 节）。
 
 接入一台新车的完整步骤和两个真车例子：`docs/INTEGRATION.md`。底盘节点要守的接口：`docs/CHASSIS_CONTRACT.md`。（设计过程的记录在 `docs/superpowers/specs/2026-11-24-robot-profile-design.md`，字段和行为以本文为准。）
 
@@ -135,6 +135,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `map.<资源类型>` | 版本化地图包：`<地图目录>/current`（绝对路径或相对场地目录；`current` 必须是指向 `versions/<名>` 的相对符号链接）。资源类型由模块描述的 `bundles` 声明，名字用小写字母、数字、`_`、`.`、`-`。渲染时只解析一次 `current`、按 `manifest.yaml` 核对每个文件的 sha256 和大小，把版本目录的绝对路径写进所有配置（占位符 `@MAP_<类型大写，. 和 - 换成 _>@`、规划器、Studio 的 `map_yaml`）。清单不对、文件缺失或 sha256 不符就报错，写明是哪个文件。`map.pcd` 只在选中的模块 `requires.site` 里要求时才必须有；没有时 `bridge.json` 的 `map_pcd` 是 `null` |
 | `start_pose` | 车体冷启动位姿 `{x, y, yaw_deg}`（角度单位是度）。hdl 的初始位姿由它和雷达安装复合得到 |
 | `test_goals` | 可不写，默认 `[]`。一致性仿真用的目标点列表 `[{id, x, y, yaw_deg}]`（地图坐标系，`id` 不重复，`yaw_deg` 默认 0，单位度） |
+| `replay` | 可不写，默认 `{}`（`robot_profile` 1.4，导航模块 P4）。L1-loc 用的回放数据集，按定位模块的名字：`{<模块描述的 module>: <数据集文件>}`，**绝对路径，或相对场地目录（加载时换成绝对路径；不认 `~`）**。选中的定位模块在表里：L1-loc 只用这个文件（不在就是环境错误，不再去找模块自己的 `replay.dataset`）；不在表里：照旧用模块的 `replay.dataset`。数据集和地图一样属于一个场地，用 `tools/conformance/make_dataset.py --robot <车> --site <场地>` 录（见 `docs/LOCALIZATION_CONTRACT.md`）。写了选中的定位模块、而它的描述没有 `replay:` 时，L0 `static.site_replay` FAIL |
 
 ## 做一个新场地（不用 ROS）
 

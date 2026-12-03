@@ -54,8 +54,13 @@ def check_replayed(dataset_scans, recorded_scans, path):
                        % (recorded_scans, dataset_scans, path))
 
 
-def dataset_path(loc):
-    """The dataset file of module loc's replay: (path or None, the places looked)."""
+def dataset_path(loc, site_d=None):
+    """The dataset file of module loc's replay: (path or None, the places looked). A site that names a dataset for the
+    module (site.yaml replay.<module>, nav modules P4) gives the only place: its file, or nothing -- never the module's
+    own dataset, which belongs to whatever site it was recorded at."""
+    given = ((site_d or {}).get("replay") or {}).get(loc.get("module"))
+    if given:
+        return (given if os.path.isfile(given) else None), [given]
     rel = (loc.get("replay") or {}).get("dataset")
     if not rel:
         return None, []
@@ -201,10 +206,15 @@ def _module(repo, robot, site):
 def check_dataset(repo, robot, site):
     """The dataset of the robot's localization module (None when it has no replay:); EnvError when it is not there
     (run.run_level1 asks before the chassis suite runs; P2 minor 13)."""
-    loc = _module(repo, robot, site)[3]
+    repo, _, site_d, loc = _module(repo, robot, site)          # repo: the layout (as_layout)
     if loc is None or not loc.get("replay"):
         return None
-    path, places = dataset_path(loc)
+    path, places = dataset_path(loc, site_d)
+    if path is None and loc["module"] in site_d["replay"]:
+        pkgs = "".join(" --package %s" % p for p in repo.packages)   # this run's packages (the site may be one's)
+        raise EnvError("L1-loc: the dataset %s that sites/%s/site.yaml gives module %s (replay.%s) is not there; make "
+                       "one with tools/conformance/make_dataset.py --robot %s --site %s%s --out %s"
+                       % (places[0], site, loc["module"], loc["module"], robot, site, pkgs, places[0]))
     if path is None:
         raise EnvError("L1-loc: the dataset %s of module %s is not there (looked in %s); make one with "
                        "tools/conformance/make_dataset.py" % (loc["replay"].get("dataset"), loc["module"], ", ".join(places)))
