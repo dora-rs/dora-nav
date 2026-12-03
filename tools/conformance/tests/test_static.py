@@ -39,6 +39,7 @@ def test_tracer_all_pass(tmp_path):
               "static.chassis_contract", "static.no_ros", "static.modules", "static.types",
               "static.safety_wiring", "static.map_bundle"):
         assert k in d
+    assert "static.site_replay" not in d        # only a site with replay: has it (P4, Review Focus 5)
 
 
 def test_repo_not_written(tmp_path):
@@ -420,3 +421,37 @@ def test_map_bundle_pass_and_fail(tmp_path):
     d = by_id(run_static(layout, "twod_bot", "box", str(tmp_path / "w2")))
     r = d["static.map_bundle"]
     assert r.result == "FAIL" and "map.yaml" in r.evidence and "sha256" in r.evidence, r.evidence
+
+
+# nav modules P4: static.site_replay, only on a site with replay:
+def _site_with_replay(tmp_path, replay):
+    from profile_lib.layout import Layout
+    pkg = tmp_path / "pkg"
+    shutil.copytree(os.path.join(os.path.dirname(__file__), "fixtures", "loc_noisy_pkg"), str(pkg))
+    (pkg / "sites" / "garage_replay").mkdir(parents=True)
+    with open(os.path.join(REPO, "sites", "garage_20261121", "site.yaml")) as f:
+        text = f.read().replace("site: garage_20261121", "site: garage_replay")
+    (pkg / "sites" / "garage_replay" / "site.yaml").write_text(text + "replay: %s\n" % replay)
+    return Layout(REPO, [str(pkg)], str(tmp_path / "ws"))
+
+
+def test_site_replay_for_the_chosen_module_passes(tmp_path):
+    rs = by_id(run_static(_site_with_replay(tmp_path, "{test_loc_noisy: /abs/tour.navrec}"), "twod_noisy",
+                          "garage_replay", str(tmp_path / "w")))
+    assert rs["static.site_replay"].result == "PASS", rs["static.site_replay"].evidence
+    assert "test_loc_noisy -> /abs/tour.navrec" in rs["static.site_replay"].evidence
+
+
+def test_site_replay_for_a_module_without_replay_fails(tmp_path):    # Review Focus 4
+    rs = by_id(run_static(_site_with_replay(tmp_path, "{lio3d_hdl: /abs/tour.navrec}"), "tracer_mini",
+                          "garage_replay", str(tmp_path / "w")))
+    r = rs["static.site_replay"]
+    assert r.result == "FAIL" and "lio3d_hdl" in r.evidence and "no replay:" in r.evidence, r.evidence
+
+
+def test_site_replay_for_another_module_passes(tmp_path):    # Review Focus 4
+    rs = by_id(run_static(_site_with_replay(tmp_path, "{some_other_module: /abs/x.navrec}"), "twod_noisy",
+                          "garage_replay", str(tmp_path / "w")))
+    r = rs["static.site_replay"]
+    assert r.result == "PASS" and "no entry for test_loc_noisy" in r.evidence and "some_other_module" in r.evidence, \
+        r.evidence

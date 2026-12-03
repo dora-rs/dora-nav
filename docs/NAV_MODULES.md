@@ -367,6 +367,7 @@ L0 对模块的新增检查（编号用于报告）：
 - `static.modules`：每个选中的模块描述合乎格式，`contract` 版本核心支持，需要的槽位都绑了，场地给了 `requires.site` 要的资源（三个流程都查）。
 - `static.types`：三个流程里每个端口输入都接得上、输出的类型在输入的 `accepts` 里。
 - `static.safety_wiring`：上面的安全规则，三个流程都渲染一遍；localization 和 mapping 流程里的底盘（有的话）只听（"只听的底盘"一节）。
+- `static.site_replay`（只在场地有 `replay:` 时出现，P4）：场地给选中的定位模块写了数据集，而这个模块的描述没有 `replay:`（L1-loc 不会回放它）时 FAIL；只写了别的模块时 PASS。
 - `static.map_bundle`：场地给了某个选中模块声明的资源类型的地图包时，`current` 能解析到一个版本，清单和每个文件的 sha256、大小都对得上；没有地图包就通过，写"没有地图包"。
 - `static.no_ros`：渲染出来的每个节点二进制的 `ldd` 结果和 RPATH / RUNPATH 里没有 `/opt/ros`；Python 节点不 import `rclpy` 或 `rospy`；节点环境里没有 `ROS_*` / `AMENT_*` 变量；包的编译缓存（`CMakeCache.txt`）不引用 `/opt/ros`。
 
@@ -409,3 +410,6 @@ L0 对模块的新增检查（编号用于报告）：
   - 失败了（撞墙、没走完、版本不完整）而建图模块照样存了一版：这一版留在 `versions/` 里供查看，`current` 改回原来指的版本
     （原来没有就删掉），用这张图的场地读到的还是上一张好图。
   - 例：Tracer 包的 `sim_garage_carto`（`tools/sim_garage_carto.sh` 先建图、再录 L1-loc 的数据集）。
+- **场地的回放数据**（导航模块 P4，`robot_profile` 1.4）：数据集录的是一个场地的世界，和地图一样属于场地。场地用
+  `replay: {<模块>: <文件>}` 写它给某个定位模块的数据集；L1-loc 先用它，没写才用模块描述的 `replay.dataset`
+  （`docs/LOCALIZATION_CONTRACT.md`）。例：Tracer 包的实车场地 `tracer_garage_carto` 和仿真场地 `sim_garage_carto` 各写各的。

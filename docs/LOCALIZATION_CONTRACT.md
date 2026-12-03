@@ -63,7 +63,7 @@ L1-loc（回放）：把回放数据喂给定位模块，单独跑，不跑别�
 
 **怎么跑 L1-loc（导航模块 P2）：**
 - **数据集：** 定位模块的描述写 `replay: {dataset: <文件>}`，`run.py check --level 1`（以及更高的等级）就在底盘的 L1 之后跑 L1-loc，结果算 level 1，编号 `loc.*`。没有 `replay:` 的模块（今天的 lio3d）不出 `loc.*` 结果。
-- **找数据集：** 先在模块所在的包（或树）里按相对路径找，再找 `$NAV_DATASETS/<文件名>`。
+- **找数据集：** 场地的 `site.yaml` 给这个模块写了 `replay: {<模块>: <文件>}`（`robot_profile` 1.4，导航模块 P4）时只用这个文件：它不在就是环境错误（消息写明场地文件和 `replay.<模块>`），不再去找模块自己的数据集。场地没写时，先在模块所在的包（或树）里按相对路径找，再找 `$NAV_DATASETS/<文件名>`。数据集和地图一样属于一个场地：一个定位模块要在几个场地过 L1，每个场地各写各的 `replay`。
 - **数据集是环境问题，不是判定：** 找不到、不是 navrec v1、没有 `scan` 端口、端口类型不对，都是环境错误（退出码 2），不算 FAIL。
 - **端口：** 数据集里 `scan`（`scan.sensor/v1`）必须有；可选 `odom`（`odom.wheel/v2`）、`truth`（`pose.map_base/v1`）。没有 `truth` 时 `loc.accuracy` 是 SKIP。
 - **怎么跑：** 数据流 `conf-<robot_id>-l1loc`：

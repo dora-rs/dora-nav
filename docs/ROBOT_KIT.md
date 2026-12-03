@@ -268,6 +268,7 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 | `static.types` | 用装配器的接线函数再检查一遍三个流程里每个模块的端口输入：有生产者、类型被接受；证据写"检查了 N 个端口输入" |
 | `static.safety_wiring` | 三个流程都渲染一遍，装配器的安全规则（cmd_vel 只走 tracker -> cmd_gate -> 底盘，arm / estop 只来自 navcmd）都过；localization 和 mapping 流程里底盘（有的话，只听）的输入只有定时器，没有 `cmd_vel`、`arm`、`estop` 的来源 |
 | `static.map_bundle` | 场地里选中模块声明的每个地图包：`current` 指向一个版本，清单和文件的 sha256 / 大小都对（`resolve_bundle`）；没有地图包时 PASS，证据"没有地图包" |
+| `static.site_replay` | 只在场地有 `replay:` 时出现（导航模块 P4）：给选中的定位模块写了数据集、而模块的描述没有 `replay:` 时 FAIL；证据写模块和文件，或"no entry for <模块>" |
 | `static.configs` | `--configs-only` 生成的节点配置写到 `<work>/gen` |
 | `static.drivers_implemented` | 档案用的两个驱动都是 `implemented: true` |
 | `static.kit` | `kit.yaml` 合法，`robot` 等于目录名 |
