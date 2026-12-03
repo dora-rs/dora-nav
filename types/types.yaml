@@ -228,3 +228,16 @@ types:
     frame: null
     doc: modules/planner/global_planner/hybrid_astar_dora/src/hybrid_core.h
     summary: "A summary of each new plan, not of re-sends (Hybrid-A* plan_info, an Ackermann robot's path_source.plan_info): {timestamp, goal_id, ok, poses, cusps, length_m, reason?, replan_seq?}; timestamp is wall time (system_clock), added by hybrid_astar_dora_node."
+
+  - name: nav.execution_control/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: docs/NAV_API.md
+    summary: "Trusted navcmd-to-gate control RPC with opaque id, operation and parameters; boot-bound nanosecond deadlines. Cannot be issued by tracker."
+  - name: nav.execution_reply/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: docs/NAV_API.md
+    summary: "Gate acknowledgement and current execution state; a fence is not physical stop evidence."

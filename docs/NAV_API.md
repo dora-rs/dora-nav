@@ -4,7 +4,7 @@
 - 底盘契约规定 Dora Nav 怎么指挥车；
 - 本接口规定别人怎么指挥 Dora Nav。
 
-设计比较和决定见 `docs/superpowers/plans/2026-11-29-m3-nav-api-design.md`。**接口版本：`nav_api` 1.1**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。应答里的 `"v": 1` 是大版本，加可选的命令或字段只升小版本，`"v"` 不变。
+设计比较和决定见 `docs/superpowers/plans/2026-11-29-m3-nav-api-design.md`。**接口版本：`nav_api` 1.2**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。应答里的 `"v": 1` 是大版本，加可选的命令或字段只升小版本，`"v"` 不变。
 
 ## 传输
 
@@ -124,7 +124,7 @@ Dora Nav 是导航时唯一给底盘发运动命令的：路径经过安全门 `
 
 ## 版本
 
-本文是 1.0（`contracts/versions.yaml` 的 `nav_api`）。只加字段、加命令，不改原有的含义时升小版本（1.1，仍是 v1）；改了含义、删了命令或字段要升大版本（2.0，v2）。应答里的 `"v": 1` 是大版本号。车型包和上层应用按 `contracts/README.md` 的规则声明它需要的范围。
+本文是 1.2（`contracts/versions.yaml` 的 `nav_api`）。只加字段、加命令，不改原有的含义时升小版本（1.1，仍是 v1）；改了含义、删了命令或字段要升大版本（2.0，v2）。应答里的 `"v": 1` 是大版本号。车型包和上层应用按 `contracts/README.md` 的规则声明它需要的范围。
 
 ## SDK execution extension: nav-exec/1
 
@@ -146,6 +146,13 @@ Credentials never appear in outputs, error replies, or logs. Duplicate JSON keys
 non-finite numbers, extra envelope fields and oversized datagrams are rejected.
 The node processes at most 64 private datagrams per tick. An application cannot
 submit a gate acknowledgement through this interface.
+
+Since nav_api 1.2, the production SDK provider includes `_backend_instance` in
+`params` for every operation after discovery. Nav removes this routing guard
+only after matching the current process instance, before any read or mutation.
+A stale instance is rejected, including delayed reset and evidence requests.
+Direct local diagnostic calls may omit the guard; they must never be used as
+an SDK execution provider. This is separate from the goal execution metadata.
 
 | Operation | Parameters | Result |
 |---|---|---|

@@ -13,7 +13,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 # R1's 1.0 baseline, then nav modules C4 (contracts/CHANGELOG.md "1.1"): robot_profile, driver_description and
 # package_manifest one minor up, module_description and port_types new
 PLAN = {"robot_profile": "1.1", "driver_description": "1.1", "chassis_contract": "1.2", "sensor_formats": "1.0",
-        "nav_api": "1.1", "package_manifest": "1.1", "bridge_json": "1.0", "module_description": "1.0",
+        "nav_api": "1.2", "package_manifest": "1.1", "bridge_json": "1.0", "module_description": "1.0",
         "port_types": "1.1", "dviz_protocol": "1.0"}
 
 

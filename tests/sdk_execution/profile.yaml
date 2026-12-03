@@ -3,6 +3,8 @@
 robot_id: sdk-sim-base
 resource: base
 simulation: true
+# Gateway profile: open-robot-stack/robots/sdk-sim-base/execution.yaml.
+# Production provider binds every private call to describe.backend_instance.
 gate:
   lease_ns: "100000000"
   source_max_age_ns: "200000000"

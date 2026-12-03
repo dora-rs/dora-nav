@@ -285,6 +285,11 @@ def handle_execution(raw, journal, *, token, now_ns, allow_control=False):
         if not token or not isinstance(request["token"], str) or not hmac.compare_digest(token, request["token"]):
             raise ValueError("unauthorized")
         op, params = request["op"], request["params"]
+        # Production provider binds all operations, including reset/read, to one
+        # process instance. Never route a delayed packet into a restarted Nav.
+        if "_backend_instance" in params:
+            if params.pop("_backend_instance") != journal.backend_instance:
+                raise ValueError("execution instance mismatch")
         outputs = []
         if op == "describe" and not params:
             value = dict(robot_id=journal.robot_id, resource=journal.resource, boot_id=journal.boot_id,

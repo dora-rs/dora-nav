@@ -176,3 +176,16 @@ def test_late_active_does_not_undo_recorded_cancellation():
     assert j.lookup(g['id'])['phase']=='cancelling'
     j.on_status(dict(id=g['id'],state='SUCCEEDED',execution=g['execution']))
     assert j.lookup(g['id'])['phase']=='cancelled'
+
+
+def test_instance_bound_control_rejects_delayed_request_after_restart():
+    import json
+    from nav_command import handle_execution
+    j=journal(instance='new-nav')
+    for op,params in [('read_state',{}),('rearm',dict(expected_epoch='1',new_epoch='2',reason='old reset'))]:
+        raw=json.dumps(dict(v='nav-exec/1',id='old-call',token='secret',op=op,params=dict(params,_backend_instance='old-nav')))
+        outputs,reply=handle_execution(raw,j,token='secret',now_ns=60,allow_control=True)
+        assert not outputs and not reply['ok']
+        current=json.dumps(dict(v='nav-exec/1',id='new-call',token='secret',op=op,params=dict(params,_backend_instance='new-nav')))
+        outputs,reply=handle_execution(current,j,token='secret',now_ns=60,allow_control=True)
+        assert reply.get('ok') or reply.get('_deferred')

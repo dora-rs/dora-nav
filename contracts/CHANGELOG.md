@@ -1,5 +1,12 @@
 # 接口版本变更记录
 
+## SDK provider integration — `nav_api` 1.2
+
+Optional `_backend_instance` routing guard fences delayed reads/resets after a
+Nav process restart. The SDK provider always supplies it. No goal/frame/clock
+semantics change; legacy local diagnostics remain available.
+
+
 规则见 `contracts/README.md`。每次升版本在最上面加一节：日期、接口和新版本、改了什么、属于小版本还是大版本、对车型包的影响。
 
 ## 1.1（2026-12-01，导航模块 nav-modules C4）
