@@ -19,14 +19,11 @@ inline uint64_t clock_ns(clockid_t clock) {
 inline std::string kernel_id(const char* file) {
   std::ifstream in(file);std::string value;if(!(in>>value))throw std::runtime_error("kernel identity unavailable");return id(value);
 }
-inline std::optional<SourceConfig> source_config_from_env() {
-  const char* path=std::getenv("NAV_SOURCE_CONFIG");if(!path||!*path)return {};
-  std::ifstream input(path);if(!input)throw std::invalid_argument("NAV_SOURCE_CONFIG unreadable");
-  const std::string text((std::istreambuf_iterator<char>(input)),{});auto j=parse_json_strict(text);
+inline SourceConfig source_config_from_json(const Json& j,const std::string& instance,const std::string& boot) {
   fields(j,{"source_id","config_revision","frame","simulated","sample_delay_bound_ns","clock_step_bound_ns","mapping"});
   SourceConfig c;c.source_id=id(j.at("source_id"));c.config_revision=id(j.at("config_revision"));c.frame=id(j.at("frame"));
-  static const auto instance=kernel_id("/proc/sys/kernel/random/uuid");c.source_instance=instance;
-  c.boot_id=kernel_id("/proc/sys/kernel/random/boot_id");c.simulated=boolean(j.at("simulated"));
+  c.source_instance=instance;
+  c.boot_id=boot;c.simulated=boolean(j.at("simulated"));
   if(!j.at("sample_delay_bound_ns").is_null())c.sample_delay_bound_ns=execution::uint64(j.at("sample_delay_bound_ns"));
   c.clock_step_bound_ns=execution::uint64(j.at("clock_step_bound_ns"));
   const auto& m=j.at("mapping");fields(m,{"input_domain","offset_ns","uncertainty_ns","valid_lower_ns","valid_upper_ns","verified"});
@@ -36,6 +33,13 @@ inline std::optional<SourceConfig> source_config_from_env() {
   c.mapping={id(m.at("input_domain")),c.boot_id,parsed,execution::uint64(m.at("uncertainty_ns")),
     execution::uint64(m.at("valid_lower_ns")),execution::uint64(m.at("valid_upper_ns")),boolean(m.at("verified"))};
   return c;
+}
+inline std::optional<SourceConfig> source_config_from_env() {
+  const char* path=std::getenv("NAV_SOURCE_CONFIG");if(!path||!*path)return {};
+  std::ifstream in(path);if(!in)throw std::invalid_argument("NAV_SOURCE_CONFIG unreadable");
+  auto j=parse_json_strict(std::string((std::istreambuf_iterator<char>(in)),{}));
+  static const auto instance=kernel_id("/proc/sys/kernel/random/uuid");
+  return source_config_from_json(j,instance,kernel_id("/proc/sys/kernel/random/boot_id"));
 }
 inline Basis invalid_basis(const SourceConfig& c,uint64_t seq,const std::string& reason) {
   Basis b;b.source_id=c.source_id;b.source_instance=c.source_instance;b.boot_id=c.boot_id;b.seq=seq;

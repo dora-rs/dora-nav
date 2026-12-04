@@ -409,7 +409,20 @@ def main():
     from dora import Node
     localization_resets = None
     source_bindings = {}
-    if os.environ.get("NAV_SOURCE_CONFIG"):
+    source_registry = None
+    source_template = None
+    if os.environ.get("NAV_SOURCE_BINDING"):
+        from pathlib import Path
+        from source_binding import SourceRegistry, validate_local_template
+        from execution_wire import strict_loads
+        binding_config=strict_loads(Path(os.environ["NAV_SOURCE_BINDING"]).read_bytes())
+        if set(binding_config)!={"manifest","node_id"} or binding_config["node_id"]!="navcmd":raise ValueError("navcmd source descriptor")
+        source_template=strict_loads(Path(os.environ["NAV_SOURCE_CONFIG"]).read_bytes())
+        manifest=binding_config["manifest"]
+        validate_local_template(manifest,"navcmd",source_template)
+        source_registry=SourceRegistry(manifest,str(__import__("uuid").uuid4()),Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+
+    if os.environ.get("NAV_SOURCE_CONFIG") and source_registry is None:
         from pathlib import Path
         from localization_reset import LocalizationResetSequencer
         config=json.loads(Path(os.environ["NAV_SOURCE_CONFIG"]).read_text())
@@ -420,6 +433,7 @@ def main():
     execution_token = None
     execution_channel = None
     if os.environ.get("NAV_EXECUTION_CONFIG"):
+        if source_registry is not None:raise ValueError("source registry requires the /2 relay (P3 control integration)")
         from pathlib import Path
         from execution_journal import ExecutionJournal
         config = json.loads(Path(os.environ["NAV_EXECUTION_CONFIG"]).read_text())
@@ -460,6 +474,21 @@ def main():
     for ev in node:
         if ev["type"] != "INPUT":
             continue
+        if source_registry is not None:
+            if ev["id"]=="tick":
+                actions=source_registry.tick(time.monotonic_ns())
+            elif ev["id"] in {d["reply_port"] for d in source_registry.peers.values()}:
+                actions=source_registry.on_reply(ev["id"],_decode(ev["value"],strict=True),time.monotonic_ns())
+            else: actions=[]
+            for action in actions:emit(action["port"],action["payload"])
+            if source_registry.failed:break
+            if not source_registry.ready:continue
+            if localization_resets is None:
+                from localization_reset import LocalizationResetSequencer
+                roster=source_registry.description()["roster"]
+                source_bindings={s:roster[s] for s in source_template["policy"]["bindings"]}
+                source_bindings.update({s:source_registry.graph_id for s in source_registry.manifest["nodes"]["navcmd"]["source_ids"]})
+                localization_resets=LocalizationResetSequencer(source_template["source_id"],source_registry.graph_id,source_bindings)
         if ev["id"] == "tick":
             drain(sock, emit, on_bad, OPERATOR, cache, execution_mode=execution is not None, localization_resets=localization_resets)
             if execution_sock is not None:

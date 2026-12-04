@@ -31,6 +31,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 *********************************************************************************************************************/
 
 #pragma once
+#include <dora_nav/source_config.hpp>
 
 #include "utility/yaml_reader.hpp"
 #include "source/source.hpp"
@@ -45,7 +46,7 @@ class NodeManager
 public:
 
   NodeManager() = default;
-  explicit NodeManager(void* dora_context) : dora_context_(dora_context) {}
+  explicit NodeManager(void* dora_context, std::optional<dora_nav::source::SourceConfig> source_config = {}) : dora_context_(dora_context), source_config_(std::move(source_config)) {}
 
   void init(const YAML::Node& config);
   void start();
@@ -56,6 +57,7 @@ public:
 private:
 
   void* dora_context_ = nullptr;
+  std::optional<dora_nav::source::SourceConfig> source_config_;
   std::vector<Source::Ptr> sources_;
 };
 

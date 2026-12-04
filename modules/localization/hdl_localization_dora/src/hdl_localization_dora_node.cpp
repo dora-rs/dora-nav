@@ -1,3 +1,4 @@
+#include <dora_nav/source_dora.hpp>
 #include <utility>
 #include <atomic>
 #include "execution_basis.hpp"
@@ -28,9 +29,7 @@
 #include "config_manager.h"
 #include <hdl_localization/pose_estimator.hpp>
 
-extern "C"{
-#include "node_api.h"
-}
+#include <dora_nav/dora_c_api.hpp>
 
 using namespace hdl_localization;
 
@@ -76,7 +75,8 @@ public:
     bool initialize() {
         std::cout << "=== HDL Localization Dora Node Initialization ===" << std::endl;
 
-        source_context_=dora_nav::source::source_context_from_env();
+        source_bootstrap_=dora_nav::source::bootstrap_dora_from_env(dora_context_);
+        source_context_=source_bootstrap_?std::optional(source_bootstrap_->take_context()):dora_nav::source::source_context_from_env();
         if(source_context_) {
             if(!source_context_->tick_timeout_ns)throw std::invalid_argument("HDL execution requires tick health");
             source_context_->input_frames.at("pointcloud_execution");
@@ -140,7 +140,7 @@ public:
         std::cout << "Starting event loop..." << std::endl;
 
         while (true) {
-            void* event = dora_next_event(dora_context_);
+            void* event = dora_nav::source::next_source_event(dora_context_,source_bootstrap_.get());
             if (!event) {
                 std::cerr << "Unexpected end of event" << std::endl;
                 break;
@@ -744,6 +744,7 @@ private:
     std::atomic<uint64_t> legacy_generation_{0};
     std::string last_reset_json_;
     // Dora context
+    std::unique_ptr<dora_nav::source::SourceBootstrap> source_bootstrap_;
     void* dora_context_;
 
     // Configuration

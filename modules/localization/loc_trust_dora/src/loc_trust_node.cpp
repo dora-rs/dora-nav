@@ -1,3 +1,4 @@
+#include <dora_nav/source_dora.hpp>
 // loc_trust_dora_node (Plan 7 M3): one trust status for the map localization (LocTrust) with Super-LIO health
 // (LioHealth), hdl_localization's pose fields mapped by HdlSignals. Every time is a data stamp; one status per odom.
 //   argv[1]: JSON parameters (default <module>/config/loc_trust_default.json; the robot's file is rendered by
@@ -17,9 +18,7 @@
 
 #include <nlohmann/json.hpp>
 
-extern "C" {
-#include "node_api.h"
-}
+#include <dora_nav/dora_c_api.hpp>
 
 #include "trust_node_core.h"
 #include <dora_nav/source_packet.hpp>
@@ -73,7 +72,8 @@ int main(int argc, char** argv) {
   void* ctx = init_dora_context_from_env();
   if (ctx == nullptr) { std::cerr << "[loc_trust_dora] failed to init dora context\n"; return 1; }
   TrustNodeCore core(tp, lp, hp);
-  const auto source=dora_nav::source::source_context_from_env();
+  auto source_bootstrap=dora_nav::source::bootstrap_dora_from_env(ctx);
+  const auto source=source_bootstrap?std::optional(source_bootstrap->take_context()):dora_nav::source::source_context_from_env();
   if(source){if(!source->tick_timeout_ns)throw std::invalid_argument("trust execution requires ticks");core.configureSource(*source);}
   uint64_t last_execution_seq=0;
   auto send_execution=[&] {
@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
   std::string last;
   size_t bad = 0;
   while (true) {
-    void* event = dora_next_event(ctx);
+    void* event = dora_nav::source::next_source_event(ctx,source_bootstrap.get());
     if (event == nullptr) break;
     const auto type = read_dora_event_type(event);
     if (type == DoraEventType_Stop) { free_dora_event(event); break; }

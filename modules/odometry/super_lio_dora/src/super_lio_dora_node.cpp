@@ -1,3 +1,4 @@
+#include <dora_nav/source_dora.hpp>
 // super_lio_dora_node: Super-LIO (vendored core, GPLv3) as a dora node.
 //   inputs : pointcloud  DORA_NAV point cloud in the declared format lio.dora.point_format (absent = MID360):
 //                        MID360 (livox_driver POINT_CLOUD_FORMAT=MID360) or XYZITRR (rslidar_sdk); only that one
@@ -23,9 +24,7 @@
 #include <string>
 #include <vector>
 
-extern "C" {
-#include "node_api.h"
-}
+#include <dora_nav/dora_c_api.hpp>
 
 #include "data_wrapper.h"
 #include "lio/params.h"
@@ -56,10 +55,11 @@ int main(int argc, char** argv) {
             << frames.point_format << std::endl;
   const bool xyzitrr = frames.point_format == "XYZITRR";   // else MID360 (LoadParamFromYaml accepts only these)
 
-  const auto source=dora_nav::source::source_context_from_env();
   void* ctx = init_dora_context_from_env();
   if (ctx == nullptr) { std::cerr << "[super_lio_dora] failed to init dora context\n"; return 1; }
 
+  auto source_bootstrap=dora_nav::source::bootstrap_dora_from_env(ctx);
+  const auto source=source_bootstrap?std::optional(source_bootstrap->take_context()):dora_nav::source::source_context_from_env();
   auto wrapper = std::make_shared<LI2Sup::DataWrapper>();
   uint32_t seq_odom = 0, seq_imu = 0;
   wrapper->on_odom = [&](double t, const Eigen::Vector3d& p, const Eigen::Quaterniond& q, const Eigen::Vector3d& v) {
@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
   std::vector<super_lio_dora::Mid360Point> pts;
   std::vector<super_lio_dora::XyzitrrPoint> xpts;
   while (true) {
-    void* event = dora_next_event(ctx);
+    void* event = dora_nav::source::next_source_event(ctx,source_bootstrap.get());
     if (event == nullptr) break;
     const auto type = read_dora_event_type(event);
     if (type == DoraEventType_Stop) { free_dora_event(event); std::cout << "[super_lio_dora] stop" << std::endl; break; }

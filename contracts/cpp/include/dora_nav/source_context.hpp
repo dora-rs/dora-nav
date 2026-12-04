@@ -14,10 +14,7 @@ inline SourcePolicy parse_policy(const Json& j,const std::string& boot,bool simu
   return p;
 }
 struct SourceContext {SourceConfig output;SourcePolicy policy;uint64_t tick_timeout_ns=0;std::map<std::string,std::string> input_frames;};
-inline std::optional<SourceContext> source_context_from_env() {
-  const char* path=std::getenv("NAV_SOURCE_CONFIG");if(!path||!*path)return {};
-  std::ifstream in(path);if(!in)throw std::invalid_argument("NAV_SOURCE_CONFIG unreadable");
-  auto j=parse_json_strict(std::string((std::istreambuf_iterator<char>(in)),{}));
+inline SourceContext source_context_from_json(Json j,const std::string& instance,const std::string& boot) {
   auto input_frames=j.contains("input_frames")?j.at("input_frames"):Json::object();j.erase("input_frames");
   fields(j,{"source_id","config_revision","frame","simulated","policy","tick_timeout_ns"});
   SourceContext c;
@@ -25,10 +22,16 @@ inline std::optional<SourceContext> source_context_from_env() {
   for(auto it=input_frames.begin();it!=input_frames.end();++it)c.input_frames[id(it.key())]=id(it.value());
   c.output.source_id=id(j.at("source_id"));c.output.config_revision=id(j.at("config_revision"));
   c.output.frame=id(j.at("frame"));c.output.simulated=boolean(j.at("simulated"));
-  c.output.boot_id=kernel_id("/proc/sys/kernel/random/boot_id");
-  static const auto instance=kernel_id("/proc/sys/kernel/random/uuid");c.output.source_instance=instance;
+  c.output.boot_id=boot;c.output.source_instance=instance;
   c.policy=parse_policy(j.at("policy"),c.output.boot_id,c.output.simulated);
   c.policy.bindings[c.output.source_id]=c.output.source_instance;
   c.tick_timeout_ns=execution::uint64(j.at("tick_timeout_ns"));return c;
+}
+inline std::optional<SourceContext> source_context_from_env() {
+  const char* path=std::getenv("NAV_SOURCE_CONFIG");if(!path||!*path)return {};
+  std::ifstream in(path);if(!in)throw std::invalid_argument("NAV_SOURCE_CONFIG unreadable");
+  auto j=parse_json_strict(std::string((std::istreambuf_iterator<char>(in)),{}));
+  static const auto instance=kernel_id("/proc/sys/kernel/random/uuid");
+  return source_context_from_json(j,instance,kernel_id("/proc/sys/kernel/random/boot_id"));
 }
 }

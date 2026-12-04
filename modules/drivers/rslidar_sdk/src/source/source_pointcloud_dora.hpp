@@ -41,9 +41,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstring>
 #include <nlohmann/json.hpp>
 
-extern "C" {
-#include "node_api.h"
-}
+#include <dora_nav/dora_c_api.hpp>
 
 namespace robosense {
 namespace lidar {

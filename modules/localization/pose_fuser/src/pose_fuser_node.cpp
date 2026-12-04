@@ -1,3 +1,4 @@
+#include <dora_nav/source_dora.hpp>
 // pose_fuser_node (Plan 7 M2): dora node around PoseFuser.
 //   inputs : odom      Odometry JSON, odom -> base_footprint (super_lio_dora/odom)
 //            map_pose  pose JSON, map -> base_footprint at a scan time (hdl_localization_dora/pose); a pose whose
@@ -10,9 +11,7 @@
 #include <iostream>
 #include <string>
 
-extern "C" {
-#include "node_api.h"
-}
+#include <dora_nav/dora_c_api.hpp>
 
 #include "pose_fuser.h"
 #include "pose_json.h"
@@ -28,7 +27,8 @@ int main() {
   void* ctx = init_dora_context_from_env();
   if (ctx == nullptr) { std::cerr << "[pose_fuser] failed to init dora context\n"; return 1; }
   pose_fuser::PoseFuser fuser;
-  const auto source=dora_nav::source::source_context_from_env();
+  auto source_bootstrap=dora_nav::source::bootstrap_dora_from_env(ctx);
+  const auto source=source_bootstrap?std::optional(source_bootstrap->take_context()):dora_nav::source::source_context_from_env();
   if(source)fuser.configureSource(*source);
   auto emit_invalid=[&](const std::string& reason,const std::string& slot="",std::string_view packet=""){
     if(!source)return;auto basis=slot.empty()?fuser.invalidateSource(reason):fuser.rejectSourcePacket(slot,packet);dora_nav::source::Json value={{"frame","map"}};
@@ -37,7 +37,7 @@ int main() {
   uint32_t seq_mo = 0, seq_mb = 0;
   size_t bad = 0, uncorrected = 0, resets = 0, n_odom = 0, n_map = 0;
   while (true) {
-    void* event = dora_next_event(ctx);
+    void* event = dora_nav::source::next_source_event(ctx,source_bootstrap.get());
     if (event == nullptr) break;
     const auto type = read_dora_event_type(event);
     if (type == DoraEventType_Stop) { free_dora_event(event); break; }

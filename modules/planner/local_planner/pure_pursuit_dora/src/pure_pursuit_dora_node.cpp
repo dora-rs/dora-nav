@@ -1,3 +1,4 @@
+#include <dora_nav/source_dora.hpp>
 // pure_pursuit_dora_node: path-following controller (Regulated Pure Pursuit behaviour, rpp_controller.h) that also owns
 // the goal lifecycle (goal_status) like Nav2's controller_server.
 //   argv[1]: JSON parameters (default <module>/config/pure_pursuit_default.json, the original node's numbers; a
@@ -21,9 +22,7 @@
 
 #include <nlohmann/json.hpp>
 
-extern "C" {
-#include "node_api.h"
-}
+#include <dora_nav/dora_c_api.hpp>
 
 #include "rpp_controller.h"
 #include "execution_pose.h"
@@ -48,11 +47,12 @@ int main(int argc, char** argv) {
                                         std::to_string(p.max_curvature) + " 1/m"
                                   : std::string()) << std::endl;
   RppController ctl(p);
-  auto source_context=dora_nav::source::source_context_from_env();
-  std::optional<ExecutionPoseCache> source_pose;
-  if(source_context)source_pose.emplace(source_context->policy);
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[pure_pursuit] no dora context\n"; return 1; }
+  auto source_bootstrap=dora_nav::source::bootstrap_dora_from_env(ctx);
+  auto source_context=source_bootstrap?std::optional(source_bootstrap->take_context()):dora_nav::source::source_context_from_env();
+  std::optional<ExecutionPoseCache> source_pose;
+  if(source_context)source_pose.emplace(source_context->policy);
   const auto t0 = std::chrono::steady_clock::now();
   auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
   std::optional<nav_costmap::Pose2D> pose;
@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
   unsigned long bad = 0, goals = 0;
   std::string last_why;
   while (true) {
-    void* ev = dora_next_event(ctx);
+    void* ev = dora_nav::source::next_source_event(ctx,source_bootstrap.get());
     if (!ev) break;
     const auto ty = read_dora_event_type(ev);
     if (ty == DoraEventType_Stop) { free_dora_event(ev); break; }

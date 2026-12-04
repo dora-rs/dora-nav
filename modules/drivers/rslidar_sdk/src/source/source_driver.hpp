@@ -52,7 +52,7 @@ public:
   virtual void regPacketCallback(DestinationPacket::Ptr dst);
   virtual ~SourceDriver();
 
-  SourceDriver(SourceType src_type);
+  SourceDriver(SourceType src_type, std::optional<dora_nav::source::SourceConfig> source_config = {});
 
 protected:
 
@@ -67,6 +67,7 @@ protected:
   SyncQueue<rslidar_dora::CapturedCloud<LidarPointCloudMsg>> point_cloud_queue_;
   rslidar_dora::CaptureIdentity capture_context_;
   uint64_t source_seq_=0;
+  std::optional<dora_nav::source::SourceConfig> bound_source_config_;
 #ifdef ENABLE_IMU_DATA_PARSE
   std::shared_ptr<ImuData> getImuData(void);
   void putImuData(const std::shared_ptr<ImuData>& msg);
@@ -79,8 +80,8 @@ protected:
   bool to_exit_process_;
 };
 
-SourceDriver::SourceDriver(SourceType src_type)
-  : Source(src_type), to_exit_process_(false)
+SourceDriver::SourceDriver(SourceType src_type, std::optional<dora_nav::source::SourceConfig> source_config)
+  : Source(src_type), bound_source_config_(std::move(source_config)), to_exit_process_(false)
 {
 }
 
@@ -123,7 +124,7 @@ inline void SourceDriver::init(const YAML::Node& config)
   capture_context_.use_lidar_clock=driver_param.decoder_param.use_lidar_clock;
   capture_context_.ts_first_point=driver_param.decoder_param.ts_first_point;
   capture_context_.pcap_path=driver_param.input_param.pcap_path;
-  if(auto c=dora_nav::source::source_config_from_env())capture_context_.config=*c;
+  if(auto c=bound_source_config_?bound_source_config_:dora_nav::source::source_config_from_env())capture_context_.config=*c;
 
   // mechanical decoder
   yamlRead<bool>(driver_config, "config_from_file", driver_param.decoder_param.config_from_file, false);
