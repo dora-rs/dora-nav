@@ -16,6 +16,7 @@
 #include <deque>
 #include <memory>
 #include "execution_gate.h"
+#include "execution_v2.h"
 
 #include "gate_logic.h"
 #include "dora_nav/execution_contract.hpp"
@@ -43,12 +44,21 @@ class GateNodeCore {
   void on_execution_localization(const nlohmann::json& sample,uint64_t now);
   void on_execution_feedback(const nlohmann::json& sample,uint64_t now);
   nlohmann::json execution_state() const;
+  void enable_execution_v2(const nlohmann::json&,const std::string& own_instance);
+  bool execution_v2_enabled() const { return bool(execution_v2_); }
+  GateActions take_execution_actions();
+  void on_execution_raw(const std::string& port,const std::string& wire,double t,uint64_t now);
+  void stop_execution_v2(const std::string& reason,uint64_t now);
 
 
  private:
   void disarm(const std::string& why);
   GateLogic logic_;
   std::unique_ptr<ExecutionGate> execution_;
+  std::unique_ptr<ExecutionGateV2> execution_v2_;
+  GateActions execution_actions_;
+  bool clocks_v2_seen_=false;
+  int64_t clocks_v2_low_=0,clocks_v2_high_=0;
   nlohmann::json command_execution_;
   uint64_t execution_now_=0;
   double chassis_arm_grace_s_, armed_since_ = 0;

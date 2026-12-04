@@ -183,6 +183,37 @@ namespace dora_nav::execution_v2 { inline constexpr const char* schema_text=R"DN
       }
     ]
   },
+  "DriverBound": {
+    "fields": {
+      "bind_nonce": {
+        "type": "id"
+      },
+      "binding": {
+        "ref": "Binding"
+      },
+      "kind": {
+        "enum": [
+          "bound"
+        ]
+      },
+      "operation_id": {
+        "type": "id"
+      },
+      "simulated": {
+        "type": "bool"
+      },
+      "state": {
+        "enum": [
+          "disarmed"
+        ]
+      },
+      "v": {
+        "enum": [
+          2
+        ]
+      }
+    }
+  },
   "DriverCommand": {
     "one_of": [
       {
@@ -397,6 +428,52 @@ namespace dora_nav::execution_v2 { inline constexpr const char* schema_text=R"DN
         }
       }
     ]
+  },
+  "DriverDiscovery": {
+    "fields": {
+      "bind_nonce": {
+        "type": "id"
+      },
+      "boot_id": {
+        "type": "id"
+      },
+      "driver_instance": {
+        "type": "id"
+      },
+      "kind": {
+        "enum": [
+          "discovery"
+        ]
+      },
+      "operation_id": {
+        "type": "id"
+      },
+      "resource": {
+        "type": "id"
+      },
+      "robot_id": {
+        "type": "id"
+      },
+      "simulated": {
+        "type": "bool"
+      },
+      "state": {
+        "enum": [
+          "disarmed",
+          "arming",
+          "armed"
+        ]
+      },
+      "v": {
+        "enum": [
+          2
+        ]
+      },
+      "valid_until_ns": {
+        "min": 1,
+        "type": "u64"
+      }
+    }
   },
   "DriverFeedback": {
     "fields": {
@@ -1114,6 +1191,134 @@ namespace dora_nav::execution_v2 { inline constexpr const char* schema_text=R"DN
       },
       "value_ns": {
         "type": "u64"
+      }
+    }
+  },
+  "StopEnvelope": {
+    "checks": [
+      [
+        "eq",
+        "binding",
+        "fence.ack.request.binding"
+      ],
+      [
+        "eq",
+        "simulated",
+        "fence.ack.request.simulated"
+      ],
+      [
+        "eq",
+        "evidence.robot_id",
+        "binding.robot_id"
+      ],
+      [
+        "eq",
+        "evidence.resource",
+        "binding.resource"
+      ],
+      [
+        "eq",
+        "evidence.control_epoch",
+        "fence.ack.request.control_epoch"
+      ]
+    ],
+    "fields": {
+      "binding": {
+        "ref": "Binding"
+      },
+      "evidence": {
+        "ref": "StopEvidence"
+      },
+      "fence": {
+        "ref": "FenceContext"
+      },
+      "roles": {
+        "fields": {
+          "linear_motion": {
+            "ref": "StopRole"
+          },
+          "system": {
+            "ref": "StopRole"
+          },
+          "yaw_motion": {
+            "ref": "StopRole"
+          }
+        }
+      },
+      "simulated": {
+        "type": "bool"
+      },
+      "v": {
+        "enum": [
+          2
+        ]
+      }
+    }
+  },
+  "StopEvidence": {
+    "fields": {
+      "angular_speed_rad_s": {
+        "min": 0,
+        "type": "number"
+      },
+      "confirmed_at": {
+        "ref": "SourceTime"
+      },
+      "control_epoch": {
+        "min": 1,
+        "type": "u64"
+      },
+      "linear_speed_m_s": {
+        "min": 0,
+        "type": "number"
+      },
+      "resource": {
+        "type": "id"
+      },
+      "robot_id": {
+        "type": "id"
+      },
+      "sampled_at": {
+        "ref": "SourceTime"
+      },
+      "source_id": {
+        "type": "id"
+      }
+    }
+  },
+  "StopRole": {
+    "checks": [
+      [
+        "le",
+        "first_seq",
+        "last_seq"
+      ]
+    ],
+    "fields": {
+      "first_seq": {
+        "type": "u64"
+      },
+      "first_timestamp": {
+        "ref": "SourceTime"
+      },
+      "last_seq": {
+        "type": "u64"
+      },
+      "last_timestamp": {
+        "ref": "SourceTime"
+      },
+      "max_gap_ns": {
+        "type": "u64"
+      },
+      "max_speed": {
+        "min": 0,
+        "type": "number"
+      },
+      "source_id": {
+        "type": "id"
+      },
+      "source_instance": {
+        "type": "id"
       }
     }
   }

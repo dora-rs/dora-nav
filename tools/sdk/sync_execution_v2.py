@@ -19,5 +19,6 @@ for path,data in outputs.items():
  if a.check:
   if not path.exists() or path.read_bytes()!=data:raise SystemExit('generated file differs: '+str(path))
  else:
-  path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
+  path.parent.mkdir(parents=True,exist_ok=True)
+  if not path.exists() or path.read_bytes()!=data:path.write_bytes(data)
 print(('checked' if a.check else 'generated'),len(outputs),'files')

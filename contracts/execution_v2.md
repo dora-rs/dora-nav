@@ -71,3 +71,14 @@ Driver fence application reports `DriverFenceApplied {request,fence_seq,
 applied_fence_seq}`. It deliberately has no `ack_at_ns` or public receipt: only
 the gate can attest when it observed that matching driver application and form
 `FenceAck`. `Authorization.last_fence` carries this driver-only record.
+
+Startup replies are typed `DriverDiscovery` and `DriverBound`; a bind acknowledgement
+must echo the operation, nonce, complete binding and mode, and reports disarmed.
+The gate accepts it only alongside the still-live matching bind request supplied
+by the navcmd relay. A boolean "driver ready" is not an acknowledgement.
+
+`StopEnvelope` contains the complete `FenceContext`, three `StopRole` summaries
+(system, linear_motion, yaw_motion), and unchanged public `StopEvidence`. Codec
+validation checks shape/mirrors; provider validation must also enforce interval,
+identity, per-role age/gap, threshold and barrier semantics. Driver/gate
+acknowledgements attest software fencing, never physical standstill by themselves.

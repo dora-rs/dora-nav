@@ -7,12 +7,14 @@ namespace cmd_gate_dora {
 GateNodeCore::GateNodeCore(GateParams p, double chassis_arm_grace_s) : logic_(p), chassis_arm_grace_s_(chassis_arm_grace_s) {}
 
 void GateNodeCore::disarm(const std::string& why) {
+  if(execution_v2_ && execution_v2_->state()["armed"]==true)execution_actions_.append(execution_v2_->stop(why,execution_now_));
   if (armed_) pending_cancel_ = why;
   if (execution_ && execution_->state()["armed"]==true) execution_->stop(execution_now_,why);
   armed_ = false;
 }
 
 void GateNodeCore::on_chassis(double t, bool armed, const std::string& reason) {
+  if(execution_v2_)return;
   if (armed_ && !armed && t - armed_since_ > chassis_arm_grace_s_ + 1e-9) disarm("chassis:" + reason);
 }
 
@@ -26,14 +28,16 @@ void GateNodeCore::on_cancel_request(double, const std::string& goal_id, const n
 void GateNodeCore::on_status(double t, int code) { logic_.on_status(t, code); }
 
 void GateNodeCore::on_estop(double, bool on,uint64_t now_ns) {
-  if(execution_)execution_now_=now_ns;
+  if(execution_||execution_v2_)execution_now_=now_ns;
   estop_ = on;
   logic_.on_estop(on);
+  if(on&&execution_v2_)stop_execution_v2("estop",now_ns);
   if (on) disarm("estop");  // the e-stop also disarms: releasing it does not re-arm
 }
 
 void GateNodeCore::on_arm(double t, bool arm,uint64_t now_ns) {
-  if(execution_)execution_now_=now_ns;
+  if(execution_||execution_v2_)execution_now_=now_ns;
+  if(execution_v2_){if(!arm)stop_execution_v2("disarm",now_ns);return;}
   if (arm && execution_) return;
   if (arm && estop_) return;  // no arming while the e-stop is held
   if (!arm) { disarm("disarm"); return; }
@@ -44,6 +48,7 @@ void GateNodeCore::on_arm(double t, bool arm,uint64_t now_ns) {
 GateNodeCore::Tick GateNodeCore::tick(double t,uint64_t now_ns) {
   execution_now_=now_ns;
   auto out=logic_.output(t);
+  if(execution_v2_){execution_actions_.append(execution_v2_->tick(now_ns));execution_actions_.append(execution_v2_->filter(out.first,command_execution_,now_ns));armed_=execution_v2_->state()["armed"].get<bool>();}
   if(execution_) {
     out.first=execution_->filter(now_ns,out.first,command_execution_);
     if(execution_->state()["armed"]!=true)disarm(execution_->state()["reason"]);
@@ -76,12 +81,13 @@ GateNodeCore::Tick GateNodeCore::tick(double t,uint64_t now_ns) {
 void GateNodeCore::enable_execution(const nlohmann::json& config) {
   execution_=std::make_unique<ExecutionGate>(config);armed_=false;
 }
-void GateNodeCore::on_execution_localization(const nlohmann::json& sample,uint64_t now){execution_now_=now;if(execution_)execution_->observe_localization(sample,now);}
-void GateNodeCore::on_execution_feedback(const nlohmann::json& sample,uint64_t now){execution_now_=now;if(execution_)execution_->observe_feedback(sample,now);}
-nlohmann::json GateNodeCore::execution_state() const {return execution_?execution_->state():nlohmann::json();}
+void GateNodeCore::on_execution_localization(const nlohmann::json& sample,uint64_t now){execution_now_=now;if(execution_v2_)execution_actions_.append(execution_v2_->on_localization(sample,now));if(execution_)execution_->observe_localization(sample,now);}
+void GateNodeCore::on_execution_feedback(const nlohmann::json& sample,uint64_t now){execution_now_=now;if(execution_v2_)execution_actions_.append(execution_v2_->on_feedback(sample,now));if(execution_)execution_->observe_feedback(sample,now);}
+nlohmann::json GateNodeCore::execution_state() const {return execution_v2_?execution_v2_->state():(execution_?execution_->state():nlohmann::json());}
 nlohmann::json GateNodeCore::on_execution(double t,uint64_t now,const nlohmann::json& request){
   using J=nlohmann::json;using dora_nav::execution::uint64;
   execution_now_=now;J reply={{"id",request.value("id",J())},{"ok",false}};
+  if(execution_v2_){if(estop_&&request.value("op",std::string())=="rearm"){execution_actions_.relay_replies.push_back({{"id",request.value("id",J())},{"ok",false},{"phase","final"},{"error","estop"},{"value",nullptr}});}else execution_actions_.append(execution_v2_->on_control(request,now));return J();}
   if(!execution_)return reply;
   try {
     if(request.size()!=3||!request.at("id").is_string())return reply;
@@ -120,6 +126,33 @@ std::string startupLine(const std::string& cfg, const GateParams& p) {
 namespace cmd_gate_dora {
 void GateNodeCore::observe_execution_clocks(uint64_t before,uint64_t boot,uint64_t after) {
   execution_now_=after;
+  if(execution_v2_){
+    if(before>after||boot>uint64_t(INT64_MAX)||after>uint64_t(INT64_MAX)){stop_execution_v2("clock_invalid",after);return;}
+    const auto low=int64_t(boot)-int64_t(after), high=int64_t(boot)-int64_t(before);
+    if(clocks_v2_seen_&&(low>clocks_v2_high_||high<clocks_v2_low_)){stop_execution_v2("clock_discontinuity",after);}
+    else if(clocks_v2_seen_){clocks_v2_low_=std::max(clocks_v2_low_,low);clocks_v2_high_=std::min(clocks_v2_high_,high);}
+    else{clocks_v2_low_=low;clocks_v2_high_=high;clocks_v2_seen_=true;}
+  }
   if(execution_ && !execution_->observe_clocks(before,boot,after)) disarm("clock_discontinuity");
+}
+}
+
+namespace cmd_gate_dora {
+void GateNodeCore::enable_execution_v2(const nlohmann::json& cfg,const std::string& own){execution_.reset();execution_v2_=std::make_unique<ExecutionGateV2>(cfg,own);armed_=false;}
+GateActions GateNodeCore::take_execution_actions(){auto a=std::move(execution_actions_);execution_actions_={};return a;}
+void GateNodeCore::stop_execution_v2(const std::string&reason,uint64_t now){if(execution_v2_)execution_actions_.append(execution_v2_->stop(reason,now));armed_=false;}
+void GateNodeCore::on_execution_raw(const std::string&port,const std::string&wire,double t,uint64_t now){
+ if(!execution_v2_)throw std::logic_error("/2 ingress without /2 config");
+ try{
+  auto j=dora_nav::execution_v2::strict_loads(wire);
+  if(port=="execution_control")on_execution(t,now,j);
+  else if(port=="chassis")on_execution_feedback(j,now);
+  else if(port=="status"){on_execution_localization(j,now);on_status(t,j.at("status").get<int>());}
+  else if(port=="cmd_vel"){const auto&lin=j.at("linear");on_cmd(t,lin.at("x").get<double>(),lin.value("y",0.),j.at("angular").at("z").get<double>(),j.at("execution"));}
+  else if(port=="estop"){if(!j.at("estop").is_boolean())throw std::invalid_argument("estop bool");on_estop(t,j.at("estop"),now);}
+  else if(port=="arm"){if(!j.at("arm").is_boolean())throw std::invalid_argument("arm bool");on_arm(t,j.at("arm"),now);}
+  else if(port=="cancel_request")stop_execution_v2("cancel_request",now);
+  else throw std::invalid_argument("unknown execution input");
+ }catch(const std::exception&){stop_execution_v2("invalid_"+port,now);}
 }
 }

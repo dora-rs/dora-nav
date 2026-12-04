@@ -26,9 +26,7 @@
 
 #include <nlohmann/json.hpp>
 
-extern "C" {
-#include "node_api.h"
-}
+#include "dora_nav/source_dora.hpp"
 
 #include "gate_node_core.h"
 
@@ -82,7 +80,8 @@ int main(int argc, char** argv) {
   }
   std::cout << startupLine(cfg, params) << std::endl;
   GateNodeCore core(params, chassis_arm_grace_s);
-  if(!execution_config.is_null()) {
+  const bool v2=execution_config.is_object()&&execution_config.value("protocol",std::string())=="nav-exec/2";
+  if(!execution_config.is_null()&&!v2) {
     std::ifstream boot_file("/proc/sys/kernel/random/boot_id");std::string boot;std::getline(boot_file,boot);
     if(boot.empty()||(execution_config.contains("boot_id")&&execution_config["boot_id"]!=boot)) {
       std::cerr<<"[cmd_gate_dora] execution boot identity unavailable/mismatched\n";return 2;
@@ -92,11 +91,30 @@ int main(int argc, char** argv) {
   }
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[cmd_gate_dora] no dora context\n"; return 1; }
+  std::unique_ptr<dora_nav::source::SourceBootstrap> bootstrap;
+  try {
+    bootstrap=dora_nav::source::bootstrap_dora_from_env(ctx);
+    if(v2){
+      if(!bootstrap)throw std::invalid_argument("/2 requires source startup binding");
+      auto context=bootstrap->take_context();auto&b=execution_config["binding"];
+      b["boot_id"]=context.output.boot_id;b["gate_instance"]=context.output.source_instance;
+      const auto backend=execution_config.at("backend_source").get<std::string>();
+      const auto driver=execution_config.at("driver_source").get<std::string>();
+      b["backend_instance"]=bootstrap->roster().at(backend);b["graph_id"]=b["backend_instance"];
+      b["driver_instance"]=bootstrap->roster().at(driver);
+      execution_config["source_policy"]["bindings"]=context.policy.bindings;
+      for(auto role:{"system","linear_motion","yaw_motion"}){
+        auto&source=execution_config["window"]["sources"][role];source["source_instance"]=bootstrap->roster().at(source.at("source_id").get<std::string>());
+      }
+      core.enable_execution_v2(execution_config,context.output.source_instance);
+    }
+  }catch(const std::exception&e){std::cerr<<"[cmd_gate_dora] startup: "<<e.what()<<"\n";free_dora_context(ctx);return 2;}
+  auto flush=[&]{auto actions=core.take_execution_actions();for(const auto&j:actions.driver_commands)send(ctx,"cmd_vel",j.dump());for(const auto&j:actions.relay_replies)send(ctx,"execution_reply",j.dump());for(const auto&j:actions.cancels)send(ctx,"cancel",j.dump());};
   const auto t0 = std::chrono::steady_clock::now();
   auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
   std::string last_state; double last_state_t = -1e9; unsigned long bad = 0;
   while (true) {
-    void* ev = dora_next_event(ctx);
+    void* ev = dora_nav::source::next_source_event(ctx,bootstrap.get());
     if (!ev) break;
     const auto ty = read_dora_event_type(ev);
     if (ty == DoraEventType_Stop) { free_dora_event(ev); break; }
@@ -112,7 +130,7 @@ int main(int argc, char** argv) {
     try {
       if (id == "tick") {
         const auto k = core.tick(t,mono_ns);
-        send(ctx, "cmd_vel", json{{"linear", {{"x", k.cmd.vx}, {"y", k.cmd.vy}, {"z", 0.0}}},
+        if(!v2)send(ctx, "cmd_vel", json{{"linear", {{"x", k.cmd.vx}, {"y", k.cmd.vy}, {"z", 0.0}}},
                                   {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", k.cmd.wz}}}}.dump());
         const std::string st = k.reason + (k.armed ? "|a" : "|d") + (k.estop ? "|e" : "")+core.execution_state().dump();
         if (st != last_state || t - last_state_t >= 1.0) {
@@ -132,6 +150,7 @@ int main(int argc, char** argv) {
           else
             std::cout << "[cmd_gate_dora] " << (k.cancel_reason == "user" ? "user cancel" + (k.cancel_goal_id.empty() ? std::string() : " of " + k.cancel_goal_id) : "disarmed (" + k.cancel_reason + ")") << ": goal cancelled" << std::endl;
         }
+      } else if(v2){core.on_execution_raw(id,std::string(data,len),t,mono_ns);
       } else if (len > 0) {
         const json j = json::parse(data, data + len);
         if (id == "cmd_vel") {
@@ -156,8 +175,10 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
       if (bad++ % 100 == 0) std::cerr << "[cmd_gate_dora] bad '" << id << "' message: " << e.what() << "\n";
     }
+    flush();
     free_dora_event(ev);
   }
+  if(v2){core.stop_execution_v2("node_stopped",dora_nav::source::source_now());flush();}
   free_dora_context(ctx);
   return 0;
 }
