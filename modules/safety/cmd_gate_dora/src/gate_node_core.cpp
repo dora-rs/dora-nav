@@ -48,7 +48,8 @@ void GateNodeCore::on_arm(double t, bool arm,uint64_t now_ns) {
 
 GateNodeCore::Tick GateNodeCore::tick(double t,uint64_t now_ns) {
   execution_now_=now_ns;
-  auto out=logic_.output(t);
+  // /2 applies one curvature-preserving limiter after all zero-output checks.
+  auto out=logic_.output(t,!execution_v2_);
   if(execution_v2_){execution_actions_.append(execution_v2_->tick(now_ns));execution_actions_.append(execution_v2_->filter(out.first,command_execution_,now_ns));armed_=execution_v2_->state()["armed"].get<bool>();}
   if(execution_) {
     out.first=execution_->filter(now_ns,out.first,command_execution_);

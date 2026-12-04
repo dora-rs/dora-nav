@@ -68,3 +68,38 @@ def test_no_chassis_authority_bypass():
     assert registered['chassis.state'].type=='chassis.execution_state/v2'
     bad=copy.deepcopy(nodes);bad[2]['inputs']['cmd_vel']='pure_pursuit/cmd_vel'
     with pytest.raises(ProfileError):wire_execution_ports(bad,roles,'chassis',ports,execution=out)
+
+
+def hunter_fixture(normalized=True):
+    import yaml
+    from profile_lib.schema import load_robot
+    path=Path(HUNTER)/'robots/agilex_hunter_se/robot.yaml'
+    p,_,d,m=fixture(HUNTER)
+    r=load_robot(path) if normalized else yaml.safe_load(path.read_text())
+    r['robot_id']='r';r['chassis']['node_id']='chassis'
+    k=r['kinematics'];angular=.1472072816879318
+    p['gate'].update(max_linear=.3,max_reverse=.2,max_angular=angular)
+    p['driver']['authority'].update(max_v=.3,max_reverse=.2,max_angular=angular,wheelbase=k['wheelbase'],max_steering_angle=k['max_steering_angle'],track_width=.52,max_inner_steer=.3)
+    p['gateway']['limits'].update(linear_speed_m_s=.3,angular_speed_rad_s=angular)
+    return p,r,d,m
+
+
+def test_normalized_hunter_geometry():
+    p,r,d,m=hunter_fixture()
+    assert r['kinematics']['max_angular']==pytest.approx(.1472072816879318)
+    out=render_execution_configs(p,robot=r,drivers=d,modules=m)
+    assert out['cmd_gate']['execution']['max_angular']==pytest.approx(.1472072816879318)
+
+
+def test_raw_hunter_geometry_requires_normalization():
+    p,r,d,m=hunter_fixture(False)
+    with pytest.raises(ProfileError,match='normalized robot kinematics'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+def test_explicit_angular_limit_cannot_exceed_geometry():
+    p,r,d,m=hunter_fixture()
+    r['kinematics']['max_angular']=.5
+    p['gate']['max_angular']=.5;p['driver']['authority']['max_angular']=.5
+    with pytest.raises(ProfileError,match='geometric angular envelope'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)

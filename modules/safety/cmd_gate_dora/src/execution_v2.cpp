@@ -172,7 +172,13 @@ GateActions ExecutionGateV2::filter(Twist cmd,const J&context,uint64_t now){
  advance(now);
  if(armed_&&!active_.empty()&&context==active_){
   if(!std::isfinite(cmd.vx)||!std::isfinite(cmd.vy)||!std::isfinite(cmd.wz)||cmd.vy!=0){latch("invalid_command",now);return take();}
-  auto limit=number(active_.at("limits").at("linear_speed_m_s"));cmd.vx=std::clamp(cmd.vx,-std::min(limit,number(cfg_.at("max_reverse"))),limit);auto angular=number(active_.at("limits").at("angular_speed_rad_s"));cmd.wz=std::clamp(cmd.wz,-angular,angular);
+  const auto linear=std::min(number(active_.at("limits").at("linear_speed_m_s")),
+                             number(cfg_.at(cmd.vx<0?"max_reverse":"max_linear")));
+  const auto angular=std::min(number(active_.at("limits").at("angular_speed_rad_s")),number(cfg_.at("max_angular")));
+  double scale=1.;
+  if(cmd.vx!=0)scale=std::min(scale,linear/std::abs(cmd.vx));
+  if(cmd.wz!=0)scale=std::min(scale,angular/std::abs(cmd.wz));
+  cmd.vx*=scale;cmd.wz*=scale;
   if(cmd_seq_==UINT64_MAX){latch("command_sequence_exhausted",now);return take();}
   auto m=driver("motion");for(auto k:{"control_epoch","task_id","backend_goal_id","hard_deadline_ns"})m[k]=active_.at(k);m["fence_seq"]=std::to_string(fence_seq_);m["cmd_seq"]=std::to_string(++cmd_seq_);m["issued_at_ns"]=std::to_string(now);auto age=uint64(cfg_.at("command_max_age_ns"));auto end=std::min({lease_until_,health_until_,now>UINT64_MAX-age?UINT64_MAX:now+age});m["valid_until_ns"]=std::to_string(end);m["gate_lease_ns"]=std::to_string(lease_until_);m["vx"]=cmd.vx;m["wz"]=cmd.wz;actions_.driver_commands.push_back(checked("DriverCommand",m));
  }else if(bound_)actions_.driver_commands.push_back(driver("idle_zero"));

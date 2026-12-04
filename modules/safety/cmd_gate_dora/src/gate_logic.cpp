@@ -20,13 +20,14 @@ const char* GateLogic::loc_reason(double t) const {
   return nullptr;
 }
 
-std::pair<Twist, std::string> GateLogic::output(double t) const {
+std::pair<Twist, std::string> GateLogic::output(double t, bool apply_velocity_caps) const {
   const Twist zero{};
   if (estop_) return {zero, "estop"};
   if (const char* r = loc_reason(t)) return {zero, r};
   if (!cmd_) return {zero, "no_cmd"};
   if (t - cmd_->first > p_.stale_cmd_s) return {zero, "stale_cmd"};
   Twist v = cmd_->second;
+  if (!apply_velocity_caps) return {v, "ok"};
   if (p_.max_vx) v.vx = std::min(std::max(v.vx, p_.min_vx.value_or(0.0)), *p_.max_vx);
   v.vy = std::min(std::max(v.vy, -p_.max_vy), p_.max_vy);
   if (p_.max_wz) v.wz = std::min(std::max(v.wz, -*p_.max_wz), *p_.max_wz);

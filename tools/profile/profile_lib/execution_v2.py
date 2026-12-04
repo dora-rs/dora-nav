@@ -86,6 +86,13 @@ def _render(p,robot,drivers,modules):
     for cfg in configs.values():
         if 'policy' in cfg and not set(cfg['policy']['bindings'])<=aliases:fail('undeclared source dependency')
     gate=p['gate'];nav=p['navcmd'];driver=p['driver'];authority=driver['authority'];kin=robot['kinematics']
+    required_kin={'type','max_linear','max_reverse','max_angular','min_turning_radius'}
+    if not required_kin<=set(kin):fail('normalized robot kinematics required (use schema.load_robot)')
+    if kin['type']=='ackermann':
+        radius=number(kin['min_turning_radius'])
+        if radius<=0:fail('normalized robot kinematics requires positive turning radius')
+        if number(kin['max_angular'])>number(kin['max_linear'])/radius:
+            fail('robot exceeds geometric angular envelope')
     exact(gate,'binding simulated health_max_ttl_ns lease_max_ttl_ns command_max_age_ns tick_timeout_ns margin_driver_gate_ns margin_gate_relay_ns margin_relay_provider_ns max_records max_linear max_reverse max_angular window localization_source localization_frame source_policy')
     for key in ('health_max_ttl_ns','lease_max_ttl_ns','command_max_age_ns','tick_timeout_ns'):duration(gate[key])
     if type(gate['max_records']) is not int or not 1<=gate['max_records']<=4096:fail('gate record capacity')

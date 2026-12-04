@@ -172,7 +172,7 @@ class Composed:
         reply=self.finish(self.begin_arm(f));assert reply['ok'],reply
         assert self.state['armed'];return reply
     def motion(self,goal):
-        c=dict(robot_id='r',resource='base',task_id='task-'+goal,backend_goal_id=goal,backend_instance=self.instances['navcmd'],boot_id=self.boot_id,control_epoch=self.state['control_epoch'],hard_deadline_ns=str(self.now+500_000_000),limits=dict(linear_speed_m_s=.3,angular_speed_rad_s=.4))
+        c=dict(robot_id='r',resource='base',task_id='task-'+goal,backend_goal_id=goal,backend_instance=self.instances['navcmd'],boot_id=self.boot_id,control_epoch=self.state['control_epoch'],hard_deadline_ns=str(self.now+500_000_000),limits=dict(linear_speed_m_s=.3,angular_speed_rad_s=.15))
         self.lease_seq+=1;reply=self.rpc('renew',dict(c,sequence=str(self.lease_seq),valid_until_ns=str(self.now+80_000_000)));assert reply['ok'],reply
         self._gate(self.gate.ask(dict(op='motion',now=self.now,context=c,velocity=dict(vx=.1,wz=.01))));self.pump()
     def inject_feedback(self,v):self._gate(self.gate.ask(dict(op='feedback',now=self.now,value=v)));self.pump()

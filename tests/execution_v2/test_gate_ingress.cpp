@@ -97,3 +97,17 @@ TEST(GateIngress, IdleZeroDoesNotRenewActiveTask){
  expect_idle(c,59,empty);c.tick(60e-9,60);EXPECT_FALSE(c.execution_state()["armed"].get<bool>());EXPECT_EQ(c.execution_state()["reason"],"lease_expired");
  }
 }
+TEST(GateIngress, CurveLimitUsesOriginalTwist){
+ struct Case{double vx,wz,linear,angular,want_vx,want_wz;};
+ for(const auto&v:std::vector<Case>{{.3,.14,.15,.4,.15,.07},{-.2,-.09,.1,.4,-.1,-.045},{.3,.14,.3,.035,.075,.035},{0,.1,.3,.05,0,.05},{0,0,.3,.4,0,0}}){
+  cmd_gate_dora::GateParams p;p.max_vx=.15;p.min_vx=-.1;p.max_wz=.08;
+  cmd_gate_dora::GateNodeCore c(p);arm_core(c);auto ctx=context();ctx["limits"]["linear_speed_m_s"]=v.linear;ctx["limits"]["angular_speed_rad_s"]=v.angular;
+  auto lease=ctx;lease["sequence"]="1";lease["valid_until_ns"]="60";raw(c,"execution_control",control("renew",lease),42);
+  auto cmd=velocity(v.vx,0,v.wz);cmd["execution"]=ctx;raw(c,"cmd_vel",cmd,43);c.tick(43e-9,43);auto a=c.take_execution_actions();ASSERT_FALSE(a.driver_commands.empty());
+  const auto&m=a.driver_commands.back();ASSERT_EQ(m["kind"],"motion");EXPECT_NEAR(m["vx"].get<double>(),v.want_vx,1e-12);EXPECT_NEAR(m["wz"].get<double>(),v.want_wz,1e-12);
+ }
+}
+TEST(GateIngress, ScopedLateralVelocityCannotBeHiddenByLegacyClamp){
+ cmd_gate_dora::GateNodeCore c;arm_core(c);auto lease=context();lease["sequence"]="1";lease["valid_until_ns"]="60";raw(c,"execution_control",control("renew",lease),42);
+ auto cmd=velocity(.1,.01,.01);cmd["execution"]=context();raw(c,"cmd_vel",cmd,43);c.tick(43e-9,43);EXPECT_FALSE(c.execution_state()["armed"].get<bool>());
+}
