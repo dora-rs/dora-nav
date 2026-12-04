@@ -28,6 +28,12 @@ int main() {
   void* ctx = init_dora_context_from_env();
   if (ctx == nullptr) { std::cerr << "[pose_fuser] failed to init dora context\n"; return 1; }
   pose_fuser::PoseFuser fuser;
+  const auto source=dora_nav::source::source_context_from_env();
+  if(source)fuser.configureSource(*source);
+  auto emit_invalid=[&](const std::string& reason,const std::string& slot="",std::string_view packet=""){
+    if(!source)return;auto basis=slot.empty()?fuser.invalidateSource(reason):fuser.rejectSourcePacket(slot,packet);dora_nav::source::Json value={{"frame","map"}};
+    dora_nav::source::attach_basis(value,basis);send(ctx,"map_base",value.dump());
+  };
   uint32_t seq_mo = 0, seq_mb = 0;
   size_t bad = 0, uncorrected = 0, resets = 0, n_odom = 0, n_map = 0;
   while (true) {
@@ -41,30 +47,48 @@ int main() {
       read_dora_input_data(event, &data, &len);
       const std::string id(id_ptr, id_len), msg(data, len);
       double t; Eigen::Isometry3d T;
-      if (id == "odom") {
+      try {
+      std::optional<dora_nav::source::Basis> basis;
+      if(source&&(id=="initialpose"||id=="manual_initialpose")) {
+        auto value=dora_nav::source::parse_json_strict(msg);
+        if(!dora_nav::source::finite_pose(value)||value.at("header").at("frame_id")!="map")throw std::invalid_argument("reset pose");
+        if(fuser.onExecutionReset(dora_nav::source::parse_reset_ref(value.at("reset_ref"))))emit_invalid("localization_reset");
+      } else if (id == "odom") {
+        if(source)basis=pose_fuser::parseSourcePose(dora_nav::source::parse_json_strict(msg),"odom");
         Eigen::Vector3d lin, ang;
         if (!pose_fuser::parseOdom(msg, t, T, lin, ang)) {
+          emit_invalid("bad_odometry","odom",msg);
           if (bad++ % 100 == 0) std::cerr << "[pose_fuser] bad odom JSON (" << len << " bytes), skipped\n";
         } else {
           ++n_odom;
-          const auto out = fuser.onOdom(t, T);
+          auto out = fuser.onOdom(t,T,basis);
+          if(source)fuser.validateOutput(out,dora_nav::source::clock_ns(CLOCK_MONOTONIC));
           if (out.reset && resets++ % 10 == 0)
             std::cerr << "[pose_fuser] odom clock jumped back or odom restarted (gap > 0.5 s): map->odom cleared until "
                          "the next map pose\n";
-          if (out.map_odom) send(ctx, "map_odom", pose_fuser::mapOdomToJson(t, seq_mo++, *out.map_odom));
-          if (out.map_base) send(ctx, "map_base", pose_fuser::mapBaseToJson(t, seq_mb++, *out.map_base, lin, ang));
+          if (out.map_odom) send(ctx,"map_odom",out.map_odom_basis?pose_fuser::mapOdomWithBasis(t,seq_mo++,*out.map_odom,*out.map_odom_basis).dump():pose_fuser::mapOdomToJson(t,seq_mo++,*out.map_odom));
+          if (out.map_base) send(ctx,"map_base",out.map_base_basis?pose_fuser::mapBaseWithBasis(t,seq_mb++,*out.map_base,lin,ang,*out.map_base_basis).dump():pose_fuser::mapBaseToJson(t,seq_mb++,*out.map_base,lin,ang));
+          else if(out.map_base_basis){dora_nav::source::Json v={{"frame","map"}};dora_nav::source::attach_basis(v,*out.map_base_basis);send(ctx,"map_base",v.dump());}
         }
       } else if (id == "map_pose") {
+        std::string status="CORRECTED";
+        if(source){auto value=dora_nav::source::parse_json_strict(msg);basis=pose_fuser::parseSourcePose(value,"map");status=value.at("status").get<std::string>();}
         bool corrected = true;
         if (!pose_fuser::parseMapPose(msg, t, T, corrected)) {
+          emit_invalid("bad_correction","correction",msg);
           if (bad++ % 100 == 0) std::cerr << "[pose_fuser] bad map pose JSON (" << len << " bytes), skipped\n";
         } else if (!corrected) {
-          ++uncorrected;
+          ++uncorrected;emit_invalid("uncorrected_pose","correction",msg);
         } else {
           ++n_map;
-          const auto out = fuser.onMapPose(t, T);
-          if (out.map_odom) send(ctx, "map_odom", pose_fuser::mapOdomToJson(t, seq_mo++, *out.map_odom));
+          auto out = fuser.onMapPose(t,T,basis,status);
+          if(source)fuser.validateOutput(out,dora_nav::source::clock_ns(CLOCK_MONOTONIC));
+          if(out.map_base_basis){dora_nav::source::Json v={{"frame","map"}};dora_nav::source::attach_basis(v,*out.map_base_basis);send(ctx,"map_base",v.dump());}
+          if (out.map_odom) send(ctx,"map_odom",out.map_odom_basis?pose_fuser::mapOdomWithBasis(t,seq_mo++,*out.map_odom,*out.map_odom_basis).dump():pose_fuser::mapOdomToJson(t,seq_mo++,*out.map_odom));
         }
+      }
+      }catch(const std::exception&){
+        if(source){auto invalid=fuser.rejectSourcePacket(id=="map_pose"?"correction":id,msg);dora_nav::source::Json value={{"frame","map"}};dora_nav::source::attach_basis(value,invalid);send(ctx,"map_base",value.dump());}
       }
     }
     free_dora_event(event);

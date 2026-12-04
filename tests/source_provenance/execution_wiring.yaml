@@ -19,3 +19,14 @@ inputs:
   trust.initialpose: navcmd.initialpose
   controller.initialpose: navcmd.initialpose
   lidar.tick: virtual.tick
+  fuser.odom: lio.odom
+  fuser.map_pose: hdl.pose
+  trust.odom: lio.odom
+  trust.cloud_execution: lio.cloud_body_execution
+  trust.map_pose: hdl.pose
+  trust.map_odom: fuser.map_odom
+  trust.tick: virtual.tick
+  controller.pose: fuser.map_base
+  controller.tick: virtual.tick
+  navcmd.pose: fuser.map_base
+  navcmd.trust: trust.status

@@ -149,6 +149,18 @@ inline std::optional<uint64_t> valid_until(const Basis& b,const SourcePolicy& p)
       auto lo=lower(d.source_timestamp);if(it->second.max_age_ns>UINT64_MAX-lo)return {};
       deadline=std::min(deadline,lo+it->second.max_age_ns);seen.insert(d.role);
     }
+    // Separate summaries do not remove the temporal gap between their endpoints.
+    // Check a conservative bridge even if the producer could not merge them.
+    for(const auto& a:b.dependencies)for(const auto& d:b.dependencies) {
+      if(a.role!=d.role||a.source_id!=d.source_id||a.source_instance!=d.source_instance||a.generation!=d.generation||a.last_seq>=d.first_seq)continue;
+      bool between=false;for(const auto& middle:b.dependencies) {
+        if(middle.role==a.role&&middle.source_id==a.source_id&&middle.source_instance==a.source_instance&&middle.generation==a.generation&&
+            middle.first_seq>a.last_seq&&middle.last_seq<d.first_seq){between=true;break;}
+      }
+      if(between)continue;
+      if(lower(d.first_timestamp)<lower(a.last_timestamp)||upper(d.first_timestamp)<upper(a.last_timestamp)||
+          upper(d.first_timestamp)-lower(a.last_timestamp)>p.roles.at(a.role).max_gap_ns)return {};
+    }
     if(seen.size()!=p.roles.size())return {};return deadline;
   } catch(const std::exception&){return {};}
 }

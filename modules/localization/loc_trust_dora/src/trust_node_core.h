@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <dora_nav/source_inputs.hpp>
 
 #include "hdl_signals.h"
 #include "lio_health.h"
@@ -32,10 +33,16 @@ class TrustNodeCore {
  public:
   TrustNodeCore(TrustParams tp, LioParams lp, HdlSignalParams hp);
   void onInitialPose(double t);
-  void onOdom(double t, const Pose2& odom_base);
-  void onCloud(double t);
-  void onMapPose(double t, const std::string& status, std::optional<double> fitness, double std_xy, double std_yaw_deg);
-  void onMapOdom(double t, const Pose2& map_odom);
+  void onOdom(double t, const Pose2& odom_base,std::optional<dora_nav::source::Basis> basis={});
+  void onCloud(double t,std::optional<dora_nav::source::Basis> basis={});
+  void onMapPose(double t, const std::string& status, std::optional<double> fitness, double std_xy, double std_yaw_deg,std::optional<dora_nav::source::Basis> basis={});
+  void onMapOdom(double t,const Pose2& map_odom,std::optional<dora_nav::source::Basis> basis={});
+  void configureSource(dora_nav::source::SourceContext context);
+  void onExecutionReset(const dora_nav::source::ResetRef&);
+  void onTick(uint64_t now_ns);
+  void invalidateSource(const std::string& slot);
+  void rejectSourcePacket(const std::string& slot,std::string_view packet);
+  dora_nav::source::Basis executionStatus(uint64_t now_ns,const dora_nav::source::SourcePolicy& policy);
   // the status at the data clock, at most one per min_period_s of data time (nullopt: nothing new / no data yet)
   std::optional<TrustStatus> poll(double min_period_s = 0.05);
   size_t restarts() const { return restarts_; }
@@ -46,11 +53,20 @@ class TrustNodeCore {
   void advance(double t);
   void reset();
 
+  bool observe(const std::string&,std::optional<dora_nav::source::Basis>,const std::string&,bool geometry_ok=true,bool require_reset=false);
+  std::optional<dora_nav::source::SourceContext> source_;
+  std::unique_ptr<dora_nav::source::SourceInputs> inputs_;
+  std::optional<dora_nav::source::ResetRef> reset_ref_;
+  std::optional<uint64_t> tick_ns_;
+  uint64_t generation_=0,sequence_=0;
+  std::optional<dora_nav::source::Basis> last_execution_;
   TrustParams tp_; LioParams lp_; HdlSignalParams hp_;
   std::unique_ptr<LocTrust> lt_;
   std::unique_ptr<LioHealth> lio_;
   std::unique_ptr<HdlSignals> hdl_;
-  std::deque<std::pair<double, Pose2>> odom_;   // last ~2 s, to pair map->odom with the robot's odom pose
+  struct ObservedOdom {double first;Pose2 second;std::optional<dora_nav::source::Basis> basis;};
+  std::optional<dora_nav::source::Basis> matched_odom_basis_;
+  std::deque<ObservedOdom> odom_;   // last ~2 s, to pair map->odom with the robot's odom pose
   std::optional<double> now_, last_odom_t_, last_poll_t_;
   size_t restarts_ = 0;
 };

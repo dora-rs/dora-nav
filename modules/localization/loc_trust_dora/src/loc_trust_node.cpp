@@ -22,6 +22,7 @@ extern "C" {
 }
 
 #include "trust_node_core.h"
+#include <dora_nav/source_packet.hpp>
 
 using namespace loc_trust_dora;
 using nlohmann::json;
@@ -72,6 +73,17 @@ int main(int argc, char** argv) {
   void* ctx = init_dora_context_from_env();
   if (ctx == nullptr) { std::cerr << "[loc_trust_dora] failed to init dora context\n"; return 1; }
   TrustNodeCore core(tp, lp, hp);
+  const auto source=dora_nav::source::source_context_from_env();
+  if(source){if(!source->tick_timeout_ns)throw std::invalid_argument("trust execution requires ticks");core.configureSource(*source);}
+  uint64_t last_execution_seq=0;
+  auto send_execution=[&] {
+    auto basis=core.executionStatus(dora_nav::source::clock_ns(CLOCK_MONOTONIC),source->policy);
+    if(basis.seq==last_execution_seq)return;
+    auto diagnostic=core.poll(0);
+    json value={{"timestamp",diagnostic?diagnostic->t:0.},{"status",diagnostic?diagnostic->status:2},
+      {"reason",diagnostic?diagnostic->reason:"uninitialized"},{"lio",{{"status",diagnostic?diagnostic->lio_status:2},{"reason",diagnostic?diagnostic->lio_reason:"uninitialized"}}}};
+    dora_nav::source::attach_basis(value,basis);send(ctx,"status",value.dump());last_execution_seq=basis.seq;
+  };
   std::string last;
   size_t bad = 0;
   while (true) {
@@ -84,6 +96,39 @@ int main(int argc, char** argv) {
       read_dora_input_id(event, &id_ptr, &id_len);
       read_dora_input_data(event, &data, &len);
       const std::string id(id_ptr, id_len);
+      if(source) {
+        const std::string slot=id=="map_pose"?"correction":id=="map_odom"?"transform":id=="cloud_execution"?"cloud":id;
+        try {
+          if(id=="tick")core.onTick(dora_nav::source::clock_ns(CLOCK_MONOTONIC));
+          else if(id=="cloud_execution") {
+            auto packet=dora_nav::source::unwrap_cloud(std::string_view(data,len),64*1024*1024);
+            if(packet.raw_format!="XYZI"||packet.frame!="base_footprint")throw std::invalid_argument("trust cloud format/frame");
+            double t=0;std::memcpy(&t,packet.raw.data(),8);core.onCloud(t,packet.basis);
+          } else if(id=="cloud") { /* Raw cloud cannot renew the execution input. */ }
+          else {
+            auto value=dora_nav::source::parse_json_strict(std::string_view(data,len));
+            if(id=="initialpose"||id=="manual_initialpose") {
+              if(!dora_nav::source::finite_pose(value)||value.at("header").at("frame_id")!="map")throw std::invalid_argument("reset pose");
+              core.onExecutionReset(dora_nav::source::parse_reset_ref(value.at("reset_ref")));
+            } else if(id=="odom"||id=="map_pose"||id=="map_odom") {
+              auto basis=dora_nav::source::parse_basis(value.at("basis"));
+              const std::string frame=id=="odom"?"odom":"map";
+              if(value.at("frame")!=frame||value.at("header").at("frame_id")!=frame||!dora_nav::source::finite_pose(value)||
+                 value.at("source_id")!=basis.source_id||dora_nav::source::boolean(value.at("valid"))!=basis.valid||
+                 dora_nav::source::boolean(value.at("simulated"))!=basis.simulated||
+                 value.at("source_timestamp")!=(basis.source_timestamp?dora_nav::source::encode_time(*basis.source_timestamp):json(nullptr)))throw std::invalid_argument("trust pose provenance");
+              double t=0;Pose2 p;if(!pose2(value,t,p))throw std::invalid_argument("trust pose timestamp");
+              if(id=="odom")core.onOdom(t,p,basis);
+              else if(id=="map_odom")core.onMapOdom(t,p,basis);
+              else {
+                std::optional<double> fitness;if(value.at("fitness").is_number())fitness=value.at("fitness").get<double>();
+                core.onMapPose(t,value.at("status").get<std::string>(),fitness,value.at("std_xy").get<double>(),value.at("std_yaw_deg").get<double>(),basis);
+              }
+            }
+          }
+        }catch(const std::exception&){core.rejectSourcePacket(slot,std::string_view(data,len));}
+        send_execution();free_dora_event(event);continue;
+      }
       try {
         if (id == "cloud") {
           double t = 0;

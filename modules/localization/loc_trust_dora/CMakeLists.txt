@@ -4,9 +4,10 @@ project(loc_trust_dora)
 # status / fitness / UKF std onto LocTrust's inputs.
 add_library(loc_trust_lib STATIC src/loc_trust.cpp src/lio_health.cpp src/hdl_signals.cpp src/trust_node_core.cpp)
 set_target_properties(loc_trust_lib PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-target_include_directories(loc_trust_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(loc_trust_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../../../contracts/cpp/include)
 
 find_package(nlohmann_json REQUIRED)
+target_link_libraries(loc_trust_lib PUBLIC nlohmann_json::nlohmann_json)
 find_package(Threads REQUIRED)
 add_executable(loc_trust_dora_node src/loc_trust_node.cpp)
 set_target_properties(loc_trust_dora_node PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

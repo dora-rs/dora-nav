@@ -138,3 +138,34 @@ worker and then frees the context. No buffered success is sent after stop.
 loc_refine retains the canonical reference at solve start and includes it in
 its proposal. A subsequent reset discards an old solve; the node never replaces
 the solve's reference with whatever happens to be current when publishing.
+
+### Fuser and trust roles
+
+Fuser preserves the current odometry, the accepted map correction, and both
+odometry endpoints used for an interpolated alignment. It prefixes leaf roles
+with `odom.`, `correction.` or `alignment.`. Identity, measurement intervals,
+sequence ranges and internal gap bounds remain the original leaves' values.
+The transform output has producer suffix `.transform` and its own sequence;
+map-base output keeps the configured producer ID. A pending correction owns its
+original basis; a reset clears pending corrections and the old transform.
+
+Trust prefixes the input branches `odom.`, `cloud.`, `correction.` and
+`transform.` so each dependency can have its own configured age/gap bound.
+Policies list the exact branch-qualified roles; no derived publication frequency
+can replace a leaf's interval. Separate dependency segments also have their
+connecting interval checked against the same role's gap limit. The private
+Gateway policy block uses independent pose/localization policies, because the
+two messages have different required dependency branches.
+
+In execution mode malformed input clears usable state; a recoverable strictly
+typed producer identity/sequence is still recorded even when geometry/time is
+bad. A raw cloud cannot renew the execution cloud input. Trust uses local
+monotonic ticks for evidence expiry; if every input and tick stops, downstream
+consumers must enforce the preserved deadlines themselves. Repeating an identical
+trust basis does not advance its sequence; a validity transition does.
+
+Trust's robot-relative transform jump check also retains the basis of the
+historical odometry sample actually selected at that transform's timestamp,
+under `robot_at_transform.*`. It cannot substitute the newest odometry for
+this older input. No matching sample means execution-invalid trust, while the
+legacy diagnostic path retains its existing behavior.
