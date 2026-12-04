@@ -19,6 +19,7 @@ target_include_directories(super_lio_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/core/basic/include
     ${CMAKE_CURRENT_SOURCE_DIR}/core/super_lio/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../contracts/cpp/include
     ${PCL_INCLUDE_DIRS})
 target_link_libraries(super_lio_core PUBLIC Eigen3::Eigen ${PCL_LIBRARIES} glog::glog TBB::tbb OpenMP::OpenMP_CXX pthread)
 

@@ -21,8 +21,11 @@
 #include "common/ds.h"
 #include "lio/ESKF.h"
 #include "lio/params.h"
+#include "measurement_basis.h"
 
 namespace LI2Sup {
+struct ObservedImu {IMUData data;std::optional<Basis> basis;};
+struct ObservedLidar {LidarData data;std::optional<Basis> basis;};
 
 class DataWrapper {
  public:
@@ -33,8 +36,12 @@ class DataWrapper {
   // clears all buffers and timestamps (ROSWrapper::clear) and raises the reset flag: ROS only cleared the IMU buffer,
   // so every later lidar frame was dropped as older than the last one and odom went silent.
   // Once the ESKF is set, each sample is propagated and the robot state is reported through on_imu_odom.
-  void push_imu(const IMUData& d);
-  void push_lidar(const LidarData& d) { lidar_buffer_.push_back(d); }
+  void push_imu(const IMUData& d,std::optional<Basis> basis=std::nullopt);
+  void push_lidar(const LidarData& d,std::optional<Basis> basis=std::nullopt);
+  void configureSource(SourceConfig config,SourcePolicy policy);
+  const ConsumedMeasurementIds& consumedMeasurements() const {return consumed_;}
+  void invalidateSource();
+  std::optional<Basis> rejectSource();
 
   // --- what the vendored core calls (same names as ROSWrapper) ---
   bool sync_measure(MeasureGroup& meas);   // line-for-line ROSWrapper::sync_measure
@@ -50,6 +57,9 @@ class DataWrapper {
   std::function<void(const BASIC::CloudPtr&, double)> on_cloud_world;
   // the same undistorted scan in the robot frame (lio.ros.robot_frame) with the odom stamp; needs a pub_odom first
   std::function<void(const BASIC::CloudPtr&, double)> on_cloud_body;
+  std::function<void(double,const Eigen::Vector3d&,const Eigen::Quaterniond&,const Eigen::Vector3d&,const Basis&)> on_odom_source;
+  std::function<void(double,const DynamicState&,const Eigen::Vector3d&,const Eigen::Vector3d&,const Basis&)> on_imu_odom_source;
+  std::function<void(const BASIC::CloudPtr&,double,const Basis&)> on_cloud_body_source;
 
   // true once after an IMU loop back: the core's state (ESKF time, map, kf_init statics) belongs to the old clock,
   // so the node restarts Super-LIO
@@ -60,8 +70,17 @@ class DataWrapper {
   size_t lidar_buffer_size() const { return lidar_buffer_.size(); }
 
  private:
-  std::deque<IMUData> imu_buffer_;
-  std::deque<LidarData> lidar_buffer_;
+  std::deque<ObservedImu> imu_buffer_;
+  std::deque<ObservedLidar> lidar_buffer_;
+  std::unique_ptr<MeasurementBasisState> source_state_;
+  SourcePolicy source_policy_;
+  std::map<std::string,dora_nav::source::SourceTracker> source_trackers_;
+  bool admitSource(std::optional<Basis>&,const std::string&);
+  ConsumedMeasurementIds consumed_;
+  std::vector<ObservedImu> previous_consumed_;
+  std::optional<ObservedImu> filter_boundary_,forward_boundary_;
+  std::optional<Basis> group_basis_,published_basis_;
+  bool filter_boundary_known_=false;
   bool lidar_pushed_ = false;
   double last_timestamp_imu_ = -1.0;
   double last_timestamp_lidar_ = -1.0;

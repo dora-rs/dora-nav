@@ -32,6 +32,8 @@ extern "C" {
 #include "lio/super_lio.h"
 #include "param_loader.h"
 #include "wire_format.h"
+#include <dora_nav/source_context.hpp>
+#include <dora_nav/source_packet.hpp>
 
 namespace {
 constexpr int kExitClockJump = 3;
@@ -54,6 +56,7 @@ int main(int argc, char** argv) {
             << frames.point_format << std::endl;
   const bool xyzitrr = frames.point_format == "XYZITRR";   // else MID360 (LoadParamFromYaml accepts only these)
 
+  const auto source=dora_nav::source::source_context_from_env();
   void* ctx = init_dora_context_from_env();
   if (ctx == nullptr) { std::cerr << "[super_lio_dora] failed to init dora context\n"; return 1; }
 
@@ -86,6 +89,29 @@ int main(int argc, char** argv) {
     };
   }
 
+  if(source) {
+    wrapper->configureSource(source->output,source->policy);
+    wrapper->on_odom=nullptr;wrapper->on_imu_odom=nullptr;
+    wrapper->on_odom_source=[&](double t,const Eigen::Vector3d& p,const Eigen::Quaterniond& q,const Eigen::Vector3d& v,const dora_nav::source::Basis& b) {
+      auto value=super_lio_dora::odomWithBasis(t,seq_odom++,p,q,v,Eigen::Vector3d::Zero(),frames.global_frame.c_str(),frames.robot_frame.c_str(),b).dump();
+      send(ctx,"odom",value.data(),value.size());
+    };
+    wrapper->on_imu_odom_source=[&](double t,const LI2Sup::DynamicState& st,const Eigen::Vector3d& v,const Eigen::Vector3d& w,const dora_nav::source::Basis& b) {
+      auto value=super_lio_dora::odomWithBasis(t,seq_imu++,st.p.cast<double>(),Eigen::Quaterniond(st.R.cast<double>()).normalized(),v,w,frames.global_frame.c_str(),frames.robot_frame.c_str(),b).dump();
+      send(ctx,"odom_imu",value.data(),value.size());
+    };
+    if(cloud_body)wrapper->on_cloud_body_source=[&](const BASIC::CloudPtr& pc,double t,const dora_nav::source::Basis& b) {
+      const auto raw=super_lio_dora::cloudToXyzi(t,pc);
+      auto packet=dora_nav::source::wrap_cloud("XYZI",frames.robot_frame,b,std::string_view(raw.data(),raw.size()));
+      send(ctx,"cloud_body_execution",packet.data(),packet.size());
+    };
+  }
+  auto reject_source=[&] {
+    if(auto basis=wrapper->rejectSource()) {
+      dora_nav::source::Json value={{"frame",frames.global_frame}};dora_nav::source::attach_basis(value,*basis);
+      auto text=value.dump();send(ctx,"odom",text.data(),text.size());
+    }
+  };
   auto lio = std::make_shared<LI2Sup::SuperLIO>();
   lio->setDataWrapper(wrapper);
   lio->init();
@@ -103,28 +129,49 @@ int main(int argc, char** argv) {
       read_dora_input_id(event, &id_ptr, &id_len);
       read_dora_input_data(event, &data, &len);
       const std::string id(id_ptr, id_len);
-      if (id == "pointcloud") {
+      try {
+      if ((!source&&id == "pointcloud")||(source&&id=="pointcloud_execution")) {
+        std::optional<dora_nav::source::Basis> basis;
+        std::optional<dora_nav::source::OwnedCloudPacket> packet;
+        if(source) {
+          packet=dora_nav::source::unwrap_cloud(std::string_view(data,len),64*1024*1024);
+          if(packet->raw_format!=frames.point_format)throw std::invalid_argument("cloud format mismatch");
+          basis=packet->basis;data=packet->raw.data();len=packet->raw.size();
+        }
         double stamp = 0; LI2Sup::LidarData lidar;
         if (xyzitrr) {                                     // RoboSense (rslidar_sdk POINT_CLOUD_FORMAT=XYZITRR)
           if (!super_lio_dora::parseXyzitrr(data, len, stamp, xpts)) {
+            if(source)reject_source();
             if (bad_clouds++ % 100 == 0) std::cerr << "[super_lio_dora] not an XYZITRR point cloud (" << len << " bytes; lio.dora.point_format XYZITRR), skipped\n";
           } else if (super_lio_dora::xyzitrrToLidarData(stamp, xpts, LI2Sup::g_filter_rate, LI2Sup::g_blind2,
                                                         LI2Sup::g_maxrange2, lidar)) {
-            wrapper->push_lidar(lidar);
-          } else if (empty_clouds++ % 100 == 0) {
+            wrapper->push_lidar(lidar,basis);
+          } else {
+            if(source)reject_source();
+            if (empty_clouds++ % 100 == 0)
             std::cerr << "[super_lio_dora] XYZITRR frame with no usable point (" << xpts.size() << " points), skipped\n";
           }
         } else if (!super_lio_dora::parseMid360(data, len, stamp, pts)) {
-          if (bad_clouds++ % 100 == 0) std::cerr << "[super_lio_dora] not a MID360 point cloud (" << len << " bytes; lio.dora.point_format MID360), skipped\n";
+          if(source)reject_source();
+            if (bad_clouds++ % 100 == 0) std::cerr << "[super_lio_dora] not a MID360 point cloud (" << len << " bytes; lio.dora.point_format MID360), skipped\n";
         } else if (super_lio_dora::toLidarData(stamp, pts, LI2Sup::g_filter_rate, LI2Sup::g_blind2,
                                                LI2Sup::g_maxrange2, lidar)) {
-          wrapper->push_lidar(lidar);
-        }
+          wrapper->push_lidar(lidar,basis);
+        } else if(source)reject_source();
       } else if (id == "imu") {
         LI2Sup::IMUData imu;
-        if (super_lio_dora::parseImuJson(data, len, imu)) wrapper->push_imu(imu);
-        else if (bad_imu++ % 100 == 0) std::cerr << "[super_lio_dora] bad IMU JSON (" << len << " bytes), skipped\n";
+        if (super_lio_dora::parseImuJson(data, len, imu)) {
+          std::optional<dora_nav::source::Basis> basis;
+          if(source) {
+            auto value=dora_nav::source::parse_json_strict(std::string_view(data,len));
+            basis=dora_nav::source::parse_basis(value.at("basis"));
+            if(!imu.acc.allFinite()||!imu.gyr.allFinite()||!std::isfinite(imu.secs))throw std::invalid_argument("nonfinite IMU");
+          }
+          wrapper->push_imu(imu,basis);
+        }
+        else {if(source)reject_source();if (bad_imu++ % 100 == 0) std::cerr << "[super_lio_dora] bad IMU JSON (" << len << " bytes), skipped\n";}
       }
+      } catch(const std::exception& e) {if(source)reject_source();std::cerr<<"[super_lio_dora] source rejected: "<<e.what()<<"\n";}
       if (wrapper->consume_reset()) {
         // The core keeps per-run state in function statics (kf_init's IMU mean, ...) and the vendored core stays
         // untouched, so a clean restart is a new process: exit non-zero and let dora restart the node

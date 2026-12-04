@@ -81,3 +81,29 @@ the ordinary IMU output. It does not trigger a second acquisition.
 Canonical vectors: `test_vectors/source_basis_v1.json`, pinned by its `.sha256`.
 Both C++17 and C++20 run the same numerical/schema tests. Physical mapping and timing
 values are intentionally absent; simulation evidence does not establish hardware bounds.
+
+### Derived producer configuration and LIO consumption
+
+`NAV_SOURCE_CONFIG` on a derived node uses `{source_id, config_revision, frame,
+simulated, policy, tick_timeout_ns}`. `policy` contains explicit `bindings`
+(source ID to process instance) and `roles` (`max_age_ns`, `max_gap_ns`, decimal
+u64 strings). It does not learn an instance from an arbitrary arriving message.
+The process obtains its own fresh instance and boot ID from the kernel. Binding
+orchestration for a deployed graph is outside P2. Leaf drivers retain the separate
+clock-mapping configuration described above; a consumer cannot convert clocks.
+
+Super-LIO's opt-in input is `pointcloud_execution` plus `imu` JSON with `basis`.
+Raw `pointcloud` is not a fallback in this mode. `odom` and `odom_imu` retain their
+JSON ports and add the common basis mirrors; `cloud_body_execution` wraps the
+same raw XYZI bytes and immutable update basis as `odom`. Raw `cloud_body` stays
+available when `CLOUD_BODY=1`. Prediction uses a distinct producer ID suffix
+`.prediction`, so its high-rate sequence does not create gaps in odometry.
+
+The wrapper stores data and provenance in the same queue element. A following
+IMU after scan end gates readiness but is not included as a consumed measurement.
+Prediction retains the last accepted update and every subsequently integrated
+IMU, including the previous integration boundary. Invalid or missing inputs do
+not become valid merely because the next IMU arrives. The private core boundary
+is not guessed: initialization or an ambiguous failed prediction invalidates
+execution evidence until an observable update boundary can establish it. Core
+files are unchanged. These checks certify data lineage, not estimation accuracy.

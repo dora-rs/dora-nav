@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <dora_nav/source_config.hpp>
 
 #include <Eigen/Geometry>
 
@@ -61,6 +62,9 @@ bool parseImuJson(const char* data, size_t len, LI2Sup::IMUData& out);
 std::string odomToJson(double stamp, uint32_t seq, const Eigen::Vector3d& p, const Eigen::Quaterniond& q,
                        const Eigen::Vector3d& v_lin, const Eigen::Vector3d& v_ang, const char* frame_id,
                        const char* child_frame_id);
+
+dora_nav::source::Json odomWithBasis(double stamp,uint32_t seq,const Eigen::Vector3d& p,const Eigen::Quaterniond& q,
+    const Eigen::Vector3d& v,const Eigen::Vector3d& w,const char* frame,const char* child,dora_nav::source::Basis basis);
 
 std::vector<char> cloudToXyzi(double stamp, const BASIC::CloudPtr& pc);
 
