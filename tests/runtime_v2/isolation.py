@@ -1,0 +1,233 @@
+"""Run-scoped guards for opt-in software graphs; never manages shared Dora daemons."""
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from copy import deepcopy
+import hashlib
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import time
+
+RESERVED={6013,9998,9999}
+TOOLS=('dora_cli','node_python','sdk_python','hunter_python')
+EXPECTED_VERSIONS={'cli':'dora-cli 1.1.0','dora_binding':'1.1.0'}
+ROBOT_PROCESS=re.compile(r'^(?:dora(?:[-_]|$)|cmd_gate|nav_command|pure_pursuit|cartographer|chassis(?:[._]|$)|(?:agilex_)?hunter_node|super_lio|hdl_localization)')
+
+
+class PreconditionFailed(RuntimeError):pass
+
+
+def sha256(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+def canonical_sha(value):return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class ProcessIdentity:
+    pid:int
+    start_ticks:int
+    ppid:int
+    exe:str
+    argv:tuple
+    pgid:int=0
+
+
+@dataclass(frozen=True)
+class HostSnapshot:
+    processes:tuple
+    ports:dict
+    load:tuple
+    complete:bool
+    errors:tuple
+
+
+@dataclass(frozen=True)
+class PreflightResult:
+    allowed:bool
+    reasons:tuple
+    snapshot:HostSnapshot
+    versions:dict
+
+
+def read_identity(pid,proc_root=Path('/proc')):
+    folder=Path(proc_root)/str(pid)
+    try:
+        stat=(folder/'stat').read_text();fields=stat[stat.rindex(')')+2:].split()
+        argv=tuple(x.decode(errors='replace') for x in (folder/'cmdline').read_bytes().split(b'\0') if x)
+        try:exe=os.readlink(folder/'exe')
+        except FileNotFoundError:
+            if argv:raise
+            exe=''  # Kernel thread/zombie; stat still establishes identity.
+        return ProcessIdentity(pid,int(fields[19]),int(fields[1]),exe,argv,int(fields[2]))
+    except FileNotFoundError:
+        if not folder.exists():return None
+        raise
+
+
+def inspect_host(proc_root=Path('/proc')):
+    """Passive /proc reads only. Missing evidence never becomes a clean snapshot."""
+    root=Path(proc_root);processes=[];errors=[];owners={};ports={}
+    try:load=tuple(float(x) for x in (root/'loadavg').read_text().split()[:3])
+    except (OSError,ValueError) as e:load=();errors.append('load: '+type(e).__name__)
+    try:folders=list(root.iterdir())
+    except OSError as e:return HostSnapshot((),{},load,False,('proc: '+type(e).__name__,))
+    for folder in folders:
+        if not folder.name.isdecimal():continue
+        try:
+            p=read_identity(int(folder.name),root)
+            if p is None:continue
+            processes.append(p)
+            for fd in (folder/'fd').iterdir():
+                try:link=os.readlink(fd)
+                except FileNotFoundError:continue
+                if link.startswith('socket:['):owners.setdefault(link[8:-1],set()).add(p.pid)
+        except (OSError,ValueError,IndexError) as e:
+            if folder.exists():errors.append('pid '+folder.name+': '+type(e).__name__)
+    for name in ('udp','udp6','tcp','tcp6'):
+        try:
+            for line in (root/'net'/name).read_text().splitlines()[1:]:
+                fields=line.split()
+                if name.startswith('tcp') and fields[3]!='0A':continue
+                port=int(fields[1].rsplit(':',1)[1],16)
+                if port:ports.setdefault(port,set()).update(owners.get(fields[9],()))
+        except (OSError,ValueError,IndexError) as e:errors.append(name+': '+type(e).__name__)
+    return HostSnapshot(tuple(processes),{p:tuple(sorted(ids)) for p,ids in ports.items()},load,not errors,tuple(errors))
+
+
+def inspect_toolchain(paths):
+    # Explicit pinned paths only; these read version metadata, never launch a graph.
+    def run(args):return subprocess.run(args,check=True,capture_output=True,text=True,timeout=10).stdout.strip()
+    return dict(cli=run([str(paths['dora_cli']),'--version']),dora_binding=run([str(paths['node_python']),'-c',"import importlib.metadata; print(importlib.metadata.version('dora-rs'))"]))
+
+
+def validate_ports(config):
+    ports=config.get('ports')
+    if not isinstance(ports,dict) or set(ports)!={'execution','operator','websocket'}:raise PreconditionFailed('all isolated endpoints must be explicit')
+    if any(type(p) is not int or not 1024<=p<=65535 or p in RESERVED for p in ports.values()) or len(set(ports.values()))!=3:
+        raise PreconditionFailed('invalid, reserved or overlapping isolated ports')
+    return ports
+
+
+def host_reasons(snapshot,owned=()):
+    reasons=list(snapshot.errors)
+    if not snapshot.complete:reasons.append('host state incomplete')
+    for p in snapshot.processes:
+        if p.pid not in owned and any(ROBOT_PROCESS.search(Path(token).name) for token in (p.exe,*p.argv)):
+            reasons.append('live or unknown robot/Dora process: '+str(p.pid))
+    return reasons
+
+
+def preflight(paths,config,snapshot):
+    reasons=host_reasons(snapshot);versions={}
+    try:
+        if config.get('runtime_window_approved') is not True:raise PreconditionFailed('runtime window not approved')
+        ports=validate_ports(config)
+        if any(port in snapshot.ports for port in ports.values()):raise PreconditionFailed('isolated endpoint already occupied')
+        if Path(paths['dora_cli']).absolute()!=Path(paths['nav_root']).absolute()/'build-sdk-dora/debug/dora':raise PreconditionFailed('CLI must use pinned Nav build, no PATH fallback')
+        for key in TOOLS:
+            path=Path(paths[key])
+            if not path.is_absolute() or not path.is_file() or sha256(path)!=config['hashes'][key]:raise PreconditionFailed('missing or changed tool: '+key)
+        if type(config['graph_seconds']) is not int or not 0<config['graph_seconds']<=240:raise PreconditionFailed('bounded graph duration required')
+        if type(config['cleanup_seconds']) not in (int,float) or not 0<config['cleanup_seconds']<=5:raise PreconditionFailed('bounded cleanup required')
+        versions=inspect_toolchain(paths)
+        if versions!=EXPECTED_VERSIONS or versions!=config['versions']:raise PreconditionFailed('pinned toolchain version mismatch')
+    except (KeyError,OSError,ValueError,PreconditionFailed,subprocess.SubprocessError) as e:reasons.append(str(e))
+    return PreflightResult(not reasons,tuple(reasons),snapshot,versions)
+
+
+def signal_owned(identity,sig):
+    """pidfd pins the process across the identity check and signal (no PID-reuse race)."""
+    fd=os.pidfd_open(identity.pid)
+    try:
+        current=read_identity(identity.pid)
+        if current is None or current.start_ticks!=identity.start_ticks:raise PreconditionFailed('process identity changed')
+        signal.pidfd_send_signal(fd,sig)
+    finally:os.close(fd)
+
+
+class OwnedRun:
+    def __init__(self,directory,paths,config):
+        self.directory=Path(directory);self.paths=deepcopy(paths);self.config=deepcopy(config)
+        self.owned={};self.verified=False;self.cleanup_complete=False;self.child=None;self._logs=[];self.last_snapshot=None
+
+    def launch(self,yaml_path,expected_sha):
+        if self.child is not None:raise PreconditionFailed('run already launched')
+        flow=Path(yaml_path).absolute()
+        if sha256(flow)!=expected_sha:raise PreconditionFailed('YAML changed after validation')
+        result=preflight(self.paths,self.config,inspect_host());self.last_snapshot=result.snapshot
+        if not result.allowed:raise PreconditionFailed('; '.join(result.reasons))
+        self.directory.mkdir(parents=True,exist_ok=False);self.directory.chmod(0o700)
+        log=(self.directory/'dora.log').open('xb');self._logs.append(log)
+        # Hash again after preflight, directly before spawn.
+        if sha256(flow)!=expected_sha:raise PreconditionFailed('YAML changed during preflight')
+        self.child=subprocess.Popen([str(self.paths['dora_cli']),'run',str(flow),'--stop-after',str(self.config['graph_seconds'])+'s'],cwd=str(self.directory),stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+        identity=read_identity(self.child.pid)
+        if identity is None:raise PreconditionFailed('launched process exited before ownership capture')
+        self.owned[identity.pid]=identity
+        return identity
+
+    def capture_children(self,snapshot):
+        by_pid={p.pid:p for p in snapshot.processes}
+        for _ in range(len(by_pid)):
+            added=False
+            for p in snapshot.processes:
+                parent=self.owned.get(p.ppid)
+                if p.pid not in self.owned and parent and by_pid.get(parent.pid)==parent:
+                    self.owned[p.pid]=p;added=True
+            if not added:break
+
+    def monitor_host(self):
+        snapshot=inspect_host();self.capture_children(snapshot);self.last_snapshot=snapshot
+        live_owned={p.pid for p in snapshot.processes if self.owned.get(p.pid)==p}
+        reasons=host_reasons(snapshot,live_owned)
+        if reasons:
+            self.verified=False;self.terminate();raise PreconditionFailed('; '.join(reasons))
+        return snapshot
+
+    def verify_describe(self,reply,owned_challenge):
+        self.verified=False
+        try:
+            value=reply['value'];binding=value['binding']
+            if reply.get('ok') is not True or owned_challenge['run_id']!=self.config['run_id']:raise ValueError('run challenge')
+            if binding['graph_id']!=owned_challenge['graph_id'] or canonical_sha(value['manifest'])!=owned_challenge['manifest_sha256']:raise ValueError('graph/manifest identity')
+            if value.get('protocol')!='nav-exec/2' or value.get('simulated') is not True:raise ValueError('protocol/mode')
+        except (KeyError,TypeError,ValueError) as e:raise PreconditionFailed('unverified describe: '+str(e)) from e
+        self.verified=True
+
+    def send_datagram(self,sock,payload,endpoint,operation):
+        ports=validate_ports(self.config)
+        if endpoint not in ('execution','operator'):raise PreconditionFailed('datagram endpoint')
+        if not self.verified and not (endpoint=='execution' and operation=='describe'):raise PreconditionFailed('identity must precede control')
+        snapshot=self.monitor_host();listeners=snapshot.ports.get(ports[endpoint],())
+        by_pid={p.pid:p for p in snapshot.processes}
+        if not listeners or any(pid not in self.owned or by_pid.get(pid)!=self.owned[pid] for pid in listeners):raise PreconditionFailed('endpoint listener is not owned')
+        return sock.sendto(payload,('127.0.0.1',ports[endpoint]))
+
+    def terminate(self):
+        self.verified=False;unknown=False
+        live=[]
+        for p in reversed(list(self.owned.values())):
+            current=read_identity(p.pid)
+            if current is None:continue
+            if current.start_ticks!=p.start_ticks:unknown=True;continue
+            live.append(p)
+            try:signal_owned(p,signal.SIGTERM)
+            except ProcessLookupError:pass
+            except (OSError,PreconditionFailed):unknown=True
+        until=time.monotonic()+self.config['cleanup_seconds']
+        while live and time.monotonic()<until:
+            live=[p for p in live if (c:=read_identity(p.pid)) is not None and c.start_ticks==p.start_ticks]
+            if live:time.sleep(.02)
+        for p in live:
+            try:signal_owned(p,signal.SIGKILL)
+            except ProcessLookupError:pass
+            except (OSError,PreconditionFailed):unknown=True
+        self.cleanup_complete=not unknown and not any((c:=read_identity(p.pid)) is not None and c.start_ticks==p.start_ticks for p in live)
+        self.close_logs()
+        return self.cleanup_complete
+
+    def close_logs(self):
+        for log in self._logs:log.close()
+        self._logs.clear()

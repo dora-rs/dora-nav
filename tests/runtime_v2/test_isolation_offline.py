@@ -1,0 +1,187 @@
+import hashlib
+import json
+import signal
+from pathlib import Path
+import pytest
+from . import isolation as iso
+from .artifacts import ArtifactWriter
+
+
+@pytest.fixture(autouse=True)
+def no_external_effects(monkeypatch):
+    def forbidden(*a,**k):raise AssertionError('unowned external effect')
+    monkeypatch.setattr(iso.subprocess,'Popen',forbidden)
+    monkeypatch.setattr(iso.socket,'socket',forbidden)
+    monkeypatch.setattr(iso.os,'kill',forbidden)
+    monkeypatch.setattr(iso.os,'killpg',forbidden)
+
+
+@pytest.fixture
+def setup(tmp_path,monkeypatch):
+    paths={k:tmp_path/k for k in ('nav_root','sdk_root','hunter_root')}
+    for p in paths.values():p.mkdir()
+    paths.update(dora_cli=paths['nav_root']/'build-sdk-dora/debug/dora',node_python=paths['sdk_root']/'.venv/nav311/bin/python',sdk_python=paths['sdk_root']/'.venv/sdk311/bin/python',hunter_python=tmp_path/'hunter-python')
+    for key in ('dora_cli','node_python','sdk_python','hunter_python'):
+        paths[key].parent.mkdir(parents=True,exist_ok=True);paths[key].write_bytes(key.encode())
+    config=dict(run_id='test-run',runtime_window_approved=True,ports=dict(execution=12001,operator=12002,websocket=12003),graph_seconds=240,cleanup_seconds=5,
+                hashes={k:iso.sha256(paths[k]) for k in ('dora_cli','node_python','sdk_python','hunter_python')},versions=dict(cli='dora-cli 1.1.0',dora_binding='1.1.0'))
+    monkeypatch.setattr(iso,'inspect_toolchain',lambda paths:config['versions'].copy())
+    snapshot=iso.HostSnapshot((),{},(1.,2.,3.),True,())
+    monkeypatch.setattr(iso,'inspect_host',lambda:snapshot)
+    return paths,config,snapshot
+
+
+def test_live_or_unknown_robot_blocks_before_spawn(tmp_path,setup,monkeypatch):
+    paths,cfg,clean=setup
+    for snapshot in (iso.HostSnapshot((iso.ProcessIdentity(10,1,1,'/x/dora',('dora','daemon')),),{},(0.,0.,0.),True,()),
+                     iso.HostSnapshot((),{},(0.,0.,0.),False,('proc unreadable',))):
+        monkeypatch.setattr(iso,'inspect_host',lambda:snapshot)
+        owner=iso.OwnedRun(tmp_path/'run',paths,cfg)
+        flow=tmp_path/'flow.yml';flow.write_text('nodes: []\n')
+        with pytest.raises(iso.PreconditionFailed):owner.launch(flow,iso.sha256(flow))
+        assert not owner.owned
+
+
+@pytest.mark.parametrize('change',['reserved','fallback','window','version','hash','port_taken'])
+def test_reserved_port_and_default_fallback_rejected(setup,change,monkeypatch):
+    paths,cfg,snapshot=setup
+    if change=='reserved':cfg['ports']['execution']=9998
+    elif change=='fallback':paths['dora_cli']=Path('/home/nvidia/.local/bin/dora')
+    elif change=='window':cfg['runtime_window_approved']=False
+    elif change=='version':monkeypatch.setattr(iso,'inspect_toolchain',lambda p:dict(cli='dora-cli 1.0.0-rc1',dora_binding='1.1.0'))
+    elif change=='hash':cfg['hashes']['node_python']='0'*64
+    else:snapshot=iso.HostSnapshot((),{12001:(88,)},(0.,0.,0.),True,())
+    assert not iso.preflight(paths,cfg,snapshot).allowed
+
+
+def test_foreign_describe_sends_no_followup(tmp_path,setup):
+    paths,cfg,_=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg)
+    challenge=dict(run_id='test-run',graph_id='mine',manifest_sha256=iso.canonical_sha({'v':1}))
+    reply=dict(ok=True,value=dict(binding={'graph_id':'foreign'},manifest={'v':1}))
+    with pytest.raises(iso.PreconditionFailed):owner.verify_describe(reply,challenge)
+    class Sock:
+        def sendto(self,*a):raise AssertionError('must not send')
+    with pytest.raises(iso.PreconditionFailed):owner.send_datagram(Sock(),b'{}','execution','rearm')
+    assert not owner.verified
+
+
+def test_yaml_changed_after_check_rejected(tmp_path,setup):
+    paths,cfg,_=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg)
+    flow=tmp_path/'flow.yml';flow.write_text('nodes: []\n');digest=iso.sha256(flow);flow.write_text('nodes: changed\n')
+    with pytest.raises(iso.PreconditionFailed):owner.launch(flow,digest)
+
+
+def test_pid_reuse_not_signalled(tmp_path,setup,monkeypatch):
+    paths,cfg,_=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg)
+    owner.owned[55]=iso.ProcessIdentity(55,100,1,'dora',('dora','run'))
+    monkeypatch.setattr(iso,'read_identity',lambda pid:iso.ProcessIdentity(pid,200,1,'different',('different',)))
+    monkeypatch.setattr(iso,'signal_owned',lambda *a:pytest.fail('PID reuse signalled'))
+    owner.terminate()
+    assert owner.cleanup_complete is False
+
+
+def test_cleanup_never_invokes_global_dora(tmp_path,setup,monkeypatch):
+    paths,cfg,_=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);identity=iso.ProcessIdentity(55,100,1,'dora',('dora','run'))
+    owner.owned[55]=identity;alive={55:identity};calls=[]
+    monkeypatch.setattr(iso,'read_identity',lambda pid:alive.get(pid))
+    def stop(identity,sig):calls.append((identity,sig));alive.pop(identity.pid,None)
+    monkeypatch.setattr(iso,'signal_owned',stop)
+    owner.terminate()
+    assert calls==[(identity,signal.SIGTERM)] and owner.cleanup_complete
+
+
+def test_launch_is_only_pinned_bounded_run(tmp_path,setup,monkeypatch):
+    paths,cfg,clean=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg)
+    flow=tmp_path/'flow.yml';flow.write_text('nodes: []\n');calls=[]
+    identity=iso.ProcessIdentity(55,100,1,str(paths['dora_cli']),('dora','run'))
+    class Child:pid=55
+    def spawn(args,**kwargs):calls.append((args,kwargs));return Child()
+    monkeypatch.setattr(iso.subprocess,'Popen',spawn);monkeypatch.setattr(iso,'read_identity',lambda pid:identity)
+    owner.launch(flow,iso.sha256(flow))
+    assert calls[0][0]==[str(paths['dora_cli']),'run',str(flow),'--stop-after','240s']
+    assert calls[0][1]['start_new_session'] is True
+    assert owner.owned[55]==identity
+    owner.close_logs()
+
+
+def test_unowned_listener_blocks_even_describe(tmp_path,setup,monkeypatch):
+    paths,cfg,clean=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg)
+    monkeypatch.setattr(iso,'inspect_host',lambda:iso.HostSnapshot((),{12001:(77,)},(0.,0.,0.),True,()))
+    class Sock:
+        def sendto(self,*a):raise AssertionError('must not query foreign endpoint')
+    with pytest.raises(iso.PreconditionFailed):owner.send_datagram(Sock(),b'{}','execution','describe')
+
+
+def test_host_activity_monitor_only_terminates_owned_run(tmp_path,setup,monkeypatch):
+    paths,cfg,clean=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);stopped=[]
+    monkeypatch.setattr(owner,'terminate',lambda:stopped.append(True))
+    foreign=iso.ProcessIdentity(66,1,1,'cartographer_node',('cartographer_node',))
+    monkeypatch.setattr(iso,'inspect_host',lambda:iso.HostSnapshot((foreign,),{},(0.,0.,0.),True,()))
+    with pytest.raises(iso.PreconditionFailed):owner.monitor_host()
+    assert stopped==[True]
+
+
+def test_artifact_overflow_is_incomplete_not_zero_drops(tmp_path):
+    writer=ArtifactWriter(tmp_path,max_bytes=50)
+    writer.record(dict(kind='input',source='imu',sequence='1'))
+    path=writer.finalize(dict(passed=True,drop_count=None))
+    result=json.loads(path.read_text())
+    assert result['complete'] is False and result['results']['passed'] is False
+    assert result['results']['drop_count'] is None and result['errors']
+
+
+def test_passive_proc_parse_preserves_unknown(tmp_path):
+    (tmp_path/'loadavg').write_text('1 2 3 1/1 5\n');(tmp_path/'net').mkdir()
+    for name in ('udp','udp6','tcp','tcp6'):(tmp_path/'net'/name).write_text('header\n')
+    (tmp_path/'123').mkdir()  # missing stat/cmdline/exe is unknown, never assumed safe
+    snapshot=iso.inspect_host(tmp_path)
+    assert not snapshot.complete and snapshot.errors
+
+
+def test_preflight_cli_never_launches_or_sends(tmp_path,setup,monkeypatch):
+    import importlib.util
+    paths,cfg,clean=setup
+    source=Path(__file__).resolve().parents[2]/'tools/sdk/test_runtime_v2.py'
+    spec=importlib.util.spec_from_file_location('p4a_cli',source)
+    cli=importlib.util.module_from_spec(spec);spec.loader.exec_module(cli)
+    cfg['runtime_window_approved']=False
+    config_path=tmp_path/'config.json';config_path.write_text(json.dumps(cfg))
+    for env,key in cli.PATH_ENV.items():monkeypatch.setenv(env,str(paths[key]))
+    out=tmp_path/'preflight'
+    assert cli.main(['--mode','preflight','--output',str(out),'--config',str(config_path)])==2
+    manifest=json.loads((out/'manifest.json').read_text())
+    assert manifest['results']['hardware_used'] is False
+    assert manifest['results']['dora_runtime_started'] is False
+    assert manifest['results']['allowed'] is False
+
+
+def test_runner_path_is_not_a_robot_process(setup):
+    paths,cfg,clean=setup
+    runner=iso.ProcessIdentity(10,1,1,'/usr/bin/python3',('python3','/home/nvidia/nvme/dora-lab/tmp/DORA_NAV-sdk-local/tools/sdk/test_runtime_v2.py','--mode','preflight'))
+    snapshot=iso.HostSnapshot((runner,),{},(0.,0.,0.),True,())
+    assert iso.preflight(paths,cfg,snapshot).allowed
+
+
+def test_python_chassis_script_is_a_robot_process(setup):
+    paths,cfg,clean=setup
+    chassis=iso.ProcessIdentity(10,1,1,'/usr/bin/python3',('python3','/x/chassis.py'))
+    assert not iso.preflight(paths,cfg,iso.HostSnapshot((chassis,),{},(0.,0.,0.),True,())).allowed
+
+
+def test_reused_owned_pid_is_foreign_during_monitor(tmp_path,setup,monkeypatch):
+    paths,cfg,clean=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg)
+    owner.owned[55]=iso.ProcessIdentity(55,100,1,'dora',('dora','run'))
+    reused=iso.ProcessIdentity(55,200,1,'dora',('dora','daemon'))
+    monkeypatch.setattr(iso,'inspect_host',lambda:iso.HostSnapshot((reused,),{},(0.,0.,0.),True,()))
+    monkeypatch.setattr(owner,'terminate',lambda:False)
+    with pytest.raises(iso.PreconditionFailed):owner.monitor_host()
+
+
+def test_artifacts_redact_credentials_but_keep_budget_evidence(tmp_path):
+    writer=ArtifactWriter(tmp_path)
+    writer.record(dict(config=dict(navcmd=dict(token='do-not-log'),tick_ns=20000000),authorization=dict(applied_fence_seq='2')))
+    manifest=writer.finalize(dict(passed=False,token='do-not-log'))
+    assert 'do-not-log' not in manifest.read_text()
+    events=(tmp_path/'events.jsonl').read_text()
+    assert 'do-not-log' not in events and json.loads(events)['config']['tick_ns']==20000000
+    assert json.loads(events)['authorization']['applied_fence_seq']=='2'
