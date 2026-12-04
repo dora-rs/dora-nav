@@ -90,6 +90,7 @@ int main(int argc, char** argv) {
   }
 
   if(source) {
+    source->input_frames.at("imu");source->input_frames.at("pointcloud_execution");
     wrapper->configureSource(source->output,source->policy);
     wrapper->on_odom=nullptr;wrapper->on_imu_odom=nullptr;
     wrapper->on_odom_source=[&](double t,const Eigen::Vector3d& p,const Eigen::Quaterniond& q,const Eigen::Vector3d& v,const dora_nav::source::Basis& b) {
@@ -106,11 +107,9 @@ int main(int argc, char** argv) {
       send(ctx,"cloud_body_execution",packet.data(),packet.size());
     };
   }
-  auto reject_source=[&] {
-    if(auto basis=wrapper->rejectSource()) {
-      dora_nav::source::Json value={{"frame",frames.global_frame}};dora_nav::source::attach_basis(value,*basis);
-      auto text=value.dump();send(ctx,"odom",text.data(),text.size());
-    }
+  wrapper->on_source_invalid=[&](const dora_nav::source::Basis& basis) {
+    dora_nav::source::Json value={{"frame",frames.global_frame}};dora_nav::source::attach_basis(value,basis);
+    auto text=value.dump();send(ctx,"odom",text.data(),text.size());send(ctx,"odom_imu",text.data(),text.size());
   };
   auto lio = std::make_shared<LI2Sup::SuperLIO>();
   lio->setDataWrapper(wrapper);
@@ -129,13 +128,14 @@ int main(int argc, char** argv) {
       read_dora_input_id(event, &id_ptr, &id_len);
       read_dora_input_data(event, &data, &len);
       const std::string id(id_ptr, id_len);
+      const std::string wire(data,len);
+      auto reject_source=[&]{wrapper->rejectSource(id,wire);};
       try {
       if ((!source&&id == "pointcloud")||(source&&id=="pointcloud_execution")) {
         std::optional<dora_nav::source::Basis> basis;
         std::optional<dora_nav::source::OwnedCloudPacket> packet;
         if(source) {
-          packet=dora_nav::source::unwrap_cloud(std::string_view(data,len),64*1024*1024);
-          if(packet->raw_format!=frames.point_format)throw std::invalid_argument("cloud format mismatch");
+          packet=dora_nav::source::parse_cloud_source(std::string_view(data,len),frames.point_format,source->input_frames.at("pointcloud_execution"));
           basis=packet->basis;data=packet->raw.data();len=packet->raw.size();
         }
         double stamp = 0; LI2Sup::LidarData lidar;
@@ -164,7 +164,7 @@ int main(int argc, char** argv) {
           std::optional<dora_nav::source::Basis> basis;
           if(source) {
             auto value=dora_nav::source::parse_json_strict(std::string_view(data,len));
-            basis=dora_nav::source::parse_basis(value.at("basis"));
+            basis=dora_nav::source::parse_imu_source(value,source->input_frames.at("imu"));
             if(!imu.acc.allFinite()||!imu.gyr.allFinite()||!std::isfinite(imu.secs))throw std::invalid_argument("nonfinite IMU");
           }
           wrapper->push_imu(imu,basis);

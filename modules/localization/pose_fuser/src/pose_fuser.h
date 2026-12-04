@@ -56,6 +56,7 @@ class PoseFuser {
   std::unique_ptr<dora_nav::source::SourceInputs> inputs_;
   std::optional<dora_nav::source::ResetRef> reset_ref_;
   std::optional<dora_nav::source::Basis> transform_basis_;
+  std::optional<uint64_t> odom_generation_,correction_generation_;
   uint64_t generation_=0,pose_seq_=0,transform_seq_=0;
   size_t dropped_ = 0;
   static constexpr size_t kMaxPending = 10;

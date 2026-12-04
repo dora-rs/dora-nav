@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
               if(id=="odom")core.onOdom(t,p,basis);
               else if(id=="map_odom")core.onMapOdom(t,p,basis);
               else {
-                std::optional<double> fitness;if(value.at("fitness").is_number())fitness=value.at("fitness").get<double>();
+                std::optional<double> fitness;if(value.contains("fitness")&&value.at("fitness").is_number())fitness=value.at("fitness").get<double>();
                 core.onMapPose(t,value.at("status").get<std::string>(),fitness,value.at("std_xy").get<double>(),value.at("std_yaw_deg").get<double>(),basis);
               }
             }

@@ -63,6 +63,8 @@ FuserOutput PoseFuser::onOdom(double t,const Eigen::Isometry3d& pose,std::option
     auto decision=inputs_->observe("odom",basis,identity(t,pose));
     if(decision==ObservationDecision::duplicate)return out;
     if(decision!=ObservationDecision::accepted){out.map_base_basis=invalidateSource("odometry_source");return out;}
+    if(odom_generation_&&*odom_generation_!=basis->generation){reset();out.reset=true;}
+    odom_generation_=basis->generation;
   }
   if(!odom_.empty()&&(t<odom_.back().t||t-odom_.back().t>restart_gap_s_)){reset();out.reset=true;}
   if(!odom_.empty()&&t==odom_.back().t)odom_.back()={t,pose,basis};else odom_.push_back({t,pose,basis});
@@ -86,6 +88,8 @@ FuserOutput PoseFuser::onMapPose(double t,const Eigen::Isometry3d& pose,std::opt
     auto decision=inputs_->observe("correction",basis,identity(t,pose)+status);
     if(decision==ObservationDecision::duplicate)return out;
     if(!admissible||decision!=ObservationDecision::accepted){out.map_base_basis=invalidateSource("correction_source");return out;}
+    if(correction_generation_&&*correction_generation_!=basis->generation){reset();out.reset=true;}
+    correction_generation_=basis->generation;
   }
   OdomMatch match;switch(odomAt(t,match)) {
     case Match::kOk:applyCorrection({t,pose,basis},match,out);break;

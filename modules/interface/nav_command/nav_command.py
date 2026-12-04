@@ -387,10 +387,18 @@ def drain_execution(sock, emit, journal, *, token, now_ns=time.monotonic_ns, cha
             except OSError:pass
 
 
-def _decode(value):
+def _unique_pairs(pairs):
+    value={}
+    for k,v in pairs:
+        if k in value:raise ValueError("duplicate JSON key")
+        value[k]=v
+    return value
+
+
+def _decode(value, *, strict=False):
     try:
         b = bytes(value.to_numpy(zero_copy_only=False))
-        return json.loads(b.decode("utf-8")) if b else None
+        return json.loads(b.decode("utf-8"),object_pairs_hook=_unique_pairs) if b and strict else (json.loads(b.decode("utf-8")) if b else None)
     except Exception:
         return None
 
@@ -400,10 +408,12 @@ def main():
     import pyarrow as pa
     from dora import Node
     localization_resets = None
+    source_bindings = {}
     if os.environ.get("NAV_SOURCE_CONFIG"):
         from pathlib import Path
         from localization_reset import LocalizationResetSequencer
         config=json.loads(Path(os.environ["NAV_SOURCE_CONFIG"]).read_text())
+        source_bindings=config["policy"]["bindings"]
         localization_resets=LocalizationResetSequencer(config["source_id"],str(__import__("uuid").uuid4()),config["policy"]["bindings"])
     execution = None
     execution_sock = None
@@ -417,7 +427,7 @@ def main():
         if not isinstance(execution_token, str) or not execution_token or len(execution_token)>8192:
             raise ValueError("explicit execution credential required")
         execution = ExecutionJournal(robot_id=config["robot_id"],resource=config["resource"],
-            boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),max_goals=config["max_goals"],source_protocol="nav-source/1" if localization_resets else None)
+            boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),max_goals=config["max_goals"],source_protocol="nav-source/1" if localization_resets else None,source_bindings=source_bindings)
         execution_sock = make_socket(int(config["port"]))
         from execution_channel import ExecutionChannel
         execution_channel=ExecutionChannel(execution,token=execution_token,timeout_ns=config['relay_timeout_ns'],max_pending=config['max_pending'])
@@ -457,7 +467,7 @@ def main():
             if app is not None:
                 drain(app, emit, on_bad, APP, cache)
         else:
-            payload = _decode(ev["value"])
+            payload = _decode(ev["value"],strict=localization_resets is not None)
             if localization_resets and ev["id"]=="localization_reset_request":
                 try:
                     proposal=dict(payload);request=proposal.pop("request_ref");base=proposal.pop("base_reset_ref")

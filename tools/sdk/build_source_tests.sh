@@ -31,7 +31,7 @@ if (( SOURCE_TASK >= 5 )); then
   cmake --build "$SOURCE_BUILD" -j "${SOURCE_JOBS:-2}" --target test_fusion_source test_pose_fuser pose_fuser_node test_loc_trust_dora loc_trust_dora_node
 fi
 if (( SOURCE_TASK >= 6 )); then
-  cmake --build "$SOURCE_BUILD" -j "${SOURCE_JOBS:-2}" --target test_execution_pose test_pure_pursuit_dora pure_pursuit_dora_node test_nav_costmap
+  cmake --build "$SOURCE_BUILD" -j "${SOURCE_JOBS:-2}" --target test_execution_pose test_controller_ingress test_pure_pursuit_dora pure_pursuit_dora_node test_nav_costmap
 fi
 if (( SOURCE_TASK >= 7 )); then
   cmake --build "$SOURCE_BUILD" -j "${SOURCE_JOBS:-2}" --target test_source_pipeline

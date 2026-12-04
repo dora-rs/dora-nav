@@ -52,12 +52,14 @@ class TrustNodeCore {
  private:
   void advance(double t);
   void reset();
+  void resetHdlWindow();
 
   bool observe(const std::string&,std::optional<dora_nav::source::Basis>,const std::string&,bool geometry_ok=true,bool require_reset=false);
   std::optional<dora_nav::source::SourceContext> source_;
   std::unique_ptr<dora_nav::source::SourceInputs> inputs_;
   std::optional<dora_nav::source::ResetRef> reset_ref_;
   std::optional<uint64_t> tick_ns_;
+  std::optional<uint64_t> odom_generation_,correction_generation_,correction_seq_;
   uint64_t generation_=0,sequence_=0;
   std::optional<dora_nav::source::Basis> last_execution_;
   TrustParams tp_; LioParams lp_; HdlSignalParams hp_;

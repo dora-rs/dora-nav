@@ -60,3 +60,34 @@ TEST(TrustExecution,TransformKeepsItsMatchedHistoricalOdom) {
   for(const auto& d:b.dependencies)if(d.role=="robot_at_transform.sample"){found=true;EXPECT_EQ(d.last_seq,old_seq);EXPECT_EQ(d.source_timestamp.value_ns,old_time);}
   EXPECT_TRUE(found);
 }
+TEST(FuserExecution,GenerationChangeRetiresOldAlignment) {
+  Fusion f;f.odom(1,100);f.core.onMapPose(.1,identity(),observation("hdl","h1",1,100,true),"CORRECTED");
+  auto b=observation("odom","o1",2,110);b.generation=1;auto changed=identity();changed.translation().x()=99;
+  auto out=f.core.onOdom(.11,changed,b);f.core.validateOutput(out,110);
+  EXPECT_TRUE(out.reset);EXPECT_FALSE(out.map_base_basis&&out.map_base_basis->valid);
+  f.core.onMapPose(.11,identity(),observation("hdl","h1",2,110,true),"CORRECTED");
+  b.seq=3;b.source_timestamp=fixture::stamp(120);b.dependencies=observation("odom","o1",3,120).dependencies;
+  out=f.core.onOdom(.12,changed,b);ASSERT_TRUE(out.map_base);EXPECT_NEAR(out.map_base->translation().x(),0,1e-9);
+}
+TEST(TrustExecution,GenerationChangeCannotReuseOldHealthOrMatchedOdom) {
+  Trust t;ASSERT_TRUE(t.status().valid);auto b=observation("odom","o1",t.seq+1,t.time+10);b.generation=1;
+  t.core.onOdom(3.1,{99,0,0},b);EXPECT_FALSE(t.status(t.time+10).valid);EXPECT_GT(t.core.restarts(),0);
+}
+TEST(TrustExecution,UnsuccessfulMatchesRemainInHealthWindow) {
+  Trust t;ASSERT_TRUE(t.status().valid);
+  for(int i=0;i<9;++i){t.feed(true,false);auto b=observation("hdl","h1",t.seq,t.time,true);b.valid=false;
+    t.core.onMapPose(t.seq*.1,"NOT_CONVERGED",{},.4,4,b);
+    t.core.onMapOdom(t.seq*.1,{0,0,0},observation("transform","x1",t.seq,t.time,true));}
+  t.feed();EXPECT_FALSE(t.status().valid);
+  for(int i=0;i<12;++i)t.feed();EXPECT_TRUE(t.status().valid);
+}
+TEST(TrustExecution,MalformedCorrectionCannotKeepOldHealthyWindow) {
+  Trust t;t.core.rejectSourcePacket("correction","{}");t.feed();EXPECT_FALSE(t.status().valid);
+}
+TEST(TrustExecution,MissingMatchSequenceCannotCarryHealthyWindow) {
+  Trust t;ASSERT_TRUE(t.status().valid);
+  for(int i=0;i<2;++i){t.feed(true,false);auto b=observation("hdl","h1",t.seq+100,t.time,true);
+    t.core.onMapPose(t.seq*.1,"CORRECTED",.01,.4,4,b);
+    t.core.onMapOdom(t.seq*.1,{0,0,0},observation("transform","x1",t.seq,t.time,true));}
+  EXPECT_FALSE(t.status().valid);
+}

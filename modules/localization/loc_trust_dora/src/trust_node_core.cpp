@@ -11,8 +11,13 @@ bool finite_pose2(double t,const Pose2& p){return std::isfinite(t)&&std::isfinit
 void TrustNodeCore::configureSource(SourceContext context){source_=std::move(context);source_->policy.bindings[source_->output.source_id]=source_->output.source_instance;inputs_=std::make_unique<SourceInputs>(source_->policy);}
 void TrustNodeCore::onExecutionReset(const ResetRef& ref){if(source_&&accept_reset(reset_ref_,ref,source_->policy)){reset();onInitialPose(now_.value_or(0.));}}
 void TrustNodeCore::onTick(uint64_t now){tick_ns_=now;}
+void TrustNodeCore::resetHdlWindow(){
+  hdl_=std::make_unique<HdlSignals>(hp_);
+  for(int i=0;i<hp_.match_window_n;++i)hdl_->on_hdl_pose(now_.value_or(0),"INVALID",{},0,0);
+}
 void TrustNodeCore::invalidateSource(const std::string& slot){
   if(!inputs_)return;
+  if(slot=="correction")resetHdlWindow();
   if(slot=="odom"||slot=="cloud"||slot=="correction"||slot=="transform")inputs_->clear(slot);else inputs_->clear();
 }
 void TrustNodeCore::rejectSourcePacket(const std::string& slot,std::string_view packet){invalidateSource(slot);if(inputs_)inputs_->reject(slot,packet);}
@@ -64,11 +69,12 @@ void TrustNodeCore::onInitialPose(double t) {
 
 void TrustNodeCore::onOdom(double t, const Pose2& p,std::optional<Basis> basis) {
   if(!observe("odom",basis,pose_identity(t,p),finite_pose2(t,p)))return;
-  if (last_odom_t_ && (t < *last_odom_t_ || t - *last_odom_t_ > kRestartGapS)) {
+  if ((source_&&odom_generation_&&basis&&*odom_generation_!=basis->generation) || (last_odom_t_ && (t < *last_odom_t_ || t - *last_odom_t_ > kRestartGapS))) {
     reset();
     now_ = t;   // a clock jump back moves the data clock back too
     ++restarts_;
   }
+  if(source_&&basis)odom_generation_=basis->generation;
   last_odom_t_ = t;
   advance(t);
   odom_.push_back({t,p,basis});
@@ -85,8 +91,25 @@ void TrustNodeCore::onCloud(double t,std::optional<Basis> basis) {
 
 void TrustNodeCore::onMapPose(double t, const std::string& status, std::optional<double> fitness, double std_xy,
                               double std_yaw_deg,std::optional<Basis> basis) {
-  if(!observe("correction",basis,Json{{"t",t},{"status",status},{"fitness",fitness?Json(*fitness):Json(nullptr)},{"std_xy",std_xy},{"std_yaw",std_yaw_deg}}.dump(),
-      status=="CORRECTED"&&std::isfinite(t)&&fitness&&std::isfinite(*fitness)&&std::isfinite(std_xy)&&std::isfinite(std_yaw_deg),true))return;
+  if(source_) {
+    const bool usable=status=="CORRECTED"&&std::isfinite(t)&&fitness&&std::isfinite(*fitness)&&std::isfinite(std_xy)&&std::isfinite(std_yaw_deg)
+      &&reset_ref_&&basis&&basis->reset_ref&&same_reset(*reset_ref_,*basis->reset_ref);
+    if(basis&&!usable){basis->valid=false;basis->reason="unusable_localization_input";}
+    const auto decision=inputs_->observe("correction",basis,Json{{"t",t},{"status",status},{"fitness",fitness?Json(*fitness):Json(nullptr)},{"std_xy",std_xy},{"std_yaw",std_yaw_deg}}.dump());
+    if(decision==ObservationDecision::duplicate)return;
+    if(!basis||(correction_seq_&&(basis->seq<=*correction_seq_||basis->seq-*correction_seq_!=1)))resetHdlWindow();
+    if(basis&&(!correction_seq_||basis->seq>*correction_seq_))correction_seq_=basis->seq;
+    if(basis&&correction_generation_&&*correction_generation_!=basis->generation){
+      resetHdlWindow();inputs_->clear("transform");matched_odom_basis_.reset();
+    }
+    if(basis)correction_generation_=basis->generation;
+    if(!usable||decision!=ObservationDecision::accepted){
+      // Failed matches and rejected evidence are misses, not absent history.
+      const auto at=std::isfinite(t)?std::max(t,now_.value_or(t)):now_.value_or(0);
+      advance(at);hdl_->on_hdl_pose(at,"INVALID",{},0,0);
+      lt_->on_mcl_status(at,hdl_->mcl_status(),hdl_->match_ratio());return;
+    }
+  }
   advance(t);
   hdl_->on_hdl_pose(t, status, fitness, std_xy, std_yaw_deg);
   lt_->on_mcl_status(t, hdl_->mcl_status(), hdl_->match_ratio());

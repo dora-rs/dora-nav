@@ -215,3 +215,35 @@ def test_source_lookup_atomically_keeps_arrival_and_cancel_response_remains_snap
     j.observe_source('pose',{'basis':{'seq':'2'}},received_at_ns=200)
     assert j.source_lookup(g['id'])['arrival']==arrival
     assert 'arrival' not in j.lookup(g['id'])
+
+def source_packet(seq=1, valid=True):
+    import json
+    from pathlib import Path
+    b=json.loads((Path(__file__).resolve().parents[4]/'contracts/test_vectors/source_basis_v1.json').read_text())['cases'][0]['basis']
+    b.update(seq=str(seq),boot_id='boot-A',valid=valid)
+    return dict(basis=b,source_id=b['source_id'],valid=valid,simulated=b['simulated'],source_timestamp=b['source_timestamp'])
+
+@pytest.mark.parametrize('part',['pose','localization'])
+def test_source_journal_never_restores_replayed_or_conflicting_state(part):
+    j=journal();j.source_protocol='nav-source/1';j.source_bindings={'imu':'i1'}
+    def feed(v):j.observe_source(part,v,received_at_ns=100)
+    feed(source_packet());assert part in j.sources
+    feed(source_packet(2,False));feed(source_packet());assert part not in j.sources
+    feed(source_packet(3));assert part in j.sources
+    v=source_packet(3);v['x']=99;feed(v);assert part not in j.sources
+    feed(source_packet(4));assert part not in j.sources
+
+def test_source_journal_malformed_high_sequence_and_instance_conflict():
+    j=journal();j.source_protocol='nav-source/1';j.source_bindings={'imu':'i1'}
+    def feed(v):j.observe_source('pose',v,received_at_ns=100)
+    feed(source_packet(10));bad=source_packet(12);bad['basis']['source_timestamp']=False;feed(bad)
+    feed(source_packet(11));assert 'pose' not in j.sources
+    feed(source_packet(13));assert 'pose' in j.sources
+    bad=source_packet(14);bad['basis']['source_instance']='other';feed(bad);feed(source_packet(14))
+    assert 'pose' not in j.sources
+
+def test_source_decode_rejects_duplicate_keys_before_collapse():
+    from nav_command import _decode
+    class Arrow:
+        def to_numpy(self,**kwargs):return b'{"valid":false,"valid":true}'
+    assert _decode(Arrow(),strict=True) is None

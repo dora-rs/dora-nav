@@ -146,7 +146,7 @@ inline void DestinationPointCloudDora::sendCapturedPointCloud(const LidarPointCl
   const auto basis=rslidar_dora::makeCloudBasis(capture,range,capture.config);
   const auto raw=serializePointCloudToBinary(msg);
   auto packet=dora_nav::source::wrap_cloud(rslidar_dora::pointCloudFormatName(point_cloud_format_),
-      frame_id_,basis,{raw.data(),raw.size()});
+      capture.config.frame,basis,{raw.data(),raw.size()});
   rslidar_dora::execution_outbox().push("pointcloud_execution",std::move(packet));
 }
 

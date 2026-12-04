@@ -248,3 +248,37 @@ producer has a process instance and increasing sequence; a reset changes generat
 without resetting sequence. Invalid status advances sequence without inventing a
 fresh measurement time. The execution wiring table is an offline contract fixture,
 not a claim that a real robot has supplied the required instance bindings or clocks.
+
+### Final-review ingress and recovery rules
+
+Derived configuration additionally accepts `input_frames: {port: frame_id}`.
+Source-enabled LIO requires `imu` and `pointcloud_execution`; HDL requires the
+cloud port and, when IMU prediction is enabled, `imu`. These are input/extrinsic
+bindings, separate from the producer's output `frame`. Missing bindings refuse
+startup. RoboSense envelopes use the capture configuration's frame.
+
+Both estimators compare the four JSON mirrors with the nested basis, check
+IMU frame and finite numeric vectors, and check cloud format/frame before
+numerical admission. A rejected measurement never enters the filter. Per-port
+trackers include invalid and recoverably malformed high sequences; a conflicting
+instance poisons that port until explicit context/binding recovery. Invalid
+input discards queued work and withdraws usable derived evidence. HDL also
+advances its work generation so outstanding results cannot publish as current.
+
+An odometry generation change clears the fuser's history, pending corrections
+and alignment even if timestamps and sequence remain continuous. Trust clears
+its corresponding history and health state. Failed HDL outcomes remain misses
+in the configured match window; malformed correction input invalidates that
+window, and a new correction generation cannot inherit its old success ratio.
+
+The source-enabled navcmd journal keeps per-port high-water state using its
+explicit startup bindings. Duplicate keys are rejected before decoding, and
+old/contradictory observations cannot restore a withdrawn cache, including after
+provider recreation. Chassis and legacy `/1` behavior remain separate. The
+fixture retains `native_read_state` for inspection while `read_state` records
+what the real journal actually exposes after admission.
+
+Gap summaries with multiple observations must cover the conservative span
+`last.upper - first.lower`: use an overflow-safe ceiling divided by the number
+of adjacent steps, also bounded below by either endpoint's uncertainty width.
+The shared C++/Python vectors include both impossible and boundary-valid cases.

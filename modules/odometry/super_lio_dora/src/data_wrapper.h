@@ -22,6 +22,7 @@
 #include "lio/ESKF.h"
 #include "lio/params.h"
 #include "measurement_basis.h"
+#include <dora_nav/source_ingress.hpp>
 
 namespace LI2Sup {
 struct ObservedImu {IMUData data;std::optional<Basis> basis;};
@@ -41,7 +42,7 @@ class DataWrapper {
   void configureSource(SourceConfig config,SourcePolicy policy);
   const ConsumedMeasurementIds& consumedMeasurements() const {return consumed_;}
   void invalidateSource();
-  std::optional<Basis> rejectSource();
+  std::optional<Basis> rejectSource(const std::string& slot={},std::string_view wire={});
 
   // --- what the vendored core calls (same names as ROSWrapper) ---
   bool sync_measure(MeasureGroup& meas);   // line-for-line ROSWrapper::sync_measure
@@ -57,6 +58,7 @@ class DataWrapper {
   std::function<void(const BASIC::CloudPtr&, double)> on_cloud_world;
   // the same undistorted scan in the robot frame (lio.ros.robot_frame) with the odom stamp; needs a pub_odom first
   std::function<void(const BASIC::CloudPtr&, double)> on_cloud_body;
+  std::function<void(const Basis&)> on_source_invalid;
   std::function<void(double,const Eigen::Vector3d&,const Eigen::Quaterniond&,const Eigen::Vector3d&,const Basis&)> on_odom_source;
   std::function<void(double,const DynamicState&,const Eigen::Vector3d&,const Eigen::Vector3d&,const Basis&)> on_imu_odom_source;
   std::function<void(const BASIC::CloudPtr&,double,const Basis&)> on_cloud_body_source;
@@ -74,8 +76,8 @@ class DataWrapper {
   std::deque<ObservedLidar> lidar_buffer_;
   std::unique_ptr<MeasurementBasisState> source_state_;
   SourcePolicy source_policy_;
-  std::map<std::string,dora_nav::source::SourceTracker> source_trackers_;
-  bool admitSource(std::optional<Basis>&,const std::string&);
+  std::unique_ptr<dora_nav::source::SourceInputs> source_inputs_;
+  bool admitSource(const std::string&,std::optional<Basis>&,const std::string&);
   ConsumedMeasurementIds consumed_;
   std::vector<ObservedImu> previous_consumed_;
   std::optional<ObservedImu> filter_boundary_,forward_boundary_;

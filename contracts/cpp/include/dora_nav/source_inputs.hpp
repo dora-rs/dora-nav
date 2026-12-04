@@ -1,5 +1,6 @@
 #pragma once
 #include "source_derive.hpp"
+#include "source_packet.hpp"
 namespace dora_nav::source {
 inline Basis in_role(Basis basis,const std::string& prefix) {
   for(auto& d:basis.dependencies)d.role=prefix+"."+d.role;return basis;
@@ -17,19 +18,27 @@ class SourceInputs {
   ObservationDecision observe(const std::string& slot,std::optional<Basis> basis,const std::string& payload) {
     auto reject=[&]{values_.erase(slot);return ObservationDecision::invalidate;};
     if(!basis)return reject();
-    auto binding=policy_.bindings.find(basis->source_id);
-    if(binding==policy_.bindings.end())return reject();
-    auto it=trackers_.try_emplace(slot,basis->source_id,binding->second).first;
+    auto it=trackers_.find(slot);
+    if(it==trackers_.end()) {
+      auto binding=policy_.bindings.find(basis->source_id);if(binding==policy_.bindings.end())return reject();
+      it=trackers_.try_emplace(slot,basis->source_id,binding->second).first;
+    }
     auto decision=it->second.observe(*basis,payload);
     if(decision==ObservationDecision::duplicate)return decision;
     if(decision!=ObservationDecision::accepted||basis->boot_id!=policy_.boot_id||basis->simulated!=policy_.simulated)return reject();
+    try{parse_basis(encode_basis(*basis));}catch(const std::exception&){return reject();}
     values_[slot]=*basis;return decision;
   }
   std::optional<Basis> get(const std::string& slot) const {auto it=values_.find(slot);return it==values_.end()?std::optional<Basis>{}:it->second;}
   void reject(const std::string& slot,std::string_view packet) {
     values_.erase(slot);
     try {
-      const auto value=parse_json_strict(packet).at("basis");
+      auto metadata=packet;
+      if(packet.substr(0,8)=="DNAVSRC1") {
+        const auto n=read_u32(packet,8);if(packet.size()<12||n>65536||n>packet.size()-12)throw std::invalid_argument("source metadata");
+        metadata=packet.substr(12,n);
+      }
+      const auto value=parse_json_strict(metadata).at("basis");
       // Time/geometry may be broken, but a strictly typed identity still advances
       // the stream high-water mark. Never recover it via floating point.
       Basis b;b.source_id=id(value.at("source_id"));b.source_instance=id(value.at("source_instance"));

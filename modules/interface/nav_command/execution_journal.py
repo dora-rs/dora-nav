@@ -7,6 +7,7 @@ No value here is physical stop evidence. Gate input is trusted dataflow input,
 never an application-supplied acknowledgement.
 """
 import copy
+import json
 import math
 import re
 import uuid
@@ -57,12 +58,15 @@ def validate_goal(goal):
 
 
 class ExecutionJournal:
-    def __init__(self,*,robot_id,resource,boot_id,backend_instance=None,max_goals,source_protocol=None):
+    def __init__(self,*,robot_id,resource,boot_id,backend_instance=None,max_goals,source_protocol=None,source_bindings=None):
         self.robot_id,self.resource,self.boot_id=map(ident,(robot_id,resource,boot_id))
         self.backend_instance=ident(backend_instance or str(uuid.uuid4()))
         if type(max_goals) is not int or not 0<max_goals<=4096:raise ValueError('explicit positive journal capacity required')
         if source_protocol not in (None,"nav-source/1"):raise ValueError("source protocol")
         self.source_protocol=source_protocol
+        self.source_bindings=dict(source_bindings or {})
+        self._source_high_water={}
+        self._source_poisoned=set()
         self.reset_ref=None
         self.max_goals=max_goals
         self.epoch=0
@@ -156,6 +160,32 @@ class ExecutionJournal:
     def observe_source(self,part,value,*,received_at_ns):
         if part not in {'pose','localization','chassis'}:raise ValueError('unknown source part')
         if type(received_at_ns) is not int or received_at_ns<0:raise ValueError('invalid receipt time')
+        if self.source_protocol and part in {'pose','localization'}:
+            try:
+                b=value['basis'];sid=ident(b['source_id']);instance=ident(b['source_instance'])
+                seq,generation=uint(b['seq']),uint(b['generation'])
+                previous=self._source_high_water.get(part)
+                if (part in self._source_poisoned or self.source_bindings.get(sid)!=instance
+                    or previous and (sid,instance)!=previous[:2]):
+                    self._source_poisoned.add(part);raise ValueError('source binding conflict')
+                payload=json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False)
+                if previous:
+                    _,_,old_seq,old_generation,old_payload=previous
+                    if seq<old_seq or generation<old_generation:raise ValueError('source order')
+                    if seq==old_seq:
+                        if payload!=old_payload:
+                            self._source_poisoned.add(part);raise ValueError('source content conflict')
+                        return  # A duplicate never reinstates a withdrawn cache.
+                self._source_high_water[part]=(sid,instance,seq,generation,payload)
+                if previous and seq-previous[2]!=1:raise ValueError('source gap')
+                if (b.get('schema')!='nav-source/1' or b.get('boot_id')!=self.boot_id
+                    or b.get('valid') is not True or type(b.get('simulated')) is not bool
+                    or value.get('source_id')!=sid or value.get('valid') is not True
+                    or type(value.get('simulated')) is not bool or value['simulated']!=b['simulated']
+                    or not isinstance(b.get('source_timestamp'),dict)
+                    or value.get('source_timestamp')!=b['source_timestamp']):raise ValueError('source mirrors')
+            except (KeyError,TypeError,ValueError,OverflowError):
+                self.sources.pop(part,None);return
         if not isinstance(value,dict):
             self.sources.pop(part,None)
             return

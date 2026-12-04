@@ -3,41 +3,36 @@
 namespace LI2Sup {
 using namespace dora_nav::source;
 void DataWrapper::configureSource(SourceConfig config,SourcePolicy policy) {
-  source_policy_=policy;source_state_=std::make_unique<MeasurementBasisState>(std::move(config),std::move(policy));
+  source_inputs_=std::make_unique<SourceInputs>(policy);source_policy_=policy;source_state_=std::make_unique<MeasurementBasisState>(std::move(config),std::move(policy));
 }
-bool DataWrapper::admitSource(std::optional<Basis>& b,const std::string& payload) {
+bool DataWrapper::admitSource(const std::string& slot,std::optional<Basis>& b,const std::string& payload) {
   if(!source_state_)return true;
-  if(!b){source_state_->invalidatePrediction();return true;}
-  auto binding=source_policy_.bindings.find(b->source_id);
-  if(binding==source_policy_.bindings.end()||binding->second!=b->source_instance) {
-    b->valid=false;b->reason="unbound_source";source_state_->invalidatePrediction();return true;
-  }
-  auto it=source_trackers_.try_emplace(b->source_id,b->source_id,binding->second).first;
-  auto decision=it->second.observe(*b,payload);
+  const auto decision=source_inputs_->observe(slot,b,payload);
   if(decision==ObservationDecision::duplicate)return false;
-  if(decision!=ObservationDecision::accepted){b->valid=false;b->reason="source_order";source_state_->invalidatePrediction();}
+  if(decision!=ObservationDecision::accepted){rejectSource();return false;}
   return true;
 }
 void DataWrapper::invalidateSource() {
-  if(source_state_)source_state_->invalidatePrediction();
-  if(group_basis_){group_basis_->valid=false;group_basis_->reason="invalid_input";}
-  if(published_basis_){published_basis_->valid=false;published_basis_->reason="invalid_input";}
+  if(source_state_)clear();  // discard queued work and unprovable filter/prediction boundaries
 }
-std::optional<Basis> DataWrapper::rejectSource() {
+std::optional<Basis> DataWrapper::rejectSource(const std::string& slot,std::string_view wire) {
+  if(source_inputs_&&!slot.empty())source_inputs_->reject(slot,wire);
   invalidateSource();
   if(!source_state_)return {};
-  return source_state_->selectForGroup({});
+  auto b=source_state_->selectForGroup({});
+  if(on_source_invalid)on_source_invalid(b);
+  return b;
 }
 void DataWrapper::push_lidar(const LidarData& data,std::optional<Basis> basis) {
   std::string payload=std::to_string(data.start_time)+":"+std::to_string(data.end_time);
   if(source_state_&&data.pc&&!data.pc->empty())payload.append(reinterpret_cast<const char*>(data.pc->points.data()),data.pc->size()*sizeof(data.pc->points[0]));
-  if(admitSource(basis,payload))lidar_buffer_.push_back({data,std::move(basis)});
+  if(admitSource("pointcloud_execution",basis,payload))lidar_buffer_.push_back({data,std::move(basis)});
 }
 
 
 void DataWrapper::push_imu(const IMUData& data,std::optional<Basis> basis) {
   const std::string payload=Json{{"t",data.secs},{"a",{data.acc[0],data.acc[1],data.acc[2]}},{"g",{data.gyr[0],data.gyr[1],data.gyr[2]}}}.dump();
-  if(!admitSource(basis,payload))return;
+  if(!admitSource("imu",basis,payload))return;
   if (data.secs < last_timestamp_imu_) {   // ROSWrapper: "imu loop back, clear buffer"
     LOG(WARNING) << "imu loop back (" << std::fixed << last_timestamp_imu_ << " -> " << data.secs
                  << "), clear buffers and reset";

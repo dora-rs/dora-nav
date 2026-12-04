@@ -73,9 +73,9 @@ inline Dependency parse_dependency(const Json& j) {
     throw std::invalid_argument("single observation coverage");
   if(d.last_seq>d.first_seq) {
     const uint64_t count=d.last_seq-d.first_seq;
-    const uint64_t distance=count==1?upper(d.last_timestamp)-lower(d.first_timestamp):
-      (lower(d.last_timestamp)>upper(d.first_timestamp)?lower(d.last_timestamp)-upper(d.first_timestamp):0);
-    const uint64_t minimum=distance/count+(distance%count!=0);
+    const uint64_t distance=upper(d.last_timestamp)-lower(d.first_timestamp);
+    const uint64_t minimum=std::max({distance/count+(distance%count!=0),
+      upper(d.first_timestamp)-lower(d.first_timestamp),upper(d.last_timestamp)-lower(d.last_timestamp)});
     if(d.max_gap_ns<minimum)throw std::invalid_argument("impossible gap summary");
   }
   return d;

@@ -1,6 +1,7 @@
 #include <utility>
 #include <atomic>
 #include "execution_basis.hpp"
+#include <dora_nav/source_ingress.hpp>
 #include "output_queue.hpp"
 #include <dora_nav/source_packet.hpp>
 #include <optional>
@@ -78,6 +79,9 @@ public:
         source_context_=dora_nav::source::source_context_from_env();
         if(source_context_) {
             if(!source_context_->tick_timeout_ns)throw std::invalid_argument("HDL execution requires tick health");
+            source_context_->input_frames.at("pointcloud_execution");
+            if(config_.isImuEnabled())source_context_->input_frames.at("imu");
+            source_inputs_=std::make_unique<dora_nav::source::SourceInputs>(source_context_->policy);
             source_state_=std::make_unique<hdl_execution::HdlBasisState>(*source_context_,config_.isImuEnabled());
         }
         // Load global map
@@ -167,7 +171,7 @@ public:
                     // so it gets its own id next to loc_refine's initialpose (Plan 7 M5)
                     handleInitialPose(data, data_len);
                 }
-                } catch(const std::exception&) { invalidateInput("malformed_input"); }
+                } catch(const std::exception&) { if(source_inputs_)source_inputs_->reject(topic_id,{data,data_len});invalidateInput("malformed_input"); }
                 drainResults();
             }
             else if (event_type == DoraEventType_Stop) {
@@ -264,9 +268,8 @@ private:
         std::optional<dora_nav::source::OwnedCloudPacket> packet;
         std::optional<hdl_execution::HdlWorkBasis> work;
         if(source_state_) {
-            packet=dora_nav::source::unwrap_cloud(std::string_view(data,len),64*1024*1024);
-            if(packet->raw_format!=input_format_)throw std::invalid_argument("HDL cloud format");
-            if(!admitSource(packet->basis,std::string(data,len)))return;
+            packet=dora_nav::source::parse_cloud_source(std::string_view(data,len),input_format_,source_context_->input_frames.at("pointcloud_execution"));
+            if(!admitSource("pointcloud_execution",packet->basis,std::string(data,len)))return;
             work=source_state_->capture(packet->basis);work->offset_proven=scan_time_offset_==0.0;
             data=packet->raw.data();len=packet->raw.size();
         }
@@ -363,7 +366,7 @@ private:
             std::string json_str(data, len);
             nlohmann::json json_data = source_state_?dora_nav::source::parse_json_strict(json_str):nlohmann::json::parse(json_str);
             std::optional<dora_nav::source::Basis> basis;
-            if(source_state_){basis=dora_nav::source::parse_basis(json_data.at("basis"));if(!admitSource(*basis,json_str))return;}
+            if(source_state_){basis=dora_nav::source::parse_imu_source(json_data,source_context_->input_frames.at("imu"));if(!admitSource("imu",*basis,json_str))return;}
 
             ImuData imu;
             if (!JsonSerializer::jsonToImu(json_data, imu.timestamp, imu.acc, imu.gyro, imu_accel_scale_)) {
@@ -412,6 +415,7 @@ private:
             }
 
         } catch (const std::exception& e) {
+            if(source_inputs_)source_inputs_->reject("imu",std::string_view(data,len));
             invalidateInput("invalid_imu");
             std::cerr << "Error processing IMU: " << e.what() << std::endl;
         }
@@ -687,13 +691,10 @@ private:
         output_queue_.push(std::move(result));
     }
     uint64_t currentGeneration() const {return source_state_?source_state_->generation():legacy_generation_.load();}
-    bool admitSource(dora_nav::source::Basis& basis,const std::string& bytes) {
-        const auto& bindings=source_context_->policy.bindings;auto bound=bindings.find(basis.source_id);
-        if(bound==bindings.end()||bound->second!=basis.source_instance){invalidateInput("unbound_source");basis.valid=false;return true;}
-        auto& tracker=source_trackers_.try_emplace(basis.source_id,basis.source_id,bound->second).first->second;
-        auto decision=tracker.observe(basis,bytes);
+    bool admitSource(const std::string& slot,const dora_nav::source::Basis& basis,const std::string& bytes) {
+        const auto decision=source_inputs_->observe(slot,basis,bytes);
         if(decision==dora_nav::source::ObservationDecision::duplicate)return false;
-        if(decision!=dora_nav::source::ObservationDecision::accepted){invalidateInput("source_order");basis.valid=false;}
+        if(decision!=dora_nav::source::ObservationDecision::accepted){invalidateInput("source_order");return false;}
         return true;
     }
     void queueInvalid(const std::string& reason) {
@@ -702,7 +703,13 @@ private:
         result.generation=result.basis->generation;result.port=config_.getPoseTopic();
         result.pose={{"status","INVALID"},{"frame","map"}};output_queue_.push(std::move(result));
     }
-    void invalidateInput(const std::string& reason){queueInvalid(reason);}
+    void invalidateInput(const std::string& reason){
+        queueInvalid(reason);
+        if(source_state_) {
+            {std::lock_guard<std::mutex> lock(queue_mutex_);cloud_queue_.pop();}
+            {std::lock_guard<std::mutex> lock(imu_mutex_);imu_buffer_.clear();}
+        }
+    }
     void publishInvalidWork(const CloudTask& task) {
         if(!source_state_||!task.work)return;
         hdl_execution::OwnedResult result;result.generation=task.generation;
@@ -733,7 +740,7 @@ private:
     std::optional<dora_nav::source::SourceContext> source_context_;
     std::unique_ptr<hdl_execution::HdlBasisState> source_state_;
     hdl_execution::HdlOutputQueue output_queue_;
-    std::map<std::string,dora_nav::source::SourceTracker> source_trackers_;
+    std::unique_ptr<dora_nav::source::SourceInputs> source_inputs_;
     std::atomic<uint64_t> legacy_generation_{0};
     std::string last_reset_json_;
     // Dora context

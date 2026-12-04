@@ -71,6 +71,7 @@ int main(int argc, char** argv) {
     char* data; size_t len; read_dora_input_data(ev, &data, &len);
     const double t = now();
     try {
+      if(source_pose&&len==0&&(id=="pose"||id=="initialpose"))source_pose->invalidate("empty_input");
       if (id == "tick" || id == "timer") {
         RppController::Output o;
         if(source_pose&&!ctl.executionContext().empty())o=updateScoped(ctl,*source_pose,t,dora_nav::source::clock_ns(CLOCK_MONOTONIC));

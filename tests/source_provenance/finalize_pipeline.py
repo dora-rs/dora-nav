@@ -16,12 +16,14 @@ assert run_id and artifact.stat().st_mtime_ns>=started,'native artifact is not f
 data=json.loads(artifact.read_text())
 for case in data['cases']:
     state=case['read_state'];gate=state['gate']
-    journal=ExecutionJournal(robot_id=gate['robot_id'],resource=gate['resource'],boot_id=gate['boot_id'],backend_instance=gate['backend_instance'],max_goals=4,source_protocol='nav-source/1')
+    journal=ExecutionJournal(robot_id=gate['robot_id'],resource=gate['resource'],boot_id=gate['boot_id'],backend_instance=gate['backend_instance'],max_goals=4,source_protocol='nav-source/1',source_bindings=case['profile']['source_validation']['policy']['pose']['bindings'] | case['profile']['source_validation']['policy']['localization']['bindings'])
     journal.observe_gate(gate);journal.reset_ref=state['reset_ref']
     for name,source in state['sources'].items():journal.observe_source(name,source['value'],received_at_ns=int(source['received_at_ns']))
     journal.dispatch(case['goal'],now_ns=int(case['now_ns']))
     journal.on_status(case['goal_status'])
-    assert journal.read_state()==state
+    # Invalid inputs are withdrawn by the journal, retained here only as native test evidence.
+    case["native_read_state"]=state
+    for part,entry in journal.read_state()["sources"].items():assert entry==state["sources"][part]
     case['read_state']=journal.read_state()
     case['lookup']=journal.source_lookup(case['goal']['id'])
 artifact.write_text(json.dumps(data,indent=2,allow_nan=False)+'\n')

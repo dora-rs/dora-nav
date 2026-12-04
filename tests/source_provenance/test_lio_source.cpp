@@ -91,6 +91,7 @@ TEST(LioExecution,ActualFilterBoundaryAndPredictionFailure) {
   LI2Sup::MeasureGroup g;std::vector<Basis> outputs,predictions;
   w.on_odom_source=[&](double,const Eigen::Vector3d&,const Eigen::Quaterniond&,const Eigen::Vector3d&,const Basis& b){outputs.push_back(b);};
   w.on_imu_odom_source=[&](double,const LI2Sup::DynamicState&,const Eigen::Vector3d&,const Eigen::Vector3d&,const Basis& b){predictions.push_back(b);};
+  w.on_source_invalid=[&](const Basis& b){predictions.push_back(b);};
   w.push_lidar(lidar(.105,.125),scan_basis(1,105,125));
   for(int i=0;i<4;++i)w.push_imu(imu(.100+i*.010),imu_basis(i+1,100+i*10));
   ASSERT_TRUE(w.sync_measure(g));k->SetObsTime(.125);for(const auto& i:g.imu)k->Predict(i);w.pub_odom(k->GetNavState());
@@ -113,4 +114,20 @@ TEST(LioExecution,InitializedStateIsNotProofOfPrivateImuBoundary) {
   ASSERT_TRUE(w.sync_measure(g));Basis published;
   w.on_odom_source=[&](double,const Eigen::Vector3d&,const Eigen::Quaterniond&,const Eigen::Vector3d&,const Basis& b){published=b;};
   w.pub_odom(k->GetNavState());EXPECT_FALSE(published.valid);
+}
+TEST(LioExecution,ConflictingInstanceNeverEntersFilterOrRecoversWithoutBinding) {
+  LI2Sup::DataWrapper w;w.configureSource(output(),policy());w.push_imu(imu(.1),imu_basis(1,100));
+  auto alien=imu_basis(2,110);alien.source_instance="alien";w.push_imu(imu(.11),alien);
+  EXPECT_EQ(w.imu_buffer_size(),0);w.push_imu(imu(.12),imu_basis(2,120));EXPECT_EQ(w.imu_buffer_size(),0);
+}
+TEST(LioExecution,InvalidSampleDoesNotEnterNumericQueue) {
+  LI2Sup::DataWrapper w;w.configureSource(output(),policy());auto b=imu_basis(1,100);b.valid=false;
+  w.push_imu(imu(.1),b);EXPECT_EQ(w.imu_buffer_size(),0);
+}
+
+TEST(LioExecution,MalformedHighSequenceRetiresQueuedWork) {
+  LI2Sup::DataWrapper w;w.configureSource(output(),policy());w.push_imu(imu(.1),imu_basis(10,100));
+  auto malformed=Json{{"basis",encode_basis(imu_basis(12,120))}};malformed["basis"]["source_timestamp"]=false;
+  w.rejectSource("imu",malformed.dump());w.push_imu(imu(.11),imu_basis(11,110));EXPECT_EQ(w.imu_buffer_size(),0);
+  w.push_imu(imu(.13),imu_basis(13,130));EXPECT_EQ(w.imu_buffer_size(),1);
 }
