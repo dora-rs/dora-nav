@@ -369,8 +369,9 @@ def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic
             pass
 
 
-def drain_execution(sock, emit, journal, *, token, now_ns=time.monotonic_ns, channel=None):
+def drain_execution(sock, emit, journal, *, token, now_ns=time.monotonic_ns, channel=None, max_requests=32):
     """Bound work per tick; an emit failure leaves an unknown delivery outcome."""
+    if type(max_requests) is not int or not 1<=max_requests<=32:raise ValueError('request budget must be 1..32')
     if channel is not None:
         if getattr(channel,'protocol',None)=='nav-exec/2':
             outputs,expired=channel.tick(now_ns())
@@ -379,7 +380,7 @@ def drain_execution(sock, emit, journal, *, token, now_ns=time.monotonic_ns, cha
         for addr,reply in expired:
             try:sock.sendto(json.dumps(reply,allow_nan=False).encode(),addr)
             except OSError:pass
-    for _ in range(64):
+    for _ in range(max_requests):
         try: raw, addr = sock.recvfrom(65535)
         except BlockingIOError: return
         if channel is None:
@@ -489,60 +490,74 @@ def main():
             try:execution_sock.sendto(json.dumps(reply,allow_nan=False).encode(),address)
             except OSError:pass
 
-    for ev in node:
-        if ev["type"] != "INPUT":
-            continue
-        if source_registry is not None:
-            if ev["id"]=="tick":
-                actions=source_registry.tick(time.monotonic_ns())
-            elif ev["id"] in {d["reply_port"] for d in source_registry.peers.values()}:
-                actions=source_registry.on_reply(ev["id"],_decode(ev["value"],strict=True),time.monotonic_ns())
-            else: actions=[]
-            for action in actions:emit(action["port"],action["payload"])
-            if source_registry.failed:
-                if execution_v2:relay_result(execution_channel.close(time.monotonic_ns()))
-                break
-            if not source_registry.ready:continue
-            if localization_resets is None:
-                from localization_reset import LocalizationResetSequencer
-                roster=source_registry.description()["roster"]
-                source_bindings={s:roster[s] for s in source_template["policy"]["bindings"]}
-                source_bindings.update({s:source_registry.graph_id for s in source_registry.manifest["nodes"]["navcmd"]["source_ids"]})
-                localization_resets=LocalizationResetSequencer(source_template["source_id"],source_registry.graph_id,source_bindings)
-                if execution_v2:execution.source_bindings=dict(source_bindings)
-        if ev["id"] == "tick":
-            drain(sock, emit, on_bad, OPERATOR, cache, execution_mode=execution is not None, localization_resets=localization_resets)
-            if execution_sock is not None:
-                drain_execution(execution_sock,emit,execution,token=execution_token,channel=execution_channel)
-            if app is not None:
-                drain(app, emit, on_bad, APP, cache)
-        else:
-            payload = _decode(ev["value"],strict=localization_resets is not None)
-            if localization_resets and ev["id"]=="localization_reset_request":
-                try:
-                    proposal=dict(payload);request=proposal.pop("request_ref");base=proposal.pop("base_reset_ref")
-                    localization_resets.accept_proposal(request,base,proposal)
-                    if (broadcast:=localization_resets.take_broadcast()) is not None:emit("initialpose",broadcast)
-                except (ValueError,KeyError,TypeError,OverflowError):pass
-            cache.on_input(ev["id"], payload, time.monotonic())
-            if execution_v2 and ev["id"]=="chassis":relay_result(execution_channel.on_chassis(payload,time.monotonic_ns()))
-            if execution and ev["id"] in {"pose","trust","chassis"} and (not execution_v2 or ev["id"]!="chassis" or isinstance(payload,dict) and payload.get("kind")=="feedback"):
-                execution.observe_source({"pose":"pose","trust":"localization","chassis":"chassis"}[ev["id"]],payload,received_at_ns=time.monotonic_ns())
-            if execution and isinstance(payload, dict):
-                if ev["id"]=="execution_reply":
-                    if execution_v2:relay_result(execution_channel.on_gate_reply(payload,time.monotonic_ns()))
-                    else:
-                        for address,reply in execution_channel.finish(payload,time.monotonic_ns()):
-                            try:execution_sock.sendto(json.dumps(reply,allow_nan=False).encode(),address)
-                            except OSError:pass
-                if ev["id"] == "goal_status": execution.on_status(payload)
-                if ev["id"] == "gate" and isinstance(payload.get("execution"), dict):
+    try:
+        for ev in node:
+            if ev["type"] != "INPUT":
+                if execution_v2:
+                    if ev["type"]=="INPUT_CLOSED":
+                        relay_result(execution_channel.on_input_closed(ev.get("id"),time.monotonic_ns()))
+                        if execution_channel.failed:break
+                    elif ev["type"] in {"STOP","ERROR","NODE_FAILED"}:
+                        relay_result(execution_channel.close(time.monotonic_ns()))
+                        break
+                continue
+            if source_registry is not None:
+                if ev["id"]=="tick":
+                    actions=source_registry.tick(time.monotonic_ns())
+                elif ev["id"] in {d["reply_port"] for d in source_registry.peers.values()}:
+                    actions=source_registry.on_reply(ev["id"],_decode(ev["value"],strict=True),time.monotonic_ns())
+                else: actions=[]
+                for action in actions:emit(action["port"],action["payload"])
+                if source_registry.failed:
+                    if execution_v2:relay_result(execution_channel.close(time.monotonic_ns()))
+                    break
+                if not source_registry.ready:
+                    if execution_v2 and ev["id"]=="tick":
+                        drain_execution(execution_sock,emit,execution,token=execution_token,channel=execution_channel)
+                    continue
+                if localization_resets is None:
+                    from localization_reset import LocalizationResetSequencer
+                    roster=source_registry.description()["roster"]
+                    source_bindings={s:roster[s] for s in source_template["policy"]["bindings"]}
+                    source_bindings.update({s:source_registry.graph_id for s in source_registry.manifest["nodes"]["navcmd"]["source_ids"]})
+                    localization_resets=LocalizationResetSequencer(source_template["source_id"],source_registry.graph_id,source_bindings)
+                    if execution_v2:execution.source_bindings=dict(source_bindings)
+            if ev["id"] == "tick":
+                drain(sock, emit, on_bad, OPERATOR, cache, execution_mode=execution is not None, localization_resets=localization_resets)
+                if execution_sock is not None:
+                    drain_execution(execution_sock,emit,execution,token=execution_token,channel=execution_channel)
+                if app is not None:
+                    drain(app, emit, on_bad, APP, cache)
+            else:
+                payload = _decode(ev["value"],strict=localization_resets is not None)
+                if localization_resets and ev["id"]=="localization_reset_request":
                     try:
-                        if execution_v2:relay_result(execution_channel.on_gate_state(payload["execution"],time.monotonic_ns()))
-                        else:execution.observe_gate(payload["execution"])
-                    except (ValueError, TypeError): execution.armed = False
+                        proposal=dict(payload);request=proposal.pop("request_ref");base=proposal.pop("base_reset_ref")
+                        localization_resets.accept_proposal(request,base,proposal)
+                        if (broadcast:=localization_resets.take_broadcast()) is not None:emit("initialpose",broadcast)
+                    except (ValueError,KeyError,TypeError,OverflowError):pass
+                cache.on_input(ev["id"], payload, time.monotonic())
+                if execution_v2 and ev["id"]=="chassis":relay_result(execution_channel.on_chassis(payload,time.monotonic_ns()))
+                if execution and ev["id"] in {"pose","trust","chassis"} and (not execution_v2 or ev["id"]!="chassis" or isinstance(payload,dict) and payload.get("kind")=="feedback"):
+                    execution.observe_source({"pose":"pose","trust":"localization","chassis":"chassis"}[ev["id"]],payload,received_at_ns=time.monotonic_ns())
+                if execution and isinstance(payload, dict):
+                    if ev["id"]=="execution_reply":
+                        if execution_v2:relay_result(execution_channel.on_gate_reply(payload,time.monotonic_ns()))
+                        else:
+                            for address,reply in execution_channel.finish(payload,time.monotonic_ns()):
+                                try:execution_sock.sendto(json.dumps(reply,allow_nan=False).encode(),address)
+                                except OSError:pass
+                    if ev["id"] == "goal_status": execution.on_status(payload)
+                    if ev["id"] == "gate" and isinstance(payload.get("execution"), dict):
+                        try:
+                            if execution_v2:relay_result(execution_channel.on_gate_state(payload["execution"],time.monotonic_ns()))
+                            else:execution.observe_gate(payload["execution"])
+                        except (ValueError, TypeError): execution.armed = False
 
-    if execution_v2:relay_result(execution_channel.close(time.monotonic_ns()))
+    finally:
+        if execution_v2:
+            try:relay_result(execution_channel.close(time.monotonic_ns()))
+            except Exception:pass  # Context may already be closed; driver deadlines remain authoritative.
 
 
 if __name__ == "__main__":

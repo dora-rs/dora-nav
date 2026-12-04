@@ -103,3 +103,19 @@ def test_explicit_angular_limit_cannot_exceed_geometry():
     p['gate']['max_angular']=.5;p['driver']['authority']['max_angular']=.5
     with pytest.raises(ProfileError,match='geometric angular envelope'):
         render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+def test_gate_state_publication_and_liveness_budget():
+    p,r,d,m=fixture(HUNTER)
+    p['gate']['state_period_ns']='20000000'
+    p['navcmd']['gate_state_timeout_ns']=100000000
+    out=render_execution_configs(p,robot=r,drivers=d,modules=m)
+    assert out['cmd_gate']['execution']['state_period_ns']=='20000000'
+    assert out['navcmd']['gate_state_timeout_ns']==100000000
+
+
+@pytest.mark.parametrize('period,timeout',[('0',100000000),('20000000',0),('100000000',100000000),('100000001',100000000)])
+def test_gate_state_timeout_requires_multiple_publication_opportunities(period,timeout):
+    p,r,d,m=fixture(HUNTER)
+    p['gate']['state_period_ns']=period;p['navcmd']['gate_state_timeout_ns']=timeout
+    with pytest.raises(ProfileError):render_execution_configs(p,robot=r,drivers=d,modules=m)

@@ -93,13 +93,14 @@ def _render(p,robot,drivers,modules):
         if radius<=0:fail('normalized robot kinematics requires positive turning radius')
         if number(kin['max_angular'])>number(kin['max_linear'])/radius:
             fail('robot exceeds geometric angular envelope')
-    exact(gate,'binding simulated health_max_ttl_ns lease_max_ttl_ns command_max_age_ns tick_timeout_ns margin_driver_gate_ns margin_gate_relay_ns margin_relay_provider_ns max_records max_linear max_reverse max_angular window localization_source localization_frame source_policy')
-    for key in ('health_max_ttl_ns','lease_max_ttl_ns','command_max_age_ns','tick_timeout_ns'):duration(gate[key])
+    exact(gate,'binding simulated health_max_ttl_ns lease_max_ttl_ns command_max_age_ns tick_timeout_ns state_period_ns margin_driver_gate_ns margin_gate_relay_ns margin_relay_provider_ns max_records max_linear max_reverse max_angular window localization_source localization_frame source_policy')
+    for key in ('health_max_ttl_ns','lease_max_ttl_ns','command_max_age_ns','tick_timeout_ns','state_period_ns'):duration(gate[key])
     if type(gate['max_records']) is not int or not 1<=gate['max_records']<=4096:fail('gate record capacity')
-    exact(nav,'port token relay_timeout_ns startup_timeout_ns tick_timeout_ns max_pending max_operations health_max_ttl_ns max_goals')
+    exact(nav,'port token relay_timeout_ns startup_timeout_ns tick_timeout_ns max_pending max_operations health_max_ttl_ns max_goals gate_state_timeout_ns')
     if type(nav['port']) is not int or not 0<=nav['port']<=65535 or not isinstance(nav['token'],str) or not 0<len(nav['token'])<=8192:fail('explicit private endpoint/credential')
-    for key in ('relay_timeout_ns','startup_timeout_ns','tick_timeout_ns','health_max_ttl_ns','max_pending','max_operations','max_goals'):
+    for key in ('relay_timeout_ns','startup_timeout_ns','tick_timeout_ns','health_max_ttl_ns','max_pending','max_operations','max_goals','gate_state_timeout_ns'):
         if type(nav[key]) is not int or not 0<nav[key]<2**64:fail('navcmd bounds')
+    if duration(gate['state_period_ns'])>=nav['gate_state_timeout_ns']:fail('gate state period must be shorter than liveness timeout')
     if nav['max_pending']>64 or nav['max_operations']>4096:fail('navcmd capacity')
     if nav['health_max_ttl_ns']!=int(gate['health_max_ttl_ns']):fail('health TTL mismatch')
     for key in ('nonce_ttl_ns','command_max_age_ns','health_max_ttl_ns','feedback_max_age_ns','max_records'):

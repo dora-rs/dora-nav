@@ -8,7 +8,7 @@ double number(const J&v){if(!v.is_number()||!std::isfinite(v.get<double>())||v.g
 }
 ExecutionGateV2::ExecutionGateV2(J cfg,std::string own):cfg_(std::move(cfg)),binding_(checked("Binding",cfg_.at("binding"))),window_(cfg_.at("window"),binding_),own_instance_(std::move(own)){
  if(binding_.at("gate_instance")!=own_instance_||!cfg_.at("simulated").is_boolean()||cfg_.at("simulated")!=cfg_.at("window").at("simulated"))throw std::invalid_argument("gate identity/mode");
- for(auto k:{"health_max_ttl_ns","lease_max_ttl_ns","command_max_age_ns","tick_timeout_ns","margin_driver_gate_ns","margin_gate_relay_ns","margin_relay_provider_ns"})if(!uint64(cfg_.at(k)))throw std::invalid_argument("positive duration");
+ for(auto k:{"health_max_ttl_ns","lease_max_ttl_ns","command_max_age_ns","tick_timeout_ns","state_period_ns","margin_driver_gate_ns","margin_gate_relay_ns","margin_relay_provider_ns"})if(!uint64(cfg_.at(k)))throw std::invalid_argument("positive duration");
  if(uint64(cfg_.at("command_max_age_ns"))>uint64(cfg_.at("lease_max_ttl_ns"))||!cfg_.at("max_records").is_number_integer()||cfg_.at("max_records").get<int64_t>()<1)throw std::invalid_argument("gate bounds");
  for(auto k:{"max_linear","max_reverse","max_angular"})number(cfg_.at(k));
  policy_=dora_nav::source::parse_policy(cfg_.at("source_policy"),binding_.at("boot_id"),cfg_.at("simulated"));

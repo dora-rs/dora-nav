@@ -110,6 +110,7 @@ int main(int argc, char** argv) {
     }
   }catch(const std::exception&e){std::cerr<<"[cmd_gate_dora] startup: "<<e.what()<<"\n";free_dora_context(ctx);return 2;}
   auto flush=[&]{auto actions=core.take_execution_actions();for(const auto&j:actions.driver_commands)send(ctx,"cmd_vel",j.dump());for(const auto&j:actions.relay_replies)send(ctx,"execution_reply",j.dump());for(const auto&j:actions.cancels)send(ctx,"cancel",j.dump());};
+  const double state_period_s=v2?double(dora_nav::execution::uint64(execution_config.at("state_period_ns")))*1e-9:1.;
   const auto t0 = std::chrono::steady_clock::now();
   auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
   std::string last_state; double last_state_t = -1e9; unsigned long bad = 0;
@@ -133,7 +134,7 @@ int main(int argc, char** argv) {
         if(!v2)send(ctx, "cmd_vel", json{{"linear", {{"x", k.cmd.vx}, {"y", k.cmd.vy}, {"z", 0.0}}},
                                   {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", k.cmd.wz}}}}.dump());
         const std::string st = k.reason + (k.armed ? "|a" : "|d") + (k.estop ? "|e" : "")+core.execution_state().dump();
-        if (st != last_state || t - last_state_t >= 1.0) {
+        if (st != last_state || t - last_state_t >= state_period_s) {
           json state={{"timestamp", wall()}, {"reason", k.reason}, {"armed", k.armed}, {"estop", k.estop}};
           if(!core.execution_state().is_null())state["execution"]=core.execution_state();
           send(ctx,"state",state.dump());

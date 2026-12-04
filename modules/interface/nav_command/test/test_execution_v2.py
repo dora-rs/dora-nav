@@ -22,7 +22,7 @@ def registry():
 
 
 def config(capacity=4):
-    return dict(robot_id='r',resource='base',token='secret',simulated=True,gate_source='gate',driver_source='chassis',relay_timeout_ns=100,startup_timeout_ns=100,tick_timeout_ns=50,max_pending=capacity,max_operations=32,health_max_ttl_ns=200)
+    return dict(robot_id='r',resource='base',token='secret',simulated=True,gate_source='gate',driver_source='chassis',relay_timeout_ns=100,startup_timeout_ns=100,tick_timeout_ns=50,max_pending=capacity,max_operations=32,health_max_ttl_ns=200,gate_state_timeout_ns=200)
 
 
 def request(op,params,rid='rpc'):
@@ -163,7 +163,7 @@ def test_production_main_completes_startup_via_fake_dora_and_fake_datagrams(tmp_
     graph_manifest=registry().manifest
     template=dict(source_id='navcmd',frame='map',config_revision='test',simulated=True,policy=dict(bindings={'pose':None,'trust':None}))
     graph_manifest['nodes']['navcmd']['config_sha256']=manifest_hash(template)
-    cfg=config();cfg.update(protocol='nav-exec/2',port=9997,max_goals=32,relay_timeout_ns=2_000_000_000,startup_timeout_ns=2_000_000_000,tick_timeout_ns=1_000_000_000)
+    cfg=config();cfg.update(protocol='nav-exec/2',port=9997,max_goals=32,relay_timeout_ns=2_000_000_000,startup_timeout_ns=2_000_000_000,tick_timeout_ns=1_000_000_000,gate_state_timeout_ns=1_000_000_000)
     graph_manifest['timeout_ns']='2000000000'
     for name,value in [('source',template),('binding',dict(manifest=graph_manifest,node_id='navcmd')),('execution',cfg)]:
         path=tmp_path/(name+'.json');path.write_text(json.dumps(value));monkeypatch.setenv('NAV_'+('SOURCE_CONFIG' if name=='source' else 'SOURCE_BINDING' if name=='binding' else 'EXECUTION_CONFIG'),str(path))

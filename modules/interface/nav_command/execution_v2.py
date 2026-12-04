@@ -25,7 +25,7 @@ class ExecutionRelayV2:
         self.registry, self.journal, self.config = registry, journal, deepcopy(config)
         if not isinstance(config['token'], str) or not config['token'] or len(config['token']) > 8192:
             raise ValueError('explicit credential required')
-        for key in ('relay_timeout_ns', 'startup_timeout_ns', 'tick_timeout_ns', 'max_pending', 'max_operations', 'health_max_ttl_ns'):
+        for key in ('relay_timeout_ns', 'startup_timeout_ns', 'tick_timeout_ns', 'max_pending', 'max_operations', 'health_max_ttl_ns', 'gate_state_timeout_ns'):
             if type(config[key]) is not int or not 0 < config[key] < 2**64:
                 raise ValueError('positive bounded config: ' + key)
         if config['max_pending'] > 64 or config['max_operations'] > 4096:
@@ -48,6 +48,7 @@ class ExecutionRelayV2:
         self._initial_fence = None
         self._last_now = None
         self._last_tick = None
+        self._last_gate_seen = None
         self._health_sequence = 0
         self._health_until = 0
         self._outputs = []
@@ -122,6 +123,8 @@ class ExecutionRelayV2:
             del self.pending[gid]
         if self._last_tick is not None and now-self._last_tick>self.config['tick_timeout_ns']:
             self._abort('supervisor_tick_gap')
+        if self.ready and (self._last_gate_seen is None or now-self._last_gate_seen>=self.config['gate_state_timeout_ns']):
+            self._abort('gate_state_stale')
         if self.registry.failed:
             self._abort('source_restart_required')
         if self._startup is not None and now >= self._startup_deadline:
@@ -156,6 +159,14 @@ class ExecutionRelayV2:
                 self._emit('arm' if self._startup in ('discover','driver_bind') else 'execution_control', self._startup_request)
                 self._startup_last_emit = now_ns
         except (ValueError, TypeError, KeyError, OverflowError): self._abort('invalid_startup')
+        return self._take()
+
+    def on_input_closed(self, port, now_ns):
+        required={'tick','execution_reply','gate','chassis','pose','trust','goal_status','localization_reset_request'}
+        required.update(peer['reply_port'] for peer in self.registry.peers.values())
+        if port is None or port in required:
+            return self.close(now_ns)
+        self._advance(now_ns)
         return self._take()
 
     def close(self, now_ns):
@@ -205,7 +216,9 @@ class ExecutionRelayV2:
         if not isinstance(state, dict) or not self._scope(state) or type(state.get('armed')) is not bool or type(state.get('bound')) is not bool:
             raise ValueError('gate state identity')
         if self.ready and not state['bound']:raise ValueError('gate binding lost')
-        uint64(state['control_epoch'])
+        uint64(state['control_epoch']);uint64(state['fence_seq'])
+        if type(state.get('restart_required')) is not bool or not isinstance(state.get('reason'),str):
+            raise ValueError('gate state shape')
         if state.get('restart_required') is True: raise ValueError('gate restart required')
         self.journal.observe_gate_v2(state, self.binding)
 
@@ -213,6 +226,7 @@ class ExecutionRelayV2:
         if not self._advance(now_ns) or self.binding is None:return self._take()
         try:
             self._observe_gate(state)
+            self._last_gate_seen=now_ns
             if not state['armed'] and state.get('reason')!='pending_driver_arm':
                 for item in list(self.pending.values()):
                     if item['op']=='rearm' and uint64(state['control_epoch'])>=uint64(item['params']['attempt']['new_epoch']):
@@ -229,11 +243,13 @@ class ExecutionRelayV2:
         item = self.pending.get(gid)
         if not startup and item is None: return self._take()
         try:
-            self._observe_gate(raw['state'])
             if type(raw['ok']) is not bool or raw['phase'] not in ('prepare','pending','final'):
                 raise ValueError('gate response shape')
+            self._observe_gate(raw['state'])
             if startup:
-                if raw['phase'] == 'pending': return self._take()
+                if raw['phase'] == 'pending':
+                    self._last_gate_seen=now_ns
+                    return self._take()
                 if raw['phase'] != 'final' or not raw['ok']: raise ValueError('startup rejected')
                 if self._startup == 'gate_bind':
                     if raw['state']['armed'] or not raw['state']['bound']: raise ValueError('binding armed')
@@ -249,6 +265,7 @@ class ExecutionRelayV2:
                     self._initial_fence = ack
                     self._startup = None
                     self.ready = True
+                self._last_gate_seen=now_ns
                 return self._take()
             if raw['phase'] == 'prepare':
                 if item['op'] != 'rearm' or not raw['ok']: raise ValueError('unexpected prepare')
@@ -261,8 +278,11 @@ class ExecutionRelayV2:
                 if a['attempt_id'] not in self._prepared:
                     self._prepared.add(a['attempt_id'])
                     self._emit('arm', arm)
+                self._last_gate_seen=now_ns
                 return self._take()
-            if raw['phase'] == 'pending' and item['op'] != 'state' and not (item['op']=='evidence' and not raw['ok'] and raw.get('error')=='STOP_PENDING'): return self._take()
+            if raw['phase'] == 'pending' and item['op'] != 'state' and not (item['op']=='evidence' and not raw['ok'] and raw.get('error')=='STOP_PENDING'):
+                self._last_gate_seen=now_ns
+                return self._take()
             value = raw.get('value')
             if raw['ok'] and item['op'] in ('revoke','retire'):
                 value = checked('FenceAck', value)
@@ -277,6 +297,7 @@ class ExecutionRelayV2:
                 value=dict(attempt_id=item['params']['attempt_id'],recorded=deepcopy(value),current=deepcopy(raw['state']),pending=raw['phase']=='pending')
             self._reply(item['peer'], item['rid'], raw['ok'], value, raw.get('error'))
             del self.pending[gid]
+            self._last_gate_seen=now_ns
         except (ValueError, KeyError, TypeError, OverflowError):
             if startup: self._abort('invalid_gate_startup')
             elif item:

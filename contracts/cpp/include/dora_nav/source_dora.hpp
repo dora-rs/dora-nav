@@ -18,12 +18,15 @@ inline bool handle_source_control(void*ctx,void*event,SourceBootstrap&binding,ui
  }catch(const std::exception&){binding.abort("invalid_source_control");}
  return true;
 }
+// This opt-in graph binds only required inputs. The installed C ABI has no
+// accessor for InputClosed's input ID, so anonymous closure loses the binding.
+inline bool source_terminal_event(DoraEventType type){return type!=DoraEventType_Input;}
 inline void await_source_activation(void*ctx,SourceBootstrap&binding,uint64_t local_deadline,SourceClock now=source_now){
  while(!binding.ready()&&!binding.failed()){
   if(now()>=local_deadline){binding.abort("local_startup_timeout");break;}
   void*event=dora_next_event(ctx);
   if(!event){binding.abort("source_stream_ended");break;}
-  if(read_dora_event_type(event)==DoraEventType_Stop){free_dora_event(event);binding.abort("source_stopped");break;}
+  if(source_terminal_event(read_dora_event_type(event))){free_dora_event(event);binding.abort("source_input_closed_or_stopped");break;}
   const auto t=now();binding.tick(t);
   if(t>=local_deadline)binding.abort("local_startup_timeout");
   if(!binding.failed())handle_source_control(ctx,event,binding,t);
@@ -35,7 +38,9 @@ inline void await_source_activation(void*ctx,SourceBootstrap&binding,uint64_t lo
 inline void* next_source_event(void*ctx,SourceBootstrap*binding,SourceClock now=source_now){
  if(!binding)return dora_next_event(ctx);
  while(binding->ready()){
-  auto*event=dora_next_event(ctx);if(!event)return nullptr;
+  auto*event=dora_next_event(ctx);
+  if(!event){binding->abort("source_stream_ended");return nullptr;}
+  if(source_terminal_event(read_dora_event_type(event))){free_dora_event(event);binding->abort("source_input_closed_or_stopped");return nullptr;}
   const auto t=now();binding->tick(t);
   if(!binding->ready()){free_dora_event(event);return nullptr;}
   if(!handle_source_control(ctx,event,*binding,t))return event;
