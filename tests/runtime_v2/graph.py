@@ -21,7 +21,7 @@ from profile_lib.execution_v2 import digest
 
 DOUBLES={'imu','rslidar','super_lio','hdl','loc_refine'}
 BINARIES={'pose_fuser':'source_provenance/pose_fuser/pose_fuser_node','loc_trust':'loc_trust_runtime_node',
-          'pure_pursuit':'source_provenance/pure_pursuit/pure_pursuit_dora_node','astar_planner':'hybrid_astar/hybrid_astar_dora_node',
+          'pure_pursuit':'source_provenance/pure_pursuit/pure_pursuit_dora_node','astar_planner':'hybrid_astar_runtime_node',
           'cmd_gate':'cmd_gate/cmd_gate_dora_node','goal_resume':'goal_resume/goal_resume_dora_node'}
 
 @dataclass
@@ -35,6 +35,7 @@ class PreparedGraph:
     ports:dict
     config:dict
     paths:dict
+    frozen_sources:dict=None
 
 
 def policies(frozen,aliases):
@@ -169,9 +170,11 @@ def prepare_graph(directory,paths,scenario):
             env['PYTHONPATH']=str(h);node['inputs']['tick']='dora/timer/millis/10';node['outputs'].append('plant_truth')
         env.update(NAV_TEST_NODE_ID=key,NAV_TEST_TRACE_PATH=str(directory/'trace'/key/'receive.jsonl'))
         if key=='loc_trust':env['NAV_RUNTIME_FAULT_CONFIG']=str(gen/'overflow.json')
+        if key=='astar_planner':env['NAV_RUNTIME_PATH_FAULT_CONFIG']=str(gen/'delayed-path.json')
         for port,value in list(node['inputs'].items()):
             source=value if isinstance(value,str) else value['source'];capacity=queue_for(port,source,frozen['queues'])
             node['inputs'][port]=dict(source=source,queue_size=capacity);qmap[key+'/'+port]=dict(source=source,queue_size=capacity)
+    files['delayed-path.json']=dict(simulated=True,max_hold_ns=2_000_000_000,trigger_path=str(directory/'path-hold.trigger'),release_path=str(directory/'path-release.trigger'))
     files['overflow.json']=dict(simulated=True,pause_ns=frozen['overflow']['consumer_pause_ns'],trigger_path=str(directory/'overflow.trigger'))
     for name,value in files.items():
         path=gen/name;path.write_text(json.dumps(value,indent=2)+'\n');path.chmod(0o600)

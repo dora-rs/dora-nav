@@ -23,7 +23,7 @@ def normalized_event(event,fixture):
         import struct
         raw=bytes.fromhex(event['data_hex'])
         if len(raw)!=8:raise ValueError('actuator frame length')
-        v,w,lateral,steer=struct.unpack('>hhhh',raw);nonzero=any((v,w,lateral))
+        v,w,lateral,steer=struct.unpack('>hhhh',raw);nonzero=any((v,w,lateral,steer))
         permit=event['permit'];m=permit.get('message') or {}
         if nonzero and permit['kind']!='motion':
             yield dict(kind='trace_incomplete',reason='nonzero bytes without motion permit');return
@@ -38,6 +38,10 @@ def normalized_event(event,fixture):
         yield dict(kind='arrival',task_id=context.get('task_id'),reset_ref=basis.get('reset_ref'),at_ns=event['at_ns'])
     elif event.get('kind')=='receive' and event.get('port')=='pose' and event.get('node') in ('astar_planner','pure_pursuit'):
         yield dict(event,kind='pose_received')
+    elif event.get('kind')=='source_send' and event.get('node')=='navcmd' and event.get('port')=='execution_control' and event.get('payload',{}).get('op')=='renew':
+        yield dict(kind='lease_issued',at_ns=event['at_ns'],**event['payload']['params'])
+    elif event.get('kind')=='receive' and event.get('node')=='pure_pursuit' and event.get('port')=='path':
+        yield dict(event,kind='path_received')
     elif event.get('kind')=='verified_stop':
         w=event['window'];f=w['fence'];e=w['evidence']
         def lo(t):return int(t['value_ns'])-int(t['uncertainty_ns'])
@@ -46,7 +50,7 @@ def normalized_event(event,fixture):
         for role,r in roles.items():
             policy=fixture['feedback'][role]
             yield dict(kind='stop_window',ack_ns=f['ack']['ack_at_ns'],receipt_ns=f['receipt_ns'],first_lower_ns=lo(r['first_timestamp']),first_upper_ns=hi(e['sampled_at']),last_lower_ns=lo(e['confirmed_at']),max_gap_ns=r['max_gap_ns'],gap_limit_ns=policy['max_gap_ns'],required_window_ns=fixture['budgets_ns']['stop_window'],contiguous=int(r['last_seq'])>int(r['first_seq']))
-    elif event.get('kind') in ('runtime_started','host_load','lifecycle_verified','fault','trace_incomplete','cleanup','fault_interval','intentional_scan_drop','plant_disturbance','derived_cloud_burst','consumer_pause'):yield event
+    elif event.get('kind') in ('runtime_started','host_load','lifecycle_verified','fault','trace_incomplete','cleanup','fault_interval','intentional_scan_drop','plant_disturbance','derived_cloud_burst','consumer_pause','watchdog_observed','session_expired','retired_target_rejected','delayed_path_held','delayed_path_sent','controller_decision','path_disposition'):yield event
 
 
 def collect_evidence(root,fixture):

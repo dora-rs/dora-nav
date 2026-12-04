@@ -1,5 +1,5 @@
 """Run-scoped guards for opt-in software graphs; never manages shared Dora daemons."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from copy import deepcopy
 import hashlib
@@ -13,6 +13,8 @@ import time
 
 RESERVED={6013,9998,9999}
 TOOLS=('dora_cli','node_python','sdk_python','hunter_python')
+from .passive_can import inspect_can
+
 EXPECTED_VERSIONS={'cli':'dora-cli 1.1.0','dora_binding':'1.1.0'}
 ROBOT_PROCESS=re.compile(r'^(?:dora(?:[-_]|$)|cmd_gate|nav_command|pure_pursuit|cartographer|chassis(?:[._]|$)|(?:agilex_)?hunter_node|super_lio|hdl_localization)')
 
@@ -41,6 +43,8 @@ class HostSnapshot:
     load:tuple
     complete:bool
     errors:tuple
+    socket_inodes:dict=field(default_factory=dict)
+    can:dict=field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -66,9 +70,74 @@ def read_identity(pid,proc_root=Path('/proc')):
         raise
 
 
+def read_public_identity(pid,proc_root=Path('/proc')):
+    """Global discovery needs stat/cmdline, never another user's exe or fd."""
+    folder=Path(proc_root)/str(pid)
+    try:
+        stat=(folder/'stat').read_text();fields=stat[stat.rindex(')')+2:].split()
+        argv=tuple(x.decode(errors='replace') for x in (folder/'cmdline').read_bytes().split(b'\0') if x)
+        if not argv and fields[0] not in ('Z','X') and not int(fields[6]) & 0x200000:raise ValueError('live process cmdline unavailable')
+        return ProcessIdentity(pid,int(fields[19]),int(fields[1]),'',argv,int(fields[2]))
+    except FileNotFoundError:
+        if not folder.exists():return None
+        raise
+
+
+def same_public(a,b):
+    return a is not None and b is not None and replace(a,exe='')==replace(b,exe='')
+
+
+def read_socket_inodes(root):
+    sockets={};errors=[]
+    for name in ('udp','udp6','tcp','tcp6'):
+        try:
+            for line in (Path(root)/'net'/name).read_text().splitlines()[1:]:
+                fields=line.split()
+                if name.startswith('tcp') and fields[3]!='0A':continue
+                port=int(fields[1].rsplit(':',1)[1],16)
+                inode=int(fields[9]);uid=int(fields[7])
+                if port:sockets.setdefault(port,set()).add((inode,uid))
+        except (OSError,ValueError,IndexError) as e:errors.append(name+': '+type(e).__name__)
+    return {p:tuple(sorted(ids)) for p,ids in sockets.items()},errors
+
+
+def inspect_listeners(identities,proc_root=Path('/proc'),*,allow_exited=False):
+    """Attest only pinned processes; every socket on a port must have a known owner.
+
+    -1 means at least one socket inode is unowned. It is never ignored even when
+    another socket on the same port is owned (SO_REUSEPORT / wildcard listeners).
+    """
+    root=Path(proc_root);owners={};processes=[];errors=[]
+    before,net_errors=read_socket_inodes(root);errors.extend(net_errors)
+    for expected in identities:
+        try:
+            current=read_identity(expected.pid,root)
+            if current is None and allow_exited:continue
+            if current!=expected:raise PreconditionFailed('identity changed')
+            inodes=set()
+            for fd in (root/str(expected.pid)/'fd').iterdir():
+                try:link=os.readlink(fd)
+                except FileNotFoundError:continue
+                if link.startswith('socket:['):inodes.add(int(link[8:-1]))
+            after_identity=read_identity(expected.pid,root)
+            if after_identity is None and allow_exited:continue
+            if after_identity!=expected:raise PreconditionFailed('identity changed during fd read')
+            processes.append(current)
+            for inode in inodes:owners.setdefault(inode,set()).add(expected.pid)
+        except (OSError,ValueError,IndexError,PreconditionFailed) as e:errors.append('owned pid '+str(expected.pid)+': '+str(e))
+    after,net_errors=read_socket_inodes(root);errors.extend(net_errors)
+    ports={}
+    for port,inodes in after.items():
+        ids=set()
+        for inode,uid in inodes:ids.update(owners.get(inode,{-1}) if uid==os.geteuid() else {-1})
+        if before.get(port)!=inodes:ids.add(-1)  # changed while being attested
+        ports[port]=tuple(sorted(ids))
+    return HostSnapshot(tuple(processes),ports,(),not errors,tuple(errors),after)
+
+
 def inspect_host(proc_root=Path('/proc')):
-    """Passive /proc reads only. Missing evidence never becomes a clean snapshot."""
-    root=Path(proc_root);processes=[];errors=[];owners={};ports={}
+    """Passive public discovery; unreadable required evidence still refuses."""
+    root=Path(proc_root);processes=[];errors=[]
     try:load=tuple(float(x) for x in (root/'loadavg').read_text().split()[:3])
     except (OSError,ValueError) as e:load=();errors.append('load: '+type(e).__name__)
     try:folders=list(root.iterdir())
@@ -76,24 +145,13 @@ def inspect_host(proc_root=Path('/proc')):
     for folder in folders:
         if not folder.name.isdecimal():continue
         try:
-            p=read_identity(int(folder.name),root)
-            if p is None:continue
-            processes.append(p)
-            for fd in (folder/'fd').iterdir():
-                try:link=os.readlink(fd)
-                except FileNotFoundError:continue
-                if link.startswith('socket:['):owners.setdefault(link[8:-1],set()).add(p.pid)
+            p=read_public_identity(int(folder.name),root)
+            if p is not None:processes.append(p)
         except (OSError,ValueError,IndexError) as e:
             if folder.exists():errors.append('pid '+folder.name+': '+type(e).__name__)
-    for name in ('udp','udp6','tcp','tcp6'):
-        try:
-            for line in (root/'net'/name).read_text().splitlines()[1:]:
-                fields=line.split()
-                if name.startswith('tcp') and fields[3]!='0A':continue
-                port=int(fields[1].rsplit(':',1)[1],16)
-                if port:ports.setdefault(port,set()).update(owners.get(fields[9],()))
-        except (OSError,ValueError,IndexError) as e:errors.append(name+': '+type(e).__name__)
-    return HostSnapshot(tuple(processes),{p:tuple(sorted(ids)) for p,ids in ports.items()},load,not errors,tuple(errors))
+    sockets,net_errors=read_socket_inodes(root);errors.extend(net_errors)
+    can,can_reasons=inspect_can();can=dict(can,refusals=can_reasons)
+    return HostSnapshot(tuple(processes),{p:(-1,) for p in sockets},load,not errors and can.get("complete",True),tuple(errors),sockets,can)
 
 
 def inspect_toolchain(paths):
@@ -111,7 +169,7 @@ def validate_ports(config):
 
 
 def host_reasons(snapshot,owned=()):
-    reasons=list(snapshot.errors)
+    reasons=list(snapshot.errors)+list(snapshot.can.get("refusals",()))
     if not snapshot.complete:reasons.append('host state incomplete')
     for p in snapshot.processes:
         if p.pid not in owned and any(ROBOT_PROCESS.search(Path(token).name) for token in (p.exe,*p.argv)):
@@ -174,13 +232,21 @@ class OwnedRun:
             added=False
             for p in snapshot.processes:
                 parent=self.owned.get(p.ppid)
-                if p.pid not in self.owned and parent and by_pid.get(parent.pid)==parent:
-                    self.owned[p.pid]=p;added=True
+                if p.pid not in self.owned and parent and same_public(by_pid.get(parent.pid),parent):
+                    if read_identity(parent.pid)!=parent:continue
+                    current=read_identity(p.pid)
+                    if same_public(current,p):self.owned[p.pid]=current;added=True
             if not added:break
 
     def monitor_host(self):
-        snapshot=inspect_host();self.capture_children(snapshot);self.last_snapshot=snapshot
-        live_owned={p.pid for p in snapshot.processes if self.owned.get(p.pid)==p}
+        snapshot=inspect_host();self.capture_children(snapshot)
+        candidates=[self.owned[p.pid] for p in snapshot.processes if p.pid in self.owned and same_public(p,self.owned[p.pid])]
+        owned=inspect_listeners(candidates,allow_exited=True)
+        full={p.pid:p for p in owned.processes}
+        snapshot=replace(snapshot,processes=tuple(full.get(p.pid,p) for p in snapshot.processes),ports=owned.ports,
+                         complete=snapshot.complete and owned.complete,errors=snapshot.errors+owned.errors,socket_inodes=owned.socket_inodes)
+        self.last_snapshot=snapshot
+        live_owned={p.pid for p in owned.processes if self.owned.get(p.pid)==p}
         reasons=host_reasons(snapshot,live_owned)
         if reasons:
             self.verified=False;self.terminate();raise PreconditionFailed('; '.join(reasons))

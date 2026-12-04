@@ -168,6 +168,18 @@ class RuntimeCase:
         if done['phase']!='succeeded':raise RuntimeError('route did not arrive')
         stopped=self.value(self.native('stopped',task_id=task,timeout_s=10,_ipc_timeout=11))
         self.observe('arrival_and_stop',task=done,stop=stopped)
+        # Complete -> stationary -> second actual task in the SAME session/epoch.
+        from .faults import wait_motion
+        from .evidence import TailEvents
+        tail=TailEvents(self.prepared.yaml.parent/'trace/chassis/events.jsonl');tail.poll()
+        successor=self.value(self.native('submit',motion=self.motion(self.prepared.config['start'])))
+        if successor['submission']['kind']!='accepted':raise RuntimeError('same-epoch successor not accepted')
+        successor_handle=successor['submission']['value'];successor_id=successor_handle['task_id']
+        if successor_handle['control_epoch']!=first['submission']['value']['control_epoch']:raise RuntimeError('successor advanced epoch')
+        wait_motion(self,tail,successor_id)
+        self.value(self.native('cancel',task_id=successor_id,request_id='same-epoch-cancel'))
+        self.value(self.native('stopped',task_id=successor_id,timeout_s=10,_ipc_timeout=11))
+        same_epoch_tasks=[task,successor_id]
         # A restart preserves SQLite and the accepted ID; it does not replay movement.
         self.value(self.native('close'));self.client.close();self.gateway.management('quit');self.gateway.close()
         self.spawn_gateway('gateway-restarted')
@@ -183,9 +195,11 @@ class RuntimeCase:
         stop=self.value(self.native('stop',request_id='p4a-stop'))
         self.value(self.native('stopped',request_id=stop['stop_request_id'],timeout_s=10,_ipc_timeout=11))
         self.value(self.native('release'));self.value(self.native('close'))
-        self.observe('lifecycle_verified',route=name,task_id=task,backend_goal_id=done['backend_goal_id'],arrival=True,cancel=True,stop=True,restart_lookup=True,new_namespace_sequence=1)
+        self.observe('lifecycle_verified',route=name,task_id=task,backend_goal_id=done['backend_goal_id'],arrival=True,cancel=True,stop=True,restart_lookup=True,new_namespace_sequence=1,same_epoch_tasks=same_epoch_tasks)
     def start_graph(self,name,prepared,owner,store_path=None):
         from .graph import validate_graph
+        from .matrix import source_hashes
+        if prepared.frozen_sources is None or source_hashes(owner.paths)!=prepared.frozen_sources:raise iso.PreconditionFailed('runtime inputs differ from batch freeze')
         self.prepared,self.owner=prepared,owner;self.token=owner.config['token']
         original_monitor=owner.monitor_host;last_load=[0.]
         def monitor():
@@ -226,7 +240,12 @@ class RuntimeCase:
         remaining=int(self.deadline-time.monotonic())
         if remaining<20:raise TimeoutError('insufficient remaining recovery budget')
         config['graph_seconds']=min(remaining,240)
+        from .matrix import source_hashes
+        frozen=self.prepared.frozen_sources
+        if frozen is None or source_hashes(old.paths)!=frozen:raise iso.PreconditionFailed('recovery inputs changed')
         prepared=prepare_graph(root/'recovery',old.paths,dict(run_id=run_id,case='straight',ports=config['ports'],token=token))
+        prepared.frozen_sources=frozen
+        if prepared.manifest['binaries']!=self.prepared.manifest['binaries']:raise iso.PreconditionFailed('recovery binaries changed')
         owner=iso.OwnedRun(prepared.yaml.parent/'processes',old.paths,config)
         self.start_graph('recovery',prepared,owner,store_path=store)
         found=self.value(self.native('lookup',request_id=request_id))

@@ -27,12 +27,38 @@ def raw_message(event):
     except (KeyError,ValueError,TypeError):return {}
 
 
-def wait_motion(case,tail):
+def watchdog_observations(events,since):
+    observations=[]
+    for e in events:
+        if int(e.get('at_ns',0))<since:continue
+        actor=mechanism=None
+        if e.get('kind')=='gate_state':
+            state=e.get('payload',{}).get('execution',{})
+            if state.get('armed') is False:
+                mechanism={'lease_expired':'lease_deadline','authority_expired':'local_authority_deadline'}.get(state.get('reason'));actor='gate'
+        elif e.get('kind')=='relay_abort' and e.get('reason')=='gate_state_stale':actor,mechanism='navcmd','gate_state_stale'
+        elif e.get('kind')=='authority_transition' and e.get('mechanism')=='health_deadline':actor,mechanism='driver','health_deadline'
+        elif e.get('kind')=='session_expired' and e.get('owned') is True:actor,mechanism='gateway','session_deadline'
+        if mechanism:observations.append(dict(actor=actor,mechanism=mechanism,at_ns=int(e['at_ns'])))
+    return sorted(observations,key=lambda e:e['at_ns'])
+
+
+def select_watchdog(observations,paused):
+    return next((e for e in observations if e['actor']!=paused),None)
+
+
+def retired_target_probe(old,now,ttl):
+    until=min(int(old['hard_deadline_ns']),now+ttl)
+    if until<=now:raise ValueError('old hard budget exhausted; cannot test target rejection')
+    return dict(old,sequence=str(int(old['sequence'])+1),valid_until_ns=str(until))
+
+
+def wait_motion(case,tail,task_id=None):
     def observe():
         for e in tail.poll():
             from .evidence import normalized_event
             for m in normalized_event(e,case.prepared.config):
-                if m.get('kind')=='motion_send' and m.get('nonzero'):return e
+                if m.get('kind')=='motion_send' and m.get('nonzero') and (task_id is None or m.get('task_id')==task_id):return e
     return case.until(20,observe)
 
 
@@ -44,27 +70,30 @@ def run_fault(case,name):
         if first['submission']['kind']!='unknown':raise RuntimeError('reply-loss hook did not fire')
         first=case.value(case.native('lookup',request_id=first['request_id']))
     if first['submission']['kind']!='accepted':raise RuntimeError('fault task not accepted')
-    task=first['submission']['value']['task_id'];wait_motion(case,tail);delay(case,.1)
+    task=first['submission']['value']['task_id'];wait_motion(case,tail,task);delay(case,.1)
     at=time.monotonic_ns();mechanism='unobserved';actor=None;applied=False
     if name.startswith(('pause_','kill_')) or name=='session_lost':
         action,node=name.split('_',1) if name!='session_lost' else ('pause','client')
         identity=case.gateway.identity if node=='gateway' else case.client.identity if node=='client' else node_identity(case.owner,node)
         iso.signal_owned(identity,signal.SIGSTOP if action=='pause' else signal.SIGKILL);applied=True
         case.observe('process_fault',name=name,pid=identity.pid,start_ticks=identity.start_ticks,signal='SIGSTOP' if action=='pause' else 'SIGKILL')
-        delay(case,2.)
-        if action=='pause':iso.signal_owned(identity,signal.SIGCONT)
-        if action=='kill':mechanism='process_exit';actor=node
-        # Keep exact observed mechanism. A stopped process alone proves no watchdog.
-        for e in tail.poll():
-            if e.get('kind')=='authority_transition' and int(e['at_ns'])>=at and node!='driver':mechanism=e.get('mechanism','unobserved');actor='driver'
-            if e.get('kind')=='lifecycle' and e.get('event_type') in ('INPUT_CLOSED','NODE_FAILED'):mechanism=e['event_type'];actor='driver'
-        if node=='driver':
-            nav_trace=TailEvents(root/'trace/navcmd/events.jsonl');nav_trace.poll()
-            for e in nav_trace.recent:
-                if e.get('port')=='gate' and int(e['at_ns'])>=at:
-                    state=e.get('payload',{}).get('execution',{})
-                    if state.get('armed') is False and state.get('reason') in ('authority_expired','lease_expired'):
-                        mechanism='local_authority_deadline' if state['reason']=='authority_expired' else 'lease_deadline';actor='gate'
+        hold=(case.prepared.config['budgets_ns']['session_timeout']+3*case.prepared.config['periods_ns']['session_heartbeat'])/1e9 if node=='client' else 2.
+        delay(case,hold)
+        # Observe actual downstream decisions while paused, before any recovery/stop.
+        from .evidence import events_at
+        observations=watchdog_observations(events_at(root),at)
+        observed=select_watchdog(observations,node)
+        if node=='client':
+            def expired():return next((x for x in watchdog_observations(events_at(root),at) if x['actor']=='gateway' and x['mechanism']=='session_deadline'),None)
+            observed=case.until(5,expired)
+        if action=='pause':
+            # navcmd may have terminated its own process after resume-independent failure.
+            current=iso.read_identity(identity.pid)
+            if current is not None and current.start_ticks==identity.start_ticks:iso.signal_owned(identity,signal.SIGCONT)
+            if observed is None:raise RuntimeError('no downstream watchdog observed before recovery')
+            mechanism,actor=observed['mechanism'],observed['actor']
+            case.observe('watchdog_observed',fault=name,**observed)
+        else:mechanism='process_exit';actor=node
         if node in ('navcmd','gate','driver'):
             case.recover_graph(first['request_id'],task)
         elif node=='gateway':
@@ -84,11 +113,25 @@ def run_fault(case,name):
         case.observe('fault_interval',name=name,start_ns=at,end_ns=time.monotonic_ns(),forbid_nonzero_after_ns=at+1_000_000_000+case.prepared.config['budgets_ns']['command_max_age'],task_id=task)
         (root/'scan-silent.trigger').unlink()
     elif name=='reset_with_cached_planner':
-        pose=case.verified_state()
+        planner=TailEvents(root/'trace/astar_planner/receive.jsonl');planner.poll()
+        controller=TailEvents(root/'trace/pure_pursuit/receive.jsonl');controller.poll()
+        nav=TailEvents(root/'trace/navcmd/events.jsonl');nav.poll()
+        (root/'path-hold.trigger').touch(exist_ok=False)
+        held=case.until(5,lambda:next((e for e in planner.poll() if e.get('kind')=='delayed_path_held'),None))
+        if json.loads(held['wire']).get('execution',{}).get('task_id')!=task:raise RuntimeError('held path belongs to another task')
+        pose=case.verified_state();reset_at=time.monotonic_ns()
         reset=case.udp('operator','initialpose',__import__('runtime_v2.run',fromlist=['initialpose_request']).initialpose_request(case.description,[pose['x'],pose['y'],pose.get('yaw',0.)],2))
         if 'reset_ref' not in reset:raise RuntimeError('reset rejected')
-        applied=True;mechanism='canonical_reset';delay(case,.5)
-        case.observe('fault_interval',name=name,start_ns=at,end_ns=time.monotonic_ns(),task_id=task,reset_ref=reset['reset_ref'],command_max_age_ns=case.prepared.config['budgets_ns']['command_max_age'])
+        def retired():
+            return next((e for e in nav.poll() if e.get('port')=='goal_status' and e.get('payload',{}).get('execution',{}).get('task_id')==task and e['payload'].get('state') in ('ABORTED','CANCELED') and int(e['at_ns'])>=reset_at),None)
+        case.until(1,retired)
+        (root/'path-release.trigger').touch(exist_ok=False)
+        def rejected():return next((e for e in controller.poll() if e.get('kind')=='path_disposition' and e.get('wire')==held['wire'] and e.get('active_before') is False and e.get('active_after') is False),None)
+        case.until(1,rejected)
+        def fresh_pose():return next((e for e in controller.poll() if e.get('port')=='pose' and e.get('valid') is True and e.get('reset_ref')==reset['reset_ref']),None)
+        case.until(10,fresh_pose);case.verified_state()
+        applied=True;mechanism='canonical_reset_late_path_rejected'
+        case.observe('fault_interval',name=name,start_ns=reset_at,end_ns=time.monotonic_ns(),task_id=task,reset_ref=reset['reset_ref'],command_max_age_ns=case.prepared.config['budgets_ns']['command_max_age'])
     elif name=='old_task_after_successor':
         nav=TailEvents(root/'trace/navcmd/events.jsonl');nav.poll()
         old=next((e['payload']['params'] for e in nav.recent if e.get('port')=='execution_control' and e.get('payload',{}).get('op')=='renew'),None)
@@ -96,9 +139,11 @@ def run_fault(case,name):
         case.value(case.native('cancel',task_id=task,request_id='retire-old'));case.value(case.native('stopped',task_id=task,timeout_s=10,_ipc_timeout=11))
         new=case.value(case.native('submit',motion=case.motion(case.prepared.config['routes']['curve'])))
         if new['submission']['kind']!='accepted':raise RuntimeError('successor not accepted')
-        task=new['submission']['value']['task_id'];wait_motion(case,tail)
-        reply=case.udp('execution','renew',old)
-        if reply.get('ok'):raise RuntimeError('retired target renewal accepted')
+        task=new['submission']['value']['task_id'];wait_motion(case,tail,task)
+        probe=retired_target_probe(old,time.monotonic_ns(),case.prepared.config['budgets_ns']['lease_max_ttl'])
+        reply=case.udp('execution','renew',probe)
+        if reply.get('ok') or reply.get('error')!='STALE_TARGET':raise RuntimeError('retired target was not rejected by gate as STALE_TARGET: '+str(reply))
+        case.observe('retired_target_rejected',at_ns=time.monotonic_ns(),probe=probe,error=reply['error'],successor_task_id=task)
         snapshot=case.value(case.native('task',task_id=task))
         if snapshot['phase'] not in ('accepted','running'):raise RuntimeError('stale target evicted successor')
         applied=True;mechanism='retired_target_rejected'

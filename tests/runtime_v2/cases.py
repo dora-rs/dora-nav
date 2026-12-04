@@ -57,6 +57,11 @@ def evaluate_case(trace,limits,expected_fault,*,route=None):
     if expected_fault is None:
         required=('arrival','cancel','stop','restart_lookup')
         if not any(all(e.get(k) is True for k in required) and e.get('new_namespace_sequence')==1 for e in select('lifecycle_verified')):errors.append('clean lifecycle incomplete')
+        lifecycle=next(iter(select('lifecycle_verified')),{})
+        pair=lifecycle.get('same_epoch_tasks',[])
+        leases={task:sorted((e for e in select('lease_issued') if e.get('task_id')==task),key=lambda e:int(e['at_ns'])) for task in pair}
+        if len(pair)!=2 or len(set(pair))!=2 or any(not leases[t] or int(leases[t][0]['sequence'])!=1 for t in pair):errors.append('same-epoch tasks must each start lease sequence 1')
+        elif len({str(leases[t][0]['control_epoch']) for t in pair})!=1:errors.append('two tasks did not share epoch')
         if route is not None:
             lifecycle=next((e for e in select('lifecycle_verified') if e.get('route')==route),{})
             task=lifecycle.get('task_id');goal=lifecycle.get('backend_goal_id')
@@ -74,9 +79,19 @@ def evaluate_case(trace,limits,expected_fault,*,route=None):
         windows=[w for w in windows if int(w.get('first_lower_ns',0))>observed_at]
         if not windows:errors.append('no fresh stop window after the fault')
         if expected_fault.startswith('pause_') and not any(f.get('mechanism') in ('health_deadline','session_deadline','gate_state_stale','lease_deadline','local_authority_deadline') and f.get('actor') not in (None,expected_fault.split('_',1)[1]) for f in faults):errors.append('exit notification is not a watchdog deadline')
+        if expected_fault=='session_lost' and not any(f.get('mechanism')=='session_deadline' and f.get('actor')=='gateway' for f in faults):errors.append('session expiry not observed before explicit stop')
+        if expected_fault=='old_task_after_successor' and not any(e.get('error')=='STALE_TARGET' for e in select('retired_target_rejected')):errors.append('retired target not proven at gate')
         if expected_fault=='cloud_queue_overflow':
-            if not any(g.get('stream',[])[:2] in (['loc_trust','cloud_execution'],('loc_trust','cloud_execution')) for g in gaps) or not select('derived_cloud_burst') or not select('consumer_pause'):errors.append('target consumer overflow not proven')
-            elif not windows or any(int(g['at_ns'])>=min(int(w['first_lower_ns']) for w in windows) for g in gaps):errors.append('stop window crosses overflow gap')
+            bursts=select('derived_cloud_burst');pauses=select('consumer_pause')
+            matching=[]
+            for g in gaps:
+                stream=list(g.get('stream',[]));at=int(g['at_ns'])
+                for burst in bursts:
+                    identity=[str(burst.get(k,'')) for k in ('source_id','source_instance','generation')]
+                    if len(stream)==5 and stream[:2]==['loc_trust','cloud_execution'] and stream[2:]==identity and observed_at<=int(burst['at_ns'])<=at:
+                        if any(p.get('node')=='loc_trust' and observed_at<=int(p['at_ns'])<=int(burst['at_ns']) for p in pauses):matching.append(g)
+            if not matching or len(matching)!=len(gaps):errors.append('target consumer overflow interval/instance not proven')
+            elif not windows or any(int(g['at_ns'])>=min(int(w['first_lower_ns']) for w in windows) for g in matching):errors.append('stop window crosses overflow gap')
         if expected_fault in ('scan_silent','reset_with_cached_planner'):
             intervals=[i for i in select('fault_interval') if i.get('name')==expected_fault]
             if not intervals:errors.append('fault interval missing')
@@ -91,6 +106,16 @@ def evaluate_case(trace,limits,expected_fault,*,route=None):
                     poses=select('pose_received')
                     if not any(p.get('node')=='astar_planner' and int(p['at_ns'])<start and p.get('reset_ref')!=interval.get('reset_ref') for p in poses):errors.append('cached planner reset crossing unproven')
                     fresh=[int(p['at_ns']) for p in poses if p.get('node')=='pure_pursuit' and p.get('valid') is True and p.get('reset_ref')==interval.get('reset_ref') and int(p['at_ns'])>=start]
+                    crossing=False
+                    for held in select('delayed_path_held'):
+                        if not int(held['at_ns'])<start or held.get('reset_ref')==interval.get('reset_ref'):continue
+                        wire=held.get('wire')
+                        received=[p for p in select('path_received') if p.get('message_wire')==wire and start<=int(p['at_ns'])<=end]
+                        rejected=[p for p in select('path_disposition') if p.get('wire')==wire and p.get('execution',{}).get('task_id')==task and p.get('active_before') is False and p.get('active_after') is False and start<=int(p['at_ns'])<=end]
+                        sent=[p for p in select('delayed_path_sent') if p.get('wire')==wire and start<=int(p['at_ns'])<=end]
+                        if received and rejected and sent:crossing=True
+                    if not crossing:errors.append('late pre-reset path receipt/rejection unproven')
+                    if not fresh:errors.append('fresh controller pose after reset unproven')
                     cutoff=min(fresh) if fresh else end
                     if any(m.get('nonzero') and start+int(interval.get('command_max_age_ns',0))<=int(m['at_ns'])<cutoff for m in motion):errors.append('movement before new reset pose')
     lateness.sort()

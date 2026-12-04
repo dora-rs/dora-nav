@@ -64,6 +64,8 @@ double wall() {
 }
 
 void send(void* ctx, const char* id, const std::string& s) {
+  if(std::getenv("NAV_TEST_TRACE_PATH") && std::string(id)=="state")
+    dora_nav::runtime_test::runtime_trace({{"kind","gate_state"},{"payload",json::parse(s)}},dora_nav::source::clock_ns(CLOCK_MONOTONIC));
   if (dora_send_output(ctx, id, std::strlen(id), s.data(), s.size()) != 0)
     std::cerr << "[cmd_gate_dora] failed to send " << id << "\n";
 }

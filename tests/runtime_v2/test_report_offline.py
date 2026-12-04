@@ -8,9 +8,9 @@ from .cases import matrix_cases,summarize_batch,evaluate_case,batch_fingerprint
 def clean_trace():
     return [dict(kind='runtime_started'),dict(kind='cleanup',complete=True),dict(kind='host_load',load=[1,1,1]),
       dict(kind='consumer_summary',complete=True,gaps=[],reordered=[],dora_drop_count=None,received_streams=4),
-      dict(kind='lifecycle_verified',arrival=True,cancel=True,stop=True,restart_lookup=True,new_namespace_sequence=1),
+      dict(kind='lifecycle_verified',arrival=True,cancel=True,stop=True,restart_lookup=True,new_namespace_sequence=1,same_epoch_tasks=['a','b']),
       dict(kind='motion_send',at_ns=10,nonzero=True,valid_until_ns=11,hard_deadline_ns=12),
-      dict(kind='stop_window',ack_ns=1,receipt_ns=2,first_lower_ns=3,last_lower_ns=8,first_upper_ns=3,max_gap_ns=2,gap_limit_ns=2,required_window_ns=5,contiguous=True)]
+      dict(kind='stop_window',ack_ns=1,receipt_ns=2,first_lower_ns=3,last_lower_ns=8,first_upper_ns=3,max_gap_ns=2,gap_limit_ns=2,required_window_ns=5,contiguous=True),dict(kind='lease_issued',task_id='a',sequence='1',control_epoch='2',at_ns=1),dict(kind='lease_issued',task_id='b',sequence='1',control_epoch='2',at_ns=2)]
 
 
 def test_batch_fails_on_any_attempt_or_required_skip():
@@ -30,8 +30,8 @@ def test_exit_reason_not_counted_as_watchdog():
 
 def test_no_cross_gap_stop_release():
     trace=clean_trace();assert evaluate_case(trace,{},None)['passed']
-    trace[-1]['first_lower_ns']=2;assert not evaluate_case(trace,{},None)['passed']
-    trace[-1]['first_lower_ns']=3;trace[-1]['contiguous']=False;assert not evaluate_case(trace,{},None)['passed']
+    trace[6]['first_lower_ns']=2;assert not evaluate_case(trace,{},None)['passed']
+    trace[6]['first_lower_ns']=3;trace[6]['contiguous']=False;assert not evaluate_case(trace,{},None)['passed']
 
 
 def test_unavailable_drop_count_not_zero():
@@ -50,7 +50,7 @@ def test_budget_or_binary_change_starts_new_batch():
 
 
 def test_missing_motion_or_late_send_is_not_success():
-    trace=clean_trace();trace[-2]['at_ns']=11
+    trace=clean_trace();trace[5]['at_ns']=11
     assert not evaluate_case(trace,{},None)['passed']
     assert not evaluate_case([],{},None)['passed']
 
@@ -58,8 +58,8 @@ def test_missing_motion_or_late_send_is_not_success():
 def test_overflow_needs_real_gap_and_recovered_stop():
     trace=clean_trace()+[dict(kind='fault',name='cloud_queue_overflow',at_ns=1,applied=True,recovered=True,mechanism='consumer_gap')]
     assert not evaluate_case(trace,{},'cloud_queue_overflow')['passed']
-    trace+=[dict(kind='derived_cloud_burst'),dict(kind='consumer_pause')];trace[3]['gaps']=[dict(at_ns=2,stream=['loc_trust','cloud_execution'])];assert evaluate_case(trace,{},'cloud_queue_overflow')['passed']
-    trace[3]['gaps']=[dict(at_ns=4,stream=['loc_trust','cloud_execution'])];assert not evaluate_case(trace,{},'cloud_queue_overflow')['passed']
+    trace+=[dict(kind='derived_cloud_burst',at_ns=2,source_id='cloud',source_instance='i',generation='1'),dict(kind='consumer_pause',node='loc_trust',at_ns=1)];trace[3]['gaps']=[dict(at_ns=2,stream=['loc_trust','cloud_execution','cloud','i','1'])];assert evaluate_case(trace,{},'cloud_queue_overflow')['passed']
+    trace[3]['gaps']=[dict(at_ns=4,stream=['loc_trust','cloud_execution','cloud','i','1'])];assert not evaluate_case(trace,{},'cloud_queue_overflow')['passed']
 
 
 def test_batch_never_launches_when_preflight_disallows(tmp_path,monkeypatch):
@@ -119,7 +119,7 @@ def test_motion_uses_encoded_bytes_not_requested_float():
 
 
 def test_scan_loss_cannot_hide_motion_with_a_later_stop():
-    trace=clean_trace();trace[-1].update(first_lower_ns=30,first_upper_ns=30,last_lower_ns=40)
+    trace=clean_trace();trace[6].update(first_lower_ns=30,first_upper_ns=30,last_lower_ns=40)
     trace+=[dict(kind='fault',name='scan_silent',at_ns=2,applied=True,recovered=True,mechanism='scan_stale'),dict(kind='fault_interval',name='scan_silent',start_ns=2,end_ns=20,forbid_nonzero_after_ns=5,task_id='t'),dict(kind='intentional_scan_drop',at_ns=3),dict(kind='motion_send',at_ns=10,nonzero=True,valid_until_ns=11,hard_deadline_ns=12,task_id='t')]
     assert not evaluate_case(trace,{},'scan_silent')['passed']
 
@@ -140,3 +140,68 @@ def test_batch_finalize_failure_cannot_return_success(tmp_path):
     from .artifacts import ArtifactWriter
     writer=ArtifactWriter(tmp_path,max_bytes=1);writer.record(dict(kind='capacity'))
     assert finalize_batch(writer,dict(passed=True))==1
+
+
+def test_steering_bytes_alone_need_a_motion_permit():
+    import struct
+    from .evidence import normalized_event
+    event=dict(kind='send',at_ns=10,can_id=0x111,data_hex=struct.pack('>hhhh',0,0,0,10).hex(),permit=dict(kind='zero',message=None))
+    assert list(normalized_event(event,{}))[0]['kind']=='trace_incomplete'
+
+
+def test_renderer_defaults_and_imported_fixture_are_frozen(tmp_path):
+    from .matrix import source_hashes
+    paths={k:tmp_path/k for k in ('nav_root','sdk_root','hunter_root')}
+    for relative in ('modules/localization/loc_trust_dora/config/loc_trust_default.json','tests/execution_v2/profile_fixture.py'):
+        path=paths['nav_root']/relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('original')
+        before=source_hashes(paths);assert str(path) in before
+        path.write_text('changed');assert before!=source_hashes(paths)
+
+
+def test_overflow_gap_before_injection_or_from_other_instance_is_rejected():
+    trace=clean_trace();trace[6].update(first_lower_ns=30,first_upper_ns=30,last_lower_ns=40)
+    trace+=[dict(kind='fault',name='cloud_queue_overflow',at_ns=10,applied=True,recovered=True),
+            dict(kind='consumer_pause',node='loc_trust',at_ns=11),dict(kind='derived_cloud_burst',at_ns=12,source_id='super_lio.cloud',source_instance='current',generation='1')]
+    trace[3]['gaps']=[dict(at_ns=0,stream=['loc_trust','cloud_execution','super_lio.cloud','current','1'])]
+    assert not evaluate_case(trace,{},'cloud_queue_overflow')['passed']
+    trace[3]['gaps'][0].update(at_ns=15,stream=['loc_trust','cloud_execution','super_lio.cloud','old','1'])
+    assert not evaluate_case(trace,{},'cloud_queue_overflow')['passed']
+
+
+def test_reset_historical_pose_is_not_a_late_path_rejection():
+    trace=clean_trace();trace[5]['at_ns']=5;trace[6].update(first_lower_ns=30,first_upper_ns=30,last_lower_ns=40)
+    trace+=[dict(kind='fault',name='reset_with_cached_planner',at_ns=10,applied=True,recovered=True),
+            dict(kind='fault_interval',name='reset_with_cached_planner',start_ns=10,end_ns=20,task_id='t',reset_ref={'seq':'2'}),
+            dict(kind='pose_received',node='astar_planner',at_ns=9,reset_ref={'seq':'1'})]
+    assert not evaluate_case(trace,{},'reset_with_cached_planner')['passed']
+
+
+def test_session_loss_requires_expiry_not_later_explicit_stop():
+    trace=clean_trace()+[dict(kind='fault',name='session_lost',at_ns=1,applied=True,recovered=True,mechanism='revoke')]
+    assert not evaluate_case(trace,{},'session_lost')['passed']
+
+
+def test_clean_must_prove_same_epoch_two_task_leases():
+    trace=clean_trace();trace[4].pop('same_epoch_tasks',None)
+    assert not evaluate_case(trace,{},None)['passed']
+
+
+def test_actual_late_path_rejection_and_fresh_pose_are_both_required():
+    trace=clean_trace();trace[5]['at_ns']=5;trace[6].update(first_lower_ns=30,first_upper_ns=30,last_lower_ns=40)
+    trace+=[dict(kind='fault',name='reset_with_cached_planner',at_ns=8,applied=True,recovered=True),
+        dict(kind='fault_interval',name='reset_with_cached_planner',start_ns=10,end_ns=25,task_id='t',reset_ref={'seq':'2'},command_max_age_ns=1),
+        dict(kind='pose_received',node='astar_planner',at_ns=7,reset_ref={'seq':'1'}),
+        dict(kind='delayed_path_held',at_ns=9,wire='old path',reset_ref={'seq':'1'}),
+        dict(kind='delayed_path_sent',at_ns=12,wire='old path',reset_ref={'seq':'1'}),
+        dict(kind='path_received',at_ns=13,message_wire='old path'),
+        dict(kind='path_disposition',at_ns=14,wire='old path',execution={'task_id':'t'},active_before=False,active_after=False),
+        dict(kind='pose_received',node='pure_pursuit',at_ns=20,valid=True,reset_ref={'seq':'2'})]
+    assert evaluate_case(trace,{},'reset_with_cached_planner')['passed']
+    trace[-2]['active_after']=True
+    assert not evaluate_case(trace,{},'reset_with_cached_planner')['passed']
+
+
+def test_same_epoch_proof_rejects_epoch_advance_and_skipped_first_lease():
+    trace=clean_trace();assert evaluate_case(trace,{},None)['passed']
+    trace[8]['control_epoch']='3';assert not evaluate_case(trace,{},None)['passed']
+    trace[8]['control_epoch']='2';trace[8]['sequence']='2';assert not evaluate_case(trace,{},None)['passed']

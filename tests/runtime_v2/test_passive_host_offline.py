@@ -1,0 +1,103 @@
+"""Synthetic proc/sys fixtures: no device sockets, graph, or host signals."""
+import os
+from pathlib import Path
+import pytest
+from . import isolation as iso
+
+
+@pytest.fixture
+def proc(tmp_path,monkeypatch):
+    root=tmp_path/'proc';root.mkdir();(root/'loadavg').write_text('1 2 3 1/1 5\n');(root/'net').mkdir()
+    for name in ('udp','udp6','tcp','tcp6'):(root/'net'/name).write_text('header\n')
+    monkeypatch.setattr(iso,'inspect_can',lambda:({},()),raising=False)
+    return root
+
+
+def process(root,pid,*,ppid=1,start=17,command=b'/usr/bin/worker\0'):
+    folder=root/str(pid);folder.mkdir()
+    fields=['S',str(ppid),str(ppid)]+['0']*16+[str(start)]
+    (folder/'stat').write_text(f'{pid} (worker) '+ ' '.join(fields))
+    (folder/'cmdline').write_bytes(command)
+    (folder/'exe').symlink_to('/usr/bin/worker');(folder/'fd').mkdir()
+    return folder
+
+
+def udp(root,rows):
+    (root/'net/udp').write_text('header\n'+''.join(f'0: 0100007F:{port:04X} 00000000:0000 07 0:0 0:0 0 {os.geteuid()} 0 {inode}\n' for port,inode in rows))
+
+
+def test_unrelated_exe_and_fd_permissions_are_not_host_requirements(proc,monkeypatch):
+    folder=process(proc,1)
+    real_readlink=os.readlink;real_iterdir=Path.iterdir
+    def readlink(path,*a,**kw):
+        if Path(path)==folder/'exe':raise PermissionError('other user')
+        return real_readlink(path,*a,**kw)
+    def iterdir(path):
+        if path==folder/'fd':raise PermissionError('other user')
+        return real_iterdir(path)
+    monkeypatch.setattr(os,'readlink',readlink);monkeypatch.setattr(Path,'iterdir',iterdir)
+    udp(proc,[(12001,123)])
+    snapshot=iso.inspect_host(proc)
+    assert snapshot.complete,snapshot.errors
+    assert len(snapshot.processes)==1 and 12001 in snapshot.ports
+
+
+def test_public_cmdline_unreadable_still_blocks(proc,monkeypatch):
+    folder=process(proc,1);original=Path.read_bytes
+    def read(path):
+        if path==folder/'cmdline':raise PermissionError('unknown')
+        return original(path)
+    monkeypatch.setattr(Path,'read_bytes',read)
+    snapshot=iso.inspect_host(proc)
+    assert not snapshot.complete and any('pid 1' in e for e in snapshot.errors)
+
+
+def test_owned_listener_requires_every_socket_inode(proc):
+    folder=process(proc,22);(folder/'fd/4').symlink_to('socket:[123]')
+    identity=iso.read_identity(22,proc)
+    udp(proc,[(12001,123)])
+    snapshot=iso.inspect_listeners((identity,),proc)
+    assert snapshot.complete and snapshot.ports[12001]==(22,)
+    udp(proc,[(12001,123),(12001,456)])
+    assert iso.inspect_listeners((identity,),proc).ports[12001]!= (22,)
+
+
+def test_missing_owned_fd_or_reused_pid_cannot_attest_listener(proc,monkeypatch):
+    folder=process(proc,22);identity=iso.read_identity(22,proc)
+    udp(proc,[(12001,123)]);(folder/'fd/4').symlink_to('socket:[123]')
+    (folder/'stat').write_text((folder/'stat').read_text().rsplit(' ',1)[0]+' 99')
+    snapshot=iso.inspect_listeners((identity,),proc)
+    assert not snapshot.complete
+
+
+def test_children_need_full_parent_and_child_identity(proc,tmp_path,monkeypatch):
+    parent=process(proc,22);child=process(proc,23,ppid=22)
+    owner=iso.OwnedRun(tmp_path/'run',{},{});owner.owned[22]=iso.read_identity(22,proc)
+    real_read=iso.read_identity;monkeypatch.setattr(iso,'read_identity',lambda pid,*args:real_read(pid,proc))
+    owner.capture_children(iso.inspect_host(proc))
+    assert owner.owned[23].exe=='/usr/bin/worker'
+    # A reused parent must not grant ownership to its new child.
+    process(proc,24,ppid=22)
+    (parent/'stat').write_text((parent/'stat').read_text().rsplit(' ',1)[0]+' 99')
+    owner.capture_children(iso.inspect_host(proc))
+    assert 24 not in owner.owned
+
+
+def test_other_uid_robot_is_detected_without_private_proc_reads(proc):
+    process(proc,1,command=b'python3\0/opt/robot/chassis.py\0')
+    snapshot=iso.inspect_host(proc)
+    assert snapshot.complete
+    assert any('robot/Dora process: 1' in r for r in iso.host_reasons(snapshot))
+
+
+def test_socket_uid_and_owned_fd_read_are_mandatory(proc,monkeypatch):
+    folder=process(proc,22);identity=iso.read_identity(22,proc)
+    (folder/'fd/4').symlink_to('socket:[123]');udp(proc,[(12001,123)])
+    p=proc/'net/udp';p.write_text(p.read_text().replace(f' {os.geteuid()} 0 123',f' {os.geteuid()+1} 0 123'))
+    assert iso.inspect_listeners((identity,),proc).ports[12001]!= (22,)
+    original=Path.iterdir
+    def denied(path):
+        if path==folder/'fd':raise PermissionError('owned fd unknown')
+        return original(path)
+    monkeypatch.setattr(Path,'iterdir',denied)
+    assert not iso.inspect_listeners((identity,),proc).complete

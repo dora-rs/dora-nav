@@ -14,6 +14,7 @@ def no_external_effects(monkeypatch):
     monkeypatch.setattr(iso.socket,'socket',forbidden)
     monkeypatch.setattr(iso.os,'kill',forbidden)
     monkeypatch.setattr(iso.os,'killpg',forbidden)
+    monkeypatch.setattr(iso,'inspect_can',lambda:({},()))
 
 
 @pytest.fixture

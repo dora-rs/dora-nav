@@ -181,7 +181,10 @@ def run_source(kind,config,node_factory=None,clock=None,record=None):
             if port!='tick':double.on_event(port,wire)
             double.tick(clock())
             if config.get("burst_trigger") and Path(config["burst_trigger"]).is_file():
-                if double.burst_cloud(32,clock()) and record:record(dict(kind="derived_cloud_burst",count=32,at_ns=clock(),original_leaf_times=True))
+                start=clock()
+                if double.burst_cloud(32,start) and record:
+                    b=double.published_cloud[0]
+                    record(dict(kind="derived_cloud_burst",count=32,at_ns=start,end_ns=clock(),source_id=b['source_id'],source_instance=b['source_instance'],generation=b['generation'],original_leaf_times=True))
             if participant.failed:raise RuntimeError('source restart_required')
     finally:participant.abort()
 

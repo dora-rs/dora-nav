@@ -143,7 +143,9 @@ int main(int argc, char** argv) {
           }
           const std::string gid = j.contains("goal_id") ? j["goal_id"].get<std::string>() : ctl.goalId();
           const int rseq = j.contains("replan_seq") && j["replan_seq"].is_number_integer() ? j["replan_seq"].get<int>() : -1;
+          const bool active_before=ctl.active();
           ctl.setPath(t, gid, poses, j.value("error", false), j.value("reason", std::string()), dirs, rseq, j.value("execution",json()));
+          if(std::getenv("NAV_TEST_TRACE_PATH"))dora_nav::runtime_test::runtime_trace({{"kind","path_disposition"},{"wire",std::string(data,len)},{"goal_id",gid},{"execution",j.value("execution",json())},{"active_before",active_before},{"active_after",ctl.active()}},dora_nav::source::clock_ns(CLOCK_MONOTONIC));
         } else if (id == "cancel") {
           ctl.cancel(t, j.value("reason", std::string("cancel")), j.contains("goal_id") && j["goal_id"].is_string() ? j["goal_id"].get<std::string>() : std::string(), j.value("execution",json()));
         }

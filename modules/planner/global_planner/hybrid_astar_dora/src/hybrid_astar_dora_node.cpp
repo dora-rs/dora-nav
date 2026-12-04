@@ -1,4 +1,5 @@
 #include <dora_nav/runtime_trace.hpp>
+#include <dora_nav/runtime_test_hook.hpp>
 // hybrid_astar_dora_node: global path planner for Ackermann cars (Hybrid-A* with Reeds-Shepp on nav_costmap, see
 // hybrid_planner.h); same inputs and outputs as astar_planner_dora_node, plus a heading per pose.
 //   argv[1]: JSON config (default <module>/config/hybrid_astar_default.json, robot-neutral and incomplete: a robot's
@@ -63,6 +64,7 @@ int main(int argc, char** argv) {
   const auto t0 = std::chrono::steady_clock::now();
   auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
   std::optional<nav_costmap::Pose2D> pose;
+  json pose_reset,path_reset;dora_nav::runtime_test::DelayedPathHook path_hook;
   unsigned long bad = 0, goals = 0;
   bool info_warned = false;
   astar_planner::CostmapThrottle cm_throttle;
@@ -89,6 +91,7 @@ int main(int argc, char** argv) {
           const auto& p = j.at("pose").at("position"); const auto& q = j.at("pose").at("orientation");
           const double qx = q.at("x"), qy = q.at("y"), qz = q.at("z"), qw = q.at("w");
           pose = nav_costmap::Pose2D{p.at("x").get<double>(), p.at("y").get<double>(), std::atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))};
+          pose_reset=j.value("basis",json::object()).value("reset_ref",json());
           core.onPose(t, *pose);
         } else if (id == "goal") {
           const std::string gid = j.contains("id") && j["id"].is_string() ? j["id"].get<std::string>() : "g" + std::to_string(++goals);
@@ -110,7 +113,10 @@ int main(int argc, char** argv) {
           if (st == "SUCCEEDED" || st == "ABORTED" || st == "CANCELED") core.onGoalEnded(t, j.value("id", ""), j.value("execution",nlohmann::json()));
         }
       }
-      if (auto path = core.tick(t)) {
+      auto candidate=core.tick(t);
+      if(candidate&&core.lastTickPlanned())path_reset=pose_reset;
+      const auto hook_now=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+      if (auto path = path_hook.step(candidate,path_reset,hook_now)) {
         if (dora_send_output(ctx, "path", 4, path->data(), path->size()) != 0) std::cerr << "[hybrid_astar] send failed\n";
         const auto pj = json::parse(*path);
         if (core.lastTickPlanned()) {

@@ -19,3 +19,20 @@ TEST(RuntimeHook,RequiresAllThreeGates){auto dir=std::filesystem::temp_directory
   EXPECT_FALSE(hook.pause_once("tick",4,true,wait));EXPECT_EQ(pauses,0);
 #endif
   EXPECT_FALSE(hook.pause_once("tick",5,true,wait));std::filesystem::remove_all(dir);unsetenv("NAV_RUNTIME_FAULT_CONFIG");}
+TEST(RuntimeHook,DelayedPathPreservesBytesAndRequiresExplicitRelease){
+  auto dir=std::filesystem::temp_directory_path()/(std::string("p4a-path-")+std::to_string(getpid()));std::filesystem::create_directory(dir);
+  auto cfg=dir/"config.json",trigger=dir/"hold",release=dir/"release";
+  std::ofstream(cfg)<<json{{"simulated",true},{"trigger_path",trigger.string()},{"release_path",release.string()},{"max_hold_ns",2000000000ULL}};
+  setenv("NAV_RUNTIME_PATH_FAULT_CONFIG",cfg.c_str(),1);
+  dora_nav::runtime_test::DelayedPathHook hook;
+  const std::string wire="{\"goal_id\":\"old\",\"poses\":[]}";json ref={{"seq","1"}};
+  EXPECT_EQ(hook.step(wire,ref,1),wire);std::ofstream(trigger)<<"hold";
+#ifdef NAV_RUNTIME_TEST_HOOKS
+  EXPECT_FALSE(hook.step(wire,ref,2));EXPECT_FALSE(hook.step(std::string("new path"),json{{"seq","2"}},3));
+  std::ofstream(release)<<"release";EXPECT_EQ(hook.step(std::nullopt,json(),4),wire);
+  EXPECT_EQ(hook.step(std::string("later"),json(),5),"later");
+#else
+  EXPECT_EQ(hook.step(wire,ref,2),wire);
+#endif
+  std::filesystem::remove_all(dir);unsetenv("NAV_RUNTIME_PATH_FAULT_CONFIG");
+}

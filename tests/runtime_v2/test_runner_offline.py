@@ -59,11 +59,13 @@ def test_cleanup_reaps_owned_dora_parent(tmp_path,monkeypatch):
 
 def test_graph_failure_recovery_keeps_store_and_reconciles_before_rearm(tmp_path,monkeypatch):
     from . import graph
-    case=RuntimeCase();case.prepared=SimpleNamespace(yaml=tmp_path/'graph/dataflow.yaml')
+    case=RuntimeCase();case.prepared=SimpleNamespace(yaml=tmp_path/'graph/dataflow.yaml',frozen_sources={'fixed':'sha'},manifest={'binaries':{}})
+    from . import matrix
+    monkeypatch.setattr(matrix,'source_hashes',lambda paths:{'fixed':'sha'})
     case.owner=SimpleNamespace(directory=tmp_path/'old',paths={},config=dict(run_id='old',ports={'execution':22001,'operator':22002,'websocket':22003}),terminate=lambda:True)
     case.gateway_config=dict(store_path=str(tmp_path/'durable.sqlite'));case.deadline=__import__('time').monotonic()+30
     case.sidecars=[];calls=[];case.observe=lambda *a,**k:calls.append(a[0])
-    prepared=SimpleNamespace(yaml=tmp_path/'new/dataflow.yaml')
+    prepared=SimpleNamespace(yaml=tmp_path/'new/dataflow.yaml',manifest={'binaries':{}})
     monkeypatch.setattr(graph,'prepare_graph',lambda *a,**k:prepared)
     def start(name,p,owner,store_path=None):
         assert store_path==str(tmp_path/'durable.sqlite');case.owner=owner;calls.append('fresh_graph')
