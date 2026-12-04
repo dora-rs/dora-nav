@@ -22,6 +22,7 @@
     "tick_timeout": 500000000,
     "command_max_age": 200000000,
     "lease_max_ttl": 500000000,
+    "state_max_age": 1000000000,
     "health_max_ttl": 1500000000,
     "gate_state_timeout": 400000000,
     "source_bootstrap": 10000000000,

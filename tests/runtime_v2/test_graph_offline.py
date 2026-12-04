@@ -69,3 +69,13 @@ def test_launch_allowlist_rejects_even_rehashed_graph(graph,change):
     else:graph.manifest['binaries'].clear()
     graph.yaml.write_text(yaml.safe_dump(flow));graph.manifest['yaml_sha256']=sha256(graph.yaml)
     with pytest.raises(ValueError,match='launch'):validate_graph(graph)
+
+
+def test_gateway_state_age_cap_is_explicit_and_never_preempts_a_role(graph):
+    # User decision 2026-12-04 (Orin diagnostic 2): the global cap bounds the whole
+    # envelope, map corrections included, so it must not be shorter than any
+    # per-role budget. The 500 ms odom value expired leases every few HDL cycles.
+    cap=graph.config['budgets_ns']['state_max_age']
+    assert cap==1_000_000_000 and graph.overlay['gateway']['max_state_age_ns']==cap
+    roles=[r for part in graph.overlay['gateway']['source_validation']['policy'].values() for r in part['roles'].values()]
+    assert roles and max(int(r['max_age_ns']) for r in roles)==cap

@@ -225,3 +225,27 @@ def test_hdl_rejects_delayed_pre_reset_acquisition():
     assert not any(m['valid'] for m in messages(out,'pose'))
     c.now+=200*MS;feed(d,'plant_truth',truth(2,c.now));inputs(2,c.now)
     assert messages(out,'pose')[-1]['valid'] and messages(out,'pose')[-1]['basis']['reset_ref']['seq']=='2'
+
+
+def test_lio_consumes_scan_that_arrives_after_a_same_time_prediction():
+    # Orin diagnostic 2: IMU and LiDAR share the truth grid, so the IMU sample at a
+    # scan's time can reach LIO (and be predicted to) before that scan's cloud.
+    c=Clock();imu,_,_,imu_out=make('imu',c);lidar,_,_,lidar_out=make('rslidar',c);lio,_,_,lio_out=make('super_lio',c);held=[]
+    upper=lambda b:int(b['source_timestamp']['value_ns'])+int(b['source_timestamp']['uncertainty_ns'])
+    for i in range(17):
+        c.now=(1000+i*10)*MS;t=truth(i+1,c.now)
+        for d in (imu,lidar,lio):feed(d,'plant_truth',t)
+        n_imu,n_lidar=len(imu_out),len(lidar_out);imu.tick(c.now);lidar.tick(c.now)
+        for port,wire in imu_out[n_imu:]:
+            if port=='imu':feed(lio,'imu',wire)
+        clouds=[w for port,w in lidar_out[n_lidar:] if port=='pointcloud_execution']
+        if c.now==1100*MS:held+=clouds
+        else:
+            for w in clouds:feed(lio,'pointcloud_execution',w)
+        lio.tick(c.now)
+        if c.now==1100*MS:
+            assert held and upper(messages(lio_out,'odom')[-1]['basis'])==1100*MS  # prediction took the scan time
+            for w in held:feed(lio,'pointcloud_execution',w)
+    late=[m for m in messages(lio_out,'odom') if any(d['role']=='lidar' and upper(d)==1100*MS for d in m['basis']['dependencies'])]
+    assert late and late[0]['valid'] and upper(late[0]['basis'])>1100*MS
+    assert lio.last_cloud==2

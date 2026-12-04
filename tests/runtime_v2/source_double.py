@@ -101,7 +101,11 @@ class SourceDouble:
             sample_ns=scan_ns
         else:
             # Scan update at the scan time; between scans, prediction at a new IMU time.
-            sample_ns=scan_ns if int(cloud['seq'])>self.last_cloud else int(self.imu[-1]['source_timestamp']['value_ns'])
+            # IMU and LiDAR share the truth grid, so a prediction can already hold a
+            # scan's time when its cloud arrives: then update and propagate to a newer
+            # IMU sample instead of dropping the scan.
+            late=self.last_scan_time is not None and scan_ns<=self.last_scan_time
+            sample_ns=scan_ns if int(cloud['seq'])>self.last_cloud and not late else int(self.imu[-1]['source_timestamp']['value_ns'])
         truth=self.truths.get(sample_ns)
         if truth is None or self.last_scan_time is not None and sample_ns<=self.last_scan_time:return
         lower_ns=scan_ns-100_000_000
