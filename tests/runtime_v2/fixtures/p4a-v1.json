@@ -1,0 +1,188 @@
+{
+  "schema": "test.p4a/v1",
+  "revision": "p4a-v1",
+  "simulated": true,
+  "runtime_window_approved": false,
+  "periods_ns": {
+    "tick": 20000000,
+    "plant": 10000000,
+    "system": 50000000,
+    "linear": 20000000,
+    "imu": 10000000,
+    "rslidar": 100000000,
+    "super_lio": 50000000,
+    "hdl": 200000000,
+    "scan": 100000000,
+    "gate_state": 100000000,
+    "gateway_poll": 50000000,
+    "lease_renew": 100000000,
+    "session_heartbeat": 200000000
+  },
+  "budgets_ns": {
+    "tick_timeout": 500000000,
+    "command_max_age": 200000000,
+    "lease_max_ttl": 500000000,
+    "health_max_ttl": 1500000000,
+    "gate_state_timeout": 400000000,
+    "source_bootstrap": 10000000000,
+    "nonarming_bootstrap": 10000000000,
+    "rearm_driver": 500000000,
+    "rearm_gate": 750000000,
+    "rearm_relay": 1000000000,
+    "rearm_provider": 1250000000,
+    "rearm_margin": 100000000,
+    "relay_outer": 1500000000,
+    "udp_timeout": 2000000000,
+    "provider_timeout": 2500000000,
+    "session_timeout": 2000000000,
+    "stop_window": 200000000,
+    "startup": 20000000000,
+    "stop_settle": 10000000000,
+    "task": 180000000000,
+    "graph": 240000000000,
+    "cleanup": 5000000000
+  },
+  "source_roles": {
+    "imu": {
+      "max_age_ns": 500000000,
+      "max_gap_ns": 100000000
+    },
+    "lidar": {
+      "max_age_ns": 600000000,
+      "max_gap_ns": 300000000
+    },
+    "odom": {
+      "max_age_ns": 500000000,
+      "max_gap_ns": 200000000
+    },
+    "correction": {
+      "max_age_ns": 1000000000,
+      "max_gap_ns": 600000000
+    },
+    "cloud": {
+      "max_age_ns": 600000000,
+      "max_gap_ns": 300000000
+    },
+    "transform": {
+      "max_age_ns": 1000000000,
+      "max_gap_ns": 600000000
+    },
+    "localization": {
+      "max_age_ns": 500000000,
+      "max_gap_ns": 200000000
+    }
+  },
+  "feedback": {
+    "system": {
+      "max_age_ns": 500000000,
+      "max_gap_ns": 150000000,
+      "error_bound": 0.0
+    },
+    "linear_motion": {
+      "max_age_ns": 300000000,
+      "max_gap_ns": 100000000,
+      "error_bound": 0.0
+    },
+    "yaw_motion": {
+      "max_age_ns": 300000000,
+      "max_gap_ns": 80000000,
+      "error_bound": 0.0
+    }
+  },
+  "stop": {
+    "linear": 0.01,
+    "angular": 0.01
+  },
+  "queues": {
+    "tick": 4,
+    "execution": 128,
+    "control": 64,
+    "chassis": 256,
+    "pose": 64,
+    "cloud": 4,
+    "imu": 400,
+    "odom": 100,
+    "correction": 10,
+    "truth": 64,
+    "scan": 10,
+    "source_binding": 64,
+    "default": 64
+  },
+  "geometry": {
+    "wheelbase": 0.55,
+    "track_width": 0.52,
+    "max_steering_angle": 0.2636,
+    "max_inner_steer": 0.3,
+    "max_linear": 0.3,
+    "max_reverse": 0.2,
+    "max_angular": 0.14720728168793182
+  },
+  "map": {
+    "width": 5.3,
+    "height": 3.9,
+    "resolution": 0.05,
+    "origin": [
+      -0.35,
+      -0.35
+    ],
+    "inner_free": [
+      0.0,
+      4.6,
+      0.0,
+      3.2
+    ],
+    "wall": 0.1
+  },
+  "start": [
+    1.0,
+    1.6,
+    0.0
+  ],
+  "routes": {
+    "straight": [
+      2.0,
+      1.6,
+      0.0
+    ],
+    "curve": [
+      2.5,
+      2.1,
+      0.0
+    ],
+    "reverse": [
+      0.7,
+      1.6,
+      0.0
+    ],
+    "cusp": [
+      2.3,
+      1.6,
+      1.5707963267948966
+    ],
+    "final_heading": [
+      2.0,
+      1.6,
+      0.0
+    ]
+  },
+  "controller": {
+    "linear_speed_m_s": 0.15,
+    "replan_at_cusp": true,
+    "final_heading_replans": 2,
+    "yaw_tolerance": 0.2,
+    "final_heading_yaw_tolerance": 0.02,
+    "final_heading_perturbation": 0.04,
+    "perturb_at_xy": 0.1,
+    "use_collision_detection": true,
+    "scan_timeout_s": 1.0
+  },
+  "repeats": {
+    "clean": 10,
+    "fault": 3
+  },
+  "overflow": {
+    "consumer_pause_ns": 200000000,
+    "cloud_burst": 32,
+    "cloud_queue": 4
+  }
+}
