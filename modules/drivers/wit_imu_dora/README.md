@@ -25,3 +25,15 @@ Hunter SE 计划 1（Task 1.4）。独立 IMU 的 dora 节点，给没有内置 
 ## 测试
 
 `ctest --test-dir build -R "Modbus|Wit\.|Poller|no_ros_wit"`（伪终端上的假传感器：正常、超时、CRC 错、拔掉再插回），`python3 -m pytest -q modules/drivers/wit_imu_dora/tools`。
+
+### Optional offline execution provenance
+
+`NAV_SOURCE_CONFIG` selects explicit source configuration. One successful Modbus
+transaction produces ordinary `imu` with `basis` and the separate `imu_execution`
+measured rad/s wire object. They share identity, sequence and monotonic sampling
+interval. Timeout/CRC failure clears timing and sends no old sample. Without a
+verified sample-to-response delay bound the execution sample is invalid. Config
+sets source_id/config_revision/frame/simulated/sample_delay_bound_ns/
+clock_step_bound_ns/mapping; uint64 values are strings. Boot/instance are read at
+runtime, never accepted from a persistent file. See contracts/source_basis.md.
+No hardware delay bound is supplied by this change.

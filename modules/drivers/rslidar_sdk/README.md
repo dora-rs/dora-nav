@@ -50,3 +50,22 @@ dora start modules/drivers/rslidar_sdk/dataflow.yml
 ```
 
 如需恢复 `XYZI`，将 `dataflow.yml` 中的 `POINT_CLOUD_FORMAT` 改为 `"XYZI"`。
+
+### Optional offline execution provenance
+
+With `NAV_SOURCE_CONFIG`, source callbacks enqueue `{msg, CaptureIdentity}` by value.
+Before the object returns to the driver pool, the processing thread computes the
+actual per-point scan range and serializes the ordinary and execution packets.
+`pointcloud_execution` is SOURCE_CLOUD/1.0; never connect it to an old raw reader.
+The context owner sends queued bytes on input/timer events. Execution test graphs
+must provide periodic `tick` input; no tick means no new execution output. The
+bounded queue may drop old packets, preserving their original sequences/timestamps
+so consumers detect loss/expiry. Shutdown discards queued outputs before context
+release. Legacy mode retains its prior sending path; that path's existing concurrent
+context usage is outside this execution-mode verification.
+
+Capture retains source type, use_lidar_clock, ts_first_point and pcap_path from the
+SourceDriver configuration. Replay is always simulated and needs an explicit pcap
+to current-boot mapping; use_lidar_clock=false alone does not prove host sample time.
+Unknown source-clock/sample-delay semantics produce invalid execution basis. Built-in
+LiDAR IMU remains diagnostic only. No default hardware mapping/bound is introduced.

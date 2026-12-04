@@ -82,6 +82,9 @@ TEST(Poller, PtyHappyPath) {
   for (int i = 0; i < 5; ++i) {
     const auto sample = p.pollOnce();
     ASSERT_TRUE(sample.has_value()) << "poll " << i;
+    ASSERT_TRUE(p.lastTiming());
+    EXPECT_LT(p.lastTiming()->mono_before_ns,p.lastTiming()->mono_after_ns);
+    EXPECT_GT(p.lastTiming()->realtime_receipt_ns,1600000000000000000ULL);
     EXPECT_NEAR(sample->acc[0], 1.0, 1e-9);
     EXPECT_GT(sample->t, 1.6e9);   // host wall clock (CLOCK_REALTIME), seconds
   }
@@ -95,9 +98,11 @@ TEST(Poller, PtyTimeoutAndBadCrc) {  // Review Focus 3: errors are counted, no s
   ASSERT_TRUE(p.pollOnce().has_value());
   s.mode = Mode::Silent;
   EXPECT_FALSE(p.pollOnce().has_value());
+  EXPECT_FALSE(p.lastTiming());
   EXPECT_EQ(p.counters().timeouts, 1u);
   s.mode = Mode::BadCrc;
   EXPECT_FALSE(p.pollOnce().has_value());
+  EXPECT_FALSE(p.lastTiming());
   EXPECT_EQ(p.counters().bad_crc, 1u);
   s.mode = Mode::Valid;
   const auto sample = p.pollOnce();

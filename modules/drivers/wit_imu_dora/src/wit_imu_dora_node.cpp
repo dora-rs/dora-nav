@@ -21,10 +21,13 @@ extern "C" {
 int main(int argc, char** argv) {
   if (argc < 2) { std::cerr << "[wit_imu] usage: wit_imu_dora_node <config.json>\n"; return 2; }
   wit::Config cfg;
+  std::optional<dora_nav::source::SourceConfig> source_config;
   try {
     std::ifstream f(argv[1]);
     if (!f) throw std::runtime_error("cannot open");
     cfg = wit::loadConfig(nlohmann::json::parse(f));
+    source_config=dora_nav::source::source_config_from_env();
+    if(source_config&&source_config->frame!=cfg.frame_id)throw std::invalid_argument("IMU source frame differs from driver frame");
   } catch (const std::exception& e) {
     std::cerr << "[wit_imu] bad config " << argv[1] << ": " << e.what() << "\n";
     return 2;
@@ -50,7 +53,16 @@ int main(int argc, char** argv) {
       read_dora_input_id(ev, &id, &id_len);
       if (std::string(id, id_len) == "tick") {
         if (const auto s = poller.pollOnce()) {
-          const std::string msg = wit::imuToJson(*s, ++seq, cfg.frame_id);
+          if(seq==UINT64_MAX)throw std::overflow_error("IMU source sequence exhausted");
+          ++seq;
+          std::string msg=wit::imuToJson(*s,seq,cfg.frame_id);
+          if(source_config) {
+            auto timing=poller.lastTiming().value();timing.mapping_id=source_config->config_revision;
+            msg=wit::imuWithBasis(*s,timing,*source_config,seq).dump();
+            const auto execution=wit::makeExecutionSample(*s,timing,*source_config,seq).dump();
+            if(dora_send_output(ctx,"imu_execution",13,execution.data(),execution.size())!=0)
+              std::cerr<<"[wit_imu] execution send failed\n";
+          }
           if (dora_send_output(ctx, "imu", 3, msg.data(), msg.size()) != 0) std::cerr << "[wit_imu] send failed\n";
           ++sent;
           if (s->t - last_report >= 5.0) {

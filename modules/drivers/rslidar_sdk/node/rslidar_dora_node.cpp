@@ -38,6 +38,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstdlib>
 #include "point_cloud_format.hpp"
 #include "config_path.h"
+#include "execution_outbox.hpp"
 
 extern "C" {
 #include "node_api.h"
@@ -132,12 +133,18 @@ int main(int argc, char** argv) {
     }
 
     free_dora_event(event);
-    // 其他事件类型被忽略（此节点没有输入）
+    // Opt-in execution graph must provide timer ticks; no worker accesses this context.
+    if(const char* source_path=std::getenv("NAV_SOURCE_CONFIG");source_path&&*source_path)
+      rslidar_dora::execution_outbox().flush([&](const rslidar_dora::OwnedOutput& out) {
+        if(dora_send_output(dora_context,out.port.data(),out.port.size(),out.data.data(),out.data.size())!=0)
+          RS_ERROR << "Execution output send failed" << RS_REND;
+      });
   }
 
   // ──────────────────────────────────────────────────────────────────────────
   // 清理资源
   // ──────────────────────────────────────────────────────────────────────────
+  rslidar_dora::execution_outbox().stop();
   manager_ptr->stop();
   manager_ptr.reset();
 

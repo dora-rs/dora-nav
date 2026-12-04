@@ -64,7 +64,9 @@ protected:
 
   std::shared_ptr<lidar::LidarDriver<LidarPointCloudMsg>> driver_ptr_;
   SyncQueue<std::shared_ptr<LidarPointCloudMsg>> free_point_cloud_queue_;
-  SyncQueue<std::shared_ptr<LidarPointCloudMsg>> point_cloud_queue_;
+  SyncQueue<rslidar_dora::CapturedCloud<LidarPointCloudMsg>> point_cloud_queue_;
+  rslidar_dora::CaptureIdentity capture_context_;
+  uint64_t source_seq_=0;
 #ifdef ENABLE_IMU_DATA_PARSE
   std::shared_ptr<ImuData> getImuData(void);
   void putImuData(const std::shared_ptr<ImuData>& msg);
@@ -116,6 +118,12 @@ inline void SourceDriver::init(const YAML::Node& config)
   yamlRead<float>(driver_config, "end_angle", driver_param.decoder_param.end_angle, 360);
   yamlRead<bool>(driver_config, "dense_points", driver_param.decoder_param.dense_points, false);
   yamlRead<bool>(driver_config, "ts_first_point", driver_param.decoder_param.ts_first_point, false);
+
+  capture_context_.src_type=int(src_type_);
+  capture_context_.use_lidar_clock=driver_param.decoder_param.use_lidar_clock;
+  capture_context_.ts_first_point=driver_param.decoder_param.ts_first_point;
+  capture_context_.pcap_path=driver_param.input_param.pcap_path;
+  if(auto c=dora_nav::source::source_config_from_env())capture_context_.config=*c;
 
   // mechanical decoder
   yamlRead<bool>(driver_config, "config_from_file", driver_param.decoder_param.config_from_file, false);
@@ -228,7 +236,10 @@ inline void SourceDriver::putPacket(const Packet& msg)
 
 void SourceDriver::putPointCloud(std::shared_ptr<LidarPointCloudMsg> msg)
 {
-  point_cloud_queue_.push(msg);
+  if(source_seq_==UINT64_MAX)throw std::overflow_error("lidar source sequence exhausted");
+  auto capture=capture_context_;capture.seq=++source_seq_;
+  capture.capture_mono_ns=dora_nav::source::clock_ns(CLOCK_MONOTONIC);
+  point_cloud_queue_.push(rslidar_dora::captureCloud(std::move(msg),std::move(capture)));
 }
 #ifdef ENABLE_IMU_DATA_PARSE
 inline std::shared_ptr<ImuData> SourceDriver::getImuData(void)
@@ -264,12 +275,15 @@ void SourceDriver::processPointCloud()
 {
   while (!to_exit_process_)
   {
-    std::shared_ptr<LidarPointCloudMsg> msg = point_cloud_queue_.popWait(1000);
+    auto captured=point_cloud_queue_.popWait(1000);
+    auto msg=captured.msg;
     if (msg.get() == NULL)
     {
       continue;
     }
-    sendPointCloud(msg);
+    const auto range=rslidar_dora::scanTimeRange(msg->points);
+    for(auto& destination:pc_cb_vec_)
+      destination->sendCapturedPointCloud(*msg,captured.capture,range);
     
     free_point_cloud_queue_.push(msg);
   }

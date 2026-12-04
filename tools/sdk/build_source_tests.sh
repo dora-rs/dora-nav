@@ -3,9 +3,17 @@ set -euo pipefail
 SOURCE_ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 [[ $# == 2 && $1 == --task ]] || { echo 'usage: build_source_tests.sh --task 1..7|all' >&2; exit 2; }
 SOURCE_TASK=$2
-[[ $SOURCE_TASK == 1 ]] || { echo "Task $SOURCE_TASK has not been integrated; refusing a partial pass" >&2; exit 2; }
+[[ $SOURCE_TASK == 1 || $SOURCE_TASK == 2 ]] || { echo "Task $SOURCE_TASK has not been integrated; refusing a partial pass" >&2; exit 2; }
 SOURCE_BUILD="$SOURCE_ROOT/build-source-provenance"
 (cd "$SOURCE_ROOT/contracts/test_vectors" && sha256sum --check source_basis_v1.json.sha256)
-cmake -S "$SOURCE_ROOT/tests/source_provenance" -B "$SOURCE_BUILD"
+cmake -S "$SOURCE_ROOT/tests/source_provenance" -B "$SOURCE_BUILD" -DNAV_SOURCE_TASK="$SOURCE_TASK"
 cmake --build "$SOURCE_BUILD" -j "${SOURCE_JOBS:-2}" --target test_source_17 test_source_20
+if [[ $SOURCE_TASK == 2 ]]; then
+  cmake --build "$SOURCE_BUILD" -j "${SOURCE_JOBS:-2}" --target test_sensor_sources test_wit_imu_dora wit_imu_dora_node test_rslidar_dora_node rslidar_dora_node
+fi
 ctest --test-dir "$SOURCE_BUILD" --output-on-failure --no-tests=error
+if [[ $SOURCE_TASK == 2 ]]; then
+  export DORA_HUNTER_P1_ROOT="${DORA_HUNTER_P1_ROOT:-/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1}"
+  "${DORA_HUNTER_P1_PYTHON:-/home/nvidia/nvme/dora-lab/tmp/hunter-p1-test-venv/bin/python}" \
+    "$SOURCE_ROOT/tests/source_provenance/check_p1_imu.py" "$SOURCE_BUILD/imu_execution.json"
+fi

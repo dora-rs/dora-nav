@@ -173,9 +173,11 @@ class SourceTracker {
       usable_=false;poisoned_=true;return ObservationDecision::invalidate;
     }
     const bool generation_ok=!seen_||b.generation>=generation_;
+    const bool gap=seen_&&seq_!=UINT64_MAX&&b.seq>seq_+1;
     seq_=b.seq;seen_=true;identity_=identity;
     if(!generation_ok||poisoned_) {usable_=false;return ObservationDecision::invalidate;}
     generation_=b.generation;
+    if(gap){usable_=false;return ObservationDecision::invalidate;}
     try {parse_basis(encode_basis(b));usable_=b.valid;}catch(const std::exception&){usable_=false;}
     return usable_?ObservationDecision::accepted:ObservationDecision::invalidate;
   }

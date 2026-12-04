@@ -116,3 +116,9 @@ TEST(SourceBasis,ImpossibleGapSummaryRejected) {
   ASSERT_TRUE(d);d->max_gap_ns=99;b.dependencies={*d};b.source_timestamp=stamp(150,50);
   EXPECT_THROW(parse_basis(encode_basis(b)),std::exception);
 }
+TEST(SourceBasis,LostSequenceClearsUsableState) {
+  SourceTracker t("imu","i1");EXPECT_EQ(t.observe(leaf(1),"a"),ObservationDecision::accepted);
+  EXPECT_EQ(t.observe(leaf(3),"c"),ObservationDecision::invalidate);EXPECT_FALSE(t.usable());
+  EXPECT_EQ(t.observe(leaf(2),"b"),ObservationDecision::rejected);
+  EXPECT_EQ(t.observe(leaf(4),"d"),ObservationDecision::accepted);
+}

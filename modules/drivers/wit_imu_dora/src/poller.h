@@ -7,6 +7,7 @@
 
 #include "serial_port.h"
 #include "wit_hwt9073.h"
+#include "execution_source.h"
 
 namespace wit {
 
@@ -20,6 +21,7 @@ class Poller {
   // A sample, or nullopt (no answer, a bad frame, or the port is not open; each counted). Never a stale sample.
   std::optional<ImuSample> pollOnce();
   const Counters& counters() const { return c_; }
+  const std::optional<PollTiming>& lastTiming() const { return timing_; }
 
  private:
   std::string port_;
@@ -28,6 +30,7 @@ class Poller {
   double reopen_interval_s_, last_open_try_ = -1e18;
   SerialPort sp_;
   Counters c_;
+  std::optional<PollTiming> timing_;
 };
 
 }  // namespace wit

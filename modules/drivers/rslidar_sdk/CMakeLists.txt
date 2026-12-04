@@ -28,6 +28,7 @@ endif()
 #========================
 include_directories(
     src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../contracts/cpp/include
     ${DORA_INCLUDE_DIR}
 )
 
@@ -45,6 +46,8 @@ add_executable(${PROJECT_NAME}
     node/rslidar_dora_node.cpp
     src/manager/node_manager.cpp
 )
+
+set_target_properties(${PROJECT_NAME} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
 target_link_libraries(${PROJECT_NAME}
     ${rs_driver_LIBRARIES}
