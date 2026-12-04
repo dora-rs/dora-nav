@@ -79,3 +79,12 @@ def test_gateway_state_age_cap_is_explicit_and_never_preempts_a_role(graph):
     assert cap==1_000_000_000 and graph.overlay['gateway']['max_state_age_ns']==cap
     roles=[r for part in graph.overlay['gateway']['source_validation']['policy'].values() for r in part['roles'].values()]
     assert roles and max(int(r['max_age_ns']) for r in roles)==cap
+
+
+def test_driver_send_guard_is_the_explicit_frozen_budget(graph):
+    # Orin P4A diagnostic 3: one nonzero frame reached the transport 20 us after
+    # its permit. The Hunter driver now needs send_guard_ns of permit left at its
+    # pre-send check; P4A freezes it at 2 ms, well below the command age.
+    b=graph.config['budgets_ns']
+    authority=graph.overlay['driver']['execution']['authority']
+    assert b['send_guard']==2_000_000 and authority['send_guard_ns']==b['send_guard']<b['command_max_age']

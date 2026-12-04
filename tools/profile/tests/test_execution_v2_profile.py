@@ -119,3 +119,13 @@ def test_gate_state_timeout_requires_multiple_publication_opportunities(period,t
     p,r,d,m=fixture(HUNTER)
     p['gate']['state_period_ns']=period;p['navcmd']['gate_state_timeout_ns']=timeout
     with pytest.raises(ProfileError):render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+@pytest.mark.parametrize('guard',['missing',0,-1,20000000,True,'2000000',2.5])
+def test_driver_send_guard_is_explicit_and_shorter_than_command_age(guard):
+    # Orin P4A diagnostic 3: the guard closes the driver's check-to-write gap.
+    p,r,d,m=fixture(HUNTER)
+    assert render(p)['driver']['execution']['authority']['send_guard_ns']==2000000
+    if guard=='missing':p['driver']['authority'].pop('send_guard_ns')
+    else:p['driver']['authority']['send_guard_ns']=guard
+    with pytest.raises(ProfileError):render_execution_configs(p,robot=r,drivers=d,modules=m)

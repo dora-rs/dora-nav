@@ -105,6 +105,8 @@ def _render(p,robot,drivers,modules):
     if nav['health_max_ttl_ns']!=int(gate['health_max_ttl_ns']):fail('health TTL mismatch')
     for key in ('nonce_ttl_ns','command_max_age_ns','health_max_ttl_ns','feedback_max_age_ns','max_records'):
         if type(authority[key]) is not int or not 0<authority[key]<2**64:fail('driver bounds')
+    # Permit left at the driver's pre-send check; covers its check-to-write gap.
+    if type(authority.get('send_guard_ns')) is not int or not 0<authority['send_guard_ns']<authority['command_max_age_ns']:fail('driver send guard')
     for key in ('min_battery_v','max_v','max_reverse','max_angular','wheelbase','max_steering_angle','track_width','max_inner_steer'):
         if number(authority[key])<=0:fail('positive driver geometry/limit')
     exact(gate['window'],'simulated feedback_source window_ns history_capacity stop_linear stop_angular sources')
