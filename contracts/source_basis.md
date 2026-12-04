@@ -107,3 +107,34 @@ not become valid merely because the next IMU arrives. The private core boundary
 is not guessed: initialization or an ambiguous failed prediction invalidates
 execution evidence until an observable update boundary can establish it. Core
 files are unchanged. These checks certify data lineage, not estimation accuracy.
+
+### HDL and localization reset ordering
+
+Source-enabled navcmd serializes manual requests and automatic proposals into a
+single `reset_ref` stream. Request references contain a bound producer, process
+instance and decimal sequence. Manual requests go through the operator endpoint;
+automatic proposals use `localization_reset_request`, including the solve's
+`base_reset_ref`. Unbound producers, stale bases, changed retry content and
+previously unseen older sequences are rejected. Bounded deduplication does not
+evict accepted requests to make room: exhaustion rejects new requests. Identical
+retries return the recorded reference without rebroadcast. The initialpose is a
+control event, never a sampling-time certificate.
+
+HDL captures each packet's basis and reset generation before queuing it. The
+latest-pending-scan queue owns its contents and counts discarded scans. The
+worker carries the bases of the IMU samples actually passed to prediction;
+missing IMU, non-CORRECTED status, nonfinite/invalid pose, or a nonzero unproven
+scan offset yields invalid execution evidence. Config and map are immutable
+within a process; restarting them changes the instance binding.
+
+Only the main thread accesses the Dora context. Workers enqueue owned results;
+a main-thread input/tick drains them and checks the generation again. Reset
+fences an in-flight NDT result immediately, before the worker rebuilds the
+estimator. The execution graph must connect ticks and set a positive health
+bound. Legacy graphs without ticks drain on their next input; the final result
+may therefore wait for another event. Stop discards pending results, joins the
+worker and then frees the context. No buffered success is sent after stop.
+
+loc_refine retains the canonical reference at solve start and includes it in
+its proposal. A subsequent reset discards an old solve; the node never replaces
+the solve's reference with whatever happens to be current when publishing.

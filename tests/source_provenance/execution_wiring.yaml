@@ -1,0 +1,21 @@
+# Offline integration harness wiring, not a launchable hardware dataflow.
+# Virtual ticks are supplied by the test clock. No device/network inputs.
+schema: nav-source-fixture/1
+simulation: true
+clock: virtual-boot-monotonic
+tick:
+  period_ns: '10'
+  health_bound_ns: '100'
+inputs:
+  lio.pointcloud_execution: lidar.pointcloud_execution
+  lio.imu: imu.imu
+  hdl.pointcloud_execution: lidar.pointcloud_execution
+  hdl.imu: imu.imu
+  hdl.tick: virtual.tick
+  hdl.initialpose: navcmd.initialpose
+  loc_refine.initialpose: navcmd.initialpose
+  navcmd.localization_reset_request: loc_refine.initialpose
+  fuser.initialpose: navcmd.initialpose
+  trust.initialpose: navcmd.initialpose
+  controller.initialpose: navcmd.initialpose
+  lidar.tick: virtual.tick

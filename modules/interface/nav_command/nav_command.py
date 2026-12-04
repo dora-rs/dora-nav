@@ -211,7 +211,7 @@ class StatusCache:
 
 # --- requests -------------------------------------------------------------------------------------------------------
 
-def handle(raw, kind, cache, t, *, execution_mode=False):
+def handle(raw, kind, cache, t, *, execution_mode=False, localization_resets=None):
     """One datagram from port kind (OPERATOR / APP): ([(output_id, payload)], reply dict). Never raises."""
     try:
         c = _request(raw)
@@ -226,6 +226,19 @@ def handle(raw, kind, cache, t, *, execution_mode=False):
             pass
         return [], _reply(rid, None, "bad_request", "not a valid request (docs/NAV_API.md)", kind, [])
     rid, k = c.get("id"), c["cmd"]
+    if k == "initialpose" and localization_resets is not None:
+        if kind != OPERATOR:return [],_reply(rid,k,"not_allowed","operator reset only",kind,[])
+        try:
+            pose=_outputs(c)[0][1]
+            # Reset is a control event, not a sensor observation. Stable content
+            # makes retry identity independent of the wall-clock receive time.
+            pose["header"]["timestamp"]=0.0
+            canonical=localization_resets.accept_manual(c["request_ref"],pose)
+            broadcast=localization_resets.take_broadcast()
+            outputs=[("initialpose",broadcast)] if broadcast is not None else []
+            reply=_reply(rid,k,"ok","",kind,[port for port,_ in outputs]);reply["reset_ref"]=canonical["reset_ref"]
+            return outputs,reply
+        except (ValueError,KeyError,TypeError,OverflowError):return [],_reply(rid,k,"bad_request","invalid localization reset",kind,[])
     if execution_mode and k not in ("status", "disarm", "estop"):
         return [], _reply(rid, k, "not_allowed", "execution profile requires its private gateway interface", kind, [])
     if kind == APP:
@@ -335,7 +348,7 @@ def make_socket(port):
     return s
 
 
-def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic, *, execution_mode=False):
+def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic, *, execution_mode=False, localization_resets=None):
     """Read every pending datagram: emit(out, payload) for each message its request sends, then reply to its sender.
     If emit raises, the exception propagates before the reply (an undelivered command is never acknowledged)."""
     while True:
@@ -343,7 +356,7 @@ def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic
             raw, addr = sock.recvfrom(4096)
         except BlockingIOError:
             return
-        outs, reply = handle(raw, kind, cache, now(), execution_mode=execution_mode)
+        outs, reply = handle(raw, kind, cache, now(), execution_mode=execution_mode, localization_resets=localization_resets)
         for out, payload in outs:
             emit(out, payload)
         if reply["result"] == "bad_request" and on_bad:
@@ -384,6 +397,12 @@ def main():
     import numpy as np
     import pyarrow as pa
     from dora import Node
+    localization_resets = None
+    if os.environ.get("NAV_SOURCE_CONFIG"):
+        from pathlib import Path
+        from localization_reset import LocalizationResetSequencer
+        config=json.loads(Path(os.environ["NAV_SOURCE_CONFIG"]).read_text())
+        localization_resets=LocalizationResetSequencer(config["source_id"],str(__import__("uuid").uuid4()),config["policy"]["bindings"])
     execution = None
     execution_sock = None
     execution_token = None
@@ -429,13 +448,19 @@ def main():
         if ev["type"] != "INPUT":
             continue
         if ev["id"] == "tick":
-            drain(sock, emit, on_bad, OPERATOR, cache, execution_mode=execution is not None)
+            drain(sock, emit, on_bad, OPERATOR, cache, execution_mode=execution is not None, localization_resets=localization_resets)
             if execution_sock is not None:
                 drain_execution(execution_sock,emit,execution,token=execution_token,channel=execution_channel)
             if app is not None:
                 drain(app, emit, on_bad, APP, cache)
         else:
             payload = _decode(ev["value"])
+            if localization_resets and ev["id"]=="localization_reset_request":
+                try:
+                    proposal=dict(payload);request=proposal.pop("request_ref");base=proposal.pop("base_reset_ref")
+                    localization_resets.accept_proposal(request,base,proposal)
+                    if (broadcast:=localization_resets.take_broadcast()) is not None:emit("initialpose",broadcast)
+                except (ValueError,KeyError,TypeError,OverflowError):pass
             cache.on_input(ev["id"], payload, time.monotonic())
             if execution and ev["id"] in {"pose","trust","chassis"}:
                 execution.observe_source({"pose":"pose","trust":"localization","chassis":"chassis"}[ev["id"]],payload,received_at_ns=time.monotonic_ns())

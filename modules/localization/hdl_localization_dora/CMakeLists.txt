@@ -2,6 +2,7 @@ project(hdl_localization_dora)
 
 include_directories(
     include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../contracts/cpp/include
     ${DORA_INCLUDE_DIR}
 )
 

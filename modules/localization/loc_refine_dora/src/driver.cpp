@@ -49,6 +49,11 @@ void LocRefineDriver::onMapPose(double t, double x, double y, double yaw) {
   map_pose_ = std::make_pair(t, std::array<double, 3>{x, y, yaw});
 }
 
+void LocRefineDriver::onExecutionReset(std::optional<dora_nav::source::ResetRef> ref) {
+  if(ref&&reset_ref_&&dora_nav::source::same_reset(*ref,*reset_ref_))return;
+  if(solving_)discard_result_=true;
+  reset_ref_=std::move(ref);acc_.clear();map_pose_.reset();trust_.reset();
+}
 void LocRefineDriver::onManualInitialPose(double t) { fsm_.on_manual_initialpose(last_t_ ? *last_t_ : t); }
 
 bool LocRefineDriver::scanFresh(double t) const { return acc_.size() > 0 && t - acc_.latest_t() <= cfg_.max_scan_age_s; }
@@ -102,10 +107,11 @@ std::optional<Publish> LocRefineDriver::tick(double t) {
 }
 
 void LocRefineDriver::act(const FsmAction& a, double t, std::optional<Publish>& out) {
-  if (a.publish) { out = Publish{t, a.x, a.y, a.yaw}; t_published_ = t; }
+  if (a.publish) { out = Publish{t, a.x, a.y, a.yaw,solve_reset_ref_}; t_published_ = t; }
   if (!a.start_solve) return;
   if (solving_ || !solve_ || !scanFresh(t)) { fsm_.on_start_refused(t); return; }   // a start we cannot honour
   solve_tag_ = fsm_.current_solve_id();
+  solve_reset_ref_=reset_ref_;
   auto scan = acc_.cloud_in_latest_base();
   scan_odom_ = acc_.latest_pose();
   t_scan_ = acc_.latest_t();

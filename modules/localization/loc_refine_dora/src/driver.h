@@ -15,6 +15,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <dora_nav/reset_ref.hpp>
 
 #include <Eigen/Geometry>
 
@@ -25,7 +26,7 @@
 
 namespace loc_refine_dora {
 
-struct Publish { double t, x, y, yaw; };   // initial pose to send (base_footprint in the map)
+struct Publish { double t, x, y, yaw; std::optional<dora_nav::source::ResetRef> base_reset_ref; };   // initial pose to send (base_footprint in the map)
 
 class LocRefineDriver {
  public:
@@ -40,6 +41,7 @@ class LocRefineDriver {
   void onMapPose(double t, double x, double y, double yaw);
   // t is ignored when odometry has been seen: the FSM runs on the data clock, whatever clock stamped the message
   void onManualInitialPose(double t);
+  void onExecutionReset(std::optional<dora_nav::source::ResetRef> ref);
   std::optional<Publish> tick(double t);   // the last publish of this tick, if any
 
   superlio_loc_refine::RelocState state() const { return fsm_.state(); }
@@ -71,6 +73,7 @@ class LocRefineDriver {
   std::optional<std::pair<double, std::array<double, 3>>> map_pose_;
   std::future<superlio_loc_refine::RelocResult> future_;
   std::optional<superlio_loc_refine::RelocResult> sync_result_;
+  std::optional<dora_nav::source::ResetRef> reset_ref_,solve_reset_ref_;
   bool solving_ = false;
   uint64_t solve_tag_ = 0;
   Eigen::Isometry3d scan_odom_ = Eigen::Isometry3d::Identity();

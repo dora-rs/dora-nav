@@ -172,3 +172,14 @@ TEST(LocRefineDriver, ManualInitialPoseUsesDataTime) {   // I3: a manual pose st
   for (int k = 0; k < 120 && !timed_out; ++k) { t += 0.1; r.step(t); timed_out = r.d->reason() == "did not converge"; }
   EXPECT_TRUE(timed_out);
 }
+
+TEST(LocRefineExecution,ProposalKeepsSolveResetRef) {
+  Rig r;r.d->onExecutionReset(dora_nav::source::ResetRef{"navcmd","n1",7});std::optional<Publish> p;
+  ASSERT_GE(r.bootPublish(3.0,&p),0.0);ASSERT_TRUE(p->base_reset_ref);EXPECT_EQ(p->base_reset_ref->seq,7);
+}
+TEST(LocRefineExecution,ResetDiscardsRunningSolve) {
+  Rig r;r.d->onExecutionReset(dora_nav::source::ResetRef{"navcmd","n1",7});double t=0;
+  for(;t<3.0&&r.d->state()!=RelocState::RELOCALIZING;t+=.1)EXPECT_FALSE(r.step(t));
+  ASSERT_EQ(r.d->state(),RelocState::RELOCALIZING);
+  r.d->onExecutionReset(dora_nav::source::ResetRef{"navcmd","n1",8});EXPECT_FALSE(r.step(t));
+}
