@@ -75,13 +75,42 @@ def read_identity(pid,proc_root=Path('/proc')):
         raise
 
 
+PF_KTHREAD=0x200000
+# A live task briefly reads an empty cmdline while do_exit drops its address
+# space (before the zombie state) and while execve installs a new one (before
+# its argument area exists). Re-read within this bound; never assume safety.
+EMPTY_CMDLINE_POLLS=20
+EMPTY_CMDLINE_POLL_S=0.005
+
+
+def _public_fields(folder):
+    stat=(folder/'stat').read_text();fields=stat[stat.rindex(')')+2:].split()
+    argv=tuple(x.decode(errors='replace') for x in (folder/'cmdline').read_bytes().split(b'\0') if x)
+    return fields,argv
+
+
+def _settle_empty_cmdline(folder,start_ticks):
+    """Return the same task's (fields, argv) once readable, None once it exited."""
+    for _ in range(EMPTY_CMDLINE_POLLS):
+        time.sleep(EMPTY_CMDLINE_POLL_S)
+        try:fields,argv=_public_fields(folder)
+        except (FileNotFoundError,ProcessLookupError):
+            if not folder.exists():return None
+            raise
+        if int(fields[19])!=start_ticks or fields[0] in ('Z','X'):return None  # original task exited
+        if argv:return fields,argv
+    raise ValueError('live process cmdline unavailable')
+
+
 def read_public_identity(pid,proc_root=Path('/proc')):
     """Global discovery needs stat/cmdline, never another user's exe or fd."""
     folder=Path(proc_root)/str(pid)
     try:
-        stat=(folder/'stat').read_text();fields=stat[stat.rindex(')')+2:].split()
-        argv=tuple(x.decode(errors='replace') for x in (folder/'cmdline').read_bytes().split(b'\0') if x)
-        if not argv and fields[0] not in ('Z','X') and not int(fields[6]) & 0x200000:raise ValueError('live process cmdline unavailable')
+        fields,argv=_public_fields(folder)
+        if not argv and fields[0] not in ('Z','X') and not int(fields[6]) & PF_KTHREAD:
+            settled=_settle_empty_cmdline(folder,int(fields[19]))
+            if settled is None:return None
+            fields,argv=settled
         return ProcessIdentity(pid,int(fields[19]),int(fields[1]),'',argv,int(fields[2]))
     except FileNotFoundError:
         if not folder.exists():return None

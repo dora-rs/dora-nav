@@ -126,3 +126,57 @@ def test_udp_attestation_checks_both_families_without_reading_tcp(proc):
     assert proof.complete and proof.ports[12001]==(22,)
     (proc/'net/udp6').write_text((proc/'net/udp').read_text().replace('123\n','456\n'))
     assert iso.inspect_listeners((identity,),proc,udp_only=True).ports[12001]!= (22,)
+
+
+def exiting(root,pid,*,state='R',flags=0x400004,start=17):
+    # An empty cmdline from a live task is a transient /proc window: do_exit sets
+    # PF_EXITING and drops the address space before the zombie state, and execve
+    # installs the new address space before its argument area exists.
+    folder=process(root,pid,start=start,command=b'')
+    fields=[state,'1','1','0','0','0',str(flags)]+['0']*12+[str(start)]
+    (folder/'stat').write_text(f'{pid} (worker) '+' '.join(fields))
+    return folder
+
+
+def test_exiting_process_is_excused_only_after_proc_confirms_exit(proc,monkeypatch):
+    folder=exiting(proc,31);polls=[]
+    def sleep(seconds):
+        polls.append(seconds)
+        if len(polls)==2:(folder/'stat').write_text((folder/'stat').read_text().replace(') R ',') Z ',1))
+    monkeypatch.setattr(iso.time,'sleep',sleep)
+    snapshot=iso.inspect_host(proc)
+    assert snapshot.complete,snapshot.errors
+    assert all(p.pid!=31 for p in snapshot.processes) and len(polls)==2
+
+
+def test_exiting_process_withdrawn_from_proc_is_excused(proc,monkeypatch):
+    import shutil
+    folder=exiting(proc,32)
+    monkeypatch.setattr(iso.time,'sleep',lambda s:shutil.rmtree(folder))
+    assert iso.read_public_identity(32,proc) is None
+
+
+def test_exec_window_reports_the_new_program_not_an_exemption(proc,monkeypatch):
+    folder=exiting(proc,35,flags=0)
+    monkeypatch.setattr(iso.time,'sleep',lambda s:(folder/'cmdline').write_bytes(b'/opt/x/cmd_gate_dora_node\0cfg.json\0'))
+    identity=iso.read_public_identity(35,proc)
+    assert identity.pid==35 and identity.argv==('/opt/x/cmd_gate_dora_node','cfg.json')
+
+
+def test_pid_reused_during_confirmation_is_not_attributed(proc,monkeypatch):
+    folder=exiting(proc,36)
+    def reuse(seconds):
+        exiting_stat=(folder/'stat').read_text()
+        (folder/'stat').write_text(exiting_stat.replace(' 17',' 99').replace(') R ',') S ',1))
+        (folder/'cmdline').write_bytes(b'/usr/bin/other\0')
+    monkeypatch.setattr(iso.time,'sleep',reuse)
+    assert iso.read_public_identity(36,proc) is None  # original task is gone; the newcomer is a later process
+
+
+@pytest.mark.parametrize('flags',[0x400004,0])
+def test_empty_cmdline_that_persists_still_blocks(proc,monkeypatch,flags):
+    exiting(proc,33,flags=flags);polls=[]
+    monkeypatch.setattr(iso.time,'sleep',polls.append)
+    snapshot=iso.inspect_host(proc)
+    assert not snapshot.complete and any('pid 33' in e for e in snapshot.errors)
+    assert 0<sum(polls)<=0.2  # bounded confirmation, then fail closed
