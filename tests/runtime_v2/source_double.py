@@ -108,6 +108,9 @@ class SourceDouble:
             sample_ns=scan_ns if int(cloud['seq'])>self.last_cloud and not late else int(self.imu[-1]['source_timestamp']['value_ns'])
         truth=self.truths.get(sample_ns)
         if truth is None or self.last_scan_time is not None and sample_ns<=self.last_scan_time:return
+        # The IMU sample at the scan's time can arrive after the cloud (shared truth
+        # grid): wait for it. Once a newer sample exists, a missing one stays invalid.
+        if int(self.imu[-1]['source_timestamp']['value_ns'])<sample_ns:return
         lower_ns=scan_ns-100_000_000
         consumed=[b for b in self.imu if lower_ns<=v.lower(b['source_timestamp']) and v.upper(b['source_timestamp'])<=sample_ns]
         if not consumed:return

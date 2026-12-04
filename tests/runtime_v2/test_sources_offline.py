@@ -249,3 +249,52 @@ def test_lio_consumes_scan_that_arrives_after_a_same_time_prediction():
     late=[m for m in messages(lio_out,'odom') if any(d['role']=='lidar' and upper(d)==1100*MS for d in m['basis']['dependencies'])]
     assert late and late[0]['valid'] and upper(late[0]['basis'])>1100*MS
     assert lio.last_cloud==2
+
+
+@pytest.mark.parametrize('kind',['super_lio','hdl'])
+def test_scan_waits_for_the_imu_sample_at_its_time_instead_of_publishing_invalid(kind):
+    # Orin P4A diagnostics 3 and 4: the cloud for scan time T reached the double
+    # before the IMU sample at T (shared truth grid). Its tick in between published
+    # an invalid output (incomplete_inputs) and marked the cloud consumed. The fuser
+    # reset and the controller aborted the active goal (invalid_source_pose).
+    c=Clock();imu,_,_,imu_out=make('imu',c);lidar,_,_,lidar_out=make('rslidar',c);d,_,_,out=make(kind,c);pending=[]
+    d.cfg['period_ns']=10*MS  # tick phase is arbitrary at runtime: always land in the gap
+    if kind=='hdl':feed(d,'initialpose',reset())
+    port='odom' if kind=='super_lio' else 'pose'
+    for i in range(23):
+        c.now=(1000+i*10)*MS;t=truth(i+1,c.now)
+        for x in (imu,lidar,d):feed(x,'plant_truth',t)
+        n_imu,n_lidar=len(imu_out),len(lidar_out);imu.tick(c.now);lidar.tick(c.now)
+        for _,w in lidar_out[n_lidar:]:
+            if _=='pointcloud_execution':feed(d,'pointcloud_execution',w)
+        for w in pending:feed(d,'imu',w)
+        pending=[w for p,w in imu_out[n_imu:] if p=='imu']
+        if c.now%(100*MS):  # the IMU at a scan time arrives after this tick
+            for w in pending:feed(d,'imu',w)
+            pending=[]
+        d.tick(c.now)
+    produced=[m for m in messages(out,port) if m['basis']['reason']!='reset_pending']
+    assert produced and all(m['valid'] for m in produced),[m['basis']['reason'] for m in produced]
+    scan_times={int(dep['source_timestamp']['value_ns']) for m in produced for dep in m['basis']['dependencies'] if dep['role']=='lidar'}
+    assert {1100*MS,1200*MS}<=scan_times
+
+
+@pytest.mark.parametrize('kind',['super_lio','hdl'])
+def test_a_missing_imu_sample_at_scan_time_still_yields_invalid(kind):
+    # The wait above must not hide a real gap: once a newer IMU sample exists, the
+    # scan-time sample is missing and the output stays invalid (incomplete_inputs).
+    c=Clock();imu,_,_,imu_out=make('imu',c);lidar,_,_,lidar_out=make('rslidar',c);d,_,_,out=make(kind,c)
+    d.cfg['period_ns']=10*MS
+    if kind=='hdl':feed(d,'initialpose',reset())
+    for i in range(13):
+        c.now=(1000+i*10)*MS;t=truth(i+1,c.now)
+        for x in (imu,lidar,d):feed(x,'plant_truth',t)
+        n_imu,n_lidar=len(imu_out),len(lidar_out);imu.tick(c.now);lidar.tick(c.now)
+        for p,w in lidar_out[n_lidar:]:
+            if p=='pointcloud_execution':feed(d,'pointcloud_execution',w)
+        for p,w in imu_out[n_imu:]:
+            if p=='imu' and c.now!=1100*MS:feed(d,'imu',w)
+        d.tick(c.now)
+    produced=[m for m in messages(out,'odom' if kind=='super_lio' else 'pose') if m['basis']['reason']!='reset_pending']
+    late=[m for m in produced if any(dep['role']=='lidar' and int(dep['source_timestamp']['value_ns'])==1100*MS for dep in m['basis']['dependencies'])]
+    assert late and not late[0]['valid'] and late[0]['basis']['reason']=='incomplete_inputs'
