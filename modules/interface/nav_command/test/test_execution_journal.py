@@ -198,3 +198,20 @@ def test_terminal_arrival_basis_is_copied_and_survives_next_goal():
     result['final_pose']['x']=999.
     j.dispatch(goal('next'),now_ns=30)
     assert j.lookup(g['id'])['result']['final_pose']['x']==.99
+
+@pytest.mark.parametrize('field,value',[('task_id','other'),('control_epoch','9'),('hard_deadline_ns','900')])
+def test_arrival_execution_must_match_accepted_goal(field,value):
+    j=journal();j.source_protocol='nav-source/1';g=goal();j.dispatch(g,now_ns=10)
+    context=copy.deepcopy(g['execution']);context[field]=value
+    j.on_status(dict(id=g['id'],state='SUCCEEDED',execution=g['execution'],result={'completed_at':{'value_ns':'100'}},arrival=dict(execution=context,basis={},completed_at={'value_ns':'100'})))
+    assert j.lookup(g['id'])['phase']=='accepted'
+
+
+def test_source_lookup_atomically_keeps_arrival_and_cancel_response_remains_snapshot():
+    j=journal();j.source_protocol='nav-source/1';g=goal();j.dispatch(g,now_ns=10)
+    result={'completed_at':{'value_ns':'100'}};arrival=dict(execution=g['execution'],basis={'seq':'1'},completed_at=result['completed_at'])
+    j.on_status(dict(id=g['id'],state='SUCCEEDED',execution=g['execution'],result=result,arrival=arrival))
+    assert j.source_lookup(g['id'])==dict(source_protocol='nav-source/1',snapshot=j.lookup(g['id']),arrival=arrival)
+    j.observe_source('pose',{'basis':{'seq':'2'}},received_at_ns=200)
+    assert j.source_lookup(g['id'])['arrival']==arrival
+    assert 'arrival' not in j.lookup(g['id'])

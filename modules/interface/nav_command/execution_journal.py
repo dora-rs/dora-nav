@@ -57,10 +57,13 @@ def validate_goal(goal):
 
 
 class ExecutionJournal:
-    def __init__(self,*,robot_id,resource,boot_id,backend_instance=None,max_goals):
+    def __init__(self,*,robot_id,resource,boot_id,backend_instance=None,max_goals,source_protocol=None):
         self.robot_id,self.resource,self.boot_id=map(ident,(robot_id,resource,boot_id))
         self.backend_instance=ident(backend_instance or str(uuid.uuid4()))
         if type(max_goals) is not int or not 0<max_goals<=4096:raise ValueError('explicit positive journal capacity required')
+        if source_protocol not in (None,"nav-source/1"):raise ValueError("source protocol")
+        self.source_protocol=source_protocol
+        self.reset_ref=None
         self.max_goals=max_goals
         self.epoch=0
         self.armed=False
@@ -88,6 +91,10 @@ class ExecutionJournal:
                     control_epoch=record['goal']['execution']['control_epoch'] if record else str(self.epoch),
                     phase=record['phase'] if record else None,result=copy.deepcopy(record.get('result')) if record else None)
 
+    def source_lookup(self,goal_id):
+        return dict(source_protocol=self.source_protocol,snapshot=self.lookup(goal_id),
+                    arrival=copy.deepcopy(self.records.get(goal_id,{}).get('arrival')))
+
     def dispatch(self,goal,*,now_ns):
         context=validate_goal(goal)
         if goal['frame']!='map':raise ValueError('unsupported execution frame')
@@ -111,12 +118,19 @@ class ExecutionJournal:
         record=self.records.get(status.get('id'))
         if not record or status.get('execution')!=record['goal']['execution']:return
         phase=_PHASE.get(status.get('state'))
+        if phase=='succeeded' and self.source_protocol:
+            arrival=status.get('arrival');result=status.get('result')
+            if (not isinstance(arrival,dict) or set(arrival)!={'execution','basis','completed_at'}
+                or arrival['execution']!=record['goal']['execution'] or not isinstance(result,dict)
+                or arrival['completed_at']!=result.get('completed_at') or not isinstance(arrival['basis'],dict)):return
         if phase and record['phase'] not in _TERMINAL:
             if record['phase']=='cancelling':
                 if phase in _TERMINAL:record['phase']='cancelled'
             else:
                 record['phase']=phase
-                if phase=='succeeded':record['result']=copy.deepcopy(status.get('result'))
+                if phase=='succeeded':
+                    record['result']=copy.deepcopy(status.get('result'))
+                    if self.source_protocol:record['arrival']=copy.deepcopy(status['arrival'])
 
     def cancel(self,goal_id,*,backend_instance,control_epoch):
         ident(goal_id);uint(control_epoch)
@@ -149,4 +163,6 @@ class ExecutionJournal:
         self.sources[part]=dict(value=copy.deepcopy(value),received_at_ns=str(received_at_ns))
 
     def read_state(self):
-        return copy.deepcopy(dict(gate=self.gate_state,sources=self.sources))
+        value=dict(gate=self.gate_state,sources=self.sources)
+        if self.source_protocol:value["reset_ref"]=self.reset_ref
+        return copy.deepcopy(value)

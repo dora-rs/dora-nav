@@ -29,6 +29,12 @@ void RppController::end(const std::string& state, const std::string& reason) {
   path_.clear();
 }
 
+RppController::Output RppController::rejectPose(double t,const std::string& reason) {
+  if(active())end("ABORTED",reason);
+  Output out;out.execution=execution_;out.why=reason;out.events.swap(events_);
+  replan_out_.reset();noteCommand(t,0);return out;
+}
+
 bool RppController::setGoal(double, const std::string& id, double x, double y, std::optional<double> yaw, const nlohmann::json& execution) {
   if (!execution_goals_.admit(id,x,y,yaw,execution)) return false;
   if (state_ == "ACTIVE" && id != id_) end("CANCELED", "preempted");

@@ -66,7 +66,7 @@
 
 namespace pure_pursuit {
 
-struct GoalEvent { std::string id, state, reason; nlohmann::json execution; nlohmann::json result; };
+struct GoalEvent { std::string id, state, reason; nlohmann::json execution; nlohmann::json result; nlohmann::json arrival; };
 // Ackermann: ask the planner for a new path from the current pose; its answer is the path carrying replan_seq == seq
 struct ReplanRequest { std::string goal_id; int seq = 0; std::string reason; };
 
@@ -83,6 +83,8 @@ class RppController {
   struct Output { double v = 0, w = 0; std::vector<GoalEvent> events; std::string why; std::optional<ReplanRequest> replan; nlohmann::json execution; };
   // pose_t: when the pose was received (default t = fresh)
   Output update(double t, const nav_costmap::Pose2D& pose, double v_meas, std::optional<double> pose_t = std::nullopt);
+  const nlohmann::json& executionContext() const {return execution_;}
+  Output rejectPose(double t,const std::string& reason);
   bool active() const { return state_ == "ACTIVE"; }
   bool xyReached() const { return xy_latched_; }
   const std::string& goalId() const { return id_; }

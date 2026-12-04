@@ -309,12 +309,14 @@ def handle_execution(raw, journal, *, token, now_ns, allow_control=False):
                          backend_instance=journal.backend_instance, control_epoch=str(journal.epoch),
                          armed=journal.armed, operations=["describe", "dispatch", "lookup", "cancel", "read_state"]+(["renew","retire","revoke","rearm","state","evidence"] if allow_control else []),
                          max_goals=journal.max_goals)
+            if journal.source_protocol:value["source_protocol"]=journal.source_protocol
         elif op == "read_state" and not params:
             value=journal.read_state()
         elif op == "dispatch" and set(params) == {"goal"}:
             outputs, value = journal.dispatch(params["goal"], now_ns=now_ns)
+            if journal.source_protocol:value=journal.source_lookup(params["goal"]["id"])
         elif op == "lookup" and set(params) == {"goal_id"}:
-            value = journal.lookup(params["goal_id"])
+            value = journal.source_lookup(params["goal_id"]) if journal.source_protocol else journal.lookup(params["goal_id"])
         elif op == "cancel" and set(params) == {"goal_id", "backend_instance", "control_epoch"}:
             outputs = journal.cancel(**params)
             value = journal.lookup(params["goal_id"])
@@ -415,7 +417,7 @@ def main():
         if not isinstance(execution_token, str) or not execution_token or len(execution_token)>8192:
             raise ValueError("explicit execution credential required")
         execution = ExecutionJournal(robot_id=config["robot_id"],resource=config["resource"],
-            boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),max_goals=config["max_goals"])
+            boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),max_goals=config["max_goals"],source_protocol="nav-source/1" if localization_resets else None)
         execution_sock = make_socket(int(config["port"]))
         from execution_channel import ExecutionChannel
         execution_channel=ExecutionChannel(execution,token=execution_token,timeout_ns=config['relay_timeout_ns'],max_pending=config['max_pending'])
@@ -430,6 +432,7 @@ def main():
           + (f"on 127.0.0.1:{app_port}" if app else "off"), flush=True)
 
     def emit(out, payload):
+        if execution and localization_resets and out=="initialpose":execution.reset_ref=localization_resets.current
         node.send_output(out, pa.array(np.frombuffer(json.dumps(payload).encode(), np.uint8)))
         print(f"nav_command: {out} {json.dumps(payload)[:160]}", flush=True)
 

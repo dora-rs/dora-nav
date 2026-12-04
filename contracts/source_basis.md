@@ -169,3 +169,35 @@ historical odometry sample actually selected at that transform's timestamp,
 under `robot_at_transform.*`. It cannot substitute the newest odometry for
 this older input. No matching sample means execution-invalid trust, while the
 legacy diagnostic path retains its existing behavior.
+
+### Controller and gateway consumers
+
+`pure_pursuit` source mode uses `ExecutionPoseCache` with the same explicit policy
+and canonical `initialpose.reset_ref`. Each scoped tick takes one owned verified
+pose and one local monotonic decision time. Invalid geometry, frame, mirrors,
+reset, boot, mode, sequence or dependency age clears usable input. An unusable
+pose aborts the scoped goal with zero velocity; it cannot emit SUCCEEDED without
+a result. Successful `goal_status` carries `result` and private
+`arrival={execution,basis,completed_at}` from that same decision. Legacy unscoped
+control is unchanged; this does not add P3 planner/driver fences.
+
+The navcmd journal atomically records arrival with the accepted goal's exact
+execution context. Only source-enabled dispatch/lookup responses wrap the
+original snapshot as `{source_protocol:"nav-source/1",snapshot,arrival}`. Cancel
+retains the original snapshot. `read_state.reset_ref` is navcmd's current canonical
+reference. A new backend process never inherits the old in-memory journal.
+
+Gateway profile `source_validation` is optional and has exactly
+`{protocol:"nav-source/1",policy:{pose:{bindings,roles},localization:{bindings,roles}}}`.
+Describe must match the selected protocol in either direction. Both policy sets
+use branch-qualified roles from their respective producers. Their age deadlines
+and the existing global cap all apply. `read_verified_state` returns an owned
+immutable state/deadline pair; coordinator passes its minimum deadline to the
+existing supervisor and rechecks after I/O and before dispatch. Verified read
+failure never falls back to an unverified read.
+
+Historical lookup validates the saved basis over the completion interval, not
+against current localization/reset or query age. Provider does not cache dispatch
+records: persisted goal/epoch/deadline correlation remains coordinator's job.
+The Python private adapter validates the pinned common vectors; public Rust SDK
+models and task wire formats are unchanged.

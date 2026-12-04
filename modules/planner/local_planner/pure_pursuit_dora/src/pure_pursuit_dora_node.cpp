@@ -26,6 +26,7 @@ extern "C" {
 }
 
 #include "rpp_controller.h"
+#include "execution_pose.h"
 
 using namespace pure_pursuit;
 using nlohmann::json;
@@ -47,6 +48,9 @@ int main(int argc, char** argv) {
                                         std::to_string(p.max_curvature) + " 1/m"
                                   : std::string()) << std::endl;
   RppController ctl(p);
+  auto source_context=dora_nav::source::source_context_from_env();
+  std::optional<ExecutionPoseCache> source_pose;
+  if(source_context)source_pose.emplace(source_context->policy);
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[pure_pursuit] no dora context\n"; return 1; }
   const auto t0 = std::chrono::steady_clock::now();
@@ -69,7 +73,8 @@ int main(int argc, char** argv) {
     try {
       if (id == "tick" || id == "timer") {
         RppController::Output o;
-        if (pose) o = ctl.update(t, *pose, v_meas, pose_t);
+        if(source_pose&&!ctl.executionContext().empty())o=updateScoped(ctl,*source_pose,t,dora_nav::source::clock_ns(CLOCK_MONOTONIC));
+        else if (pose) o = ctl.update(t, *pose, v_meas, pose_t);
         json velocity={{"linear", {{"x", o.v}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", o.w}}}};
         if (!o.execution.empty()) velocity["execution"]=o.execution;
         send(ctx,"cmd_vel",velocity.dump());
@@ -82,7 +87,8 @@ int main(int argc, char** argv) {
         for (const auto& e : o.events) {
           json status={{"timestamp", wall()}, {"id", e.id}, {"state", e.state}, {"reason", e.reason}};
           if (!e.execution.empty()) status["execution"]=e.execution;
-          if(e.state=="SUCCEEDED" && !e.execution.empty() && !e.result.is_null() && !pose_source.is_null()) {
+          if(!e.arrival.is_null()){status["arrival"]=e.arrival;status["result"]=e.result;}
+          if(!source_pose && e.state=="SUCCEEDED" && !e.execution.empty() && !e.result.is_null() && !pose_source.is_null()) {
             auto result=e.result;
             result["final_pose"]["source_id"]=pose_source["source_id"];
             result["final_pose"]["source_timestamp"]=pose_source["source_timestamp"];
@@ -106,8 +112,10 @@ int main(int argc, char** argv) {
         nav_costmap::LaserScan s;
         if (nav_costmap::parseScan(reinterpret_cast<const uint8_t*>(data), len, s)) ctl.onScan(t, s);
       } else if (len > 0) {
-        const json j = json::parse(data, data + len);
-        if (id == "pose") {
+        const json j = source_pose?dora_nav::source::parse_json_strict(std::string_view(data,len)):json::parse(data, data + len);
+        if(id=="initialpose"&&source_pose){source_pose->onExecutionReset(dora_nav::source::parse_reset_ref(j.at("reset_ref")));}
+        else if (id == "pose") {
+          if(source_pose)source_pose->observe(j,dora_nav::source::clock_ns(CLOCK_MONOTONIC));
           const auto& q = j.at("pose").at("orientation");
           const double qx = q.at("x"), qy = q.at("y"), qz = q.at("z"), qw = q.at("w");
           pose = nav_costmap::Pose2D{j["pose"]["position"].at("x").get<double>(), j["pose"]["position"].at("y").get<double>(),
@@ -139,6 +147,7 @@ int main(int argc, char** argv) {
         }
       }
     } catch (const std::exception& e) {
+      if(source_pose&&(id=="pose"||id=="initialpose"))source_pose->invalidate("malformed_input");
       if (bad++ % 100 == 0) std::cerr << "[pure_pursuit] bad '" << id << "' message: " << e.what() << "\n";
     }
     free_dora_event(ev);
