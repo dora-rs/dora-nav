@@ -262,7 +262,7 @@ class ExecutionRelayV2:
                     self._prepared.add(a['attempt_id'])
                     self._emit('arm', arm)
                 return self._take()
-            if raw['phase'] == 'pending' and item['op'] != 'state': return self._take()
+            if raw['phase'] == 'pending' and item['op'] != 'state' and not (item['op']=='evidence' and not raw['ok'] and raw.get('error')=='STOP_PENDING'): return self._take()
             value = raw.get('value')
             if raw['ok'] and item['op'] in ('revoke','retire'):
                 value = checked('FenceAck', value)

@@ -264,3 +264,14 @@ def test_long_valid_attempt_id_still_produces_valid_negative_fence():
     fences=[v['params'] for port,v in out if port=='execution_control' and v['op']=='revoke']
     assert fences
     for value in fences:assert encode_message('FenceRequest',value)
+
+
+def test_evidence_pending_is_returned_without_waiting_for_rpc_timeout():
+    c,f=started()
+    outputs,_=c.receive(request('evidence',f),'client',11)
+    command=next(value for port,value in outputs if port=='execution_control')
+    reply=gate_reply(command,c,phase='pending',ok=False)
+    reply['error']='STOP_PENDING'
+    _,replies=c.on_gate_reply(reply,12)
+    assert replies and replies[0][1]['error']=='STOP_PENDING'
+    assert not c.pending

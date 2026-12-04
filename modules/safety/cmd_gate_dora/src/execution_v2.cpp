@@ -100,7 +100,11 @@ GateActions ExecutionGateV2::on_control(const J&r,uint64_t now){
    if(f==current_fence_){if(!current_ack_.is_null())reply(r,true,"final",current_ack_);else{auto&wait=fence_waiters_[id];if(wait.size()>=cfg_.at("max_records").get<size_t>())throw std::invalid_argument("waiter capacity");if(std::find(wait.begin(),wait.end(),r)==wait.end())wait.push_back(r);reply(r,true,"pending");}}
    else reply(r,false,"final",{{"binding",binding_},{"simulated",cfg_.at("simulated")},{"requested_operation_id",id},{"current_operation_id",current_fence_.at("operation_id")},{"current_fence_seq",std::to_string(fence_seq_)},{"ack_pending",current_ack_.is_null()}},"FENCE_SUPERSEDED");
   }else if(op=="evidence"){
-   if(current_ack_.is_null())reply(r,false,"pending",nullptr,"STOP_PENDING");else {auto proof=window_.evidence(p,now);reply(r,proof.has_value(),proof?"final":"pending",proof?*proof:J(),proof?"":"STOP_PENDING");}
+   auto context=checked("FenceContext",p);auto requested=context.at("ack").at("request");
+   if(!scope(requested))throw std::invalid_argument("evidence binding");
+   if(!current_fence_.is_null()&&requested!=current_fence_&&uint64(context.at("ack").at("fence_seq"))<fence_seq_)
+    reply(r,false,"final",{{"binding",binding_},{"simulated",cfg_.at("simulated")},{"requested_operation_id",requested.at("operation_id")},{"current_operation_id",current_fence_.at("operation_id")},{"current_fence_seq",std::to_string(fence_seq_)},{"ack_pending",current_ack_.is_null()}},"FENCE_SUPERSEDED");
+   else if(current_ack_.is_null())reply(r,false,"pending",nullptr,"STOP_PENDING");else {auto proof=window_.evidence(p,now);reply(r,proof.has_value(),proof?"final":"pending",proof?*proof:J(),proof?"":"STOP_PENDING");}
   }else if(op=="rearm"){
    if(p.size()!=2)throw std::invalid_argument("rearm shape");auto a=checked("RearmAttempt",p.at("attempt"));if(!scope(a))throw std::invalid_argument("attempt scope");std::string id=a.at("attempt_id");
    if(!remember("arm:"+id,p)){auto done=arm_results_.find(id);if(done!=arm_results_.end())reply(r,done->second.value("armed",false),"final",done->second);else if(!pending_.is_null()&&pending_==a)reply(r,true,"pending",state());else reply(r,false,"final",nullptr,"attempt_aborted");return take();}
