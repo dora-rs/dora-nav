@@ -295,3 +295,5 @@ ctest --test-dir <构建目录>                                  # 节点单元�
 - `test_golden_configs.py::test_rendered_lidar_json_has_no_comment`：生成的 `lidar.json` 没有 `_comment`。
 
 改了档案、模块描述或模块默认值以后，`test_golden_*` 会指出和以前 Tracer 配置的每一处差别。Tracer 的行为有意改变时，要同时改测试并写明原因。
+
+Execution /2 capability fields and complete static overlay validation are added with the P3 renderer milestone. Their schema reservation does not authorize old drivers. See [private execution contract](../contracts/execution_v2.md).

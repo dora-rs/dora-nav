@@ -21,3 +21,5 @@ apps/sim_gen/
 
 /build-sdk-dora/
 /build-source-provenance/
+
+/build-execution-v2/

@@ -4,7 +4,7 @@
 - 底盘契约规定 Dora Nav 怎么指挥车；
 - 本接口规定别人怎么指挥 Dora Nav。
 
-设计比较和决定见 `docs/superpowers/plans/2026-11-29-m3-nav-api-design.md`。**接口版本：`nav_api` 1.3**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。应答里的 `"v": 1` 是大版本，加可选的命令或字段只升小版本，`"v"` 不变。
+设计比较和决定见 `docs/superpowers/plans/2026-11-29-m3-nav-api-design.md`。**接口版本：`nav_api` 1.4**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。应答里的 `"v": 1` 是大版本，加可选的命令或字段只升小版本，`"v"` 不变。
 
 ## 传输
 
@@ -264,3 +264,7 @@ invalidates previous source evidence and refuses renewal. Recovery needs fresh
 post-discontinuity localization/chassis evidence and an authorized epoch reset.
 This is a software fault-injection-tested defense; deployment still requires
 no suspend during operation and separately verified driver watchdogs.
+
+## Opt-in execution /2
+
+See [execution_v2 contract](../contracts/execution_v2.md). Registration of the optional schema does not imply a driver implements its capabilities; profiles must explicitly select and validate /2. Legacy ports remain unchanged.

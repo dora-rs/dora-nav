@@ -10,7 +10,7 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 
 ## 版本
 
-**接口版本：`chassis_contract` 1.2**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。1.0 是原来的 v1；1.1 加了 `state` 里可选的 `rc`（2026-11-29）。小版本只加可选项，所以底盘驱动在驱动描述里只声明它守的**大版本**：`chassis_contract_version: 1`（`robots/_drivers/<驱动>.yaml`，只有底盘驱动有这个字段）。没写的按 v1 读（这个字段出现以前写的驱动描述），L0 的 `static.chassis_contract` 会提示补上；写了不认识的版本，档案加载就报错（L0 `static.profile` FAIL）。运动学和限值仍然只来自机器人档案（`kinematics`），里程计能力看驱动描述的 `node.outputs` 有没有 `odom`。约定改到不兼容时才升大版本，生成器和一致性工具同时认新版本；车型包在清单里写它需要的范围（例如用了 `rc` 的包写 `chassis_contract: ">=1.1,<2"`，`docs/INTEGRATION.md` 第 9 节）。
+**接口版本：`chassis_contract` 1.3**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。1.0 是原来的 v1；1.1 加了 `state` 里可选的 `rc`（2026-11-29）。小版本只加可选项，所以底盘驱动在驱动描述里只声明它守的**大版本**：`chassis_contract_version: 1`（`robots/_drivers/<驱动>.yaml`，只有底盘驱动有这个字段）。没写的按 v1 读（这个字段出现以前写的驱动描述），L0 的 `static.chassis_contract` 会提示补上；写了不认识的版本，档案加载就报错（L0 `static.profile` FAIL）。运动学和限值仍然只来自机器人档案（`kinematics`），里程计能力看驱动描述的 `node.outputs` 有没有 `odom`。约定改到不兼容时才升大版本，生成器和一致性工具同时认新版本；车型包在清单里写它需要的范围（例如用了 `rc` 的包写 `chassis_contract: ">=1.1,<2"`，`docs/INTEGRATION.md` 第 9 节）。
 
 ## 输入
 
@@ -130,3 +130,7 @@ The gate computes the stationary window from successive source samples, rejectin
 stale feedback or gaps, and returns separate start/end source times. Simulation
 feedback must identify its simulated origin. Hardware limits and driver watchdog
 behavior need separate acceptance tests; the optional fields assert no certification.
+
+## Opt-in execution /2
+
+See [execution_v2 contract](../contracts/execution_v2.md). Registration of the optional schema does not imply a driver implements its capabilities; profiles must explicitly select and validate /2. Legacy ports remain unchanged.

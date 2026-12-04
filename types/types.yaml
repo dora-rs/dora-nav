@@ -258,3 +258,27 @@ types:
     frame: declared by sample
     doc: contracts/source_basis.md
     summary: "Measured IMU rad/s with boot-bound SourceTime and explicit validity; no legacy stamp reader."
+  - name: source.binding/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Opt-in execution protocol; boot-monotonic u64 nanoseconds, explicitly bound instances. Not a hardware approval."
+  - name: chassis.execution_state/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Opt-in execution protocol; boot-monotonic u64 nanoseconds, explicitly bound instances. Not a hardware approval."
+  - name: chassis.execution_command/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Opt-in execution protocol; boot-monotonic u64 nanoseconds, explicitly bound instances. Not a hardware approval."
+  - name: chassis.execution_arm/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Opt-in execution protocol; boot-monotonic u64 nanoseconds, explicitly bound instances. Not a hardware approval."

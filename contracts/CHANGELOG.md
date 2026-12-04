@@ -1,5 +1,9 @@
 # 接口版本变更记录
 
+## 2026-12-03 opt-in execution /2 — `chassis_contract` 1.3, `nav_api` 1.4, `port_types` 1.3
+
+Adds optional private execution /2 wire schemas, source startup binding and explicit chassis execution port types. Existing /1 fields and default ports retain their meaning. This commits codec contracts first; runtime capability advertisement is withheld until the provider/driver integration is complete. Driver-description fields remain at 1.1 until their renderer implementation.
+
 ## 2026-12-02 SDK arrival evidence — `nav_api` 1.3
 
 Adds optional goal-bound arrival `result` to execution snapshots and RPP goal status.
