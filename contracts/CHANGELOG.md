@@ -116,3 +116,9 @@ semantics change; legacy local diagnostics remain available.
   required only when enabling SDK execution.
 - `port_types` 1.1: nav.execution_control/v1 and nav.execution_reply/v1 with protected
   directions. No AIEP interoperability or physical-stop acceptance claim.
+
+## 2026-12-03 source provenance
+
+- `port_types` 1.2: cloud.execution/v1 and sensor.execution_imu/v1; optional basis/source_id/source_timestamp/valid/simulated on existing JSON outputs, no JSON port rename.
+- `sensor_formats` 1.1: SOURCE_CLOUD 1.0 envelope; raw format enumeration unchanged.
+- nav-source/1 is an opt-in internal observation contract; no change to chassis or execution authorization.

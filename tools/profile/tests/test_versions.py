@@ -12,9 +12,9 @@ from profile_lib.versions import Version, parse_range, parse_version, satisfied
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 # R1's 1.0 baseline, then nav modules C4 (contracts/CHANGELOG.md "1.1"): robot_profile, driver_description and
 # package_manifest one minor up, module_description and port_types new
-PLAN = {"robot_profile": "1.1", "driver_description": "1.1", "chassis_contract": "1.2", "sensor_formats": "1.0",
+PLAN = {"robot_profile": "1.1", "driver_description": "1.1", "chassis_contract": "1.2", "sensor_formats": "1.1",
         "nav_api": "1.3", "package_manifest": "1.1", "bridge_json": "1.0", "module_description": "1.0",
-        "port_types": "1.1", "dviz_protocol": "1.0"}
+        "port_types": "1.2", "dviz_protocol": "1.0"}
 
 
 @pytest.fixture(scope="module")
@@ -51,7 +51,7 @@ def test_documents_state_the_same_versions(v):
 
 def test_sensor_formats_document_and_code_agree(v):
     formats = v["interfaces"]["sensor_formats"]["formats"]
-    assert set(formats) == set(schema.POINT_FORMATS) | {"IMU_JSON"}
+    assert set(formats) == set(schema.POINT_FORMATS) | {"IMU_JSON", "SOURCE_CLOUD"}
     text = open(os.path.join(REPO, "contracts", "sensor_formats.md")).read()
     for name, ver in formats.items():
         assert re.search(r"^## `%s` %s" % (name, re.escape(str(ver))), text, re.M), name

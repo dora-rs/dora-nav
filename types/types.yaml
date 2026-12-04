@@ -241,3 +241,20 @@ types:
     frame: null
     doc: docs/NAV_API.md
     summary: "Gate acknowledgement and current execution state; a fence is not physical stop evidence."
+
+  - name: cloud.execution/v1
+    encoding: binary
+    clock: none
+    frame: declared by envelope
+    doc: contracts/source_basis.md
+    summary: "DNAVSRC1 envelope, boot-bound SourceTime via nav-source/1 validator; no legacy stamp reader."
+    layout:
+      - {name: magic0, type: u32}
+      - {name: magic1, type: u32}
+      - {name: meta_len, type: u32}
+  - name: sensor.execution_imu/v1
+    encoding: json
+    clock: none
+    frame: declared by sample
+    doc: contracts/source_basis.md
+    summary: "Measured IMU rad/s with boot-bound SourceTime and explicit validity; no legacy stamp reader."
