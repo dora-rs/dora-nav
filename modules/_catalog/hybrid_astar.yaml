@@ -38,3 +38,10 @@ config:
       - footprint_stop_zone: {key: [start_escape_footprint]}
       - min_turning_radius: {key: [minimum_turning_radius]}
       - allow_reverse: {key: [allow_reverse]}
+
+# Optional /2 overlay declaration; legacy node block remains unchanged.
+execution:
+  protocol: nav-source/1
+  nodes: []
+  inputs: {}
+  outputs: {}

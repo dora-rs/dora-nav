@@ -2,7 +2,7 @@
 
 本文是 Dora Nav 模块机制的总览，版本 **v1**，日期 2026-11-29。设计依据：`docs/superpowers/specs/2026-11-29-nav-modules-design.md`。
 
-**接口版本：`module_description` 1.0（模块描述，"模块描述"一节）、`port_types` 1.3（端口类型注册表 `types/types.yaml`，"端口命名"一节）**（`contracts/versions.yaml`；规则见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。每个端口类型自己的版本写在名字里（`/vN`）；`port_types` 的版本管注册表本身：条目格式和核心有哪些类型。包里有模块描述、或者用了核心的端口类型时，在清单的 `requires` 里写 `module_description: ">=1.0,<2"`、`port_types: ">=1.0,<2"`（`docs/INTEGRATION.md` 第 9 节）。
+**接口版本：`module_description` 1.1（模块描述，"模块描述"一节）、`port_types` 1.4（端口类型注册表 `types/types.yaml`，"端口命名"一节）**（`contracts/versions.yaml`；规则见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。每个端口类型自己的版本写在名字里（`/vN`）；`port_types` 的版本管注册表本身：条目格式和核心有哪些类型。包里有模块描述、或者用了核心的端口类型时，在清单的 `requires` 里写 `module_description: ">=1.0,<2"`、`port_types: ">=1.0,<2"`（`docs/INTEGRATION.md` 第 9 节）。
 
 核心是一个装配导航模块的运行时：核心管导航任务、模块之间的接线、控制权和安全；定位、障碍物、路径来源、跟踪器、传感器都是模块。每类模块实现一份契约，由机器人档案选择，由渲染器按描述接线。加一个新模块，是写一份描述、在档案里选它：数据流和每个节点的配置都由渲染器按描述装配，没有核心模板可改。模块可以放在核心里，也可以放在树外的包里，和底盘包一样（可以同时用几个包，见 `docs/INTEGRATION.md` 第 9 节）。
 
@@ -138,6 +138,7 @@
 | `nodes` | 是 | 节点块，键和数据流里的节点块一样：`id`、`path`、`restart_policy`、`restart_delay`、`max_restart_delay`、`args`、`env`、`inputs`、`outputs`。输入有三种写法：节点之间的连线写 `<节点>/<输出>`，或 `{source: <节点>/<输出>, queue_size?, when?}`；外部输入写成 `{port: <角色端口或传感器槽位>, accepts: [具体类型…], queue_size?, optional?, flows?, when?}`（`optional: true` 的端口没有生产者时这个输入不连；`flows` 限定在哪些流程里连）。带条件的输出写成 `{name: <输出>, when: …}` |
 | `config` | 否 | 每个调参名字一项：`node`（描述里的节点 id）、`gen`（写进 `gen/` 的文件名）、`default`（中性默认配置，相对提供它的根）、`from_profile`（`配置里的路径: 档案字段`）、`required_params`（传感器实例的 `params` 必须有的键）、`extra_defaults`（带条件的额外默认值，"运动学条件"一节），再加 `derive`（引用核心有名字的派生函数，见"派生函数"一节）。`default` 和 `build` 二选一：整个文件由核心生成的配置写 `build: <名字>`（现有：`cloud_to_scan`，见 `derive.py` 的 `BUILDS`），不带参数 |
 | `double` / `replay` | 按角色 | 一致性测试用的替身或回放数据 |
+| `execution` | 否 | 可选执行协议能力、节点与具名端口声明；只在显式 execution overlay 中使用，见文末说明 |
 | `fixed` | 否 | `true` / `false`；只有核心的骨干模块（`spine.*`）写 `fixed: true`，包里的模块不能写 |
 | `sim` | 否 | 在 L2 里能不能跑：`{slots: [lidar2d], odom: true}`；没有这一项就用 `sim_truth` |
 
@@ -375,3 +376,10 @@ L0 对模块的新增检查（编号用于报告）：
 ## Opt-in execution /2
 
 See [execution_v2 contract](../contracts/execution_v2.md). Registration of the optional schema does not imply a driver implements its capabilities; profiles must explicitly select and validate /2. Legacy ports remain unchanged.
+
+
+### Optional execution /2 overlay
+
+The optional descriptor field `execution` declares `protocol`, `nodes` (module-owned implemented nodes), `inputs`/`outputs` (concrete registered types), and chassis `capabilities` plus `feedback_roles`. It does not change the legacy `node`/`nodes` blocks. The render_execution_configs function requires the complete static selection for /2. The returned `files` mapping can be written by `write_configs`; the wire_execution_ports function applies source startup, canonical reset and private typed edges. No renderer operation launches a graph.
+
+Every process UUID and boot identity comes from the activated runtime roster. Explicit source templates, measured roles, limits, task/health budgets and rearm margins are mandatory. The initial /2 overlay accepts simulation only; physical confirmation and latency evidence remain unverified. The external robot package owns protocol/driver behavior. Legacy /1 configurations retain their separate software semantics.

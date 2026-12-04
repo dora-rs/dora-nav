@@ -83,7 +83,7 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:@+-]*")  # a bringup.env word: 
 SOURCE_RE = re.compile(r"dora/timer/(millis|secs)/[0-9]+|[A-Za-z_][A-Za-z0-9_-]*/[A-Za-z_][A-Za-z0-9_-]*")
 PLACEHOLDER_RE = re.compile(r"@[A-Z_][A-Z0-9_]*@")
 
-DRIVER_KEYS = ("name", "kind", "implemented", "config", "node", "bringup_link_param",
+DRIVER_KEYS = ("execution", "name", "kind", "implemented", "config", "node", "bringup_link_param",
                "double",   # double: conformance kit only (tools/conformance/conflib/kit.py), ignored here
                "point_format",   # lidar drivers: their pointcloud wire format (render_configs: hdl input_format)
                "chassis_contract_version",   # chassis drivers: the docs/CHASSIS_CONTRACT.md version they keep
@@ -140,6 +140,9 @@ def _driver(kind, robot, repo):
     if d["kind"] != kind:
         raise ProfileError("%s: %s: driver %s is a %s driver, not %s"
                            % (_robot_file(robot), field, name, d["kind"], kind))
+    if "execution" in d:
+        from .execution_v2 import declaration
+        declaration(d["execution"],chassis=kind=="chassis")
     chassis_contract_version(d, dfile)
     return d, dfile
 

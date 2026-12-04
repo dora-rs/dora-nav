@@ -19,3 +19,12 @@ node:                             # the dataflow node block; its id is @LIDAR@ i
   env:
     POINT_CLOUD_FORMAT: XYZITRR
   outputs: [pointcloud]
+
+# Optional /2 overlay declaration; legacy node block remains unchanged.
+execution:
+  protocol: nav-source/1
+  inputs:
+    source_control: source.binding/v1
+  outputs:
+    source_reply: source.binding/v1
+    pointcloud_execution: cloud.execution/v1

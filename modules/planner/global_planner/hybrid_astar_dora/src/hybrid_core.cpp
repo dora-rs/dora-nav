@@ -62,8 +62,10 @@ bool HybridCore::onGoal(double, const std::string& id, double x, double y, std::
   return true;
 }
 
-void HybridCore::onReplan(double, const std::string& goal_id, int seq) {
-  if (active_ && planned_ && goal_id == goal_id_) replan_seq_ = seq;
+bool HybridCore::onReplan(double, const std::string& goal_id, int seq, const nlohmann::json& execution) {
+  if (!active_ || !planned_ || goal_id != goal_id_ || execution != execution_ || seq < 0) return false;
+  replan_seq_ = seq;
+  return true;
 }
 
 bool HybridCore::onCancel(double, const std::string& goal_id, const nlohmann::json& execution) {

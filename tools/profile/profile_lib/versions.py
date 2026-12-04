@@ -246,6 +246,10 @@ def field_tables():
     dd.append("kind: " + ",".join(schema.DRIVER_KINDS))
     dd.append("odom_type: " + ",".join(schema.ODOM_TYPES))
     dd.append("chassis_contract_version: " + ",".join(map(str, render_dataflow.CHASSIS_CONTRACT_VERSIONS)))
+    from .execution_v2 import EXECUTION_DECL_KEYS,CAPABILITIES,ROLES as EXECUTION_ROLES
+    dd.append("execution: "+",".join(EXECUTION_DECL_KEYS))
+    dd.append("execution capabilities: "+",".join(sorted(CAPABILITIES)))
+    dd.append("execution feedback roles: "+",".join(sorted(EXECUTION_ROLES)))
     tables["driver_description"] = dd
     tables["sensor_formats"] = ["point_format: " + ",".join(schema.POINT_FORMATS),
                                 "super_lio: " + ",".join(schema.SUPER_LIO_POINT_FORMATS)]

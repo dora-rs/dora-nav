@@ -282,3 +282,24 @@ types:
     frame: null
     doc: contracts/execution_v2.md
     summary: "Opt-in execution protocol; boot-monotonic u64 nanoseconds, explicitly bound instances. Not a hardware approval."
+
+  - name: nav.execution_control/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Explicit instance-bound execution v2 control/status; not interchangeable with legacy v1."
+
+  - name: nav.execution_reply/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Explicit instance-bound execution v2 control/status; not interchangeable with legacy v1."
+
+  - name: gate.execution_state/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Explicit instance-bound execution v2 control/status; not interchangeable with legacy v1."

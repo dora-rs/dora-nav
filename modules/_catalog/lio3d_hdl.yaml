@@ -110,3 +110,18 @@ config:
     node: loc_trust
     gen: loc_trust.json
     default: modules/localization/loc_trust_dora/config/loc_trust_default.json
+
+# Optional /2 overlay declaration; legacy node block remains unchanged.
+execution:
+  protocol: nav-source/1
+  nodes:
+  - super_lio
+  - hdl
+  - pose_fuser
+  - loc_refine
+  - loc_trust
+  inputs:
+    source_control: source.binding/v1
+  outputs:
+    source_reply: source.binding/v1
+    cloud_body_execution: cloud.execution/v1

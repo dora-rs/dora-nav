@@ -460,13 +460,16 @@ def write_configs(files, out_dir):
         os.replace(tmp, path)
 
 
-def render_execution_configs(profile):
+def render_execution_configs(profile, *, robot=None, drivers=None, modules=None):
     """Opt-in execution overlay; no vehicle default thresholds are synthesized.
 
     The package/harness applies these explicit configs to the ordinary spine
     nodes and still runs check_safety on the final graph. This does not change
     render_configs() for historical robot profiles.
     """
+    if profile.get('protocol')=='nav-exec/2':
+        from .execution_v2 import render
+        return render(profile,robot=robot,drivers=drivers,modules=modules)
     import math
     import re
     p=copy.deepcopy(profile)

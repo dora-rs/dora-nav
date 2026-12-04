@@ -2,7 +2,7 @@
 
 DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写一处，一个场地的地图只写一处，生成器 `tools/profile/render.py` 由它们生成数据流、每个节点的配置、可视化桥的配置和开机参数。节点照旧读自己的配置文件；共用的导航模块、开机脚本和 Studio 都不按车改。
 
-**接口版本：`robot_profile` 1.1（档案和场地）、`driver_description` 1.1（驱动描述）、`bridge_json` 1.0（生成的 `bridge.json`）**（`contracts/versions.yaml`；什么时候升小版本、大版本，见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。车型包在清单里声明它需要的范围（`docs/INTEGRATION.md` 第 9 节）。
+**接口版本：`robot_profile` 1.1（档案和场地）、`driver_description` 1.2（驱动描述）、`bridge_json` 1.0（生成的 `bridge.json`）**（`contracts/versions.yaml`；什么时候升小版本、大版本，见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。车型包在清单里声明它需要的范围（`docs/INTEGRATION.md` 第 9 节）。
 
 接入一台新车的完整步骤和两个真车例子：`docs/INTEGRATION.md`。底盘节点要守的接口：`docs/CHASSIS_CONTRACT.md`。（设计过程的记录在 `docs/superpowers/specs/2026-11-24-robot-profile-design.md`，字段和行为以本文为准。）
 
@@ -297,3 +297,10 @@ ctest --test-dir <构建目录>                                  # 节点单元�
 改了档案、模块描述或模块默认值以后，`test_golden_*` 会指出和以前 Tracer 配置的每一处差别。Tracer 的行为有意改变时，要同时改测试并写明原因。
 
 Execution /2 capability fields and complete static overlay validation are added with the P3 renderer milestone. Their schema reservation does not authorize old drivers. See [private execution contract](../contracts/execution_v2.md).
+
+
+### Optional execution /2 overlay
+
+The optional descriptor field `execution` declares `protocol`, `nodes` (module-owned implemented nodes), `inputs`/`outputs` (concrete registered types), and chassis `capabilities` plus `feedback_roles`. It does not change the legacy `node`/`nodes` blocks. The render_execution_configs function requires the complete static selection for /2. The returned `files` mapping can be written by `write_configs`; the wire_execution_ports function applies source startup, canonical reset and private typed edges. No renderer operation launches a graph.
+
+Every process UUID and boot identity comes from the activated runtime roster. Explicit source templates, measured roles, limits, task/health budgets and rearm margins are mandatory. The initial /2 overlay accepts simulation only; physical confirmation and latency evidence remain unverified. The external robot package owns protocol/driver behavior. Legacy /1 configurations retain their separate software semantics.

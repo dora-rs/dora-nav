@@ -29,3 +29,18 @@ config:
       - kinematics: {key: [max_vx], from: max_linear}
       - kinematics: {key: [max_wz], from: max_angular}
       - reverse_cap: {key: [min_vx]}
+
+# Optional /2 overlay declaration; legacy node block remains unchanged.
+execution:
+  protocol: nav-exec/2
+  nodes:
+  - cmd_gate
+  inputs:
+    source_control: source.binding/v1
+    chassis: chassis.execution_state/v2
+    execution_control: nav.execution_control/v2
+  outputs:
+    source_reply: source.binding/v1
+    cmd_vel: chassis.execution_command/v2
+    state: gate.execution_state/v2
+    execution_reply: nav.execution_reply/v2

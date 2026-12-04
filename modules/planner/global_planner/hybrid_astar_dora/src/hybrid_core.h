@@ -44,7 +44,7 @@ class HybridCore {
   bool onCancel(double t, const std::string& goal_id = "", const nlohmann::json& execution = {});
   void onGoalEnded(double t, const std::string& id, const nlohmann::json& execution = {});
   void onPose(double t, const nav_costmap::Pose2D& pose);
-  void onReplan(double t, const std::string& goal_id, int seq);
+  bool onReplan(double t, const std::string& goal_id, int seq, const nlohmann::json& execution = {});
   std::optional<std::string> tick(double t);
   // The last tick that planned (not a re-send): its time around planner.plan() (steady_clock, both attempts of a
   // recovery) and the iterations of the plan sent. lastTickPlanned() is false when the last tick did not plan.

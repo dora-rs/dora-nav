@@ -80,8 +80,9 @@ int main(int argc, char** argv) {
         if (!o.execution.empty()) velocity["execution"]=o.execution;
         send(ctx,"cmd_vel",velocity.dump());
         if (o.replan) {
-          send(ctx, "replan", json{{"timestamp", wall()}, {"goal_id", o.replan->goal_id}, {"seq", o.replan->seq},
-                                   {"reason", o.replan->reason}}.dump());
+          json replan={{"timestamp", wall()}, {"goal_id", o.replan->goal_id}, {"seq", o.replan->seq}, {"reason", o.replan->reason}};
+          if(!o.execution.empty())replan["execution"]=o.execution;
+          send(ctx, "replan", replan.dump());
           std::cout << "[pure_pursuit] replan " << o.replan->seq << " (" << o.replan->reason << ") for goal "
                     << o.replan->goal_id << std::endl;
         }
