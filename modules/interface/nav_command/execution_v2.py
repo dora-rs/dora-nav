@@ -49,6 +49,7 @@ class ExecutionRelayV2:
         self._last_now = None
         self._last_tick = None
         self._last_gate_seen = None
+        self._gate_probe = None
         self._health_sequence = 0
         self._health_until = 0
         self._outputs = []
@@ -155,6 +156,8 @@ class ExecutionRelayV2:
         try:
             if not self.registry.ready: return self._take()
             if self.binding is None: self._start(now_ns)
+            elif self.ready and self._gate_probe is None and now_ns-self._last_gate_seen>=max(1,self.config['gate_state_timeout_ns']//3):
+                probe=self._control('state',{});self._gate_probe=(probe['id'],now_ns)
             elif self._startup and now_ns-self._startup_last_emit >= max(1,self.config['startup_timeout_ns']//4):
                 self._emit('arm' if self._startup in ('discover','driver_bind') else 'execution_control', self._startup_request)
                 self._startup_last_emit = now_ns
@@ -226,7 +229,7 @@ class ExecutionRelayV2:
         if not self._advance(now_ns) or self.binding is None:return self._take()
         try:
             self._observe_gate(state)
-            self._last_gate_seen=now_ns
+            # Unsolicited/queued state is never a liveness renewal.
             if not state['armed'] and state.get('reason')!='pending_driver_arm':
                 for item in list(self.pending.values()):
                     if item['op']=='rearm' and uint64(state['control_epoch'])>=uint64(item['params']['attempt']['new_epoch']):
@@ -239,6 +242,14 @@ class ExecutionRelayV2:
         if not self._advance(now_ns): return self._take()
         if not isinstance(raw, dict): return self._take()
         gid = raw.get('id')
+        if self._gate_probe is not None and gid==self._gate_probe[0]:
+            issued=self._gate_probe[1];self._gate_probe=None
+            try:
+                if raw.get('ok') is not True or raw.get('phase')!='final' or not issued<=now_ns<issued+self.config['gate_state_timeout_ns']:raise ValueError('probe deadline')
+                self._observe_gate(raw['state'])
+                self._last_gate_seen=max(self._last_gate_seen or 0,issued)
+            except (ValueError,KeyError,TypeError):self._abort('invalid_gate_probe')
+            return self._take()
         startup = self._startup in ('gate_bind','initial_revoke') and gid == self._startup_request['id']
         item = self.pending.get(gid)
         if not startup and item is None: return self._take()
@@ -248,7 +259,6 @@ class ExecutionRelayV2:
             self._observe_gate(raw['state'])
             if startup:
                 if raw['phase'] == 'pending':
-                    self._last_gate_seen=now_ns
                     return self._take()
                 if raw['phase'] != 'final' or not raw['ok']: raise ValueError('startup rejected')
                 if self._startup == 'gate_bind':
@@ -265,7 +275,7 @@ class ExecutionRelayV2:
                     self._initial_fence = ack
                     self._startup = None
                     self.ready = True
-                self._last_gate_seen=now_ns
+                    self._last_gate_seen=now_ns
                 return self._take()
             if raw['phase'] == 'prepare':
                 if item['op'] != 'rearm' or not raw['ok']: raise ValueError('unexpected prepare')
@@ -278,10 +288,8 @@ class ExecutionRelayV2:
                 if a['attempt_id'] not in self._prepared:
                     self._prepared.add(a['attempt_id'])
                     self._emit('arm', arm)
-                self._last_gate_seen=now_ns
                 return self._take()
             if raw['phase'] == 'pending' and item['op'] != 'state' and not (item['op']=='evidence' and not raw['ok'] and raw.get('error')=='STOP_PENDING'):
-                self._last_gate_seen=now_ns
                 return self._take()
             value = raw.get('value')
             if raw['ok'] and item['op'] in ('revoke','retire'):
@@ -297,7 +305,6 @@ class ExecutionRelayV2:
                 value=dict(attempt_id=item['params']['attempt_id'],recorded=deepcopy(value),current=deepcopy(raw['state']),pending=raw['phase']=='pending')
             self._reply(item['peer'], item['rid'], raw['ok'], value, raw.get('error'))
             del self.pending[gid]
-            self._last_gate_seen=now_ns
         except (ValueError, KeyError, TypeError, OverflowError):
             if startup: self._abort('invalid_gate_startup')
             elif item:

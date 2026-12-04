@@ -19,9 +19,25 @@ def events_at(root):
 
 
 def normalized_event(event,fixture):
-    if event.get('kind')=='send' and event.get('permit',{}).get('kind')=='motion':
-        m=event['permit']['message']
-        yield dict(kind='motion_send',at_ns=event['at_ns'],nonzero=m.get('vx',0)!=0 or m.get('wz',0)!=0,valid_until_ns=m['valid_until_ns'],hard_deadline_ns=m['hard_deadline_ns'])
+    if event.get('kind')=='send' and event.get('can_id')==0x111:
+        import struct
+        raw=bytes.fromhex(event['data_hex'])
+        if len(raw)!=8:raise ValueError('actuator frame length')
+        v,w,lateral,steer=struct.unpack('>hhhh',raw);nonzero=any((v,w,lateral))
+        permit=event['permit'];m=permit.get('message') or {}
+        if nonzero and permit['kind']!='motion':
+            yield dict(kind='trace_incomplete',reason='nonzero bytes without motion permit');return
+        out=dict(kind='motion_send',at_ns=event['at_ns'],nonzero=nonzero,vx=v/1000.,steer=steer/1000.,data_hex=event['data_hex'])
+        if permit['kind']=='motion':out.update({k:m[k] for k in ('valid_until_ns','hard_deadline_ns','task_id','backend_goal_id','control_epoch','fence_seq')})
+        yield out
+    elif event.get('kind')=='receive' and event.get('node')=='astar_planner' and event.get('port')=='replan':
+        context=event.get('message_execution') or {}
+        yield dict(kind='replan',reason=event.get('message_reason'),task_id=context.get('task_id'),backend_goal_id=context.get('backend_goal_id'),at_ns=event['at_ns'])
+    elif event.get('port')=='goal_status' and event.get('payload',{}).get('state')=='SUCCEEDED':
+        p=event['payload'];context=p.get('execution',{});basis=p.get('arrival',{}).get('basis',{})
+        yield dict(kind='arrival',task_id=context.get('task_id'),reset_ref=basis.get('reset_ref'),at_ns=event['at_ns'])
+    elif event.get('kind')=='receive' and event.get('port')=='pose' and event.get('node') in ('astar_planner','pure_pursuit'):
+        yield dict(event,kind='pose_received')
     elif event.get('kind')=='verified_stop':
         w=event['window'];f=w['fence'];e=w['evidence']
         def lo(t):return int(t['value_ns'])-int(t['uncertainty_ns'])
@@ -30,7 +46,7 @@ def normalized_event(event,fixture):
         for role,r in roles.items():
             policy=fixture['feedback'][role]
             yield dict(kind='stop_window',ack_ns=f['ack']['ack_at_ns'],receipt_ns=f['receipt_ns'],first_lower_ns=lo(r['first_timestamp']),first_upper_ns=hi(e['sampled_at']),last_lower_ns=lo(e['confirmed_at']),max_gap_ns=r['max_gap_ns'],gap_limit_ns=policy['max_gap_ns'],required_window_ns=fixture['budgets_ns']['stop_window'],contiguous=int(r['last_seq'])>int(r['first_seq']))
-    elif event.get('kind') in ('runtime_started','host_load','lifecycle_verified','fault','trace_incomplete','cleanup'):yield event
+    elif event.get('kind') in ('runtime_started','host_load','lifecycle_verified','fault','trace_incomplete','cleanup','fault_interval','intentional_scan_drop','plant_disturbance','derived_cloud_burst','consumer_pause'):yield event
 
 
 def collect_evidence(root,fixture):

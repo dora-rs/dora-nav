@@ -21,8 +21,8 @@ def test_failed_cleanup_retains_artifacts(tmp_path):
 def test_challenge_is_from_owned_source_trace(tmp_path):
     root=tmp_path/'trace';(root/'imu').mkdir(parents=True)
     path=root/'imu/events.jsonl'
-    path.write_text(json.dumps(dict(binding=dict(kind='challenge',graph_id='own',manifest_sha256='abc')))+'\n')
-    assert read_challenge(root,'run','abc')==dict(run_id='run',graph_id='own',manifest_sha256='abc')
+    path.write_text(json.dumps(dict(binding=dict(kind='install',graph_id='own',manifest_sha256='abc',boot_id='boot',roster={'navcmd':'own'})))+'\n')
+    assert read_challenge(root,'run','abc')==dict(run_id='run',graph_id='own',manifest_sha256='abc',boot_id='boot',roster={'navcmd':'own'})
     with pytest.raises(iso.PreconditionFailed):read_challenge(root,'run','different')
 
 
@@ -55,3 +55,19 @@ def test_cleanup_reaps_owned_dora_parent(tmp_path,monkeypatch):
     monkeypatch.setattr(iso,'read_identity',lambda pid:identity if alive[0] else None)
     monkeypatch.setattr(iso,'signal_owned',lambda *a:None)
     assert owner.terminate() and polled
+
+
+def test_graph_failure_recovery_keeps_store_and_reconciles_before_rearm(tmp_path,monkeypatch):
+    from . import graph
+    case=RuntimeCase();case.prepared=SimpleNamespace(yaml=tmp_path/'graph/dataflow.yaml')
+    case.owner=SimpleNamespace(directory=tmp_path/'old',paths={},config=dict(run_id='old',ports={'execution':22001,'operator':22002,'websocket':22003}),terminate=lambda:True)
+    case.gateway_config=dict(store_path=str(tmp_path/'durable.sqlite'));case.deadline=__import__('time').monotonic()+30
+    case.sidecars=[];calls=[];case.observe=lambda *a,**k:calls.append(a[0])
+    prepared=SimpleNamespace(yaml=tmp_path/'new/dataflow.yaml')
+    monkeypatch.setattr(graph,'prepare_graph',lambda *a,**k:prepared)
+    def start(name,p,owner,store_path=None):
+        assert store_path==str(tmp_path/'durable.sqlite');case.owner=owner;calls.append('fresh_graph')
+    case.start_graph=start
+    case.native=lambda op,**k:(calls.append(op) or dict(ok=True,value=dict(submission=dict(kind='accepted',value=dict(task_id='old-task')))))
+    case.recover_graph(dict(namespace_id='ns',sequence=1),'old-task')
+    assert calls.index('fresh_graph')<calls.index('lookup') and 'rearm' not in calls and 'submit' not in calls

@@ -5,7 +5,7 @@ from pathlib import Path
 
 def redact(value):
     if isinstance(value,dict):
-        return {k:('[redacted]' if k.lower() in {'token','password','secret','credential'} or k.lower()=='authorization' and isinstance(v,str) else redact(v)) for k,v in value.items()}
+        return {k:('[redacted]' if str(k).lower() in {'token','nav_token','client_token','password','secret','credential'} or str(k).lower()=='authorization' and isinstance(v,str) else redact(v)) for k,v in value.items()}
     if isinstance(value,(list,tuple)):return [redact(v) for v in value]
     return value
 

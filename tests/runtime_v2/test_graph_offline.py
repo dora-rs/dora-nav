@@ -58,3 +58,14 @@ def test_real_routes_use_hunter_geometry(graph):
 def test_rendered_configs_cannot_change_after_validation(graph):
     (graph.yaml.parent/'gen/cmd_gate.json').write_text('{}')
     with pytest.raises(ValueError,match='config'):validate_graph(graph)
+
+
+@pytest.mark.parametrize('change',['extra','replace','missing'])
+def test_launch_allowlist_rejects_even_rehashed_graph(graph,change):
+    from .isolation import sha256
+    flow=yaml.safe_load(graph.yaml.read_text())
+    if change=='extra':flow['nodes'].append(dict(id='unapproved',path='/usr/bin/python3',args='hardware.py',inputs={},outputs=[],restart_policy='never'))
+    elif change=='replace':flow['nodes'][0]['path']='/usr/bin/python3';flow['nodes'][0]['args']='hardware.py'
+    else:graph.manifest['binaries'].clear()
+    graph.yaml.write_text(yaml.safe_dump(flow));graph.manifest['yaml_sha256']=sha256(graph.yaml)
+    with pytest.raises(ValueError,match='launch'):validate_graph(graph)

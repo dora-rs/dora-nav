@@ -108,6 +108,7 @@ def prepare_graph(directory,paths,scenario):
     site=load_site(n/'sites/sim_box_3p2x4p6/site.yaml');base=render_configs(robot,site,{},layout)
     selection=catalog_plan(robot,layout,'nav');ports=selection.ports()
     flow=yaml.safe_load(assemble_dataflow(robot,site,layout));nodes=[x for x in flow['nodes'] if x['id'] not in ('cloud_to_scan','nav_logger','nav_api_zenoh')]
+    if len(nodes)!=len(BINARIES)+len(DOUBLES)+2 or {x['id'] for x in nodes}!=set(BINARIES)|DOUBLES|{'navcmd','chassis'}:raise ValueError('launch node allowlist')
     roles={x['id']:'sensor' for x in nodes};roles.update(navcmd='spine.navcmd',cmd_gate='spine.gate',goal_resume='spine.resume',pure_pursuit='tracker',astar_planner='path_source',chassis='chassis')
     drivers={k:yaml.safe_load(Path(layout.driver(name)[0]).read_text()) for k,name in [('chassis','agilex_hunter_v2'),('imu','wit_hwt9073'),('lidar','rslidar_helios16p')]}
     modules=[yaml.safe_load((n/'modules/_catalog'/x).read_text()) for x in ('spine/navcmd.yaml','spine/cmd_gate.yaml','lio3d_hdl.yaml','pure_pursuit.yaml','hybrid_astar.yaml')]
@@ -144,6 +145,7 @@ def prepare_graph(directory,paths,scenario):
             if isinstance(value,str) and value.startswith('gen/'):env[k]=str(directory/value)
         if key in BINARIES:
             node['path']=str(n/'build-execution-v2'/BINARIES[key])
+            if key=='pose_fuser':node.pop('args',None)
             if key!='pose_fuser':node['args']=str(gen/('hybrid_astar.json' if key=='astar_planner' else key+'.json'))
         elif key=='navcmd':
             node.update(path=str(paths['node_python']),args='-m runtime_v2.navcmd_node')
@@ -174,7 +176,8 @@ def prepare_graph(directory,paths,scenario):
     for name,value in files.items():
         path=gen/name;path.write_text(json.dumps(value,indent=2)+'\n');path.chmod(0o600)
     flowpath=directory/'dataflow.yaml';flowpath.write_text(yaml.safe_dump(dict(nodes=nodes),sort_keys=False))
-    manifest['binaries']={node['path']:sha256(node['path']) for node in nodes if Path(node['path']).is_file()}
+    if any(not Path(node['path']).is_file() for node in nodes):raise ValueError('launch binary missing')
+    manifest['binaries']={node['path']:sha256(node['path']) for node in nodes}
     manifest.update(yaml_sha256=sha256(flowpath),config_sha256={k:sha256(gen/k) for k in files},queue_map=qmap,types_sha256=sha256(n/'types/types.yaml'),contracts_sha256=sha256(n/'contracts/versions.yaml'),robot_sha256=sha256(h/'robots/agilex_hunter_se/robot.yaml'))
     scenario_hash=canonical_sha(dict(fixture=manifest['fixture_sha256'],case=scenario['case']))
     prepared=PreparedGraph(flowpath,overlay,qmap,scenario_hash,manifest,roles,ports,frozen,paths)
@@ -188,7 +191,19 @@ def validate_graph(prepared):
     for path,digest in prepared.manifest.get('binaries',{}).items():
         if sha256(path)!=digest:raise ValueError('binary changed: '+path)
     nodes=yaml.safe_load(prepared.yaml.read_text())['nodes'];by={n['id']:n for n in nodes}
+    if len(nodes)!=len(BINARIES)+len(DOUBLES)+2 or set(by)!=set(BINARIES)|DOUBLES|{'navcmd','chassis'}:raise ValueError('launch node allowlist')
+    gen=prepared.yaml.parent/'gen'
     for n in nodes:
+        key=n['id']
+        if key in BINARIES:
+            expected_path=str(Path(prepared.paths['nav_root'])/'build-execution-v2'/BINARIES[key])
+            expected_args=None if key=='pose_fuser' else str(gen/('hybrid_astar.json' if key=='astar_planner' else key+'.json'))
+        else:
+            expected_path=str(prepared.paths['node_python'])
+            if key=='navcmd':expected_args='-m runtime_v2.navcmd_node'
+            elif key=='chassis':expected_args='-m tests.runtime_v2.node --config '+shlex.quote(str(gen/'hunter-wrapper.json'))+' --faults '+shlex.quote(str(gen/'hunter-faults.json'))
+            else:expected_args='-m runtime_v2.source_double --kind '+key+' --config '+shlex.quote(str(gen/('double.'+key+'.json')))
+        if n['path']!=expected_path or n.get('args')!=expected_args or expected_path not in prepared.manifest['binaries']:raise ValueError('launch entrypoint allowlist')
         if n['restart_policy']!='never' or 'build' in n:raise ValueError('runtime launch fields')
         for port,v in n['inputs'].items():
             source=v['source']

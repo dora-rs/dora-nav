@@ -79,9 +79,10 @@ def test_bad_gate_packets_never_refresh_liveness(bad):
     assert c.failed and not c.ready
 
 
-def test_valid_gate_state_renews_only_its_own_liveness():
+def test_fresh_gate_probe_renews_only_its_own_liveness():
     c,_=started();c.config['gate_state_timeout_ns']=40
-    c.tick(30);c.on_gate_state(gate_reply({'id':'state'},c)['state'],40)
+    out,_=c.tick(30);probe=next(v for port,v in out if port=='execution_control' and v['op']=='state')
+    c.on_gate_reply(gate_reply(probe,c),40)
     c.tick(49);assert c.ready
     c.tick(80);assert c.failed and c.reason=='gate_state_stale'
 
@@ -124,3 +125,23 @@ def test_production_main_does_not_process_after_terminal_event(tmp_path,monkeypa
     assert not any(port=='source_control' and payload['kind']=='challenge' for port,payload in emitted)
     assert not sockets[12001].sent
     assert any(port=='execution_control' and payload['op']=='stop_unbound' for port,payload in emitted)
+
+
+def test_queued_gate_states_cannot_keep_paused_gate_alive():
+    c,_=started();c.config['gate_state_timeout_ns']=40
+    state=gate_reply({'id':'state'},c)['state']
+    c.tick(30);c.on_gate_state(state,39)
+    c.tick(60)
+    assert c.failed and c.reason=='gate_state_stale'
+
+
+def test_fresh_probe_reply_uses_request_time_not_delayed_receive_time():
+    c,_=started();c.config['gate_state_timeout_ns']=40
+    outputs,_=c.tick(30)
+    probe=next(v for p,v in outputs if p=='execution_control' and v['op']=='state')
+    c.on_gate_reply(gate_reply(probe,c),39)
+    assert c._last_gate_seen==30
+    c.on_gate_reply(gate_reply(probe,c),45)
+    assert c._last_gate_seen==30
+    c.tick(69);c.tick(70)
+    assert c.failed and c.reason=='gate_state_stale'

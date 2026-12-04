@@ -9,8 +9,17 @@ from .run import RuntimeCase
 
 
 def source_hashes(paths):
-    roots=[Path(paths['nav_root'])/'tests/runtime_v2',Path(paths['nav_root'])/'modules/interface/nav_command',Path(paths['hunter_root'])/'agilex_hunter_node',Path(paths['hunter_root'])/'tests/runtime_v2',Path(paths['sdk_root'])/'services/robot-gateway/robot_gateway',Path(paths['sdk_root'])/'services/robot-gateway/integration/runtime_v2']
-    return {str(p):iso.sha256(p) for root in roots for p in sorted(root.rglob('*.py'))}
+    n,s,h=(Path(paths[k]) for k in ('nav_root','sdk_root','hunter_root'))
+    roots=[n/'tests/runtime_v2',n/'modules/interface/nav_command',n/'tools/profile',n/'modules/_catalog',n/'contracts',n/'types',n/'robots',n/'sites/sim_box_3p2x4p6',h/'robots',h/'agilex_hunter_node',h/'tests/runtime_v2',s/'services/robot-gateway/robot_gateway',s/'services/robot-gateway/integration/runtime_v2',s/'packages/open-robot-sdk/open_robot_sdk']
+    suffixes={'.py','.json','.yaml','.yml','.so','.pgm','.png'}
+    return {str(p):iso.sha256(p) for root in roots for p in sorted(root.rglob('*')) if p.is_file() and p.suffix in suffixes}
+
+
+def finalize_batch(writer,report):
+    path=writer.finalize(report)
+    saved=json.loads(path.read_text())
+    return 0 if saved['complete'] and saved['results']['passed'] else 1
+
 
 
 def execute_matrix(paths,config,output,writer):
@@ -25,7 +34,9 @@ def execute_matrix(paths,config,output,writer):
             writer.record(dict(kind='batch_aborted',reason='source changed after freeze'));break
         run_id=item['attempt_id'];scenario=dict(run_id=run_id,case=item['route'],ports=config['ports'],token=__import__('secrets').token_hex(24))
         prepared=prepare_graph(output/run_id,paths,scenario)
-        current=batch_fingerprint(fixture,dict(prepared.manifest['binaries'],**frozen_sources))
+        if source_hashes(paths)!=frozen_sources or prepared.manifest['fixture_sha256']!=iso.sha256(Path(paths['nav_root'])/'tests/runtime_v2/fixtures/p4a-v1.json'):
+            writer.record(dict(kind='batch_aborted',reason='render inputs changed during preparation'));break
+        current=batch_fingerprint(prepared.config,dict(prepared.manifest['binaries'],**frozen_sources))
         if fingerprint is None:
             fingerprint=current
             qualification=qualify_routes(prepared);writer.record(dict(kind='offline_route_qualification',report=qualification))
@@ -37,6 +48,6 @@ def execute_matrix(paths,config,output,writer):
         manifest=json.loads((prepared.yaml.parent/'case-evidence/manifest.json').read_text())
         row=dict(item,**asdict(result),case=item['case'],complete=manifest['complete'],skipped=False,fingerprint=current)
         results.append(row);writer.record(dict(kind='attempt',result=row,graph=prepared.manifest))
-        if not result.cleanup_complete:break
-    report=summarize_batch(results);writer.finalize(dict(report,dora_runtime_started=started,hardware_used=False,fingerprint=fingerprint,source_sha256=frozen_sources))
-    return 0 if report['passed'] else 1
+        if not result.cleanup_complete or writer.errors:break
+    report=summarize_batch(results)
+    return finalize_batch(writer,dict(report,dora_runtime_started=started,hardware_used=False,fingerprint=fingerprint,source_sha256=frozen_sources))

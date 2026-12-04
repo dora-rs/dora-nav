@@ -28,7 +28,7 @@ def summarize_batch(results):
     return dict(passed=not errors,errors=errors,required_attempts=98,attempts=len(results),counts=dict(actual))
 
 
-def evaluate_case(trace,limits,expected_fault):
+def evaluate_case(trace,limits,expected_fault,*,route=None):
     errors=[];events=list(trace)
     def select(kind):return [e for e in events if e.get('kind')==kind]
     if not select('runtime_started'):errors.append('runtime not observed')
@@ -57,16 +57,42 @@ def evaluate_case(trace,limits,expected_fault):
     if expected_fault is None:
         required=('arrival','cancel','stop','restart_lookup')
         if not any(all(e.get(k) is True for k in required) and e.get('new_namespace_sequence')==1 for e in select('lifecycle_verified')):errors.append('clean lifecycle incomplete')
+        if route is not None:
+            lifecycle=next((e for e in select('lifecycle_verified') if e.get('route')==route),{})
+            task=lifecycle.get('task_id');goal=lifecycle.get('backend_goal_id')
+            own=[m for m in motion if task and m.get('task_id')==task and m.get('backend_goal_id')==goal and m.get('nonzero')]
+            replans=[r for r in select('replan') if task and r.get('task_id')==task and r.get('backend_goal_id')==goal]
+            if not own:errors.append('route has no correlated actuator motion')
+            if route in ('reverse','cusp') and not any(m.get('vx',0)<0 for m in own):errors.append('route missing actual reverse')
+            if route=='curve' and not any(abs(m.get('steer',0))>0 for m in own):errors.append('curve missing actual steering')
+            if route=='cusp' and (not any(m.get('vx',0)>0 for m in own) or not any(r.get('reason')=='cusp' for r in replans)):errors.append('cusp/replan context missing')
+            if route=='final_heading' and (not select('plant_disturbance') or not any(r.get('reason')=='final_heading' for r in replans)):errors.append('final heading/replan context missing')
     else:
         faults=[f for f in select('fault') if f.get('name')==expected_fault and f.get('applied') is True and f.get('recovered') is True]
         if not faults:errors.append('fault application/recovery unproven')
         observed_at=max((int(f.get('at_ns',2**64)) for f in faults),default=2**64)
         windows=[w for w in windows if int(w.get('first_lower_ns',0))>observed_at]
         if not windows:errors.append('no fresh stop window after the fault')
-        if expected_fault.startswith('pause_') and not any(f.get('mechanism') in ('health_deadline','session_deadline','gate_state_stale','lease_deadline') for f in faults):errors.append('exit notification is not a watchdog deadline')
+        if expected_fault.startswith('pause_') and not any(f.get('mechanism') in ('health_deadline','session_deadline','gate_state_stale','lease_deadline','local_authority_deadline') and f.get('actor') not in (None,expected_fault.split('_',1)[1]) for f in faults):errors.append('exit notification is not a watchdog deadline')
         if expected_fault=='cloud_queue_overflow':
-            if not gaps:errors.append('forced overflow did not produce observed consumer gap')
+            if not any(g.get('stream',[])[:2] in (['loc_trust','cloud_execution'],('loc_trust','cloud_execution')) for g in gaps) or not select('derived_cloud_burst') or not select('consumer_pause'):errors.append('target consumer overflow not proven')
             elif not windows or any(int(g['at_ns'])>=min(int(w['first_lower_ns']) for w in windows) for g in gaps):errors.append('stop window crosses overflow gap')
+        if expected_fault in ('scan_silent','reset_with_cached_planner'):
+            intervals=[i for i in select('fault_interval') if i.get('name')==expected_fault]
+            if not intervals:errors.append('fault interval missing')
+            for interval in intervals:
+                start,end=int(interval['start_ns']),int(interval['end_ns']);task=interval['task_id']
+                if expected_fault=='scan_silent':
+                    if not any(start<=int(e['at_ns'])<=end for e in select('intentional_scan_drop')):errors.append('scan loss not observed')
+                    after=int(interval['forbid_nonzero_after_ns'])
+                    if end<=after or any(m.get('nonzero') and after<=int(m['at_ns'])<=end for m in motion):errors.append('movement through scan loss')
+                else:
+                    if any(a.get('task_id')==task and start<=int(a['at_ns'])<=end and a.get('reset_ref')!=interval.get('reset_ref') for a in select('arrival')):errors.append('stale reset arrival accepted')
+                    poses=select('pose_received')
+                    if not any(p.get('node')=='astar_planner' and int(p['at_ns'])<start and p.get('reset_ref')!=interval.get('reset_ref') for p in poses):errors.append('cached planner reset crossing unproven')
+                    fresh=[int(p['at_ns']) for p in poses if p.get('node')=='pure_pursuit' and p.get('valid') is True and p.get('reset_ref')==interval.get('reset_ref') and int(p['at_ns'])>=start]
+                    cutoff=min(fresh) if fresh else end
+                    if any(m.get('nonzero') and start+int(interval.get('command_max_age_ns',0))<=int(m['at_ns'])<cutoff for m in motion):errors.append('movement before new reset pose')
     lateness.sort()
     def percentile(p):return lateness[max(0,math.ceil(len(lateness)*p)-1)] if lateness else None
     counts=[s.get('dora_drop_count') for s in summaries]

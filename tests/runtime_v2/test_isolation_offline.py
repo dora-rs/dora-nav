@@ -185,3 +185,29 @@ def test_artifacts_redact_credentials_but_keep_budget_evidence(tmp_path):
     events=(tmp_path/'events.jsonl').read_text()
     assert 'do-not-log' not in events and json.loads(events)['config']['tick_ns']==20000000
     assert json.loads(events)['authorization']['applied_fence_seq']=='2'
+
+
+def test_artifacts_accept_numeric_port_keys_and_redact_named_tokens(tmp_path):
+    writer=ArtifactWriter(tmp_path)
+    assert writer.record(dict(snapshot=dict(ports={12345:[99]}),nav_token='hidden',client_token='hidden2'))
+    writer.finalize(dict(passed=False))
+    value=json.loads((tmp_path/'events.jsonl').read_text())
+    assert value['snapshot']['ports']=={'12345':[99]}
+    assert value['nav_token']==value['client_token']=='[redacted]'
+
+
+@pytest.mark.parametrize('change',['ready','boot','robot','resource','roster'])
+def test_describe_must_match_full_ready_binding(tmp_path,setup,change):
+    from copy import deepcopy
+    paths,cfg,_=setup;cfg['expected_scope']=dict(robot_id='p4a-hunter',resource='base',boot_id='boot')
+    owner=iso.OwnedRun(tmp_path/'run',paths,cfg)
+    roster=dict(navcmd='graph',cmd_gate='gate',chassis='driver')
+    challenge=dict(run_id='test-run',graph_id='graph',manifest_sha256=iso.canonical_sha({}),boot_id='boot',roster=roster)
+    value=dict(protocol='nav-exec/2',simulated=True,ready=True,source_ready=True,restart_required=False,manifest={},roster=roster,roster_sha256=iso.canonical_sha(roster),binding=dict(robot_id='p4a-hunter',resource='base',boot_id='boot',graph_id='graph',backend_instance='graph',gate_instance='gate',driver_instance='driver'))
+    owner.verify_describe(dict(ok=True,value=value),challenge);assert owner.verified
+    value=deepcopy(value)
+    if change=='ready':value['ready']=False
+    elif change=='roster':value['roster']['chassis']='other'
+    else:value['binding'][dict(boot='boot_id',robot='robot_id',resource='resource')[change]]='other'
+    with pytest.raises(iso.PreconditionFailed):owner.verify_describe(dict(ok=True,value=value),challenge)
+    assert not owner.verified

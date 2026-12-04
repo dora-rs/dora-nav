@@ -30,9 +30,9 @@ def raw_message(event):
 def wait_motion(case,tail):
     def observe():
         for e in tail.poll():
-            if e.get('kind')=='send' and e.get('permit',{}).get('kind')=='motion':
-                m=e['permit']['message']
-                if m['vx']!=0 or m['wz']!=0:return e
+            from .evidence import normalized_event
+            for m in normalized_event(e,case.prepared.config):
+                if m.get('kind')=='motion_send' and m.get('nonzero'):return e
     return case.until(20,observe)
 
 
@@ -45,7 +45,7 @@ def run_fault(case,name):
         first=case.value(case.native('lookup',request_id=first['request_id']))
     if first['submission']['kind']!='accepted':raise RuntimeError('fault task not accepted')
     task=first['submission']['value']['task_id'];wait_motion(case,tail);delay(case,.1)
-    at=time.monotonic_ns();mechanism='unobserved';applied=False
+    at=time.monotonic_ns();mechanism='unobserved';actor=None;applied=False
     if name.startswith(('pause_','kill_')) or name=='session_lost':
         action,node=name.split('_',1) if name!='session_lost' else ('pause','client')
         identity=case.gateway.identity if node=='gateway' else case.client.identity if node=='client' else node_identity(case.owner,node)
@@ -53,11 +53,21 @@ def run_fault(case,name):
         case.observe('process_fault',name=name,pid=identity.pid,start_ticks=identity.start_ticks,signal='SIGSTOP' if action=='pause' else 'SIGKILL')
         delay(case,2.)
         if action=='pause':iso.signal_owned(identity,signal.SIGCONT)
+        if action=='kill':mechanism='process_exit';actor=node
         # Keep exact observed mechanism. A stopped process alone proves no watchdog.
         for e in tail.poll():
-            if e.get('kind')=='authority_transition' and int(e['at_ns'])>=at:mechanism=e.get('mechanism','unobserved')
-            if e.get('kind')=='lifecycle' and e.get('event_type') in ('INPUT_CLOSED','NODE_FAILED'):mechanism=e['event_type']
-        if node=='gateway':
+            if e.get('kind')=='authority_transition' and int(e['at_ns'])>=at and node!='driver':mechanism=e.get('mechanism','unobserved');actor='driver'
+            if e.get('kind')=='lifecycle' and e.get('event_type') in ('INPUT_CLOSED','NODE_FAILED'):mechanism=e['event_type'];actor='driver'
+        if node=='driver':
+            nav_trace=TailEvents(root/'trace/navcmd/events.jsonl');nav_trace.poll()
+            for e in nav_trace.recent:
+                if e.get('port')=='gate' and int(e['at_ns'])>=at:
+                    state=e.get('payload',{}).get('execution',{})
+                    if state.get('armed') is False and state.get('reason') in ('authority_expired','lease_expired'):
+                        mechanism='local_authority_deadline' if state['reason']=='authority_expired' else 'lease_deadline';actor='gate'
+        if node in ('navcmd','gate','driver'):
+            case.recover_graph(first['request_id'],task)
+        elif node=='gateway':
             case.client.close();case.gateway.close();case.spawn_gateway('gateway-fault-recovery')
             case.value(case.native('lookup',request_id=first['request_id']))
     elif name in ('drop_fence','drop_ack'):
@@ -70,13 +80,15 @@ def run_fault(case,name):
         def paused():return next((e for e in trust.poll() if e.get('kind')=='consumer_pause'),None)
         case.until(5,paused);(root/'burst.trigger').touch(exist_ok=False);applied=True;mechanism='consumer_gap';delay(case,1.)
     elif name=='scan_silent':
-        (root/'scan-silent.trigger').touch(exist_ok=False);delay(case,1.2);applied=True;mechanism='scan_stale'
+        (root/'scan-silent.trigger').touch(exist_ok=False);delay(case,1.5);applied=True;mechanism='scan_stale'
+        case.observe('fault_interval',name=name,start_ns=at,end_ns=time.monotonic_ns(),forbid_nonzero_after_ns=at+1_000_000_000+case.prepared.config['budgets_ns']['command_max_age'],task_id=task)
         (root/'scan-silent.trigger').unlink()
     elif name=='reset_with_cached_planner':
         pose=case.verified_state()
         reset=case.udp('operator','initialpose',__import__('runtime_v2.run',fromlist=['initialpose_request']).initialpose_request(case.description,[pose['x'],pose['y'],pose.get('yaw',0.)],2))
         if 'reset_ref' not in reset:raise RuntimeError('reset rejected')
         applied=True;mechanism='canonical_reset';delay(case,.5)
+        case.observe('fault_interval',name=name,start_ns=at,end_ns=time.monotonic_ns(),task_id=task,reset_ref=reset['reset_ref'],command_max_age_ns=case.prepared.config['budgets_ns']['command_max_age'])
     elif name=='old_task_after_successor':
         nav=TailEvents(root/'trace/navcmd/events.jsonl');nav.poll()
         old=next((e['payload']['params'] for e in nav.recent if e.get('port')=='execution_control' and e.get('payload',{}).get('op')=='renew'),None)
@@ -95,5 +107,5 @@ def run_fault(case,name):
     # Public robot-wide stop can reconcile even if task reply/handle was lost.
     stop=case.value(case.native('stop',request_id='fault-stop'))
     case.value(case.native('stopped',request_id=stop['stop_request_id'],timeout_s=10,_ipc_timeout=11))
-    case.observe('fault',name=name,at_ns=at,applied=applied,recovered=True,mechanism=mechanism)
+    case.observe('fault',name=name,at_ns=at,applied=applied,recovered=True,mechanism=mechanism,actor=actor)
     case.value(case.native('close'))

@@ -193,6 +193,11 @@ class OwnedRun:
             if reply.get('ok') is not True or owned_challenge['run_id']!=self.config['run_id']:raise ValueError('run challenge')
             if binding['graph_id']!=owned_challenge['graph_id'] or canonical_sha(value['manifest'])!=owned_challenge['manifest_sha256']:raise ValueError('graph/manifest identity')
             if value.get('protocol')!='nav-exec/2' or value.get('simulated') is not True:raise ValueError('protocol/mode')
+            if value.get('ready') is not True or value.get('source_ready') is not True or value.get('restart_required') is not False:raise ValueError('not ready')
+            expected=self.config['expected_scope'];roster=owned_challenge['roster']
+            if any(binding[k]!=v for k,v in expected.items()) or binding['boot_id']!=owned_challenge['boot_id']:raise ValueError('robot/resource/boot scope')
+            if value['roster']!=roster or value['roster_sha256']!=canonical_sha(roster):raise ValueError('roster mismatch')
+            if any(binding[k]!=roster[source] for k,source in [('backend_instance','navcmd'),('gate_instance','cmd_gate'),('driver_instance','chassis')]):raise ValueError('binding instances')
         except (KeyError,TypeError,ValueError) as e:raise PreconditionFailed('unverified describe: '+str(e)) from e
         self.verified=True
 

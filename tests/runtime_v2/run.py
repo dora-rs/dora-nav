@@ -29,9 +29,9 @@ def read_challenge(trace_root,run_id,manifest_sha):
             for line in stream:
                 try:event=json.loads(line);binding=event.get('binding',{})
                 except ValueError:continue  # concurrent last line may be partial
-                if binding.get('kind') not in ('challenge','hello','install','activate'):continue
+                if binding.get('kind')!='install':continue
                 if binding.get('manifest_sha256')!=manifest_sha:raise iso.PreconditionFailed('owned source manifest mismatch')
-                if binding.get('graph_id'):return dict(run_id=run_id,graph_id=binding['graph_id'],manifest_sha256=manifest_sha)
+                if binding.get('graph_id'):return dict(run_id=run_id,graph_id=binding['graph_id'],manifest_sha256=manifest_sha,boot_id=binding['boot_id'],roster=binding['roster'])
     raise LookupError('source challenge not yet recorded')
 
 
@@ -100,7 +100,7 @@ class RuntimeCase:
         if evidence_root is not None:
             from .evidence import collect_evidence
             from .cases import evaluate_case
-            report=evaluate_case(collect_evidence(evidence_root,fixture),fixture,expected_fault)
+            report=evaluate_case(collect_evidence(evidence_root,fixture),fixture,expected_fault,route=result.name if expected_fault is None else None)
             result.passed=result.passed and report['passed'];result.errors.extend(report['errors'])
             writer.record(dict(kind='evaluation',report=report))
         writer.finalize(asdict(result));return result
@@ -183,11 +183,10 @@ class RuntimeCase:
         stop=self.value(self.native('stop',request_id='p4a-stop'))
         self.value(self.native('stopped',request_id=stop['stop_request_id'],timeout_s=10,_ipc_timeout=11))
         self.value(self.native('release'));self.value(self.native('close'))
-        self.observe('lifecycle_verified',arrival=True,cancel=True,stop=True,restart_lookup=True,new_namespace_sequence=1)
-    def run(self,name,prepared,owner):
+        self.observe('lifecycle_verified',route=name,task_id=task,backend_goal_id=done['backend_goal_id'],arrival=True,cancel=True,stop=True,restart_lookup=True,new_namespace_sequence=1)
+    def start_graph(self,name,prepared,owner,store_path=None):
         from .graph import validate_graph
-        self.prepared,self.owner=prepared,owner;self.writer=ArtifactWriter(prepared.yaml.parent/'case-evidence')
-        result=CaseResult(name);self.deadline=time.monotonic()+owner.config['graph_seconds'];self.token=owner.config['token']
+        self.prepared,self.owner=prepared,owner;self.token=owner.config['token']
         original_monitor=owner.monitor_host;last_load=[0.]
         def monitor():
             snapshot=original_monitor()
@@ -195,25 +194,50 @@ class RuntimeCase:
                 last_load[0]=time.monotonic();self.observe('host_load',load=snapshot.load)
             return snapshot
         owner.monitor_host=monitor
+        owner.config['expected_scope']=dict(robot_id='p4a-hunter',resource='base',boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+        validate_graph(prepared);owner.launch(prepared.yaml,prepared.manifest['yaml_sha256']);self.started=True
+        self.observe('runtime_started',yaml_sha256=prepared.manifest['yaml_sha256'])
+        challenge=self.until(20,lambda:read_challenge(prepared.yaml.parent/'trace',owner.config['run_id'],prepared.overlay['manifest_sha256']))
+        def describe():
+            reply=self.udp('execution','describe')
+            if not reply.get('ok') or reply.get('value',{}).get('binding') is None or not reply['value'].get('ready'):return None
+            owner.verify_describe(reply,challenge)
+            return reply['value'] if reply['value'].get('ready') else None
+        description=self.until(20,describe);self.description=description
+        reset=self.udp('operator','initialpose',initialpose_request(description,prepared.config['start'],1))
+        if 'reset_ref' not in reset:raise RuntimeError('canonical initialpose failed')
+        self.observe('canonical_reset',reset_ref=reset['reset_ref'])
+        snapshot=owner.monitor_host();ids=snapshot.ports.get(owner.config['ports']['execution'],())
+        if len(ids)!=1:raise iso.PreconditionFailed('ambiguous owned listener')
+        identity=owner.owned[ids[0]]
+        self.gateway_config=dict(verified=True,run_id=owner.config['run_id'],nav_root=str(owner.paths['nav_root']),endpoint=dict(host='127.0.0.1',port=owner.config['ports']['execution']),description=description,owned_challenge=challenge,nav_process=dict(pid=identity.pid,start_ticks=identity.start_ticks),profile=prepared.overlay['gateway'],fixture=prepared.config,nav_token=self.token,client_token=str(uuid.uuid4()),websocket_port=owner.config['ports']['websocket'],store_path=store_path or str(owner.directory/'tasks.sqlite'))
+        self.gateway_config['drop_submission_reply']=name=='lost_submission_reply'
+        self.spawn_gateway('gateway')
+
+    def recover_graph(self,request_id,task_id):
+        from .graph import prepare_graph
+        old=self.owner;store=self.gateway_config['store_path'];root=self.prepared.yaml.parent
+        for sidecar in reversed(self.sidecars):sidecar.close()
+        self.sidecars=[]
+        if not old.terminate():raise iso.PreconditionFailed('failed graph cleanup; no replacement graph')
+        self.observe('failed_graph_closed',run_id=old.config['run_id'],old_task=task_id)
+        run_id=str(uuid.uuid4());token=str(uuid.uuid4())
+        config=dict(old.config,run_id=run_id,token=token)
+        remaining=int(self.deadline-time.monotonic())
+        if remaining<20:raise TimeoutError('insufficient remaining recovery budget')
+        config['graph_seconds']=min(remaining,240)
+        prepared=prepare_graph(root/'recovery',old.paths,dict(run_id=run_id,case='straight',ports=config['ports'],token=token))
+        owner=iso.OwnedRun(prepared.yaml.parent/'processes',old.paths,config)
+        self.start_graph('recovery',prepared,owner,store_path=store)
+        found=self.value(self.native('lookup',request_id=request_id))
+        if found['submission']['kind']!='accepted' or found['submission']['value']['task_id']!=task_id:raise RuntimeError('old durable request lost during graph recovery')
+        self.observe('graph_recovery_lookup',request_id=request_id,task_id=task_id,new_graph_id=owner.config['run_id'])
+
+    def run(self,name,prepared,owner):
+        self.prepared,self.owner=prepared,owner;self.writer=ArtifactWriter(prepared.yaml.parent/'case-evidence')
+        result=CaseResult(name);self.deadline=time.monotonic()+owner.config['graph_seconds'];self.started=False
         try:
-            validate_graph(prepared);owner.launch(prepared.yaml,prepared.manifest['yaml_sha256']);result.dora_runtime_started=True
-            self.observe('runtime_started',yaml_sha256=prepared.manifest['yaml_sha256'])
-            challenge=self.until(20,lambda:read_challenge(prepared.yaml.parent/'trace',owner.config['run_id'],prepared.overlay['manifest_sha256']))
-            def describe():
-                reply=self.udp('execution','describe')
-                if not reply.get('ok') or reply.get('value',{}).get('binding') is None:return None
-                owner.verify_describe(reply,challenge)
-                return reply['value'] if reply['value'].get('ready') else None
-            description=self.until(20,describe);self.description=description
-            reset=self.udp('operator','initialpose',initialpose_request(description,prepared.config['start'],1))
-            if 'reset_ref' not in reset:raise RuntimeError('canonical initialpose failed')
-            self.observe('canonical_reset',reset_ref=reset['reset_ref'])
-            snapshot=owner.monitor_host();ids=snapshot.ports.get(owner.config['ports']['execution'],())
-            if len(ids)!=1:raise iso.PreconditionFailed('ambiguous owned listener')
-            identity=owner.owned[ids[0]]
-            self.gateway_config=dict(verified=True,run_id=owner.config['run_id'],nav_root=str(owner.paths['nav_root']),endpoint=dict(host='127.0.0.1',port=owner.config['ports']['execution']),description=description,owned_challenge=challenge,nav_process=dict(pid=identity.pid,start_ticks=identity.start_ticks),profile=prepared.overlay['gateway'],fixture=prepared.config,nav_token=self.token,client_token=str(uuid.uuid4()),websocket_port=owner.config['ports']['websocket'],store_path=str(owner.directory/'tasks.sqlite'))
-            self.gateway_config['drop_submission_reply']=name=='lost_submission_reply'
-            self.spawn_gateway('gateway')
+            self.start_graph(name,prepared,owner)
             from .cases import FAULTS
             if name in FAULTS:
                 from .faults import run_fault
@@ -225,9 +249,9 @@ class RuntimeCase:
             for child in reversed(self.sidecars):
                 try:child.close()
                 except Exception as error:result.errors.append('sidecar cleanup '+type(error).__name__);result.passed=False
-            owner.monitor_host=original_monitor
+            result.dora_runtime_started=self.started
             from .cases import FAULTS
-            return self.finish(owner,self.writer,result,evidence_root=prepared.yaml.parent,fixture=prepared.config,expected_fault=name if name in FAULTS else None)
+            return self.finish(self.owner,self.writer,result,evidence_root=prepared.yaml.parent,fixture=prepared.config,expected_fault=name if name in FAULTS else None)
 
 
 def run_runtime(paths,config,output,writer):

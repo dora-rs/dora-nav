@@ -14,7 +14,7 @@ class SourceDouble:
         self.kind=kind;self.cfg=deepcopy(template);self.p=participant;self.clock=clock;self.emit=emit
         self.truths={};self.truth=None;self.last_truth_seq=0;self.used_truth=0;self.imu=deque(maxlen=400);self.cloud=None
         self.last_cloud=0;self.last_emit=None;self.last_tick=None;self.seq=0;self.cloud_seq=0;self.reset_ref=None;self.generation=0
-        self.highwater={};self.last_scan_time=None;self.reset_dirty=False;self.published_cloud=None;self.burst_done=False
+        self.reset_at=None;self.highwater={};self.last_scan_time=None;self.reset_dirty=False;self.published_cloud=None;self.burst_done=False
 
     def send(self,port,value):self.emit(port,value if isinstance(value,bytes) else v.encode(value))
     def fail(self):self.truth=None;self.cloud=None;self.imu.clear()
@@ -30,7 +30,9 @@ class SourceDouble:
         self.highwater[port]=key
         b=deepcopy(b)
         if prev and key[1]==prev[1] and key[2]!=prev[2]+1:b['valid']=False
-        if b['source_timestamp'] is not None:v.cover([b['source_timestamp']],self.p.boot_id)
+        if b['source_timestamp'] is not None:
+            v.cover([b['source_timestamp']],self.p.boot_id)
+            if self.kind=='hdl' and self.reset_at is not None and v.lower(b['source_timestamp'])<=self.reset_at:raise ValueError('pre-reset acquisition')
         return b
 
     def on_event(self,port,wire):
@@ -51,7 +53,7 @@ class SourceDouble:
                 value=json.loads(wire);r=value['reset_ref']
                 if self.p.roster.get(r['source_id'])!=r['source_instance'] or r['source_id']!='navcmd' or value['header']['frame_id']!='map':raise ValueError('reset scope')
                 if self.reset_ref and int(r['seq'])<=int(self.reset_ref['seq']):return
-                self.reset_ref=deepcopy(r);self.generation+=1;self.cloud=None;self.imu.clear();self.last_scan_time=None;self.reset_dirty=True
+                self.reset_at=now;self.truth=None;self.truths.clear();self.reset_ref=deepcopy(r);self.generation+=1;self.cloud=None;self.imu.clear();self.last_scan_time=None;self.reset_dirty=True
             elif port=='imu':
                 value=json.loads(wire);b=self._accept_basis(value['basis'],'imu')
                 if any(value[k]!=b[k] for k in ('source_id','source_timestamp','simulated')) or value['valid']!=value['basis']['valid']:raise ValueError('imu mirror')
@@ -143,7 +145,7 @@ def trace_value(kind,node,port,wire,at):
         for k in ('source_id','source_instance','generation','seq','source_timestamp','valid','reset_ref'):
             if k in b:event[k]=b[k]
         if port in ('source_control','source_reply'):event['binding']=value
-        if port in ('execution_control','execution_reply','goal_status','initialpose','replan'):event['payload']=value
+        if port in ('execution_control','execution_reply','goal_status','initialpose','replan','gate'):event['payload']=value
     except (KeyError,ValueError,TypeError,UnicodeDecodeError):event['metadata_unparsed']=True
     return event
 

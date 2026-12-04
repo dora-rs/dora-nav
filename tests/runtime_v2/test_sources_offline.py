@@ -212,3 +212,16 @@ def test_source_trace_keeps_identity_without_full_binary_payload():
     packet=next(w for p,w in out if p=='pointcloud_execution');event=trace_value('source_send','rslidar','pointcloud_execution',packet,c.now)
     assert event['seq']=='1' and event['source_id']=='rslidar' and len(event['wire_sha256'])==64
     assert 'wire' not in event and len(json.dumps(event))<1000
+
+
+def test_hdl_rejects_delayed_pre_reset_acquisition():
+    d,p,c,out=make('hdl');at=c.now
+    feed(d,'plant_truth',truth(1,at));c.now+=50*MS;feed(d,'initialpose',reset(2))
+    def inputs(seq,stamp):
+        imu=values.leaf('imu','imu-i','boot',seq,'p4a-v1','imu',values.timestamp(stamp,'boot'))
+        lidar=values.leaf('rslidar','rslidar-i','boot',seq,'p4a-v1','lidar',values.timestamp(stamp,'boot'))
+        feed(d,'imu',values.attach({},imu));feed(d,'pointcloud_execution',values.wrap_cloud(values.scan(truth(seq,stamp))[1],lidar));d.tick(c.now)
+    inputs(1,at)
+    assert not any(m['valid'] for m in messages(out,'pose'))
+    c.now+=200*MS;feed(d,'plant_truth',truth(2,c.now));inputs(2,c.now)
+    assert messages(out,'pose')[-1]['valid'] and messages(out,'pose')[-1]['basis']['reset_ref']['seq']=='2'
