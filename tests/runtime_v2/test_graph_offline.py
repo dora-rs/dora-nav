@@ -1,0 +1,60 @@
+import json
+from pathlib import Path
+import pytest
+import yaml
+from .graph import prepare_graph,validate_graph,qualify_routes
+
+N=Path(__file__).resolve().parents[2];S=Path('/home/nvidia/.codex/worktrees/123c/open-robot-stack');H=Path('/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1')
+PATHS=dict(nav_root=N,sdk_root=S,hunter_root=H,node_python=S/'.venv/nav311/bin/python',sdk_python=S/'.venv/sdk311/bin/python',hunter_python=Path('/home/nvidia/nvme/dora-lab/tmp/hunter-p1-test-venv/bin/python'),dora_cli=N/'build-sdk-dora/debug/dora')
+SCENARIO=dict(run_id='offline-test',case='straight',ports=dict(execution=22101,operator=22102,websocket=22103),token='private-fixture-only')
+
+@pytest.fixture
+def graph(tmp_path):return prepare_graph(tmp_path/'graph',PATHS,SCENARIO)
+
+def nodes(g):return {n['id']:n for n in yaml.safe_load(g.yaml.read_text())['nodes']}
+
+def test_final_graph_passes_unmodified_safety(graph):
+    validate_graph(graph);n=nodes(graph);n['chassis']['inputs']['cmd_vel']['source']='pure_pursuit/cmd_vel'
+    graph.yaml.write_text(yaml.safe_dump(dict(nodes=list(n.values()))))
+    with pytest.raises(ValueError):validate_graph(graph)
+    from .isolation import sha256
+    from profile_lib.schema import ProfileError
+    graph.manifest['yaml_sha256']=sha256(graph.yaml)
+    with pytest.raises(ProfileError):validate_graph(graph)
+
+def test_real_fuser_trust_binary_paths(graph):
+    n=nodes(graph)
+    assert n['pose_fuser']['path']==str(N/'build-execution-v2/source_provenance/pose_fuser/pose_fuser_node')
+    assert 'loc_trust_runtime_node' in n['loc_trust']['path']
+    assert n['chassis']['path']==str(PATHS['node_python'])
+    assert 'tests.runtime_v2.node' in n['chassis']['args']
+
+def test_no_hardware_entry_or_build_field(graph):
+    for n in nodes(graph).values():
+        assert n['restart_policy']=='never' and 'build' not in n
+        assert not any(x in n.get('args','') for x in ('can0','/dev/','chassis.py'))
+    assert set(graph.manifest['doubles'])=={'imu','rslidar','super_lio','hdl','loc_refine','chassis.transport'}
+
+def test_all_queue_capacities_explicit(graph):
+    for n in nodes(graph).values():
+        for port,v in n['inputs'].items():assert type(v['queue_size']) is int and v['queue_size']>0
+    assert nodes(graph)['loc_trust']['inputs']['cloud_execution']['queue_size']==4
+    assert graph.queue_map
+
+def test_canonical_reset_fanout(graph):
+    n=nodes(graph)
+    for key in ('hdl','loc_refine','loc_trust','pose_fuser','pure_pursuit'):assert n[key]['inputs']['initialpose']['source']=='navcmd/initialpose'
+    assert n['navcmd']['env']['NAV_COMMAND_PORT']=='22102'
+    assert '9998' not in json.dumps(n) and '9999' not in json.dumps(n)
+
+def test_real_routes_use_hunter_geometry(graph):
+    report=qualify_routes(graph)
+    assert report['minimum_turning_radius']==pytest.approx(.55/__import__('math').tan(.2636))
+    assert report['routes']['cusp']['direction_changes']>=1
+    assert 'final_heading' in report['routes']['final_heading']['replans']
+    assert all(r['succeeded'] for r in report['routes'].values()),report
+
+
+def test_rendered_configs_cannot_change_after_validation(graph):
+    (graph.yaml.parent/'gen/cmd_gate.json').write_text('{}')
+    with pytest.raises(ValueError,match='config'):validate_graph(graph)

@@ -22,6 +22,7 @@
 
 #include "trust_node_core.h"
 #include <dora_nav/source_packet.hpp>
+#include <dora_nav/runtime_test_hook.hpp>
 
 using namespace loc_trust_dora;
 using nlohmann::json;
@@ -97,6 +98,7 @@ int main(int argc, char** argv) {
       read_dora_input_data(event, &data, &len);
       const std::string id(id_ptr, id_len);
       if(source) {
+        dora_nav::runtime_test::pause_once(id,dora_nav::source::source_now(),source->output.simulated);
         const std::string slot=id=="map_pose"?"correction":id=="map_odom"?"transform":id=="cloud_execution"?"cloud":id;
         try {
           if(id=="tick")core.onTick(dora_nav::source::clock_ns(CLOCK_MONOTONIC));

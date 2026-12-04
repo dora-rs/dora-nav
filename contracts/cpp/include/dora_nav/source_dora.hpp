@@ -1,5 +1,6 @@
 #pragma once
 #include "source_binding.hpp"
+#include "runtime_trace.hpp"
 #include <functional>
 #include <memory>
 #include <dora_nav/dora_c_api.hpp>
@@ -20,6 +21,11 @@ inline bool handle_source_control(void*ctx,void*event,SourceBootstrap&binding,ui
 }
 // This opt-in graph binds only required inputs. The installed C ABI has no
 // accessor for InputClosed's input ID, so anonymous closure loses the binding.
+inline void trace_source_event(void* event,uint64_t now){
+ if(!std::getenv("NAV_TEST_TRACE_PATH")||read_dora_event_type(event)!=DoraEventType_Input)return;
+ char* id;size_t id_len;char* data;size_t size;read_dora_input_id(event,&id,&id_len);read_dora_input_data(event,&data,&size);
+ dora_nav::runtime_test::trace_receive(std::string(id,id_len),std::string_view(data,size),now);
+}
 inline bool source_terminal_event(DoraEventType type){return type!=DoraEventType_Input;}
 inline void await_source_activation(void*ctx,SourceBootstrap&binding,uint64_t local_deadline,SourceClock now=source_now){
  while(!binding.ready()&&!binding.failed()){
@@ -27,7 +33,7 @@ inline void await_source_activation(void*ctx,SourceBootstrap&binding,uint64_t lo
   void*event=dora_next_event(ctx);
   if(!event){binding.abort("source_stream_ended");break;}
   if(source_terminal_event(read_dora_event_type(event))){free_dora_event(event);binding.abort("source_input_closed_or_stopped");break;}
-  const auto t=now();binding.tick(t);
+  const auto t=now();trace_source_event(event,t);binding.tick(t);
   if(t>=local_deadline)binding.abort("local_startup_timeout");
   if(!binding.failed())handle_source_control(ctx,event,binding,t);
   // No pre-activation sample survives into a numerical estimator queue.
@@ -41,7 +47,7 @@ inline void* next_source_event(void*ctx,SourceBootstrap*binding,SourceClock now=
   auto*event=dora_next_event(ctx);
   if(!event){binding->abort("source_stream_ended");return nullptr;}
   if(source_terminal_event(read_dora_event_type(event))){free_dora_event(event);binding->abort("source_input_closed_or_stopped");return nullptr;}
-  const auto t=now();binding->tick(t);
+  const auto t=now();trace_source_event(event,t);binding->tick(t);
   if(!binding->ready()){free_dora_event(event);return nullptr;}
   if(!handle_source_control(ctx,event,*binding,t))return event;
   free_dora_event(event);

@@ -3,6 +3,7 @@ from collections import deque
 from copy import deepcopy
 import json
 import math
+import hashlib
 from . import source_values as v
 
 
@@ -13,7 +14,7 @@ class SourceDouble:
         self.kind=kind;self.cfg=deepcopy(template);self.p=participant;self.clock=clock;self.emit=emit
         self.truths={};self.truth=None;self.last_truth_seq=0;self.used_truth=0;self.imu=deque(maxlen=400);self.cloud=None
         self.last_cloud=0;self.last_emit=None;self.last_tick=None;self.seq=0;self.cloud_seq=0;self.reset_ref=None;self.generation=0
-        self.highwater={};self.last_scan_time=None;self.reset_dirty=False
+        self.highwater={};self.last_scan_time=None;self.reset_dirty=False;self.published_cloud=None;self.burst_done=False
 
     def send(self,port,value):self.emit(port,value if isinstance(value,bytes) else v.encode(value))
     def fail(self):self.truth=None;self.cloud=None;self.imu.clear()
@@ -115,8 +116,35 @@ class SourceDouble:
             self.send('odom',value)
             if int(cloud['seq'])>self.last_cloud:
                 self.cloud_seq+=1;cb=deepcopy(b);cb.update(source_id=self.cfg['source_id']+'.cloud',seq=str(self.cloud_seq))
+                self.published_cloud=(deepcopy(cb),raw)
                 self.send('cloud_body',raw);self.send('cloud_body_execution',v.wrap_cloud(raw,cb))
         self.last_cloud=int(cloud['seq'])
+
+
+    def burst_cloud(self,count,now):
+        # Repeated derived outputs of the SAME acquired scan. Original leaf
+        # intervals and bytes are retained; this is not a simulated 320Hz sensor.
+        if count!=32:raise ValueError('frozen overflow burst is 32')
+        if self.kind!='super_lio' or self.burst_done or not self.p.ready or self.p.failed or not self.published_cloud:return False
+        b,raw=self.published_cloud
+        if not b['valid'] or now<v.upper(b['source_timestamp']) or now-v.lower(b['source_timestamp'])>600_000_000:return False
+        self.burst_done=True
+        for _ in range(count):
+            self.cloud_seq+=1;value=deepcopy(b);value['seq']=str(self.cloud_seq)
+            self.send('cloud_body_execution',v.wrap_cloud(raw,value))
+        return True
+
+
+def trace_value(kind,node,port,wire,at):
+    event=dict(kind=kind,node=node,port=port,at_ns=at,bytes=len(wire),wire_sha256=hashlib.sha256(wire).hexdigest())
+    try:
+        value=v.unwrap_cloud(wire)[0] if wire.startswith(b'DNAVSRC1') else json.loads(wire)
+        b=value.get('basis',value)
+        for k in ('source_id','source_instance','generation','seq','source_timestamp','valid','reset_ref'):
+            if k in b:event[k]=b[k]
+        if port in ('source_control','source_reply'):event['binding']=value
+    except (KeyError,ValueError,TypeError,UnicodeDecodeError):event['metadata_unparsed']=True
+    return event
 
 
 def run_source(kind,config,node_factory=None,clock=None,record=None):
@@ -137,15 +165,17 @@ def run_source(kind,config,node_factory=None,clock=None,record=None):
     def send(port,wire):
         import pyarrow as pa
         node.send_output(port,pa.array(wire,type=pa.uint8()))
-        if record:record(dict(kind='source_send',node=kind,port=port,at_ns=clock(),wire=wire.hex()))
+        if record:record(trace_value('source_send',kind,port,wire,clock()))
     double=SourceDouble(kind,config['double'],participant,clock,send)
     try:
         for event in node:
             if event['type']!='INPUT':participant.abort();break
-            port=event['id'];wire=bytes(event['value'].to_pylist())
-            if record:record(dict(kind='source_receive',node=kind,port=port,at_ns=clock(),wire=wire.hex()))
+            port=event['id'];wire=b'' if port=='tick' else bytes(event['value'].to_pylist())
+            if record:record(trace_value('source_receive',kind,port,wire,clock()))
             if port!='tick':double.on_event(port,wire)
             double.tick(clock())
+            if config.get("burst_trigger") and Path(config["burst_trigger"]).is_file():
+                if double.burst_cloud(32,clock()) and record:record(dict(kind="derived_cloud_burst",count=32,at_ns=clock(),original_leaf_times=True))
             if participant.failed:raise RuntimeError('source restart_required')
     finally:participant.abort()
 

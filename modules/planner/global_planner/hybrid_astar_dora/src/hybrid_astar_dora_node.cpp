@@ -1,3 +1,4 @@
+#include <dora_nav/runtime_trace.hpp>
 // hybrid_astar_dora_node: global path planner for Ackermann cars (Hybrid-A* with Reeds-Shepp on nav_costmap, see
 // hybrid_planner.h); same inputs and outputs as astar_planner_dora_node, plus a heading per pose.
 //   argv[1]: JSON config (default <module>/config/hybrid_astar_default.json, robot-neutral and incomplete: a robot's
@@ -76,6 +77,8 @@ int main(int argc, char** argv) {
     const std::string id(id_ptr, id_len);
     char* data; size_t len; read_dora_input_data(ev, &data, &len);
     const double t = now();
+      dora_nav::runtime_test::trace_receive(id,std::string_view(data,len),static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()));
+
     try {
       if (id == "scan") {
         nav_costmap::LaserScan s;

@@ -191,3 +191,24 @@ def test_source_entry_rejects_hardware_before_node_creation(monkeypatch):
     hunter=Path(os.environ.get('DORA_HUNTER_ROOT','/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1'));monkeypatch.syspath_prepend(str(hunter))
     def forbidden():raise AssertionError('Node constructed')
     with pytest.raises(ValueError,match='simulation'):run_source('imu',dict(double=dict(simulated=False)),node_factory=forbidden)
+
+
+def test_overflow_burst_keeps_leaf_times_and_dependencies():
+    nodes,_=stream(400);d,_,c,out=nodes['super_lio']
+    previous=[w for p,w in out if p=='cloud_body_execution'][-1];meta,raw=values.unwrap_cloud(previous);start=len(out)
+    assert d.burst_cloud(32,c.now)
+    burst=[w for p,w in out[start:] if p=='cloud_body_execution'];assert len(burst)==32
+    for i,wire in enumerate(burst,1):
+        m,r=values.unwrap_cloud(wire);assert r==raw
+        assert m['basis']['source_timestamp']==meta['basis']['source_timestamp']
+        assert m['basis']['dependencies']==meta['basis']['dependencies']
+        assert int(m['basis']['seq'])==int(meta['basis']['seq'])+i
+    assert not d.burst_cloud(32,c.now)  # one-shot, explicit fixture only
+
+
+def test_source_trace_keeps_identity_without_full_binary_payload():
+    from .source_double import trace_value
+    d,_,c,out=make('rslidar');feed(d,'plant_truth',truth(1,c.now));d.tick(c.now)
+    packet=next(w for p,w in out if p=='pointcloud_execution');event=trace_value('source_send','rslidar','pointcloud_execution',packet,c.now)
+    assert event['seq']=='1' and event['source_id']=='rslidar' and len(event['wire_sha256'])==64
+    assert 'wire' not in event and len(json.dumps(event))<1000

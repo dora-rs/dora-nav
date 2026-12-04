@@ -115,7 +115,7 @@
     "max_inner_steer": 0.3,
     "max_linear": 0.3,
     "max_reverse": 0.2,
-    "max_angular": 0.14720728168793182
+    "max_angular": 0.1472072816879318
   },
   "map": {
     "width": 5.3,
@@ -174,7 +174,8 @@
     "final_heading_perturbation": 0.04,
     "perturb_at_xy": 0.1,
     "use_collision_detection": true,
-    "scan_timeout_s": 1.0
+    "scan_timeout_s": 1.0,
+    "final_heading_planner_yaw_tolerance": 0.02
   },
   "repeats": {
     "clean": 10,
