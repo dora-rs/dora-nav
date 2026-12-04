@@ -35,6 +35,15 @@ def read_challenge(trace_root,run_id,manifest_sha):
     raise LookupError('source challenge not yet recorded')
 
 
+def stop_request_id(namespace_id,label):
+    """The gateway store accepts only namespace_id:opaque_id stop IDs, and only
+    for a namespace issued by the running gateway instance."""
+    value=f'{namespace_id}:{label}'
+    if (not namespace_id or not label or ':' in label or len(value)>128
+            or not all(c.isascii() and (c.isalnum() or c in '_.:-') for c in value)):raise ValueError('stop request id')
+    return value
+
+
 def initialpose_request(description,pose,seq):
     return dict(id=str(uuid.uuid4()),cmd='initialpose',x=pose[0],y=pose[1],yaw=pose[2],request_ref=dict(source_id='navcmd',source_instance=description['roster']['navcmd'],seq=str(seq)))
 
@@ -193,7 +202,7 @@ class RuntimeCase:
         second_id=second['submission']['value']['task_id']
         self.value(self.native('cancel',task_id=second_id,request_id='p4a-cancel'))
         self.value(self.native('stopped',task_id=second_id,timeout_s=10,_ipc_timeout=11))
-        stop=self.value(self.native('stop',request_id='p4a-stop'))
+        stop=self.value(self.native('stop',request_id=stop_request_id(new['namespace_id'],'p4a-stop')))
         self.value(self.native('stopped',request_id=stop['stop_request_id'],timeout_s=10,_ipc_timeout=11))
         self.value(self.native('release'));self.value(self.native('close'))
         self.observe('lifecycle_verified',route=name,task_id=task,backend_goal_id=done['backend_goal_id'],arrival=True,cancel=True,stop=True,restart_lookup=True,new_namespace_sequence=1,same_epoch_tasks=same_epoch_tasks)

@@ -149,8 +149,12 @@ def run_fault(case,name):
         applied=True;mechanism='retired_target_rejected'
     elif name=='lost_submission_reply':applied=True;mechanism='same_request_lookup'
     else:raise ValueError('unknown fixed fault')
-    # Public robot-wide stop can reconcile even if task reply/handle was lost.
-    stop=case.value(case.native('stop',request_id='fault-stop'))
+    # Public robot-wide stop can reconcile even if task reply/handle was lost. Its ID
+    # needs a namespace from the running gateway: a restart revoked earlier ones
+    # and left the resource latched, so open a stop-only session without claiming.
+    from .run import stop_request_id
+    scope=case.value(case.native('open_unclaimed'))
+    stop=case.value(case.native('stop',request_id=stop_request_id(scope['namespace_id'],'fault-stop')))
     case.value(case.native('stopped',request_id=stop['stop_request_id'],timeout_s=10,_ipc_timeout=11))
     case.observe('fault',name=name,at_ns=at,applied=applied,recovered=True,mechanism=mechanism,actor=actor)
     case.value(case.native('close'))
