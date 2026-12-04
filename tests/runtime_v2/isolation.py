@@ -218,12 +218,16 @@ class OwnedRun:
             except (OSError,PreconditionFailed):unknown=True
         until=time.monotonic()+self.config['cleanup_seconds']
         while live and time.monotonic()<until:
+            if self.child is not None and hasattr(self.child,"poll"):self.child.poll()  # reap our direct child
             live=[p for p in live if (c:=read_identity(p.pid)) is not None and c.start_ticks==p.start_ticks]
             if live:time.sleep(.02)
         for p in live:
             try:signal_owned(p,signal.SIGKILL)
             except ProcessLookupError:pass
             except (OSError,PreconditionFailed):unknown=True
+        if self.child is not None and hasattr(self.child,"wait"):
+            try:self.child.wait(timeout=.1)
+            except subprocess.TimeoutExpired:unknown=True
         self.cleanup_complete=not unknown and not any((c:=read_identity(p.pid)) is not None and c.start_ticks==p.start_ticks for p in live)
         self.close_logs()
         return self.cleanup_complete

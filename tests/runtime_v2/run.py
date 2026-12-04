@@ -1,0 +1,211 @@
+"""Opt-in orchestration. Offline tests never enter the process/socket boundary."""
+from dataclasses import asdict,dataclass,field
+import json
+import os
+from pathlib import Path
+import selectors
+import socket
+import subprocess
+import time
+import uuid
+from . import isolation as iso
+from .artifacts import ArtifactWriter
+
+
+@dataclass
+class CaseResult:
+    name:str
+    passed:bool=False
+    cleanup_complete:bool=False
+    errors:list=field(default_factory=list)
+    observations:list=field(default_factory=list)
+    dora_runtime_started:bool=False
+
+
+def read_challenge(trace_root,run_id,manifest_sha):
+    """Read the graph's independent source handshake, not the UDP reply under test."""
+    for path in sorted(Path(trace_root).glob('*/events.jsonl')):
+        with path.open() as stream:
+            for line in stream:
+                try:event=json.loads(line);binding=event.get('binding',{})
+                except ValueError:continue  # concurrent last line may be partial
+                if binding.get('kind') not in ('challenge','hello','install','activate'):continue
+                if binding.get('manifest_sha256')!=manifest_sha:raise iso.PreconditionFailed('owned source manifest mismatch')
+                if binding.get('graph_id'):return dict(run_id=run_id,graph_id=binding['graph_id'],manifest_sha256=manifest_sha)
+    raise LookupError('source challenge not yet recorded')
+
+
+def initialpose_request(description,pose,seq):
+    return dict(id=str(uuid.uuid4()),cmd='initialpose',x=pose[0],y=pose[1],yaw=pose[2],request_ref=dict(source_id='navcmd',source_instance=description['roster']['navcmd'],seq=str(seq)))
+
+
+def write_private(path,value):
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    with os.fdopen(fd,'w') as out:json.dump(value,out,allow_nan=False)
+
+
+class Sidecar:
+    """Bounded JSONL IPC, with every spawned identity retained by the graph owner."""
+    def __init__(self,owner,name,script,config):
+        if not owner.verified:raise iso.PreconditionFailed('graph identity must precede sidecars')
+        owner.monitor_host()
+        root=Path(owner.paths['sdk_root'])/'services/robot-gateway/integration/runtime_v2'
+        script=Path(script)
+        if script not in (root/'gateway_peer.py',root/'client_cases.py'):raise iso.PreconditionFailed('unapproved sidecar entrypoint')
+        path=owner.directory/(name+'.json');write_private(path,config)
+        self.owner=owner;self.buffer=b'';self.sequence=0
+        self.log=(owner.directory/(name+'.stderr')).open('xb');owner._logs.append(self.log)
+        self.process=subprocess.Popen([str(owner.paths['sdk_python']),str(script),'--config',str(path)],cwd=owner.directory,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log,start_new_session=True,bufsize=0)
+        self.identity=iso.read_identity(self.process.pid)
+        if self.identity is None:raise iso.PreconditionFailed('sidecar exited before identity capture')
+        owner.owned[self.identity.pid]=self.identity
+        self.selector=selectors.DefaultSelector();self.selector.register(self.process.stdout,selectors.EVENT_READ)
+    def receive(self,timeout):
+        until=time.monotonic()+timeout
+        while time.monotonic()<until:
+            if b'\n' in self.buffer:
+                raw,self.buffer=self.buffer.split(b'\n',1);return json.loads(raw)
+            self.owner.monitor_host()
+            if not self.selector.select(min(.2,max(0,until-time.monotonic()))):continue
+            raw=os.read(self.process.stdout.fileno(),65536)
+            if not raw:raise RuntimeError('sidecar closed IPC')
+            self.buffer+=raw
+            if len(self.buffer)>1024*1024:raise RuntimeError('sidecar IPC capacity')
+        raise TimeoutError('sidecar response deadline')
+    def call(self,op,*,timeout=5,**params):
+        self.sequence+=1;request=dict(op=op,id=self.sequence,**params)
+        self.process.stdin.write((json.dumps(request,allow_nan=False)+'\n').encode())
+        response=self.receive(timeout)
+        if response.get('id')!=self.sequence:raise RuntimeError('client correlation mismatch')
+        return response
+    def management(self,op):
+        self.process.stdin.write((json.dumps(dict(op=op))+'\n').encode());return self.receive(5)
+    def close(self):
+        if self.process.poll() is None:
+            iso.signal_owned(self.identity,__import__('signal').SIGTERM)
+            try:self.process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                iso.signal_owned(self.identity,__import__('signal').SIGKILL);self.process.wait(timeout=1)
+        self.selector.close();self.process.stdin.close();self.process.stdout.close()
+
+
+class RuntimeCase:
+    def __init__(self):self.sidecars=[];self.writer=None;self.deadline=None
+    @staticmethod
+    def finish(owner,writer,result):
+        try:result.cleanup_complete=owner.terminate()
+        except Exception as error:result.cleanup_complete=False;result.errors.append('cleanup '+type(error).__name__)
+        if not result.cleanup_complete:result.errors.append('cleanup incomplete');result.passed=False
+        writer.finalize(asdict(result));return result
+    def observe(self,kind,**value):
+        if not self.writer.record(dict(kind=kind,at_ns=time.monotonic_ns(),**value)):raise RuntimeError('artifact capacity exceeded')
+    def until(self,timeout,action):
+        end=min(self.deadline,time.monotonic()+timeout);last=None
+        while time.monotonic()<end:
+            self.owner.monitor_host()
+            try:
+                value=action()
+                if value is not None:return value
+            except (TimeoutError,LookupError) as error:last=error
+            time.sleep(.05)
+        raise TimeoutError('barrier deadline: '+str(last))
+    def udp(self,endpoint,operation,params=None):
+        rid=str(uuid.uuid4())
+        request=(dict(v='nav-exec/2',id=rid,token=self.token,op=operation,params=params or {}) if endpoint=='execution' else params)
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+            sock.settimeout(.5);self.owner.send_datagram(sock,json.dumps(request).encode(),endpoint,operation)
+            raw,address=sock.recvfrom(1024*1024)
+        if address!=('127.0.0.1',self.owner.config['ports'][endpoint]):raise iso.PreconditionFailed('unexpected datagram sender')
+        reply=json.loads(raw)
+        if reply.get('id')!=request['id']:raise iso.PreconditionFailed('datagram correlation')
+        self.observe('datagram',endpoint=endpoint,operation=operation,request=request,reply=reply)
+        return reply
+    def native(self,op,**params):
+        timeout=params.pop('_ipc_timeout',5)
+        reply=self.client.call(op,timeout=timeout,**params);self.observe('native',operation=op,params=params,reply=reply)
+        return reply
+    @staticmethod
+    def value(reply):
+        if reply.get('ok') is not True:raise RuntimeError('native operation: '+str(reply.get('error')))
+        return reply['value']
+    def rearm(self):
+        def attempt():
+            status=self.gateway.management('status');epoch=int(status['resources'][0]['control_epoch'])
+            r=self.native('rearm',expected_epoch=epoch)
+            if r.get('ok'):return r['value']
+            if r.get('error',{}).get('code') not in ('STOP_PENDING','RECOVERY_UNPROVEN'):raise RuntimeError('rearm failed: '+str(r))
+        return self.until(10,attempt)
+    def verified_state(self):
+        def read():
+            reply=self.native('read_state')
+            return reply['value'] if reply.get('ok') else None
+        return self.until(10,read)
+    def spawn_gateway(self,label):
+        root=Path(self.owner.paths['sdk_root'])/'services/robot-gateway/integration/runtime_v2'
+        self.gateway=Sidecar(self.owner,label,root/'gateway_peer.py',self.gateway_config);self.sidecars.append(self.gateway)
+        status=self.gateway.receive(10)
+        if status.get('kind')!='gateway_ready':raise RuntimeError('gateway bootstrap')
+        self.observe('gateway_ready',status=status,pid=self.gateway.identity.pid)
+        self.client=Sidecar(self.owner,label+'-client',root/'client_cases.py',dict(verified=True,url=status['url'],token=self.gateway_config['client_token'],robot_id='p4a-hunter',definition_version=self.prepared.config['revision']));self.sidecars.append(self.client)
+    def motion(self,goal):
+        f=self.prepared.config
+        return dict(frame='map',x=goal[0],y=goal[1],yaw=goal[2],mode='static_target',observation=None,limits=dict(linear_speed_m_s=f['controller']['linear_speed_m_s'],angular_speed_rad_s=f['geometry']['max_angular']),budget_ns=f['budgets_ns']['task'],valid_until=None)
+    def clean(self,name):
+        self.verified_state();self.rearm();session=self.value(self.native('open'))
+        first=self.value(self.native('submit',motion=self.motion(self.prepared.config['routes'][name])))
+        if first['submission']['kind']!='accepted':raise RuntimeError('clean submission not accepted')
+        task=first['submission']['value']['task_id']
+        done=self.value(self.native('wait_task',task_id=task,timeout_s=180,_ipc_timeout=min(181,max(.1,self.deadline-time.monotonic()))))
+        if done['phase']!='succeeded':raise RuntimeError('route did not arrive')
+        stopped=self.value(self.native('stopped',task_id=task,timeout_s=10,_ipc_timeout=11))
+        self.observe('arrival_and_stop',task=done,stop=stopped)
+        # A restart preserves SQLite and the accepted ID; it does not replay movement.
+        self.value(self.native('close'));self.client.close();self.gateway.management('quit');self.gateway.close()
+        self.spawn_gateway('gateway-restarted')
+        found=self.value(self.native('lookup',request_id=first['request_id']))
+        if found['submission']['kind']!='accepted' or found['submission']['value']['task_id']!=task:raise RuntimeError('restart lost durable request')
+        self.verified_state();self.rearm();new=self.value(self.native('open'))
+        if new['namespace_id']==session['namespace_id']:raise RuntimeError('fresh namespace required')
+        second=self.value(self.native('submit',motion=self.motion(self.prepared.config['start'])))
+        if second['request_id']['sequence']!=1 or second['submission']['kind']!='accepted':raise RuntimeError('new session sequence/acceptance')
+        second_id=second['submission']['value']['task_id']
+        self.value(self.native('cancel',task_id=second_id,request_id='p4a-cancel'))
+        self.value(self.native('stopped',task_id=second_id,timeout_s=10,_ipc_timeout=11))
+        stop=self.value(self.native('stop',request_id='p4a-stop'))
+        self.value(self.native('stopped',request_id=stop['stop_request_id'],timeout_s=10,_ipc_timeout=11))
+        self.value(self.native('release'));self.value(self.native('close'))
+    def run(self,name,prepared,owner):
+        from .graph import validate_graph
+        self.prepared,self.owner=prepared,owner;self.writer=ArtifactWriter(prepared.yaml.parent/'case-evidence')
+        result=CaseResult(name);self.deadline=time.monotonic()+owner.config['graph_seconds'];self.token=owner.config['token']
+        try:
+            validate_graph(prepared);owner.launch(prepared.yaml,prepared.manifest['yaml_sha256']);result.dora_runtime_started=True
+            challenge=self.until(20,lambda:read_challenge(prepared.yaml.parent/'trace',owner.config['run_id'],prepared.overlay['manifest_sha256']))
+            def describe():
+                reply=self.udp('execution','describe')
+                if not reply.get('ok') or reply.get('value',{}).get('binding') is None:return None
+                owner.verify_describe(reply,challenge)
+                return reply['value'] if reply['value'].get('ready') else None
+            description=self.until(20,describe)
+            reset=self.udp('operator','initialpose',initialpose_request(description,prepared.config['start'],1))
+            if 'reset_ref' not in reset:raise RuntimeError('canonical initialpose failed')
+            self.observe('canonical_reset',reset_ref=reset['reset_ref'])
+            snapshot=owner.monitor_host();ids=snapshot.ports.get(owner.config['ports']['execution'],())
+            if len(ids)!=1:raise iso.PreconditionFailed('ambiguous owned listener')
+            identity=owner.owned[ids[0]]
+            self.gateway_config=dict(verified=True,run_id=owner.config['run_id'],nav_root=str(owner.paths['nav_root']),endpoint=dict(host='127.0.0.1',port=owner.config['ports']['execution']),description=description,owned_challenge=challenge,nav_process=dict(pid=identity.pid,start_ticks=identity.start_ticks),profile=prepared.overlay['gateway'],fixture=prepared.config,nav_token=self.token,client_token=str(uuid.uuid4()),websocket_port=owner.config['ports']['websocket'],store_path=str(owner.directory/'tasks.sqlite'))
+            self.spawn_gateway('gateway');self.clean(name);result.passed=True
+        except Exception as error:result.errors.append(type(error).__name__+': '+str(error))
+        finally:
+            for child in reversed(self.sidecars):
+                try:child.close()
+                except Exception as error:result.errors.append('sidecar cleanup '+type(error).__name__);result.passed=False
+            return self.finish(owner,self.writer,result)
+
+
+def run_runtime(paths,config,output,writer):
+    if config.get('runtime_window_approved') is not True:
+        writer.finalize(dict(passed=False,dora_runtime_started=False,reason='runtime window not approved'));return 2
+    # Full matrix driver is defined separately; no single case counts as P4A acceptance.
+    from .matrix import execute_matrix
+    return execute_matrix(paths,config,output,writer)
