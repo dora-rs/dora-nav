@@ -59,14 +59,19 @@ def read_identity(pid,proc_root=Path('/proc')):
     folder=Path(proc_root)/str(pid)
     try:
         stat=(folder/'stat').read_text();fields=stat[stat.rindex(')')+2:].split()
+        if fields[0] in ('Z', 'X'):return None
         argv=tuple(x.decode(errors='replace') for x in (folder/'cmdline').read_bytes().split(b'\0') if x)
         try:exe=os.readlink(folder/'exe')
         except FileNotFoundError:
             if argv:raise
             exe=''  # Kernel thread/zombie; stat still establishes identity.
         return ProcessIdentity(pid,int(fields[19]),int(fields[1]),exe,argv,int(fields[2]))
-    except FileNotFoundError:
-        if not folder.exists():return None
+    except (FileNotFoundError, ProcessLookupError):
+        # A PID can exit between stat and exe. Confirm withdrawal from proc
+        # before reporting it gone; other read errors still fail closed.
+        try:current=(folder/'stat').read_text()
+        except (FileNotFoundError, ProcessLookupError):return None
+        if current[current.rindex(')')+2:].split()[0] in ('Z', 'X'):return None
         raise
 
 
@@ -87,9 +92,10 @@ def same_public(a,b):
     return a is not None and b is not None and replace(a,exe='')==replace(b,exe='')
 
 
-def read_socket_inodes(root):
+def read_socket_inodes(root, *, udp_only=False):
     sockets={};errors=[]
-    for name in ('udp','udp6','tcp','tcp6'):
+    tables = ('udp', 'udp6') if udp_only else ('udp', 'udp6', 'tcp', 'tcp6')
+    for name in tables:
         try:
             for line in (Path(root)/'net'/name).read_text().splitlines()[1:]:
                 fields=line.split()
@@ -101,14 +107,14 @@ def read_socket_inodes(root):
     return {p:tuple(sorted(ids)) for p,ids in sockets.items()},errors
 
 
-def inspect_listeners(identities,proc_root=Path('/proc'),*,allow_exited=False):
+def inspect_listeners(identities,proc_root=Path('/proc'),*,allow_exited=False,udp_only=False):
     """Attest only pinned processes; every socket on a port must have a known owner.
 
     -1 means at least one socket inode is unowned. It is never ignored even when
     another socket on the same port is owned (SO_REUSEPORT / wildcard listeners).
     """
     root=Path(proc_root);owners={};processes=[];errors=[]
-    before,net_errors=read_socket_inodes(root);errors.extend(net_errors)
+    before,net_errors=read_socket_inodes(root,udp_only=udp_only);errors.extend(net_errors)
     for expected in identities:
         try:
             current=read_identity(expected.pid,root)
@@ -125,7 +131,7 @@ def inspect_listeners(identities,proc_root=Path('/proc'),*,allow_exited=False):
             processes.append(current)
             for inode in inodes:owners.setdefault(inode,set()).add(expected.pid)
         except (OSError,ValueError,IndexError,PreconditionFailed) as e:errors.append('owned pid '+str(expected.pid)+': '+str(e))
-    after,net_errors=read_socket_inodes(root);errors.extend(net_errors)
+    after,net_errors=read_socket_inodes(root,udp_only=udp_only);errors.extend(net_errors)
     ports={}
     for port,inodes in after.items():
         ids=set()
@@ -177,10 +183,22 @@ def host_reasons(snapshot,owned=()):
     return reasons
 
 
+def verify_pidfd():
+    """Confirm the runner can signal via a pinned process identity."""
+    if not callable(getattr(os, 'pidfd_open', None)) or not callable(getattr(signal, 'pidfd_send_signal', None)):
+        raise PreconditionFailed('runner Python needs pidfd_open and pidfd_send_signal')
+    fd = os.pidfd_open(os.getpid())
+    try:
+        signal.pidfd_send_signal(fd, 0)
+    finally:
+        os.close(fd)
+
+
 def preflight(paths,config,snapshot):
     reasons=host_reasons(snapshot);versions={}
     try:
         if config.get('runtime_window_approved') is not True:raise PreconditionFailed('runtime window not approved')
+        verify_pidfd()
         ports=validate_ports(config)
         if any(port in snapshot.ports for port in ports.values()):raise PreconditionFailed('isolated endpoint already occupied')
         if Path(paths['dora_cli']).absolute()!=Path(paths['nav_root']).absolute()/'build-sdk-dora/debug/dora':raise PreconditionFailed('CLI must use pinned Nav build, no PATH fallback')

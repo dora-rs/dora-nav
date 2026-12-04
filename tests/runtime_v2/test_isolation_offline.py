@@ -27,6 +27,8 @@ def setup(tmp_path,monkeypatch):
     config=dict(run_id='test-run',runtime_window_approved=True,ports=dict(execution=12001,operator=12002,websocket=12003),graph_seconds=240,cleanup_seconds=5,
                 hashes={k:iso.sha256(paths[k]) for k in ('dora_cli','node_python','sdk_python','hunter_python')},versions=dict(cli='dora-cli 1.1.0',dora_binding='1.1.0'))
     monkeypatch.setattr(iso,'inspect_toolchain',lambda paths:config['versions'].copy())
+    monkeypatch.setattr(iso.os, 'pidfd_open', lambda pid: iso.os.open('/dev/null', iso.os.O_RDONLY), raising=False)
+    monkeypatch.setattr(iso.signal, 'pidfd_send_signal', lambda fd, sig: None, raising=False)
     snapshot=iso.HostSnapshot((),{},(1.,2.,3.),True,())
     monkeypatch.setattr(iso,'inspect_host',lambda:snapshot)
     return paths,config,snapshot
@@ -212,3 +214,11 @@ def test_describe_must_match_full_ready_binding(tmp_path,setup,change):
     else:value['binding'][dict(boot='boot_id',robot='robot_id',resource='resource')[change]]='other'
     with pytest.raises(iso.PreconditionFailed):owner.verify_describe(dict(ok=True,value=value),challenge)
     assert not owner.verified
+
+
+def test_runtime_preflight_requires_pidfd_support(setup,monkeypatch):
+    paths, config, snapshot = setup
+    monkeypatch.delattr(iso.os, 'pidfd_open', raising=False)
+    check = iso.preflight(paths, config, snapshot)
+    assert not check.allowed
+    assert any('pidfd' in reason for reason in check.reasons)

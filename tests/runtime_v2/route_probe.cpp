@@ -8,10 +8,6 @@
 #include "rpp_controller.h"
 using Json=nlohmann::json;
 using nav_costmap::Pose2D;
-nav_costmap::OccupancyGrid room(const Json& f){
-  auto m=f.at("map");nav_costmap::OccupancyGrid g;g.resolution=m.at("resolution");g.origin_x=m.at("origin")[0];g.origin_y=m.at("origin")[1];g.width=std::lround(m.at("width").get<double>()/g.resolution);g.height=std::lround(m.at("height").get<double>()/g.resolution);g.data.assign(g.width*g.height,-1);
-  for(int j=0;j<g.height;++j)for(int i=0;i<g.width;++i){double x=g.origin_x+(i+.5)*g.resolution,y=g.origin_y+(j+.5)*g.resolution;g.at(i,j)=0<x&&x<4.6&&0<y&&y<3.2?0:-.1<x&&x<4.7&&-.1<y&&y<3.3?100:-1;}return g;
-}
 nav_costmap::LaserScan rays(const Pose2D& p,double t){
   nav_costmap::LaserScan s;s.stamp=t;s.angle_min=-M_PI;s.angle_increment=2*M_PI/360;s.range_min=.01;s.range_max=10;
   for(int i=0;i<360;++i){double a=-M_PI+i*2*M_PI/360+p.yaw,c=std::cos(a),d=std::sin(a);double x=c>1e-12?(4.6-p.x)/c:c< -1e-12?-p.x/c:INFINITY;double y=d>1e-12?(3.2-p.y)/d:d< -1e-12?-p.y/d:INFINITY;s.ranges.push_back(std::min(x,y));}return s;
@@ -19,12 +15,14 @@ nav_costmap::LaserScan rays(const Pose2D& p,double t){
 Json qualify(const Json& request){
   const auto& f=request.at("fixture");hybrid_astar::HybridConfig pc;pure_pursuit::ControllerParams cc;std::string error;
   if(!hybrid_astar::loadHybridConfig(request.at("planner"),pc,error)||!pure_pursuit::loadControllerParams(request.at("controller"),cc,error))throw std::runtime_error(error);
+  nav_costmap::OccupancyGrid grid;
+  if(!nav_costmap::loadMapYaml(pc.map_yaml,grid,error))throw std::runtime_error(error);
   Json report={{"minimum_turning_radius",pc.minimum_turning_radius},{"routes",Json::object()}};
   for(auto route=f.at("routes").begin();route!=f.at("routes").end();++route){
     const auto name=route.key();const auto goal=route.value();Pose2D robot{f.at("start")[0],f.at("start")[1],f.at("start")[2]},target{goal[0],goal[1],goal[2]};
     auto params=cc;params.yaw_goal_tolerance=name=="final_heading"?.02:.20;
     auto route_pc=pc;if(name=="final_heading")route_pc.goal_tolerance_yaw=f.at("controller").at("final_heading_planner_yaw_tolerance");
-    pure_pursuit::RppController controller(params);hybrid_astar::HybridPlanner planner(route_pc,room(f));
+    pure_pursuit::RppController controller(params);hybrid_astar::HybridPlanner planner(route_pc,grid);
     hybrid_astar::HybridCore core(planner,pc.replan_period_s,pc.resend_period_s);
     Json row={{"succeeded",false},{"reason","budget_expired"},{"direction_changes",0},{"replans",Json::array()},{"perturbed",false}};
     core.onPose(0,robot);core.onGoal(0,"qualification",target.x,target.y,target.yaw);controller.setGoal(0,"qualification",target.x,target.y,target.yaw);

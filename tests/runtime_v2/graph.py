@@ -136,7 +136,9 @@ def prepare_graph(directory,paths,scenario):
             x=m['origin'][0]+(col+.5)*m['resolution'];y=m['origin'][1]+(row+.5)*m['resolution']
             cells.append(254 if 0<x<4.6 and 0<y<3.2 else 0 if -.1<x<4.7 and -.1<y<3.3 else 205)
     (gen/'map.pgm').write_bytes(f'P5\n{width} {height}\n255\n'.encode()+bytes(cells))
-    (gen/'map.yaml').write_text(yaml.safe_dump(dict(image='map.pgm',resolution=m['resolution'],origin=[*m['origin'],0.],negate=0,occupied_thresh=.65,free_thresh=.196)))
+    map_meta=dict(image='map.pgm',resolution=m['resolution'],negate=0,occupied_thresh=.65,free_thresh=.196)
+    # The production map reader parses origin from the value on a single line.
+    (gen/'map.yaml').write_text(yaml.safe_dump(map_meta) + 'origin: ' + json.dumps([*m['origin'],0.]) + '\n')
     files['hybrid_astar.json']['map_yaml']=str(gen/'map.yaml')
     qmap={};manifest=dict(schema='test.p4a.graph/v1',run_id=scenario['run_id'],fixture_sha256=sha256(ROOT/'tests/runtime_v2/fixtures/p4a-v1.json'),source_manifest_sha256=overlay['manifest_sha256'],doubles=sorted(DOUBLES|{'chassis.transport'}),instrumented=['loc_trust'],runtime_qualified=False)
     for node in nodes:
@@ -181,7 +183,7 @@ def prepare_graph(directory,paths,scenario):
     flowpath=directory/'dataflow.yaml';flowpath.write_text(yaml.safe_dump(dict(nodes=nodes),sort_keys=False))
     if any(not Path(node['path']).is_file() for node in nodes):raise ValueError('launch binary missing')
     manifest['binaries']={node['path']:sha256(node['path']) for node in nodes}
-    manifest.update(yaml_sha256=sha256(flowpath),config_sha256={k:sha256(gen/k) for k in files},queue_map=qmap,types_sha256=sha256(n/'types/types.yaml'),contracts_sha256=sha256(n/'contracts/versions.yaml'),robot_sha256=sha256(h/'robots/agilex_hunter_se/robot.yaml'))
+    manifest.update(yaml_sha256=sha256(flowpath),config_sha256={k:sha256(gen/k) for k in (*files, 'map.yaml', 'map.pgm')},queue_map=qmap,types_sha256=sha256(n/'types/types.yaml'),contracts_sha256=sha256(n/'contracts/versions.yaml'),robot_sha256=sha256(h/'robots/agilex_hunter_se/robot.yaml'))
     scenario_hash=canonical_sha(dict(fixture=manifest['fixture_sha256'],case=scenario['case']))
     prepared=PreparedGraph(flowpath,overlay,qmap,scenario_hash,manifest,roles,ports,frozen,paths)
     validate_graph(prepared);(directory/'prepared.json').write_text(json.dumps(manifest,indent=2)+'\n');return prepared

@@ -101,3 +101,28 @@ def test_socket_uid_and_owned_fd_read_are_mandatory(proc,monkeypatch):
         return original(path)
     monkeypatch.setattr(Path,'iterdir',denied)
     assert not iso.inspect_listeners((identity,),proc).complete
+
+
+def test_owned_identity_disappearing_during_readlink(proc,monkeypatch):
+    folder=process(proc,22)
+    original=os.readlink
+    def exited(path,*args,**kwargs):
+        if Path(path)==folder/'exe':
+            stat=folder/'stat'
+            stat.write_text(stat.read_text().replace(') S ',') Z ',1))
+            raise ProcessLookupError('process exited')
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(os,'readlink',exited)
+    assert iso.read_identity(22,proc) is None
+
+
+def test_udp_attestation_checks_both_families_without_reading_tcp(proc):
+    folder=process(proc,22)
+    (folder/'fd/4').symlink_to('socket:[123]')
+    identity=iso.read_identity(22,proc)
+    udp(proc,[(12001,123)])
+    (proc/'net/tcp').unlink()  # irrelevant to a UDP destination
+    proof=iso.inspect_listeners((identity,),proc,udp_only=True)
+    assert proof.complete and proof.ports[12001]==(22,)
+    (proc/'net/udp6').write_text((proc/'net/udp').read_text().replace('123\n','456\n'))
+    assert iso.inspect_listeners((identity,),proc,udp_only=True).ports[12001]!= (22,)

@@ -165,7 +165,7 @@ class RuntimeCase:
         if first['submission']['kind']!='accepted':raise RuntimeError('clean submission not accepted')
         task=first['submission']['value']['task_id']
         done=self.value(self.native('wait_task',task_id=task,timeout_s=180,_ipc_timeout=min(181,max(.1,self.deadline-time.monotonic()))))
-        if done['phase']!='succeeded':raise RuntimeError('route did not arrive')
+        if done['phase']!='succeeded':raise RuntimeError('route did not arrive: '+str(done.get('error') or done['phase']))
         stopped=self.value(self.native('stopped',task_id=task,timeout_s=10,_ipc_timeout=11))
         self.observe('arrival_and_stop',task=done,stop=stopped)
         # Complete -> stationary -> second actual task in the SAME session/epoch.
@@ -175,7 +175,8 @@ class RuntimeCase:
         successor=self.value(self.native('submit',motion=self.motion(self.prepared.config['start'])))
         if successor['submission']['kind']!='accepted':raise RuntimeError('same-epoch successor not accepted')
         successor_handle=successor['submission']['value'];successor_id=successor_handle['task_id']
-        if successor_handle['control_epoch']!=first['submission']['value']['control_epoch']:raise RuntimeError('successor advanced epoch')
+        successor_task=self.value(self.native('task',task_id=successor_id))
+        if successor_task['control_epoch']!=done['control_epoch']:raise RuntimeError('successor advanced epoch')
         wait_motion(self,tail,successor_id)
         self.value(self.native('cancel',task_id=successor_id,request_id='same-epoch-cancel'))
         self.value(self.native('stopped',task_id=successor_id,timeout_s=10,_ipc_timeout=11))
