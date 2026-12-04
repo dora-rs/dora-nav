@@ -201,3 +201,50 @@ against current localization/reset or query age. Provider does not cache dispatc
 records: persisted goal/epoch/deadline correlation remains coordinator's job.
 The Python private adapter validates the pinned common vectors; public Rust SDK
 models and task wire formats are unchanged.
+
+### Native offline acceptance
+
+Run `tools/sdk/build_source_tests.sh --task all` with `DORA_SDK_ROOT` pointing to
+the SDK worktree and `DORA_SDK_PYTHON` to its Python 3.11 gateway environment.
+`SOURCE_CLEAN_BUILD=1` removes object outputs only in this checkout's dedicated
+`build-source-provenance` tree before rebuilding. No command launches a Dora graph,
+opens a sensor, or changes a deployment. The existing opt-in SDK Dora runtime test
+is explicitly excluded, not counted as passing.
+
+The C++ pipeline connects the real WIT/RoboSense serializers and source wrappers,
+Super-LIO DataWrapper/ESKF consumption boundary, HDL provenance publishing helper,
+PoseFuser, TrustNodeCore and ExecutionPoseCache. Estimator output geometry is
+synthetic and labelled; no NDT accuracy claim is made. The native outputs then
+pass through the real Python ExecutionJournal and NavProvider. Eight cases cover
+healthy state, frozen IMU/correction, internal gaps, silent inputs/ticks, old reset,
+wrong mode and integer timestamps above 2^53. The fake chassis is only a labelled
+availability fixture; it is not physical stop evidence.
+
+`tests/source_provenance/execution_wiring.yaml` describes the offline harness's
+ports and virtual ticks. `virtual.tick` is a local harness primitive, not a new
+production registry type. The legacy catalog retains raw cloud ports; the harness
+also retains a raw cloud edge for loc_refine. Production source configuration and
+wiring remain P3 work.
+
+Generated `artifacts/sensor_to_state.json` and `manifest.json` pin the current run
+ID, generation start time, both repository HEADs and SHA256 of artifact/canonical
+vectors. The SDK integration test requires all paths and the matching run ID;
+missing input, stale generation or changed bytes fail, never skip. Artifacts are
+build outputs, not checked-in golden answers. Expected accept/reject behavior lives
+in the tests. The pinned SDK vector copy must match Nav byte-for-byte.
+
+| Output / registry type | Actual dependencies and invalidation |
+| --- | --- |
+| WIT `imu` / `imu/v1`; `imu_execution` / `sensor.execution_imu/v1` | Same acquisition and identity; unknown sample delay, wall-clock step, nonfinite sensor values invalidate both. |
+| RoboSense `pointcloud_execution` / `cloud.execution/v1` | Owned scan range and capture identity; unknown domain/mapping/range invalidates. PCAP remains simulated. |
+| LIO `odom`, `odom_imu` / `odom.lio/v1`; `cloud_body_execution` / `cloud.execution/v1` | Actual selected scan, consumed IMU and prior integration boundary; prediction retains the last update and subsequent consumed IMU. Missing/private-unproven boundary or gaps invalidate. Prediction has a separate source ID. |
+| HDL `pose` / `pose.map_base/v1` | That work item's raw scan and consumed IMU, canonical reset and generation; non-CORRECTED, old reset, missing IMU, unproven offset or unavailable tick invalidates/drops. |
+| Fuser `map_base` / `pose.map_base/v1`; `map_odom` / `pose.map_odom/v1` | Current `odom.*`, stored `correction.*` and matched `alignment.*` endpoints. Transform uses the latter two and a `.transform` source ID. Correction age is never refreshed by new odometry. |
+| Trust `status` / `loc.trust/v1` | `odom.*`, `cloud.*`, `correction.*`, `transform.*`, and selected historical `robot_at_transform.*`; missing/unhealthy/stale input or tick invalidates. |
+| Controller `goal_status` / existing goal status JSON | Successful result and private arrival retain the one verified pose basis and decision time; unusable source aborts the scoped goal. |
+
+Every valid basis above uses the same local boot-monotonic domain. Every output
+producer has a process instance and increasing sequence; a reset changes generation
+without resetting sequence. Invalid status advances sequence without inventing a
+fresh measurement time. The execution wiring table is an offline contract fixture,
+not a claim that a real robot has supplied the required instance bindings or clocks.

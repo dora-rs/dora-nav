@@ -1,5 +1,4 @@
-# Offline integration harness wiring, not a launchable hardware dataflow.
-# Virtual ticks are supplied by the test clock. No device/network inputs.
+# Offline harness manifest, not a launchable Dora graph. Explicit types only.
 schema: nav-source-fixture/1
 simulation: true
 clock: virtual-boot-monotonic
@@ -30,3 +29,47 @@ inputs:
   controller.tick: virtual.tick
   navcmd.pose: fuser.map_base
   navcmd.trust: trust.status
+  loc_refine.cloud_body: lio.cloud_body
+  loc_refine.odom: lio.odom
+  loc_refine.trust: trust.status
+  loc_refine.map_pose: hdl.pose
+port_types:
+  lidar.pointcloud_execution: cloud.execution/v1
+  imu.imu: imu/v1
+  lio.odom: odom.lio/v1
+  lio.cloud_body_execution: cloud.execution/v1
+  lio.cloud_body: cloud.XYZI/v1
+  hdl.pose: pose.map_base/v1
+  fuser.map_base: pose.map_base/v1
+  fuser.map_odom: pose.map_odom/v1
+  trust.status: loc.trust/v1
+  virtual.tick: virtual.tick
+  navcmd.initialpose: initialpose/v1
+  loc_refine.initialpose: initialpose/v1
+  lio.pointcloud_execution: cloud.execution/v1
+  lio.imu: imu/v1
+  hdl.pointcloud_execution: cloud.execution/v1
+  hdl.imu: imu/v1
+  hdl.tick: virtual.tick
+  hdl.initialpose: initialpose/v1
+  navcmd.localization_reset_request: initialpose/v1
+  fuser.initialpose: initialpose/v1
+  trust.initialpose: initialpose/v1
+  controller.initialpose: initialpose/v1
+  lidar.tick: virtual.tick
+  fuser.odom: odom.lio/v1
+  fuser.map_pose: pose.map_base/v1
+  trust.odom: odom.lio/v1
+  trust.cloud_execution: cloud.execution/v1
+  trust.map_pose: pose.map_base/v1
+  trust.map_odom: pose.map_odom/v1
+  trust.tick: virtual.tick
+  controller.pose: pose.map_base/v1
+  controller.tick: virtual.tick
+  navcmd.pose: pose.map_base/v1
+  navcmd.trust: loc.trust/v1
+  loc_refine.cloud_body: cloud.XYZI/v1
+  loc_refine.odom: odom.lio/v1
+  loc_refine.trust: loc.trust/v1
+  loc_refine.map_pose: pose.map_base/v1
+harness_types: [virtual.tick]

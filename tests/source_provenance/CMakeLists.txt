@@ -75,3 +75,13 @@ if(NAV_SOURCE_TASK GREATER_EQUAL 6)
   target_link_libraries(test_execution_pose PRIVATE pure_pursuit_lib GTest::gtest_main)
   add_test(NAME execution_pose COMMAND test_execution_pose)
 endif()
+
+if(NAV_SOURCE_TASK GREATER_EQUAL 7)
+  add_executable(test_source_pipeline test_pipeline.cpp)
+  set_target_properties(test_source_pipeline PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+  target_include_directories(test_source_pipeline PRIVATE ${NAV_SOURCE_ROOT}/contracts/cpp/include
+    ${NAV_SOURCE_ROOT}/modules/drivers/rslidar_sdk/src ${NAV_SOURCE_ROOT}/modules/localization/hdl_localization_dora/include)
+  target_link_libraries(test_source_pipeline PRIVATE super_lio_dora_lib wit_imu_lib pose_fuser_lib loc_trust_lib pure_pursuit_lib GTest::gtest_main)
+  target_compile_definitions(test_source_pipeline PRIVATE NAV_PIPELINE_ARTIFACT="${CMAKE_BINARY_DIR}/artifacts/sensor_to_state.json")
+  add_test(NAME source_pipeline COMMAND test_source_pipeline)
+endif()

@@ -117,7 +117,7 @@ def test_without_the_check_the_same_package_fails_on_the_field(tmp_path):
     ({"module_description": ">=1.1,<2"}, ["requires module_description >=1.1,<2",
                                           "provides module_description 1.0"]),
     ({"robot_profile": ">=1.0,<2", "sensor_formats": ["XYZITRR", "AIRY2"]},
-     ["requires sensor_formats AIRY2", "MID360, XYZI, XYZITRR"]),
+     ["requires sensor_formats AIRY2", "IMU_JSON, MID360, SOURCE_CLOUD, XYZI, XYZITRR"]),
     ({"robot_profile": ">=1.0,<2", "semantic_map": ">=1.0,<2"},
      ["requires an interface 'semantic_map' this Dora Nav does not provide"]),
     ({"dviz_protocol": ">=1.0,<2"}, ["not an interface a package can require"]),
