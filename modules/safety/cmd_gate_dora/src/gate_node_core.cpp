@@ -1,6 +1,7 @@
 #include "gate_node_core.h"
 
 #include <sstream>
+#include <cmath>
 
 namespace cmd_gate_dora {
 
@@ -148,7 +149,21 @@ void GateNodeCore::on_execution_raw(const std::string&port,const std::string&wir
   if(port=="execution_control")on_execution(t,now,j);
   else if(port=="chassis")on_execution_feedback(j,now);
   else if(port=="status"){on_execution_localization(j,now);on_status(t,j.at("status").get<int>());}
-  else if(port=="cmd_vel"){const auto&lin=j.at("linear");on_cmd(t,lin.at("x").get<double>(),lin.value("y",0.),j.at("angular").at("z").get<double>(),j.at("execution"));}
+  else if(port=="cmd_vel"){
+   const auto numeric=[](const nlohmann::json&v){
+    if(!v.is_number()||!std::isfinite(v.get<double>()))throw std::invalid_argument("finite velocity required");
+    return v.get<double>();
+   };
+   const auto&lin=j.at("linear");const auto&ang=j.at("angular");
+   const double vx=numeric(lin.at("x")),vy=numeric(lin.at("y")),wz=numeric(ang.at("z"));
+   nlohmann::json context;
+   if(j.contains("execution")){
+    if(!j.at("execution").is_object())throw std::invalid_argument("execution object required");
+    if(!j.at("execution").empty())context=j.at("execution");
+   }
+   if(context.is_null()&&(vx!=0||vy!=0||wz!=0))throw std::invalid_argument("unscoped nonzero velocity");
+   on_cmd(t,vx,vy,wz,context);
+  }
   else if(port=="estop"){if(!j.at("estop").is_boolean())throw std::invalid_argument("estop bool");on_estop(t,j.at("estop"),now);}
   else if(port=="arm"){if(!j.at("arm").is_boolean())throw std::invalid_argument("arm bool");on_arm(t,j.at("arm"),now);}
   else if(port=="cancel_request")execution_actions_.append(execution_v2_->cancel_target(j,now));
