@@ -23,3 +23,26 @@ TEST(Gate, LocalConfirmationReadinessIsOnlyRearmEligibility){ExecutionGateV2 g(g
 TEST(Gate, ScopedCancelRetiresTargetWithoutRevokingEpoch){ExecutionGateV2 g(gate_config(),"gate");arm_gate(g);auto lease=context();lease["sequence"]="1";lease["valid_until_ns"]="60";g.on_control(control("renew",lease),42);auto a=g.cancel_target({{"goal_id","goal"},{"execution",context()}},43);ASSERT_FALSE(a.driver_commands.empty());EXPECT_EQ(a.driver_commands.back()["kind"],"retire");EXPECT_EQ(g.state()["armed"],true);EXPECT_EQ(g.state()["control_epoch"],"2");ASSERT_FALSE(a.cancels.empty());EXPECT_EQ(a.cancels.back()["goal_id"],"goal");auto replay=g.cancel_target({{"goal_id","goal"},{"execution",context()}},44);EXPECT_TRUE(replay.driver_commands.empty());}
 TEST(Gate, MaximumInstanceStillProducesValidNegativeCommand){auto cfg=gate_config();std::string instance(128,'g');cfg["binding"]["gate_instance"]=instance;ExecutionGateV2 g(cfg,instance);auto a=g.on_control(control("stop_unbound",J::object()),0);ASSERT_EQ(a.driver_commands.size(),1u);EXPECT_NO_THROW(dora_nav::execution_v2::encode_message("DriverCommand",a.driver_commands[0]));}
 TEST(Gate, EvidenceReportsNewerLocalFenceWhileAckPending){ExecutionGateV2 g(gate_config(),"gate");bound(g);g.on_control(control("revoke",request("new-stop")),31);auto a=g.on_control(control("evidence",fence_context()),32);ASSERT_FALSE(a.relay_replies.empty());auto r=a.relay_replies.back();EXPECT_EQ(r["ok"],false);EXPECT_EQ(r["error"],"FENCE_SUPERSEDED");ASSERT_TRUE(r["value"].is_object());EXPECT_EQ(r["value"]["current_operation_id"],"new-stop");EXPECT_EQ(r["value"]["ack_pending"],true);}
+TEST(Gate, NegativeLocalizationCannotBeUndoneByFreshReplay){
+ for(int variant=0;variant<3;++variant){ExecutionGateV2 g(gate_config(),"gate");bound(g);auto bad=loc(31);
+  if(variant==0){bad["basis"]["valid"]=false;bad["valid"]=false;}
+  else if(variant==1)bad["status"]=1;
+  else {bad["basis"]["source_instance"]="restarted";bad["valid"]=false;}
+  g.on_localization(bad,31);g.on_localization(loc(30),32);
+  auto a=g.on_control(control("rearm",{{"attempt",attempt()},{"fence",fence_context()}}),40);
+  ASSERT_FALSE(a.relay_replies.empty());EXPECT_FALSE(a.relay_replies.back()["ok"].get<bool>());
+ }
+}
+TEST(Gate, PendingFenceRetryResendsIdenticalDriverCommand){
+ ExecutionGateV2 g(gate_config(),"gate");g.tick(0);g.on_control(control("bind",bind_params()),0);
+ auto first=g.on_control(control("revoke",request(),"first-rpc"),1);ASSERT_EQ(first.driver_commands.size(),1u);
+ auto retry=g.on_control(control("revoke",request(),"retry-rpc"),2);
+ ASSERT_EQ(retry.driver_commands.size(),1u);EXPECT_EQ(retry.driver_commands[0],first.driver_commands[0]);
+ g.on_feedback(feedback(1,10),10);auto done=g.on_control(control("revoke",request(),"done-rpc"),11);
+ EXPECT_TRUE(done.driver_commands.empty());EXPECT_EQ(done.relay_replies.back()["value"],ack());
+}
+TEST(Gate, ForeignRetirementDoesNotCancelActiveTarget){
+ ExecutionGateV2 g(gate_config(),"gate");arm_gate(g);auto c=context();c["sequence"]="1";c["valid_until_ns"]="60";g.on_control(control("renew",c),42);
+ J wrong={{"binding",binding()},{"simulated",true},{"kind","retire"},{"operation_id","old-target-new-operation"},{"control_epoch","2"},{"task_id","old-task"},{"backend_goal_id","old-goal"}};
+ auto a=g.on_control(control("retire",wrong),43);EXPECT_TRUE(a.cancels.empty());EXPECT_TRUE(a.driver_commands.empty());EXPECT_EQ(g.state()["reason"],"lease");EXPECT_TRUE(g.state()["armed"]);
+}

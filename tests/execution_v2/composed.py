@@ -40,7 +40,7 @@ class Composed:
         if profile_patch:profile_patch(p)
         self.overlay=render_execution_configs(p,robot=r,drivers=d,modules=m)
         self.now=0;self.queue=deque();self.replies={};self.trace=[];self.nonzero_sends=[];self.sent=[];self.last_feedback=None;self.state={};self.seq=0;self.health_seq=0;self.lease_seq=0;self._defer=False
-        self.drop_startup=drop_startup;self.dropped=[];self.blocked=set()
+        self.drop_startup=drop_startup;self.dropped=[];self.blocked=set();self.drop_command=None;self.drop_feedback=None;self.lost=[]
         self.instances={n:n+'-'+uuid.uuid4().hex for n in self.overlay['manifest']['nodes']}
         self.driver=Pipe([hpython,str(hunter/'tests/execution_v2_peer.py')])
         init=self.driver.ask(dict(op='init',now=0,boot=self.boot_id,config=self.overlay['driver']['execution']))
@@ -85,6 +85,8 @@ class Composed:
         for port,v in out.get('outputs',[]):
             if port=='source_reply':self._registry(self.registry.on_reply(self.overlay['manifest']['nodes']['chassis']['reply_port'],v,self.now))
             elif port=='state':
+                if v.get('kind')=='feedback' and self.drop_feedback and v['authorization'].get('last_fence') and v['authorization']['last_fence']['request']['operation_id']==self.drop_feedback:
+                    self.lost.append(('feedback',self.drop_feedback));self.drop_feedback=None;continue
                 self._relay(self.relay.on_chassis(v,self.now))
                 if v.get('kind')=='feedback':
                     self.last_feedback=v
@@ -107,6 +109,8 @@ class Composed:
             elif e[0]=='gate':
                 if 'cmd_gate' not in self.blocked:self._gate(self.gate.ask(dict(op=e[1],value=e[2],now=self.now)))
             elif e[0]=='driver':
+                if e[1]=='cmd_vel' and e[2].get('kind') in ('revoke','retire') and e[2]['request']['operation_id']==self.drop_command:
+                    self.lost.append(('command',self.drop_command));self.drop_command=None;continue
                 if 'chassis' not in self.blocked:self._driver(self.driver.ask(dict(op='event',port=e[1],value=e[2],now=self.now)))
         raise AssertionError('scheduler did not quiesce')
     def stamp(self,t=None):return dict(clock_domain=self.boot_id,value_ns=str(self.now if t is None else t),uncertainty_ns='0')

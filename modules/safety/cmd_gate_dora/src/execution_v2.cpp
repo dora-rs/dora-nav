@@ -23,7 +23,7 @@ bool ExecutionGateV2::remember(const std::string&key,const J&m){auto it=records_
 void ExecutionGateV2::apply_fence(const J&r,const std::string&rpc,uint64_t now){
  if(fence_seq_==UINT64_MAX){fatal_=true;unbound_stop();return;}
  ++fence_seq_;current_fence_=r;current_ack_=J();window_.invalidate();
- if(!active_.empty()){actions_.cancels.push_back({{"goal_id",active_.at("backend_goal_id")},{"execution",active_},{"reason","execution_fence"}});active_=J();}lease_until_=0;
+ if(!active_.empty()){actions_.cancels.push_back({{"goal_id",active_.at("backend_goal_id")},{"execution",active_},{"reason","execution_fence"}});active_=J();}lease_until_=0;lease_seq_=0;
  if(r.at("kind")=="revoke"){
   if(!pending_.is_null()){J failure={{"armed",false},{"attempt_id",pending_.at("attempt_id")},{"reason","aborted"}};arm_results_[pending_.at("attempt_id")]=failure;reply(pending_rpc_,false,"final",failure,"attempt_aborted");}
   pending_=J();armed_=false;epoch_=uint64(r.at("control_epoch"));revision_=uint64(r.at("stop_revision"));reason_="revoked";
@@ -51,7 +51,20 @@ bool ExecutionGateV2::fresh_feedback(uint64_t now)const{
  }catch(const std::exception&){return false;}
 }
 bool ExecutionGateV2::fresh_loc(uint64_t now)const{try{return !loc_.is_null()&&loc_tracker_->usable()&&dora_nav::source::valid_at(dora_nav::source::parse_mirrored_source(loc_),policy_,now);}catch(const std::exception&){return false;}}
-GateActions ExecutionGateV2::on_localization(const J&m,uint64_t now){advance(now);try{auto b=dora_nav::source::parse_mirrored_source(m);if(m.at("status")!=0||!dora_nav::source::valid_at(b,policy_,now))throw std::invalid_argument("invalid localization");auto result=loc_tracker_->observe(b,m.dump());if(result==dora_nav::source::ObservationDecision::invalidate||result==dora_nav::source::ObservationDecision::rejected)throw std::invalid_argument("localization sequence");loc_=m;}catch(const std::exception&){loc_=J();if(armed_||!pending_.is_null())latch("localization_invalid",now);}return take();}
+GateActions ExecutionGateV2::on_localization(const J&m,uint64_t now){
+ advance(now);
+ try{
+  // Negative observations also advance identity/generation/sequence state.
+  auto b=dora_nav::source::parse_basis(m.at("basis"));
+  auto result=loc_tracker_->observe(b,m.dump());
+  if(result==dora_nav::source::ObservationDecision::invalidate||result==dora_nav::source::ObservationDecision::rejected||
+     (result==dora_nav::source::ObservationDecision::duplicate&&loc_.is_null()))throw std::invalid_argument("localization sequence");
+  dora_nav::source::parse_mirrored_source(m);
+  if(m.at("status")!=0||!dora_nav::source::valid_at(b,policy_,now))throw std::invalid_argument("invalid localization");
+  loc_=m;
+ }catch(const std::exception&){loc_=J();if(armed_||!pending_.is_null())latch("localization_invalid",now);}
+ return take();
+}
 GateActions ExecutionGateV2::on_feedback(const J&raw,uint64_t now){
  advance(now);
  try{
@@ -96,8 +109,11 @@ GateActions ExecutionGateV2::on_control(const J&r,uint64_t now){
   }else if(op=="revoke"||op=="retire"){
    auto f=checked("FenceRequest",p);if(!scope(f)||f.at("kind")!=op)throw std::invalid_argument("fence scope");const std::string id=f.at("operation_id");
    const bool fresh=remember("fence:"+id,f);
-   if(fresh){auto epoch=uint64(f.at("control_epoch"));if(epoch<epoch_||(op=="retire"&&epoch!=epoch_)||(op=="revoke"&&uint64(f.at("stop_revision"))<revision_))throw std::invalid_argument("fence epoch");apply_fence(f,r.at("id"),now);}
-   if(f==current_fence_){if(!current_ack_.is_null())reply(r,true,"final",current_ack_);else{auto&wait=fence_waiters_[id];if(wait.size()>=cfg_.at("max_records").get<size_t>())throw std::invalid_argument("waiter capacity");if(std::find(wait.begin(),wait.end(),r)==wait.end())wait.push_back(r);reply(r,true,"pending");}}
+   if(fresh){auto epoch=uint64(f.at("control_epoch"));if(epoch<epoch_||(op=="retire"&&epoch!=epoch_)||(op=="revoke"&&uint64(f.at("stop_revision"))<revision_))throw std::invalid_argument("fence epoch");if(op=="retire"&&(retired_.count(f.at("backend_goal_id").get<std::string>())||
+      (!active_.empty()&&(f.at("task_id")!=active_.at("task_id")||f.at("backend_goal_id")!=active_.at("backend_goal_id"))))){reply(r,false,"final",nullptr,"STALE_TARGET");return take();}
+    apply_fence(f,r.at("id"),now);}
+   if(f==current_fence_){if(!current_ack_.is_null())reply(r,true,"final",current_ack_);else{auto&wait=fence_waiters_[id];if(std::find(wait.begin(),wait.end(),r)==wait.end()){if(wait.size()>=cfg_.at("max_records").get<size_t>())throw std::invalid_argument("waiter capacity");wait.push_back(r);}
+    if(!fresh){auto command=driver(op);command["request"]=f;command["fence_seq"]=std::to_string(fence_seq_);actions_.driver_commands.push_back(command);}reply(r,true,"pending");}}
    else reply(r,false,"final",{{"binding",binding_},{"simulated",cfg_.at("simulated")},{"requested_operation_id",id},{"current_operation_id",current_fence_.at("operation_id")},{"current_fence_seq",std::to_string(fence_seq_)},{"ack_pending",current_ack_.is_null()}},"FENCE_SUPERSEDED");
   }else if(op=="evidence"){
    auto context=checked("FenceContext",p);auto requested=context.at("ack").at("request");
@@ -113,7 +129,11 @@ GateActions ExecutionGateV2::on_control(const J&r,uint64_t now){
    epoch_=uint64(a.at("new_epoch"));pending_=a;pending_rpc_=r;reason_="pending_driver_arm";auto arm=driver("prepare_arm");arm["attempt"]=a;arm["fence_seq"]=std::to_string(fence_seq_);reply(r,true,"prepare",arm);
   }else if(op=="renew"){
    if(!armed_||p.size()!=11)throw std::invalid_argument("lease authority");auto c=p;c.erase("sequence");c.erase("valid_until_ns");if(!dora_nav::execution::valid(c,c.at("backend_goal_id")))throw std::invalid_argument("lease context");for(auto k:{"robot_id","resource","backend_instance","boot_id"})if(c.at(k)!=binding_.at(k))throw std::invalid_argument("lease scope");
-   auto until=uint64(p.at("valid_until_ns")),hard=uint64(c.at("hard_deadline_ns")),seq=uint64(p.at("sequence"));if(uint64(c.at("control_epoch"))!=epoch_||seq<=lease_seq_||until<=now||until>hard||until-now>uint64(cfg_.at("lease_max_ttl_ns"))||retired_.count(c.at("backend_goal_id"))||current_ack_.is_null()||number(c.at("limits").at("linear_speed_m_s"))>number(cfg_.at("max_linear"))||number(c.at("limits").at("angular_speed_rad_s"))>number(cfg_.at("max_angular")))throw std::invalid_argument("lease permit");
+   auto until=uint64(p.at("valid_until_ns")),hard=uint64(c.at("hard_deadline_ns")),seq=uint64(p.at("sequence"));
+   if(uint64(c.at("control_epoch"))!=epoch_||retired_.count(c.at("backend_goal_id").get<std::string>())||
+      (!active_.empty()&&(c.at("task_id")!=active_.at("task_id")||c.at("backend_goal_id")!=active_.at("backend_goal_id")))){reply(r,false,"final",nullptr,"STALE_TARGET");return take();}
+   if(!active_.empty()&&seq<=lease_seq_){reply(r,false,"final",nullptr,"STALE_RENEWAL");return take();}
+   if(uint64(c.at("control_epoch"))!=epoch_||seq==0||until<=now||until>hard||until-now>uint64(cfg_.at("lease_max_ttl_ns"))||retired_.count(c.at("backend_goal_id"))||current_ack_.is_null()||number(c.at("limits").at("linear_speed_m_s"))>number(cfg_.at("max_linear"))||number(c.at("limits").at("angular_speed_rad_s"))>number(cfg_.at("max_angular")))throw std::invalid_argument("lease permit");
    if(!active_.empty()){auto old=active_,next=c;old.erase("limits");next.erase("limits");if(old!=next||number(c.at("limits").at("linear_speed_m_s"))>number(active_.at("limits").at("linear_speed_m_s"))||number(c.at("limits").at("angular_speed_rad_s"))>number(active_.at("limits").at("angular_speed_rad_s")))throw std::invalid_argument("lease conflict");}
    if(active_.empty()){
     J fence={{"ack",current_ack_},{"receipt_ns",current_ack_.at("ack_at_ns")},{"receipt_boot_id",binding_.at("boot_id")}};

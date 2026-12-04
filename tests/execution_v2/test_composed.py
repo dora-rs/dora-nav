@@ -165,3 +165,25 @@ def test_silent_process_loss_expires_without_a_shutdown_message(system,silent_no
         assert driver['authorization']['state']=='disarmed'
         assert any(x['id']==0x111 and not x['nonzero'] for x in s.sent[before_sent:])
     else:assert not s.state['armed']
+
+
+@pytest.mark.parametrize('hop',['command','feedback'])
+def test_pending_fence_retry_recovers_each_lost_hop(system,hop):
+    s=system;setattr(s,'drop_'+hop,'lost-hop')
+    request=dict(binding=s.relay.binding,simulated=True,kind='revoke',operation_id='lost-hop',control_epoch=s.state['control_epoch'],stop_revision='0')
+    first=s.begin('revoke',request)
+    assert first not in s.replies and s.lost==[(hop,'lost-hop')]
+    retry=s.finish(s.begin('revoke',request));original=s.finish(first)
+    assert retry['ok'] and retry['value']==original['value']
+    assert s.rpc('revoke',request)['value']==original['value']
+    f=dict(ack=retry['value'],receipt_ns=str(s.now),receipt_boot_id=s.boot_id)
+    assert not s.evidence(f)['ok'];s.advance(4);assert s.evidence(f)['ok']
+
+
+def test_fresh_old_goal_retirement_preserves_successor(system):
+    s=system;f=s.fence('initial');s.advance(4);s.arm(f);s.motion('A')
+    a=s.fence('retire-A',kind='retire',goal='A');s.advance(4);s.motion('B')
+    request=dict(a['ack']['request'],operation_id='another-retire-A')
+    before=s.state['fence_seq'];reply=s.rpc('retire',request)
+    assert not reply['ok'] and reply['error']=='STALE_TARGET'
+    assert s.state['armed'] and s.state['reason']=='lease' and s.state['fence_seq']==before
