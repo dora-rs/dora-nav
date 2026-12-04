@@ -367,5 +367,24 @@
     "kind": "DriverFeedback",
     "raw": "{\"angular_speed_rad_s\":0.0,\"armed\":false,\"authorization\":{\"applied_fence_seq\":\"0\",\"attempt_id\":null,\"control_epoch\":null,\"gate_instance\":\"gate\",\"last_fence\":null,\"state\":\"disarmed\"},\"binding\":{\"backend_instance\":\"nav\",\"boot_id\":\"boot\",\"driver_instance\":\"driver\",\"gate_instance\":\"gate\",\"graph_id\":\"graph\",\"resource\":\"base\",\"robot_id\":\"robot\"},\"fault_clear\":true,\"kind\":\"feedback\",\"linear_speed_m_s\":0.0,\"local_reset_ready\":false,\"measurement_error\":{\"angular_rad_s\":0.0,\"linear_m_s\":0.0},\"reason\":\"observed\",\"sample_seq\":\"1\",\"simulated\":true,\"source_id\":\"chassis\",\"source_timestamp\":{\"clock_domain\":\"boot\",\"uncertainty_ns\":\"1\",\"value_ns\":\"100\"},\"sources\":{\"linear_motion\":{\"seq\":\"1\",\"source_id\":\"imu\",\"source_instance\":\"i\",\"source_timestamp\":{\"clock_domain\":\"boot\",\"uncertainty_ns\":\"1\",\"value_ns\":\"100\"},\"valid\":true,\"values\":{\"speed\":0.0}},\"system\":{\"seq\":\"1\",\"source_id\":\"imu\",\"source_instance\":\"i\",\"source_timestamp\":{\"clock_domain\":\"boot\",\"uncertainty_ns\":\"1\",\"value_ns\":\"18446744073709551615\"},\"valid\":true,\"values\":{\"speed\":0.0}},\"yaw_motion\":{\"seq\":\"1\",\"source_id\":\"imu\",\"source_instance\":\"i\",\"source_timestamp\":{\"clock_domain\":\"boot\",\"uncertainty_ns\":\"1\",\"value_ns\":\"100\"},\"valid\":true,\"values\":{\"speed\":0.0}}},\"v\":2,\"valid\":true}",
     "valid": false
+  },
+  {
+    "name": "DriverFenceApplied",
+    "kind": "DriverFenceApplied",
+    "raw": "{\"applied_fence_seq\":\"1\",\"fence_seq\":\"1\",\"request\":{\"binding\":{\"backend_instance\":\"nav\",\"boot_id\":\"boot\",\"driver_instance\":\"driver\",\"gate_instance\":\"gate\",\"graph_id\":\"graph\",\"resource\":\"base\",\"robot_id\":\"robot\"},\"control_epoch\":\"1\",\"kind\":\"revoke\",\"operation_id\":\"stop-1\",\"simulated\":true,\"stop_revision\":\"0\"}}",
+    "valid": true,
+    "canonical": "{\"applied_fence_seq\":\"1\",\"fence_seq\":\"1\",\"request\":{\"binding\":{\"backend_instance\":\"nav\",\"boot_id\":\"boot\",\"driver_instance\":\"driver\",\"gate_instance\":\"gate\",\"graph_id\":\"graph\",\"resource\":\"base\",\"robot_id\":\"robot\"},\"control_epoch\":\"1\",\"kind\":\"revoke\",\"operation_id\":\"stop-1\",\"simulated\":true,\"stop_revision\":\"0\"}}"
+  },
+  {
+    "name": "DriverCannotClaimGateAckTime",
+    "kind": "DriverFenceApplied",
+    "raw": "{\"ack_at_ns\":\"110\",\"applied_fence_seq\":\"1\",\"fence_seq\":\"1\",\"request\":{\"binding\":{\"backend_instance\":\"nav\",\"boot_id\":\"boot\",\"driver_instance\":\"driver\",\"gate_instance\":\"gate\",\"graph_id\":\"graph\",\"resource\":\"base\",\"robot_id\":\"robot\"},\"control_epoch\":\"1\",\"kind\":\"revoke\",\"operation_id\":\"stop-1\",\"simulated\":true,\"stop_revision\":\"0\"}}",
+    "valid": false
+  },
+  {
+    "name": "DriverAppliedSequenceMismatch",
+    "kind": "DriverFenceApplied",
+    "raw": "{\"applied_fence_seq\":\"2\",\"fence_seq\":\"1\",\"request\":{\"binding\":{\"backend_instance\":\"nav\",\"boot_id\":\"boot\",\"driver_instance\":\"driver\",\"gate_instance\":\"gate\",\"graph_id\":\"graph\",\"resource\":\"base\",\"robot_id\":\"robot\"},\"control_epoch\":\"1\",\"kind\":\"revoke\",\"operation_id\":\"stop-1\",\"simulated\":true,\"stop_revision\":\"0\"}}",
+    "valid": false
   }
 ]

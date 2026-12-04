@@ -66,3 +66,8 @@ Fixed graph ports authenticate the participant identity within the trusted host 
 Opt-in `NAV_SOURCE_BINDING` names a strict JSON file `{manifest,node_id}`; `NAV_SOURCE_CONFIG` remains the per-node leaf/derived template. The manifest contains `v:1`, simulated, timeout_ns, nodes and edges. Each nodes entry has reply_port, source_ids (primary first, then aliases), frame, config_revision and SHA256 of canonical template JSON. No source instance is written into a template. Derived policy.bindings maps **only the configured dependency source IDs to null**; activation fills those values from the verified roster, plus the node's own aliases. The full roster does not authorize unrelated peers. The renderer owns the exact transitive dependency list.
 
 The C++ bootstrap pump creates the Dora context first, discards every pre-activation data event and services only source_control until activation. New instance, contradictory control or abort makes `next_source_event` end the loop, so producer workers stop through their existing shutdown paths. Tick edges and a local startup deadline bound waiting when navcmd never starts. The source-only static configurations used by P2 tests remain available without NAV_SOURCE_BINDING; production /2 rendering always requires the bootstrap descriptor.
+
+Driver fence application reports `DriverFenceApplied {request,fence_seq,
+applied_fence_seq}`. It deliberately has no `ack_at_ns` or public receipt: only
+the gate can attest when it observed that matching driver application and form
+`FenceAck`. `Authorization.last_fence` carries this driver-only record.

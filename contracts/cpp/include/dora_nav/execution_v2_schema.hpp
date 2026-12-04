@@ -36,7 +36,7 @@ namespace dora_nav::execution_v2 { inline constexpr const char* schema_text=R"DN
             "type": "null"
           },
           {
-            "ref": "FenceAck"
+            "ref": "DriverFenceApplied"
           }
         ]
       },
@@ -483,6 +483,28 @@ namespace dora_nav::execution_v2 { inline constexpr const char* schema_text=R"DN
       },
       "valid": {
         "type": "bool"
+      }
+    }
+  },
+  "DriverFenceApplied": {
+    "checks": [
+      [
+        "eq",
+        "fence_seq",
+        "applied_fence_seq"
+      ]
+    ],
+    "fields": {
+      "applied_fence_seq": {
+        "min": 1,
+        "type": "u64"
+      },
+      "fence_seq": {
+        "min": 1,
+        "type": "u64"
+      },
+      "request": {
+        "ref": "FenceRequest"
       }
     }
   },
