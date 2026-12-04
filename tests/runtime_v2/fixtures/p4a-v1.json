@@ -185,5 +185,9 @@
     "consumer_pause_ns": 200000000,
     "cloud_burst": 32,
     "cloud_queue": 4
+  },
+  "trace_caps_bytes": {
+    "hunter": 268435456,
+    "other": 16777216
   }
 }

@@ -92,13 +92,21 @@ class Sidecar:
 class RuntimeCase:
     def __init__(self):self.sidecars=[];self.writer=None;self.deadline=None
     @staticmethod
-    def finish(owner,writer,result):
+    def finish(owner,writer,result,*,evidence_root=None,fixture=None,expected_fault=None):
         try:result.cleanup_complete=owner.terminate()
         except Exception as error:result.cleanup_complete=False;result.errors.append('cleanup '+type(error).__name__)
         if not result.cleanup_complete:result.errors.append('cleanup incomplete');result.passed=False
+        writer.record(dict(kind='cleanup',complete=result.cleanup_complete))
+        if evidence_root is not None:
+            from .evidence import collect_evidence
+            from .cases import evaluate_case
+            report=evaluate_case(collect_evidence(evidence_root,fixture),fixture,expected_fault)
+            result.passed=result.passed and report['passed'];result.errors.extend(report['errors'])
+            writer.record(dict(kind='evaluation',report=report))
         writer.finalize(asdict(result));return result
     def observe(self,kind,**value):
-        if not self.writer.record(dict(kind=kind,at_ns=time.monotonic_ns(),**value)):raise RuntimeError('artifact capacity exceeded')
+        event=dict(kind=kind,**value);event.setdefault('at_ns',time.monotonic_ns())
+        if not self.writer.record(event):raise RuntimeError('artifact capacity exceeded')
     def until(self,timeout,action):
         end=min(self.deadline,time.monotonic()+timeout);last=None
         while time.monotonic()<end:
@@ -142,6 +150,7 @@ class RuntimeCase:
         return self.until(10,read)
     def spawn_gateway(self,label):
         root=Path(self.owner.paths['sdk_root'])/'services/robot-gateway/integration/runtime_v2'
+        self.gateway_config['audit_path']=str(self.owner.directory/(label+'-audit'))
         self.gateway=Sidecar(self.owner,label,root/'gateway_peer.py',self.gateway_config);self.sidecars.append(self.gateway)
         status=self.gateway.receive(10)
         if status.get('kind')!='gateway_ready':raise RuntimeError('gateway bootstrap')
@@ -174,19 +183,28 @@ class RuntimeCase:
         stop=self.value(self.native('stop',request_id='p4a-stop'))
         self.value(self.native('stopped',request_id=stop['stop_request_id'],timeout_s=10,_ipc_timeout=11))
         self.value(self.native('release'));self.value(self.native('close'))
+        self.observe('lifecycle_verified',arrival=True,cancel=True,stop=True,restart_lookup=True,new_namespace_sequence=1)
     def run(self,name,prepared,owner):
         from .graph import validate_graph
         self.prepared,self.owner=prepared,owner;self.writer=ArtifactWriter(prepared.yaml.parent/'case-evidence')
         result=CaseResult(name);self.deadline=time.monotonic()+owner.config['graph_seconds'];self.token=owner.config['token']
+        original_monitor=owner.monitor_host;last_load=[0.]
+        def monitor():
+            snapshot=original_monitor()
+            if time.monotonic()-last_load[0]>=1:
+                last_load[0]=time.monotonic();self.observe('host_load',load=snapshot.load)
+            return snapshot
+        owner.monitor_host=monitor
         try:
             validate_graph(prepared);owner.launch(prepared.yaml,prepared.manifest['yaml_sha256']);result.dora_runtime_started=True
+            self.observe('runtime_started',yaml_sha256=prepared.manifest['yaml_sha256'])
             challenge=self.until(20,lambda:read_challenge(prepared.yaml.parent/'trace',owner.config['run_id'],prepared.overlay['manifest_sha256']))
             def describe():
                 reply=self.udp('execution','describe')
                 if not reply.get('ok') or reply.get('value',{}).get('binding') is None:return None
                 owner.verify_describe(reply,challenge)
                 return reply['value'] if reply['value'].get('ready') else None
-            description=self.until(20,describe)
+            description=self.until(20,describe);self.description=description
             reset=self.udp('operator','initialpose',initialpose_request(description,prepared.config['start'],1))
             if 'reset_ref' not in reset:raise RuntimeError('canonical initialpose failed')
             self.observe('canonical_reset',reset_ref=reset['reset_ref'])
@@ -194,13 +212,22 @@ class RuntimeCase:
             if len(ids)!=1:raise iso.PreconditionFailed('ambiguous owned listener')
             identity=owner.owned[ids[0]]
             self.gateway_config=dict(verified=True,run_id=owner.config['run_id'],nav_root=str(owner.paths['nav_root']),endpoint=dict(host='127.0.0.1',port=owner.config['ports']['execution']),description=description,owned_challenge=challenge,nav_process=dict(pid=identity.pid,start_ticks=identity.start_ticks),profile=prepared.overlay['gateway'],fixture=prepared.config,nav_token=self.token,client_token=str(uuid.uuid4()),websocket_port=owner.config['ports']['websocket'],store_path=str(owner.directory/'tasks.sqlite'))
-            self.spawn_gateway('gateway');self.clean(name);result.passed=True
+            self.gateway_config['drop_submission_reply']=name=='lost_submission_reply'
+            self.spawn_gateway('gateway')
+            from .cases import FAULTS
+            if name in FAULTS:
+                from .faults import run_fault
+                run_fault(self,name)
+            else:self.clean(name)
+            result.passed=True
         except Exception as error:result.errors.append(type(error).__name__+': '+str(error))
         finally:
             for child in reversed(self.sidecars):
                 try:child.close()
                 except Exception as error:result.errors.append('sidecar cleanup '+type(error).__name__);result.passed=False
-            return self.finish(owner,self.writer,result)
+            owner.monitor_host=original_monitor
+            from .cases import FAULTS
+            return self.finish(owner,self.writer,result,evidence_root=prepared.yaml.parent,fixture=prepared.config,expected_fault=name if name in FAULTS else None)
 
 
 def run_runtime(paths,config,output,writer):

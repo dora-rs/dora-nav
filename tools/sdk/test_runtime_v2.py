@@ -37,12 +37,8 @@ def main(argv=None):
     try:
         paths=paths_from_env()
         if args.mode=='offline':
-            tests=sorted(str(p) for p in (ROOT/'tests/runtime_v2').glob('test_*offline.py'))
-            if not tests:raise isolation.PreconditionFailed('offline suite unavailable')
-            # Every file here forbids actual graph/device entrypoints.
-            result=subprocess.run([str(paths['node_python']),'-m','pytest','-q',*tests],cwd=ROOT)
-            writer.finalize(dict(base,passed=result.returncode==0,exit_code=result.returncode))
-            return 0 if result.returncode==0 else 1
+            from runtime_v2.offline import run_offline
+            return run_offline(paths,args.output,writer)
         config=json.loads(args.config.read_text())
         check=isolation.preflight(paths,config,isolation.inspect_host())
         writer.record(dict(kind='preflight',result=asdict(check),config_sha256=isolation.sha256(args.config),config=config,paths={k:str(v) for k,v in paths.items()}))

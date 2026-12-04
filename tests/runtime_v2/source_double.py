@@ -143,6 +143,7 @@ def trace_value(kind,node,port,wire,at):
         for k in ('source_id','source_instance','generation','seq','source_timestamp','valid','reset_ref'):
             if k in b:event[k]=b[k]
         if port in ('source_control','source_reply'):event['binding']=value
+        if port in ('execution_control','execution_reply','goal_status','initialpose','replan'):event['payload']=value
     except (KeyError,ValueError,TypeError,UnicodeDecodeError):event['metadata_unparsed']=True
     return event
 
@@ -163,6 +164,9 @@ def run_source(kind,config,node_factory=None,clock=None,record=None):
         node_factory=Node
     node=node_factory()
     def send(port,wire):
+        if port=="scan" and config.get("scan_silent_trigger") and Path(config["scan_silent_trigger"]).is_file():
+            if record:record(dict(kind="intentional_scan_drop",at_ns=clock()))
+            return
         import pyarrow as pa
         node.send_output(port,pa.array(wire,type=pa.uint8()))
         if record:record(trace_value('source_send',kind,port,wire,clock()))

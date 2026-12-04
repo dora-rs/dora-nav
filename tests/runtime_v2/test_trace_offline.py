@@ -44,3 +44,13 @@ def test_timer_event_needs_no_arrow_payload():
     event=dict(type='INPUT',id='tick',value=None);records=[]
     proxy=TracedNode(iter([event]),'navcmd',records.append,lambda:10)
     assert list(proxy)==[event] and records[0]['port']=='tick'
+
+
+def test_control_trace_keeps_actual_renewal_for_delayed_replay():
+    import json
+    from .source_double import trace_value
+    control=dict(op='renew',params=dict(task_id='old',sequence='2'))
+    e=trace_value('source_send','navcmd','execution_control',json.dumps(control).encode(),10)
+    assert e['payload']==control
+    pose=trace_value('source_send','fuser','map_base',json.dumps(dict(basis=dict(seq='1'),big='unused')).encode(),10)
+    assert 'payload' not in pose

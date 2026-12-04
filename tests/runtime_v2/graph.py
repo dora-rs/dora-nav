@@ -152,6 +152,7 @@ def prepare_graph(directory,paths,scenario):
         elif key in DOUBLES:
             cfg=deepcopy(overlay['source_templates'][key]);cfg.update(run_id=scenario['run_id'],period_ns=frozen['periods_ns'].get(key,20_000_000),tick_timeout_ns=frozen['budgets_ns']['tick_timeout'])
             files['double.'+key+'.json']=dict(double=cfg,source_binding=dict(manifest=overlay['manifest'],node_id=key,config=overlay['source_templates'][key]),trace_path=str(directory/'trace'/key/'events.jsonl'))
+            if key=='rslidar':files['double.'+key+'.json']['scan_silent_trigger']=str(directory/'scan-silent.trigger')
             if key=='super_lio':files['double.'+key+'.json']['burst_trigger']=str(directory/'burst.trigger')
             node.update(path=str(paths['node_python']),args='-m runtime_v2.source_double --kind '+key+' --config '+shlex.quote(str(gen/('double.'+key+'.json'))))
             env['PYTHONPATH']=str(n/'tests')+':'+str(h)
@@ -159,7 +160,8 @@ def prepare_graph(directory,paths,scenario):
             if key=='rslidar':node['outputs'].append('scan')
         elif key=='chassis':
             plant=dict(run_id=scenario['run_id'],simulated=True,**{k:frozen['geometry'][k] for k in ('wheelbase','track_width')},pose=dict(zip(('x','y','yaw'),frozen['start'])),battery_v=24.,system_period_ns=frozen['periods_ns']['system'],linear_period_ns=frozen['periods_ns']['linear'],truth_period_ns=frozen['periods_ns']['plant'],tick_timeout_ns=frozen['budgets_ns']['tick_timeout'],substep_ns=10_000_000,realtime_offset_ns=1000)
-            files['hunter-wrapper.json']=dict(execution=overlay['driver']['execution'],plant=plant,trace_path=str(directory/'trace/chassis/events.jsonl'))
+            if scenario['case']=='final_heading':plant['heading_disturbance']=dict(goal=frozen['routes']['final_heading'][:2],within_m=frozen['controller']['perturb_at_xy'],yaw_delta=frozen['controller']['final_heading_perturbation'])
+            files['hunter-wrapper.json']=dict(execution=overlay['driver']['execution'],plant=plant,trace_path=str(directory/'trace/chassis/events.jsonl'),fault_trigger=str(directory/'driver-fault.trigger'),trace_limit_bytes=frozen['trace_caps_bytes']['hunter'])
             files['hunter-faults.json']={}
             node.update(path=str(paths['node_python']),args='-m tests.runtime_v2.node --config '+shlex.quote(str(gen/'hunter-wrapper.json'))+' --faults '+shlex.quote(str(gen/'hunter-faults.json')))
             env['PYTHONPATH']=str(h);node['inputs']['tick']='dora/timer/millis/10';node['outputs'].append('plant_truth')
