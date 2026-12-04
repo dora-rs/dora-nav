@@ -151,7 +151,7 @@ void GateNodeCore::on_execution_raw(const std::string&port,const std::string&wir
   else if(port=="cmd_vel"){const auto&lin=j.at("linear");on_cmd(t,lin.at("x").get<double>(),lin.value("y",0.),j.at("angular").at("z").get<double>(),j.at("execution"));}
   else if(port=="estop"){if(!j.at("estop").is_boolean())throw std::invalid_argument("estop bool");on_estop(t,j.at("estop"),now);}
   else if(port=="arm"){if(!j.at("arm").is_boolean())throw std::invalid_argument("arm bool");on_arm(t,j.at("arm"),now);}
-  else if(port=="cancel_request")stop_execution_v2("cancel_request",now);
+  else if(port=="cancel_request")execution_actions_.append(execution_v2_->cancel_target(j,now));
   else throw std::invalid_argument("unknown execution input");
  }catch(const std::exception&){stop_execution_v2("invalid_"+port,now);}
 }

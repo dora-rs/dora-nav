@@ -372,7 +372,11 @@ def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic
 def drain_execution(sock, emit, journal, *, token, now_ns=time.monotonic_ns, channel=None):
     """Bound work per tick; an emit failure leaves an unknown delivery outcome."""
     if channel is not None:
-        for addr,reply in channel.expire(now_ns()):
+        if getattr(channel,'protocol',None)=='nav-exec/2':
+            outputs,expired=channel.tick(now_ns())
+            for port,payload in outputs:emit(port,payload)
+        else:expired=channel.expire(now_ns())
+        for addr,reply in expired:
             try:sock.sendto(json.dumps(reply,allow_nan=False).encode(),addr)
             except OSError:pass
     for _ in range(64):
@@ -432,19 +436,26 @@ def main():
     execution_sock = None
     execution_token = None
     execution_channel = None
+    execution_v2 = False
     if os.environ.get("NAV_EXECUTION_CONFIG"):
-        if source_registry is not None:raise ValueError("source registry requires the /2 relay (P3 control integration)")
         from pathlib import Path
         from execution_journal import ExecutionJournal
         config = json.loads(Path(os.environ["NAV_EXECUTION_CONFIG"]).read_text())
+        execution_v2 = config.get("protocol")=="nav-exec/2"
+        if execution_v2 and source_registry is None:raise ValueError("/2 requires source startup registry")
+        if source_registry is not None and not execution_v2:raise ValueError("source registry cannot use legacy /1 execution")
         execution_token = config["token"]
         if not isinstance(execution_token, str) or not execution_token or len(execution_token)>8192:
             raise ValueError("explicit execution credential required")
         execution = ExecutionJournal(robot_id=config["robot_id"],resource=config["resource"],
-            boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),max_goals=config["max_goals"],source_protocol="nav-source/1" if localization_resets else None,source_bindings=source_bindings)
+            boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),backend_instance=source_registry.graph_id if execution_v2 else None,max_goals=config["max_goals"],source_protocol="nav-source/1" if localization_resets or execution_v2 else None,source_bindings=source_bindings)
         execution_sock = make_socket(int(config["port"]))
-        from execution_channel import ExecutionChannel
-        execution_channel=ExecutionChannel(execution,token=execution_token,timeout_ns=config['relay_timeout_ns'],max_pending=config['max_pending'])
+        if execution_v2:
+            from execution_v2 import ExecutionRelayV2
+            execution_channel=ExecutionRelayV2(source_registry,execution,config)
+        else:
+            from execution_channel import ExecutionChannel
+            execution_channel=ExecutionChannel(execution,token=execution_token,timeout_ns=config['relay_timeout_ns'],max_pending=config['max_pending'])
     port = int(os.environ.get("NAV_COMMAND_PORT", "9998"))
     app_port = "off" if execution else os.environ.get("NAV_API_PORT", "9999")
     sock = make_socket(port)
@@ -464,12 +475,19 @@ def main():
         bad[0] += 1
         print(f"nav_command: dropped a bad command ({bad[0]} so far): {raw[:120]!r}", flush=True)
 
-    if execution:
+    if execution and not execution_v2:
         # Bind an identity without arming. The gate must acknowledge through its
         # trusted state input before any execution admission is possible.
         emit("execution_control", dict(id="initial-bind",op="bind",params=dict(robot_id=execution.robot_id,resource=execution.resource,
              backend_instance=execution.backend_instance,boot_id=execution.boot_id)))
         print(f"nav_command: private execution endpoint 127.0.0.1:{execution_sock.getsockname()[1]}",flush=True)
+
+    def relay_result(result):
+        outputs,replies=result
+        for out,payload in outputs:emit(out,payload)
+        for address,reply in replies:
+            try:execution_sock.sendto(json.dumps(reply,allow_nan=False).encode(),address)
+            except OSError:pass
 
     for ev in node:
         if ev["type"] != "INPUT":
@@ -481,7 +499,9 @@ def main():
                 actions=source_registry.on_reply(ev["id"],_decode(ev["value"],strict=True),time.monotonic_ns())
             else: actions=[]
             for action in actions:emit(action["port"],action["payload"])
-            if source_registry.failed:break
+            if source_registry.failed:
+                if execution_v2:relay_result(execution_channel.close(time.monotonic_ns()))
+                break
             if not source_registry.ready:continue
             if localization_resets is None:
                 from localization_reset import LocalizationResetSequencer
@@ -489,6 +509,7 @@ def main():
                 source_bindings={s:roster[s] for s in source_template["policy"]["bindings"]}
                 source_bindings.update({s:source_registry.graph_id for s in source_registry.manifest["nodes"]["navcmd"]["source_ids"]})
                 localization_resets=LocalizationResetSequencer(source_template["source_id"],source_registry.graph_id,source_bindings)
+                if execution_v2:execution.source_bindings=dict(source_bindings)
         if ev["id"] == "tick":
             drain(sock, emit, on_bad, OPERATOR, cache, execution_mode=execution is not None, localization_resets=localization_resets)
             if execution_sock is not None:
@@ -504,17 +525,24 @@ def main():
                     if (broadcast:=localization_resets.take_broadcast()) is not None:emit("initialpose",broadcast)
                 except (ValueError,KeyError,TypeError,OverflowError):pass
             cache.on_input(ev["id"], payload, time.monotonic())
-            if execution and ev["id"] in {"pose","trust","chassis"}:
+            if execution_v2 and ev["id"]=="chassis":relay_result(execution_channel.on_chassis(payload,time.monotonic_ns()))
+            if execution and ev["id"] in {"pose","trust","chassis"} and (not execution_v2 or ev["id"]!="chassis" or isinstance(payload,dict) and payload.get("kind")=="feedback"):
                 execution.observe_source({"pose":"pose","trust":"localization","chassis":"chassis"}[ev["id"]],payload,received_at_ns=time.monotonic_ns())
             if execution and isinstance(payload, dict):
                 if ev["id"]=="execution_reply":
-                    for address,reply in execution_channel.finish(payload,time.monotonic_ns()):
-                        try:execution_sock.sendto(json.dumps(reply,allow_nan=False).encode(),address)
-                        except OSError:pass
+                    if execution_v2:relay_result(execution_channel.on_gate_reply(payload,time.monotonic_ns()))
+                    else:
+                        for address,reply in execution_channel.finish(payload,time.monotonic_ns()):
+                            try:execution_sock.sendto(json.dumps(reply,allow_nan=False).encode(),address)
+                            except OSError:pass
                 if ev["id"] == "goal_status": execution.on_status(payload)
                 if ev["id"] == "gate" and isinstance(payload.get("execution"), dict):
-                    try: execution.observe_gate(payload["execution"])
+                    try:
+                        if execution_v2:relay_result(execution_channel.on_gate_state(payload["execution"],time.monotonic_ns()))
+                        else:execution.observe_gate(payload["execution"])
                     except (ValueError, TypeError): execution.armed = False
+
+    if execution_v2:relay_result(execution_channel.close(time.monotonic_ns()))
 
 
 if __name__ == "__main__":

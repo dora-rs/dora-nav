@@ -82,3 +82,9 @@ by the navcmd relay. A boolean "driver ready" is not an acknowledgement.
 validation checks shape/mirrors; provider validation must also enforce interval,
 identity, per-role age/gap, threshold and barrier semantics. Driver/gate
 acknowledgements attest software fencing, never physical standstill by themselves.
+
+An attempt-specific `state` query completes immediately, including while pending.
+Its private value is `{attempt_id, recorded, current, pending}`. `recorded` is the
+attempt's historical outcome (or pending state); `current` is the gate's current
+state. A historical successful arm is never evidence that the current gate is
+still armed. A query never resends a positive driver request.

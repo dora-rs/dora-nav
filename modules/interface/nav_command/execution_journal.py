@@ -57,6 +57,10 @@ def validate_goal(goal):
     return context
 
 
+class JournalCapacity(ValueError):
+    pass
+
+
 class ExecutionJournal:
     def __init__(self,*,robot_id,resource,boot_id,backend_instance=None,max_goals,source_protocol=None,source_bindings=None):
         self.robot_id,self.resource,self.boot_id=map(ident,(robot_id,resource,boot_id))
@@ -73,6 +77,7 @@ class ExecutionJournal:
         self.armed=False
         self.records={}
         self.retired={}
+        self.retired_v2={}
         self.sources={}
         self.gate_state=None
 
@@ -83,6 +88,30 @@ class ExecutionJournal:
         if epoch<self.epoch:return
         self.epoch,self.armed=epoch,value['armed']
         self.gate_state=copy.deepcopy(value)
+
+    def observe_gate_v2(self, value, binding):
+        if value.get('binding') != binding: raise ValueError('gate binding mismatch')
+        self._scope(binding)
+        epoch=uint(value['control_epoch'])
+        if type(value.get('armed')) is not bool: raise ValueError('gate armed flag')
+        if epoch < self.epoch: raise ValueError('gate epoch rollback')
+        self.epoch,self.armed=epoch,value['armed']
+        self.gate_state=copy.deepcopy(value)
+
+    def retire_v2(self, request):
+        from execution_wire import encode_message,parse_message
+        r=parse_message('FenceRequest',encode_message('FenceRequest',request)).value
+        if r['kind']!='retire':raise ValueError('retirement kind')
+        self._scope(r['binding'])
+        gid=r['backend_goal_id'];record=self.records.get(gid)
+        if record and any(record['goal']['execution'][k]!=r[k] for k in ('task_id','control_epoch','backend_goal_id')):
+            raise ValueError('retirement context')
+        previous=self.retired_v2.get(gid)
+        if previous and any(previous[k]!=r[k] for k in ('binding','task_id','control_epoch')):raise ValueError('retirement identity conflict')
+        if gid not in self.records and gid not in self.retired_v2 and len(self.records.keys()|self.retired.keys()|self.retired_v2.keys())>=self.max_goals:
+            raise JournalCapacity('journal capacity')
+        self.retired_v2[gid]=copy.deepcopy(r)
+        if record and record['phase'] not in _TERMINAL:record['phase']='cancelling'
 
     def _scope(self,context):
         for key in ('robot_id','resource','boot_id','backend_instance'):
@@ -107,12 +136,12 @@ class ExecutionJournal:
         if record:
             if record['goal']!=goal:raise ValueError('goal identity/content conflict')
             return [],self.lookup(goal['id'])
-        if goal['id'] in self.retired:raise ValueError('execution target retired')
+        if goal['id'] in self.retired or goal['id'] in self.retired_v2:raise ValueError('execution target retired')
         if not self.armed or uint(context['control_epoch'])!=self.epoch or self.epoch==0:
             raise ValueError('gate authority not current')
         if type(now_ns) is not int or now_ns<0 or now_ns>=uint(context['hard_deadline_ns']):
             raise ValueError('execution deadline expired')
-        if len(self.records.keys()|self.retired.keys())>=self.max_goals:raise ValueError('execution journal capacity exhausted')
+        if len(self.records.keys()|self.retired.keys()|self.retired_v2.keys())>=self.max_goals:raise ValueError('execution journal capacity exhausted')
         # Record before returning dataflow outputs. emit failure is unknown;
         # retry never blindly re-emits a potentially delivered goal.
         self.records[goal['id']]=dict(goal=copy.deepcopy(goal),phase='accepted')
@@ -151,7 +180,7 @@ class ExecutionJournal:
         goal_id=context['backend_goal_id']
         record=self.records.get(goal_id)
         if record and record['goal']['execution']!=context:raise ValueError('retirement identity mismatch')
-        if goal_id not in self.records and goal_id not in self.retired and len(self.records.keys()|self.retired.keys())>=self.max_goals:
+        if goal_id not in self.records and goal_id not in self.retired and len(self.records.keys()|self.retired.keys()|self.retired_v2.keys())>=self.max_goals:
             raise ValueError('execution journal capacity exhausted')
         if goal_id in self.retired and self.retired[goal_id]!=context:raise ValueError('retirement identity mismatch')
         self.retired[goal_id]=copy.deepcopy(context)

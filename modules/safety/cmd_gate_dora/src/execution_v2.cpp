@@ -18,7 +18,7 @@ GateActions ExecutionGateV2::take(){GateActions a=std::move(actions_);actions_={
 ExecutionGateV2::J ExecutionGateV2::driver(std::string kind)const{return {{"v",2},{"kind",kind},{"binding",binding_},{"simulated",cfg_.at("simulated")}};}
 void ExecutionGateV2::reply(const J&r,bool ok,const std::string&phase,J value,std::string error){J out={{"id",r.at("id")},{"ok",ok},{"phase",phase},{"value",value},{"state",state()}};if(!error.empty())out["error"]=error;actions_.relay_replies.push_back(out);}
 bool ExecutionGateV2::scope(const J&m)const{return m.at("binding")==binding_&&m.at("simulated")==cfg_.at("simulated");}
-void ExecutionGateV2::unbound_stop(){armed_=false;bound_=false;active_=J();pending_=J();window_.invalidate();auto m=J{{"v",2},{"kind","stop_unbound"},{"operation_id",own_instance_+".unbound"},{"simulated",cfg_.at("simulated")}};for(auto k:{"robot_id","resource","boot_id","driver_instance"})m[k]=binding_.at(k);actions_.driver_commands.push_back(m);}
+void ExecutionGateV2::unbound_stop(){armed_=false;bound_=false;active_=J();pending_=J();window_.invalidate();auto m=J{{"v",2},{"kind","stop_unbound"},{"operation_id",own_instance_.substr(0,80)+".unbound"},{"simulated",cfg_.at("simulated")}};for(auto k:{"robot_id","resource","boot_id","driver_instance"})m[k]=binding_.at(k);actions_.driver_commands.push_back(m);}
 bool ExecutionGateV2::remember(const std::string&key,const J&m){auto it=records_.find(key);if(it!=records_.end()){if(it->second!=m){fatal_=true;unbound_stop();throw std::invalid_argument("operation conflict");}return false;}if(records_.size()>=cfg_.at("max_records").get<size_t>()){fatal_=true;unbound_stop();throw std::invalid_argument("operation capacity");}records_[key]=m;return true;}
 void ExecutionGateV2::apply_fence(const J&r,const std::string&rpc,uint64_t now){
  if(fence_seq_==UINT64_MAX){fatal_=true;unbound_stop();return;}
@@ -33,7 +33,7 @@ void ExecutionGateV2::apply_fence(const J&r,const std::string&rpc,uint64_t now){
 void ExecutionGateV2::latch(const std::string&why,uint64_t now){
  bool positive=armed_||!pending_.is_null()||!active_.empty();if(!positive&&reason_==why)return;
  if(!bound_||fatal_){reason_=why;unbound_stop();return;}
- auto r=J{{"binding",binding_},{"simulated",cfg_.at("simulated")},{"kind","revoke"},{"operation_id",own_instance_+".stop."+std::to_string(fence_seq_+1)},{"control_epoch",std::to_string(std::max(uint64_t(1),epoch_))},{"stop_revision",std::to_string(revision_)}};
+ auto r=J{{"binding",binding_},{"simulated",cfg_.at("simulated")},{"kind","revoke"},{"operation_id",own_instance_.substr(0,80)+".stop."+std::to_string(fence_seq_+1)},{"control_epoch",std::to_string(std::max(uint64_t(1),epoch_))},{"stop_revision",std::to_string(revision_)}};
  try{remember("fence:"+r.at("operation_id").get<std::string>(),r);apply_fence(r,"",now);}catch(const std::exception&){}
  reason_=why;
 }
@@ -120,6 +120,24 @@ GateActions ExecutionGateV2::on_control(const J&r,uint64_t now){
    if(p.empty())reply(r,true,"final",state());else if(p.size()==1&&p.contains("attempt_id")){auto it=arm_results_.find(p.at("attempt_id"));if(it!=arm_results_.end())reply(r,true,"final",it->second);else if(!pending_.is_null()&&pending_.at("attempt_id")==p.at("attempt_id"))reply(r,true,"pending",state());else reply(r,false,"final",nullptr,"unknown");}else throw std::invalid_argument("state query");
   }else throw std::invalid_argument("unknown control");
  }catch(const std::exception&e){if(r.is_object()&&r.contains("id"))reply(r,false,"final",nullptr,e.what());if(armed_||!pending_.is_null())latch("control_invalid",now);}
+ return take();
+}
+GateActions ExecutionGateV2::cancel_target(const J&payload,uint64_t now){
+ advance(now);
+ try{
+  if(!bound_||fatal_)return take();
+  auto context=payload.value("execution",active_);if(context.empty())return take();
+  std::string goal=payload.value("goal_id",std::string());if(goal.empty())goal=context.at("backend_goal_id");
+  if(!dora_nav::execution::valid(context,goal))throw std::invalid_argument("cancel context");
+  for(auto k:{"robot_id","resource","backend_instance","boot_id"})if(context.at(k)!=binding_.at(k))throw std::invalid_argument("cancel scope");
+  if(uint64(context.at("control_epoch"))!=epoch_||retired_.count(goal))return take();
+  if(!active_.empty()&&active_!=context)return take();
+  const bool had_active=!active_.empty();
+  auto request=J{{"binding",binding_},{"simulated",cfg_.at("simulated")},{"kind","retire"},{"operation_id",own_instance_.substr(0,80)+".cancel."+std::to_string(fence_seq_+1)},
+   {"control_epoch",std::to_string(epoch_)},{"task_id",context.at("task_id")},{"backend_goal_id",goal}};
+  remember("fence:"+request.at("operation_id").get<std::string>(),request);apply_fence(request,"",now);
+  if(!had_active)actions_.cancels.push_back({{"goal_id",goal},{"execution",context},{"reason","user"}});
+ }catch(const std::exception&){latch("invalid_cancel",now);}
  return take();
 }
 GateActions ExecutionGateV2::tick(uint64_t now){

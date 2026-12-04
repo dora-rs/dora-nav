@@ -18,6 +18,7 @@ class ExecutionGateV2 {
  GateActions on_feedback(const J&,uint64_t);
  GateActions on_localization(const J&,uint64_t);
  GateActions tick(uint64_t);
+ GateActions cancel_target(const J&,uint64_t);
  GateActions filter(Twist,const J&,uint64_t);
  GateActions stop(const std::string&,uint64_t);
  J state()const;
