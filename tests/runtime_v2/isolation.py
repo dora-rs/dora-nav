@@ -217,10 +217,18 @@ def inspect_listeners(identities,proc_root=Path('/proc'),*,allow_exited=False,ud
             if current is None and allow_exited:continue
             if current!=expected:raise PreconditionFailed('identity changed')
             inodes=set()
-            for fd in (root/str(expected.pid)/'fd').iterdir():
-                try:link=os.readlink(fd)
-                except FileNotFoundError:continue
-                if link.startswith('socket:['):inodes.add(int(link[8:-1]))
+            try:
+                for fd in (root/str(expected.pid)/'fd').iterdir():
+                    try:link=os.readlink(fd)
+                    except FileNotFoundError:continue
+                    if link.startswith('socket:['):inodes.add(int(link[8:-1]))
+            except (PermissionError,FileNotFoundError):
+                # A task that begins do_exit after its identity read drops its address
+                # space first; the kernel then makes /proc/<pid>/fd root-owned (EACCES)
+                # or removes it (Orin P4A matrix attempt 7). Settle it like the identity
+                # read: exited is exited, and the same live task still fails closed.
+                if allow_exited and read_identity(expected.pid,root) is None:continue
+                raise
             after_identity=read_identity(expected.pid,root)
             if after_identity is None and allow_exited:continue
             if after_identity!=expected:raise PreconditionFailed('identity changed during fd read')

@@ -311,3 +311,44 @@ def test_group_exit_wait_gives_up_after_a_second_without_d(proc,monkeypatch):
 def test_group_exit_wait_holds_while_a_thread_is_in_d_up_to_the_bound(proc,monkeypatch):
     folder=process(proc,78);set_state(folder,'Z');thread(folder,80,'D');clock=_clocked(monkeypatch)
     assert iso.wait_group_exit(iso.ProcessIdentity(78,17,1,'w',('w',),1),lambda:None,proc) is False and clock[0]==iso.KILL_D_STATE_WAIT_S
+
+
+# Orin P4A matrix attempt 7 (straight): an owned task passed its identity read in the
+# listener pass, then began do_exit. Its address space went first, so the kernel made
+# /proc/<pid>/fd root-owned and the fd read failed with EACCES. The pass recorded that
+# as incomplete host state, and the case was terminated. An exit after the identity read
+# is settled like one before it; a live task with an unreadable fd still fails closed.
+def fd_read_begins_exit(monkeypatch,folder,pid,error):
+    real=Path.iterdir
+    def iterdir(path):
+        if path==folder/'fd':
+            begin_exit(folder,pid,exe=False)
+            raise error(13 if error is PermissionError else 2,'fd',str(path))
+        return real(path)
+    monkeypatch.setattr(Path,'iterdir',iterdir)
+
+
+@pytest.mark.parametrize('error',[PermissionError,FileNotFoundError])
+def test_owned_process_exiting_during_its_fd_read_is_exited_not_incomplete(proc,monkeypatch,error):
+    folder=process(proc,45);identity=iso.read_identity(45,proc);polls=[]
+    fd_read_begins_exit(monkeypatch,folder,45,error)
+    monkeypatch.setattr(iso.time,'sleep',to_zombie(folder,polls,1))
+    snapshot=iso.inspect_listeners((identity,),proc,allow_exited=True)
+    assert snapshot.complete,snapshot.errors
+    assert snapshot.processes==() and polls
+
+
+def test_owned_process_whose_fd_read_fails_while_it_lives_still_fails_closed(proc,monkeypatch):
+    folder=process(proc,46);identity=iso.read_identity(46,proc)
+    real=Path.iterdir
+    monkeypatch.setattr(Path,'iterdir',lambda path:(_ for _ in ()).throw(PermissionError(13,'fd')) if path==folder/'fd' else real(path))
+    snapshot=iso.inspect_listeners((identity,),proc,allow_exited=True)
+    assert not snapshot.complete and any('owned pid 46' in e for e in snapshot.errors)
+
+
+def test_fd_read_exit_race_is_still_an_error_when_exits_are_not_allowed(proc,monkeypatch):
+    folder=process(proc,47);identity=iso.read_identity(47,proc)
+    fd_read_begins_exit(monkeypatch,folder,47,PermissionError)
+    monkeypatch.setattr(iso.time,'sleep',to_zombie(folder,[],1))
+    snapshot=iso.inspect_listeners((identity,),proc)
+    assert not snapshot.complete and any('owned pid 47' in e for e in snapshot.errors)
