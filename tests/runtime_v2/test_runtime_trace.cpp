@@ -65,4 +65,12 @@ TEST(RuntimeTrace,SendRecordsTheSourceIdentityOfThePublishedMessage){
   dora_nav::runtime_test::trace_receive("odom",invalid.dump(),43);
   ASSERT_TRUE(std::getline(in,line));e=json::parse(line);
   EXPECT_EQ(e["valid"],false);EXPECT_EQ(e["reason"],"unproven_filter_boundary");EXPECT_FALSE(e.contains("message_reason"));
+  // P4B shakedown 4 cusp: one hdl map_pose breached loc_trust's max_std; a correction's quality is traced with it.
+  json pose={{"status","CORRECTED"},{"fitness",.004},{"std_xy",1.2},{"std_yaw_deg",3.5},{"basis",{{"source_id","hdl"},{"seq","210"}}}};
+  dora_nav::runtime_test::trace_receive("map_pose",pose.dump(),44);
+  ASSERT_TRUE(std::getline(in,line));e=json::parse(line);
+  EXPECT_EQ(e["message_status"],"CORRECTED");EXPECT_EQ(e["message_fitness"],.004);EXPECT_EQ(e["message_std_xy"],1.2);EXPECT_EQ(e["message_std_yaw_deg"],3.5);
+  dora_nav::runtime_test::trace_receive("trust",json({{"status",0},{"basis",{{"source_id","loc_trust"},{"seq","8"}}}}).dump(),45);
+  ASSERT_TRUE(std::getline(in,line));e=json::parse(line);
+  EXPECT_FALSE(e.contains("message_status"));   // only corrections carry quality: the 50 Hz status stream stays small
   EXPECT_FALSE(std::getline(in,line));std::filesystem::remove(path);unsetenv("NAV_TEST_TRACE_PATH");unsetenv("NAV_TEST_NODE_ID");}

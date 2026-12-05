@@ -42,6 +42,8 @@ inline void trace_wire(const char* kind,const std::string& port,std::string_view
       for(auto k:{"source_id","source_instance","generation","seq","source_timestamp","valid","reason","reset_ref"})if(b.contains(k))out[k]=b.at(k);
       if(port=="path")out["message_wire"]=std::string(wire);
       for(auto k:{"kind","goal_id","state","execution","fence_seq","cmd_seq","reason","graph_id","manifest_sha256","roster_sha256"})if(j.contains(k))out[std::string("message_")+k]=j.at(k);
+      // a localization correction's quality, as loc_trust judges it (P4B shakedown 4 cusp large_std)
+      if(j.contains("std_xy"))for(auto k:{"status","fitness","std_xy","std_yaw_deg"})if(j.contains(k))out[std::string("message_")+k]=j.at(k);
     }
   }catch(const std::exception&){out["metadata_unparsed"]=true;}
   runtime_trace(std::move(out),now);
