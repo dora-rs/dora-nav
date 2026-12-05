@@ -85,14 +85,23 @@ class SourceDouble:
         if not t or now<v.lower(t['source_timestamp']) or now-v.lower(t['source_timestamp'])>int(self.cfg['tick_timeout_ns']):return
         if self.kind in ('imu','rslidar'):
             if int(t['seq'])<=self.used_truth:return
-            self.used_truth=int(t['seq']);self.last_emit=now;self.seq+=1
-            b=v.leaf(self.cfg['source_id'],self.p.instance,self.p.boot_id,self.seq,self.cfg['config_revision'],'imu' if self.kind=='imu' else 'lidar',t['source_timestamp'],t['valid'])
-            if self.kind=='imu':
-                angular=dict(x=0.,y=0.,z=t['yaw_rate'])
-                self.send('imu',v.attach(dict(header=dict(timestamp=int(t['source_timestamp']['value_ns'])/1e9,seq=self.seq,frame_id=self.cfg['frame']),linear_acceleration=dict(x=0.,y=0.,z=1.),angular_velocity=angular),b))
-                self.send('imu_execution',dict(source_id=b['source_id'],source_instance=b['source_instance'],seq=b['seq'],source_timestamp=b['source_timestamp'],simulated=True,valid=b['valid'],frame=self.cfg['frame'],angular_velocity_unit='rad/s',angular_velocity=angular))
-            elif t['valid']:
-                scan,raw=v.scan(t);self.send('pointcloud',raw);self.send('pointcloud_execution',v.wrap_cloud(raw,b));self.send('scan',scan)
+            # A real IMU samples at fixed times and delivers late samples rather than
+            # skipping them: after its first sample, emit every truth sample not yet
+            # emitted, in order. LIO/HDL need the IMU sample at each scan's time (Orin
+            # P4A diagnostic 6). It starts at the newest truth (no startup backlog), and
+            # the LiDAR still scans the newest truth at its own period.
+            backlog=self.kind=='imu' and self.used_truth>0
+            pending=sorted((x for x in self.truths.values() if int(x['seq'])>self.used_truth),key=lambda x:int(x['seq'])) if backlog else [t]
+            self.used_truth=int(t['seq']);self.last_emit=now
+            for t in pending:
+                self.seq+=1
+                b=v.leaf(self.cfg['source_id'],self.p.instance,self.p.boot_id,self.seq,self.cfg['config_revision'],'imu' if self.kind=='imu' else 'lidar',t['source_timestamp'],t['valid'])
+                if self.kind=='imu':
+                    angular=dict(x=0.,y=0.,z=t['yaw_rate'])
+                    self.send('imu',v.attach(dict(header=dict(timestamp=int(t['source_timestamp']['value_ns'])/1e9,seq=self.seq,frame_id=self.cfg['frame']),linear_acceleration=dict(x=0.,y=0.,z=1.),angular_velocity=angular),b))
+                    self.send('imu_execution',dict(source_id=b['source_id'],source_instance=b['source_instance'],seq=b['seq'],source_timestamp=b['source_timestamp'],simulated=True,valid=b['valid'],frame=self.cfg['frame'],angular_velocity_unit='rad/s',angular_velocity=angular))
+                elif t['valid']:
+                    scan,raw=v.scan(t);self.send('pointcloud',raw);self.send('pointcloud_execution',v.wrap_cloud(raw,b));self.send('scan',scan)
             return
         if self.cloud is None or not self.imu:return
         cloud,raw=self.cloud;scan_ns=int(cloud['source_timestamp']['value_ns'])

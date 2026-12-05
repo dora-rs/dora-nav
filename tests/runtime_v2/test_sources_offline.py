@@ -298,3 +298,31 @@ def test_a_missing_imu_sample_at_scan_time_still_yields_invalid(kind):
     produced=[m for m in messages(out,'odom' if kind=='super_lio' else 'pose') if m['basis']['reason']!='reset_pending']
     late=[m for m in produced if any(dep['role']=='lidar' and int(dep['source_timestamp']['value_ns'])==1100*MS for dep in m['basis']['dependencies'])]
     assert late and not late[0]['valid'] and late[0]['basis']['reason']=='incomplete_inputs'
+
+
+def test_imu_double_emits_every_truth_sample_even_when_its_tick_is_late():
+    # Orin P4A diagnostic 6: under load the IMU double's tick ran after two truth
+    # samples had arrived and emitted only the newest. 4 of 799 truth times never
+    # became IMU samples; one was a scan time, so LIO and HDL published invalid
+    # outputs, trust dropped and the gate stopped the armed session.
+    d,p,c,out=make('imu')
+    feed(d,'plant_truth',truth(1,1000*MS));c.now=1001*MS;d.tick(c.now)
+    for seq,at in ((2,1010),(3,1020)):feed(d,'plant_truth',truth(seq,at*MS))
+    c.now=1021*MS;d.tick(c.now)  # late tick: two samples arrived since the last one
+    stamps=[int(m['basis']['source_timestamp']['value_ns']) for m in messages(out,'imu')]
+    assert stamps==[1000*MS,1010*MS,1020*MS]
+    assert [m['basis']['seq'] for m in messages(out,'imu')]==['1','2','3']
+    assert [m['seq'] for m in messages(out,'imu_execution')]==['1','2','3']
+    feed(d,'plant_truth',truth(4,1030*MS));c.now=1031*MS;d.tick(c.now)
+    assert [int(m['basis']['source_timestamp']['value_ns']) for m in messages(out,'imu')][-1]==1030*MS and len(messages(out,'imu'))==4
+
+
+def test_imu_double_starts_at_the_newest_truth_without_a_startup_backlog():
+    # Backlog delivery covers late ticks only: a real IMU does not deliver samples
+    # from before it started streaming, and a startup burst would overrun the
+    # frozen downstream queue sizes.
+    d,p,c,out=make('imu')
+    for seq,at in ((1,1000),(2,1010),(3,1020)):feed(d,'plant_truth',truth(seq,at*MS))
+    d.used_truth=0;d.last_emit=None
+    c.now=1021*MS;d.tick(c.now)
+    assert [int(m['basis']['source_timestamp']['value_ns']) for m in messages(out,'imu')][:1]==[1020*MS] and len(messages(out,'imu'))==1
