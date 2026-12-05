@@ -87,10 +87,13 @@ def test_cleanup_never_invokes_global_dora(tmp_path,setup,monkeypatch):
     paths,cfg,_=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);identity=iso.ProcessIdentity(55,100,1,'dora',('dora','run'))
     owner.owned[55]=identity;alive={55:identity};calls=[]
     monkeypatch.setattr(iso,'read_identity',lambda pid:alive.get(pid))
-    def stop(identity,sig):calls.append((identity,sig));alive.pop(identity.pid,None)
-    monkeypatch.setattr(iso,'signal_owned',stop)
+    def stop(identity,sig):
+        if identity.pid not in alive:raise iso.PreconditionFailed('process identity changed')
+        calls.append((identity,sig))
+        if sig==signal.SIGTERM:alive.pop(identity.pid,None)
+    monkeypatch.setattr(iso,'signal_owned',stop);monkeypatch.setattr(iso,'threads_stopped',lambda pid:True)
     owner.terminate()
-    assert calls==[(identity,signal.SIGTERM)] and owner.cleanup_complete
+    assert calls==[(identity,signal.SIGSTOP),(identity,signal.SIGTERM)] and owner.cleanup_complete
 
 
 def test_launch_is_only_pinned_bounded_run(tmp_path,setup,monkeypatch):
@@ -222,3 +225,69 @@ def test_runtime_preflight_requires_pidfd_support(setup,monkeypatch):
     check = iso.preflight(paths, config, snapshot)
     assert not check.allowed
     assert any('pidfd' in reason for reason in check.reasons)
+
+
+class FakeProcesses:
+    """Owned processes whose threads take a few polls to stop. SIGTERM kills a process
+    without a handler even while stopped; one with a handler only exits after SIGCONT."""
+    def __init__(self,monkeypatch,owner,handlers=(),stuck=()):
+        self.alive={};self.state={};self.pending=set();self.calls=[];self.polls=0;self.handlers=set(handlers);self.stuck=set(stuck)
+        for pid in (55,56,57):
+            identity=iso.ProcessIdentity(pid,100+pid,1,'node',('node',str(pid)));owner.owned[pid]=identity;self.alive[pid]=identity;self.state[pid]='R'
+        monkeypatch.setattr(iso,'read_identity',lambda pid:self.alive.get(pid))
+        monkeypatch.setattr(iso,'threads_stopped',self.stopped);monkeypatch.setattr(iso,'signal_owned',self.send)
+    def stopped(self,pid):
+        self.polls+=1
+        if self.polls>4 and self.state.get(pid)=='stopping' and pid not in self.stuck:self.state[pid]='T'
+        return pid not in self.alive or self.state[pid]=='T'
+    def send(self,identity,sig):
+        if identity.pid not in self.alive:raise iso.PreconditionFailed('process identity changed')
+        self.calls.append((identity.pid,sig))
+        if sig==signal.SIGSTOP:self.state[identity.pid]='stopping'
+        elif sig==signal.SIGTERM:
+            self.fatal_while_running=getattr(self,'fatal_while_running',[])+[p for p in self.alive if self.state[p]!='T']
+            if identity.pid in self.handlers:self.pending.add(identity.pid)
+            else:self.alive.pop(identity.pid)
+        elif sig==signal.SIGCONT:
+            self.state[identity.pid]='R'
+            if identity.pid in self.pending:self.alive.pop(identity.pid)
+        elif sig==signal.SIGKILL:self.alive.pop(identity.pid)
+    def order(self,sig):return [i for i,(_,s) in enumerate(self.calls) if s==sig]
+
+
+def test_teardown_freezes_every_owned_process_before_any_fatal_signal(tmp_path,setup,monkeypatch):
+    # Orin P4A diagnostic 6: the harness's SIGTERM (default action, fatal) reached the
+    # chassis wrapper inside one 5 KB trace write(); the kernel ended that write at a
+    # page boundary and the evaluator rejected the cut last line. A stopped process is
+    # never inside write(). Offline reproduction (Orin ext4): plain SIGTERM cut 56/200
+    # files, all page-aligned; freeze first, then SIGTERM, then SIGCONT cut 0/200.
+    paths,cfg,_=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);fake=FakeProcesses(monkeypatch,owner)
+    assert owner.terminate() and owner.cleanup_complete
+    stops,terms=fake.order(signal.SIGSTOP),fake.order(signal.SIGTERM)
+    assert len(stops)==3 and len(terms)==3 and max(stops)<min(terms)
+    assert fake.fatal_while_running==[] and signal.SIGKILL not in [s for _,s in fake.calls]
+
+
+def test_teardown_continues_frozen_processes_so_sigterm_handlers_run(tmp_path,setup,monkeypatch):
+    paths,cfg,_=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);fake=FakeProcesses(monkeypatch,owner,handlers={55})
+    started=__import__('time').monotonic()
+    assert owner.terminate() and owner.cleanup_complete
+    assert __import__('time').monotonic()-started<cfg['cleanup_seconds']/2
+    assert fake.order(signal.SIGCONT) and min(fake.order(signal.SIGCONT))>max(fake.order(signal.SIGTERM))
+    assert signal.SIGKILL not in [s for _,s in fake.calls]
+
+
+def test_teardown_freeze_wait_is_bounded_and_never_skips_termination(tmp_path,setup,monkeypatch):
+    paths,cfg,_=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);fake=FakeProcesses(monkeypatch,owner,stuck={56})
+    monkeypatch.setattr(iso,'FREEZE_SECONDS',.05);started=__import__('time').monotonic()
+    assert owner.terminate() and owner.cleanup_complete
+    assert __import__('time').monotonic()-started<1 and len(fake.order(signal.SIGTERM))==3
+
+
+def test_threads_stopped_requires_every_thread_stopped_or_gone(tmp_path):
+    def proc(pid,*states):
+        for tid,state in enumerate(states):
+            d=tmp_path/str(pid)/'task'/str(pid+tid);d.mkdir(parents=True);(d/'stat').write_text(f'{pid+tid} (py thr) {state} 1 2 3\n')
+    proc(10,'T','t');proc(11,'T','R');proc(12,'Z');proc(13,'T','D')
+    assert iso.threads_stopped(10,tmp_path) and iso.threads_stopped(12,tmp_path) and iso.threads_stopped(99,tmp_path)
+    assert not iso.threads_stopped(11,tmp_path) and not iso.threads_stopped(13,tmp_path)

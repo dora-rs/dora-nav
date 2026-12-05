@@ -242,6 +242,19 @@ def preflight(paths,config,snapshot):
     return PreflightResult(not reasons,tuple(reasons),snapshot,versions)
 
 
+FREEZE_SECONDS=1.0
+
+
+def threads_stopped(pid,proc_root=Path('/proc')):
+    """True when every thread is stopped (T/t), dead (Z/X) or the process is gone."""
+    try:
+        for task in (Path(proc_root)/str(pid)/'task').iterdir():
+            stat=(task/'stat').read_text()
+            if stat[stat.rindex(')')+2:].split()[0] not in ('T','t','Z','X'):return False
+    except (FileNotFoundError,ProcessLookupError):return True
+    return True
+
+
 def signal_owned(identity,sig):
     """pidfd pins the process across the identity check and signal (no PID-reuse race)."""
     fd=os.pidfd_open(identity.pid)
@@ -324,6 +337,11 @@ class OwnedRun:
         return sock.sendto(payload,('127.0.0.1',ports[endpoint]))
 
     def terminate(self):
+        # Freeze every owned process, then send the fatal SIGTERM, then SIGCONT. On a
+        # fatal signal the kernel ends a multi-page write() at a page boundary, which
+        # cut the last line of a trace (Orin P4A diagnostic 6). A stopped process is
+        # never inside write(). SIGCONT lets processes with SIGTERM handlers (dora run)
+        # shut down as before; the SIGKILL fallback and its bound are unchanged.
         self.verified=False;unknown=False
         live=[]
         for p in reversed(list(self.owned.values())):
@@ -331,9 +349,22 @@ class OwnedRun:
             if current is None:continue
             if current.start_ticks!=p.start_ticks:unknown=True;continue
             live.append(p)
+        frozen=[]
+        for p in live:
+            try:signal_owned(p,signal.SIGSTOP);frozen.append(p)
+            except ProcessLookupError:pass
+            except (OSError,PreconditionFailed):unknown=True
+        until=time.monotonic()+min(FREEZE_SECONDS,self.config['cleanup_seconds'])
+        while time.monotonic()<until and not all(threads_stopped(p.pid) for p in frozen):time.sleep(.002)
+        for p in live:
             try:signal_owned(p,signal.SIGTERM)
             except ProcessLookupError:pass
             except (OSError,PreconditionFailed):unknown=True
+        for p in frozen:
+            # A process that died of SIGTERM is gone or a zombie: nothing to continue.
+            try:signal_owned(p,signal.SIGCONT)
+            except (ProcessLookupError,PreconditionFailed):pass
+            except OSError:unknown=True
         until=time.monotonic()+self.config['cleanup_seconds']
         while live and time.monotonic()<until:
             if self.child is not None and hasattr(self.child,"poll"):self.child.poll()  # reap our direct child
