@@ -76,6 +76,9 @@ endif()
 
 if(NAV_EXEC_STAGE GREATER_EQUAL 11)
   add_subdirectory("${NAV_ROOT}/modules/interface/goal_resume_dora" goal_resume)
+  # P4B LiDAR stand-in ray caster (test only, ctypes); no FMA so float32 steps match the numpy reference
+  add_library(sensor_ray_cast SHARED "${NAV_ROOT}/tests/runtime_v2/sensor_ray_cast.cpp")
+  target_compile_options(sensor_ray_cast PRIVATE -ffp-contract=off)
   add_executable(route_probe "${NAV_ROOT}/tests/runtime_v2/route_probe.cpp")
   target_link_libraries(route_probe PRIVATE hybrid_astar_lib pure_pursuit_lib)
   add_executable(test_runtime_routes "${NAV_ROOT}/tests/runtime_v2/test_routes.cpp")
