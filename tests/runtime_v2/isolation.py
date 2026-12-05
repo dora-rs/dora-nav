@@ -303,10 +303,18 @@ class OwnedRun:
         candidates=[self.owned[p.pid] for p in snapshot.processes if p.pid in self.owned and same_public(p,self.owned[p.pid])]
         owned=inspect_listeners(candidates,allow_exited=True)
         full={p.pid:p for p in owned.processes}
-        snapshot=replace(snapshot,processes=tuple(full.get(p.pid,p) for p in snapshot.processes),ports=owned.ports,
+        live_owned={p.pid for p in owned.processes if self.owned.get(p.pid)==p}
+        # An owned process that exited between the host sample and the owned pass is
+        # gone, not foreign (Orin P4A kill_gate: pure_pursuit exited after its gate
+        # died). Only identity-matched owned candidates qualify; a PID still readable
+        # or unreadable keeps its sample and is judged as before.
+        def exited(pid):
+            try:return read_identity(pid) is None
+            except (OSError,ValueError,PreconditionFailed):return False
+        gone={c.pid for c in candidates if c.pid not in live_owned and exited(c.pid)}
+        snapshot=replace(snapshot,processes=tuple(full.get(p.pid,p) for p in snapshot.processes if p.pid not in gone),ports=owned.ports,
                          complete=snapshot.complete and owned.complete,errors=snapshot.errors+owned.errors,socket_inodes=owned.socket_inodes)
         self.last_snapshot=snapshot
-        live_owned={p.pid for p in owned.processes if self.owned.get(p.pid)==p}
         reasons=host_reasons(snapshot,live_owned)
         if reasons:
             self.verified=False;self.terminate();raise PreconditionFailed('; '.join(reasons))

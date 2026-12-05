@@ -291,3 +291,29 @@ def test_threads_stopped_requires_every_thread_stopped_or_gone(tmp_path):
     proc(10,'T','t');proc(11,'T','R');proc(12,'Z');proc(13,'T','D')
     assert iso.threads_stopped(10,tmp_path) and iso.threads_stopped(12,tmp_path) and iso.threads_stopped(99,tmp_path)
     assert not iso.threads_stopped(11,tmp_path) and not iso.threads_stopped(13,tmp_path)
+
+
+def owned_exit_race(tmp_path,setup,monkeypatch,*,gone):
+    # Orin P4A shakedown kill_gate: pure_pursuit exited by itself once the gate died.
+    # inspect_host() still listed it; the owned-listener pass then saw it gone.
+    paths,cfg,clean=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);stopped=[]
+    node=iso.ProcessIdentity(77,500,1,'/b/pure_pursuit_dora_node',('/b/pure_pursuit_dora_node',))
+    owner.owned[77]=node
+    monkeypatch.setattr(iso,'inspect_host',lambda:iso.HostSnapshot((node,),{},(0.,0.,0.),True,()))
+    monkeypatch.setattr(iso,'read_identity',lambda pid,root=None:None if pid in gone else node if pid==77 else None)
+    monkeypatch.setattr(iso,'read_socket_inodes',lambda root,udp_only=False:({},[]))
+    monkeypatch.setattr(owner,'terminate',lambda:stopped.append(True) or True)
+    return owner,stopped
+
+
+def test_owned_process_exiting_during_a_monitor_sample_is_not_foreign(tmp_path,setup,monkeypatch):
+    owner,stopped=owned_exit_race(tmp_path,setup,monkeypatch,gone={77})
+    snapshot=owner.monitor_host()
+    assert stopped==[] and snapshot.complete and not iso.host_reasons(snapshot,{77})
+
+
+def test_owned_process_still_running_after_a_monitor_sample_stays_owned(tmp_path,setup,monkeypatch):
+    owner,stopped=owned_exit_race(tmp_path,setup,monkeypatch,gone=set())
+    monkeypatch.setattr(iso.Path,'iterdir',lambda self:iter(()))  # no fds
+    owner.monitor_host()
+    assert stopped==[]
