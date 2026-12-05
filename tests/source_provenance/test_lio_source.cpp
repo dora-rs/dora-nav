@@ -131,3 +131,13 @@ TEST(LioExecution,MalformedHighSequenceRetiresQueuedWork) {
   w.rejectSource("imu",malformed.dump());w.push_imu(imu(.11),imu_basis(11,110));EXPECT_EQ(w.imu_buffer_size(),0);
   w.push_imu(imu(.13),imu_basis(13,130));EXPECT_EQ(w.imu_buffer_size(),1);
 }
+TEST(LioExecution,OddNanosecondImuStampsKeepTheGroupValid) {
+  // P4B shakedown: real IMU stamps are arbitrary ns; the merged IMU envelope drifted below the group basis and
+  // super_lio published 'consumption_policy' for ~95% of scans.
+  LI2Sup::MeasurementBasisState state(output(),policy());
+  LI2Sup::ConsumedMeasurementIds ids;ids.previous_boundary=imu_basis(1,101);ids.imu={imu_basis(2,108),imu_basis(3,117),imu_basis(4,126)};
+  ids.lidar=scan_basis(1,110,126);
+  auto group=state.selectForGroup(ids);ASSERT_TRUE(group.valid)<<group.reason;
+  for(const auto& d:group.dependencies)EXPECT_TRUE(contains(*group.source_timestamp,d.source_timestamp))<<d.role;
+  EXPECT_EQ(upper(*group.source_timestamp),126u);
+}

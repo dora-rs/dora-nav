@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <dora_nav/source_derive.hpp>
 #include "source_fixtures.hpp"
 #include <limits>
 #include <fstream>
@@ -121,4 +122,17 @@ TEST(SourceBasis,LostSequenceClearsUsableState) {
   EXPECT_EQ(t.observe(leaf(3),"c"),ObservationDecision::invalidate);EXPECT_FALSE(t.usable());
   EXPECT_EQ(t.observe(leaf(2),"b"),ObservationDecision::rejected);
   EXPECT_EQ(t.observe(leaf(4),"d"),ObservationDecision::accepted);
+}
+TEST(SourceBasis,DerivedBasisContainsMergedOddWidthDependencies) {
+  // P4B shakedown: value +/- uncertainty widens an odd-width interval 1 ns at the bottom, so repeated merges drifted
+  // the merged IMU envelope (101..126 -> 98..126) below the derived basis, which covered only the raw input times
+  // (100..126); valid_until then rejected HDL's poses as 'dependency_policy'.
+  SourceConfig hdl;hdl.source_id="hdl";hdl.source_instance="h1";hdl.boot_id="boot";hdl.config_revision="test";hdl.simulated=true;
+  SourceConfig lidar=hdl;lidar.source_id="lidar";lidar.source_instance="d1";
+  auto p=fixture::policy();p.bindings["lidar"]="d1";p.roles["scan"]={1000,40};
+  const std::vector<Basis> in={leaf_basis(lidar,1,"scan",*interval(110,126,"boot"),""),fixture::leaf(1,101),fixture::leaf(2,108),fixture::leaf(3,117),fixture::leaf(4,126)};
+  auto out=derive_basis(hdl,1,0,in,p);
+  ASSERT_TRUE(out.valid)<<out.reason;
+  for(const auto& d:out.dependencies)EXPECT_TRUE(contains(*out.source_timestamp,d.source_timestamp))<<d.role;
+  EXPECT_EQ(upper(*out.source_timestamp),126u);
 }

@@ -32,6 +32,8 @@ Basis MeasurementBasisState::combine(const std::vector<std::optional<Basis>>& in
         if(deps.size()>32)return out;
       }
     }
+    // Merged envelopes can sit a few ns below the inputs (odd-width rounding per merge); cover them too.
+    for(const auto& d:deps)times.push_back(d.source_timestamp);
     out.source_timestamp=cover(times,config_.boot_id);if(!out.source_timestamp)return out;
     out.dependencies=std::move(deps);out.valid=true;out.reason="";
     if(!valid_until(out,policy_)){out.valid=false;out.reason="consumption_policy";}

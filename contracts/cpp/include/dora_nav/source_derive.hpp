@@ -22,6 +22,9 @@ inline Basis derive_basis(const SourceConfig& c,uint64_t seq,uint64_t generation
         if(out.dependencies.size()>32)return invalid_basis(c,seq,"dependency_capacity");
       }
     }
+    // A merged dependency envelope can sit a few ns below its inputs (odd-width intervals round down 1 ns per merge);
+    // the basis must still contain every dependency it reports.
+    for(const auto& dep:out.dependencies)times.push_back(dep.source_timestamp);
     out.source_timestamp=cover(times,c.boot_id);out.valid=bool(out.source_timestamp);out.reason=out.valid?"":"mixed_clock";
     if(!valid_until(out,policy)){out.valid=false;out.reason="dependency_policy";}
   } catch(const std::exception&){out.valid=false;out.reason="malformed_dependencies";}
