@@ -389,3 +389,35 @@ def test_kill_wait_reports_a_group_whose_thread_still_runs(proc,monkeypatch):
     set_state(folder,'Z');threads(folder,74,['Z','S'])
     monkeypatch.setattr(iso.time,'sleep',lambda s:pytest.fail('waited for a task not in D'))
     assert iso.wait_after_kill([identity],proc)==[identity]
+
+
+# Orin P4A matrix batch 3, attempt 47 (final_heading): teardown failed with FileNotFoundError.
+# A node exited and its parent (the Dora daemon) reaped it between the stat read and the
+# listing of /proc/<pid>/task. pathlib's glob ignores only PermissionError, so the vanished
+# task list escaped terminate(). A process reaped while it is read is gone.
+def reaped_on_task_listing(monkeypatch,folder):
+    import shutil
+    real_scandir,real_listdir=os.scandir,os.listdir
+    def vanish(path):
+        if isinstance(path,(str,os.PathLike)) and Path(path)==folder/'task':shutil.rmtree(folder);raise FileNotFoundError(2,'No such file or directory',str(path))
+    monkeypatch.setattr(os,'scandir',lambda path='.':vanish(path) or real_scandir(path))
+    monkeypatch.setattr(os,'listdir',lambda path='.':vanish(path) or real_listdir(path))
+
+
+def test_live_task_states_of_a_process_reaped_while_read_is_gone(proc,monkeypatch):
+    folder=process(proc,81);identity=iso.read_identity(81,proc);threads(folder,81,['S','S'])
+    reaped_on_task_listing(monkeypatch,folder)
+    assert iso.live_task_states(identity,proc)==[]
+
+
+def test_exiting_thread_states_of_a_process_reaped_while_read_is_gone(proc,monkeypatch):
+    folder=process(proc,82);identity=iso.read_identity(82,proc);threads(folder,82,['Z','S'])
+    reaped_on_task_listing(monkeypatch,folder)
+    assert iso.exiting_thread_states(identity,proc)==[]
+
+
+def test_kill_wait_treats_a_process_reaped_while_read_as_gone(proc,monkeypatch):
+    folder=process(proc,83);identity=iso.read_identity(83,proc);threads(folder,83,['D'])
+    reaped_on_task_listing(monkeypatch,folder)
+    monkeypatch.setattr(iso.time,'sleep',lambda s:None)
+    assert iso.wait_after_kill([identity],proc)==[]

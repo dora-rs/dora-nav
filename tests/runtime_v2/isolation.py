@@ -128,22 +128,37 @@ def task_state(identity,proc_root=Path('/proc')):
     return fields[0]
 
 
+def _task_states(identity,proc_root):
+    """(leader stat fields, [(tid, state), ...]) of the same process, or None once it is gone
+    or the PID was reused. A process reaped while it is read loses /proc/<pid>/task, and
+    pathlib's glob ignores only PermissionError (Orin P4A matrix batch 3, attempt 47:
+    teardown failed with FileNotFoundError); a vanished process is gone."""
+    folder=Path(proc_root)/str(identity.pid)
+    try:stat=(folder/'stat').read_text()
+    except (FileNotFoundError,ProcessLookupError):return None
+    fields=stat[stat.rindex(')')+2:].split()
+    if int(fields[19])!=identity.start_ticks:return None
+    try:names=os.listdir(folder/'task')
+    except (FileNotFoundError,ProcessLookupError):
+        if not (folder/'stat').exists():return None  # reaped while read
+        names=[]
+    tasks=[]
+    for name in names:
+        try:text=(folder/'task'/name/'stat').read_text()
+        except (FileNotFoundError,ProcessLookupError):continue
+        tasks.append((name,text[text.rindex(')')+2:].split()[0]))
+    return fields,tasks
+
+
 def live_task_states(identity,proc_root=Path('/proc')):
     """States of the same process's threads that are not dead (Z/X), leader included; []
     once it is gone, fully dead or the PID was reused. A thread-group leader shows Z as soon
     as its own thread exits while other threads still run (P4A whole-branch review), so
     cleanup presence is any live thread, not the leader's state."""
-    folder=Path(proc_root)/str(identity.pid)
-    try:stat=(folder/'stat').read_text()
-    except (FileNotFoundError,ProcessLookupError):return []
-    fields=stat[stat.rindex(')')+2:].split()
-    if int(fields[19])!=identity.start_ticks:return []
-    states=[]
-    for task in folder.glob('task/*'):
-        try:text=(task/'stat').read_text()
-        except (FileNotFoundError,ProcessLookupError):continue
-        states.append(text[text.rindex(')')+2:].split()[0])
-    if not states:states=[fields[0]]  # no task list: the leader's own state
+    found=_task_states(identity,proc_root)
+    if found is None:return []
+    fields,tasks=found
+    states=[state for _,state in tasks] or [fields[0]]  # no task list: the leader's own state
     return [state for state in states if state not in ('Z','X')]
 
 
@@ -160,16 +175,8 @@ def wait_after_kill(identities,proc_root=Path('/proc')):
 
 def exiting_thread_states(identity,proc_root=Path('/proc')):
     """State letters of the threads other than the leader; [] once gone or reused."""
-    folder=Path(proc_root)/str(identity.pid)
-    try:stat=(folder/'stat').read_text()
-    except (FileNotFoundError,ProcessLookupError):return []
-    if int(stat[stat.rindex(')')+2:].split()[19])!=identity.start_ticks:return []
-    states=[]
-    for task in folder.glob('task/*'):
-        if task.name==str(identity.pid):continue
-        try:text=(task/'stat').read_text();states.append(text[text.rindex(')')+2:].split()[0])
-        except (FileNotFoundError,ProcessLookupError):pass
-    return states
+    found=_task_states(identity,proc_root)
+    return [] if found is None else [state for tid,state in found[1] if tid!=str(identity.pid)]
 
 
 def wait_group_exit(identity,reaped,proc_root=Path('/proc'),plain_s=1.0):
