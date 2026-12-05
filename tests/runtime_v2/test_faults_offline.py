@@ -92,6 +92,21 @@ def test_estimator_identities_and_recovery_set():
     assert PAUSED_INPUTS['pause_super_lio']=='super_lio' and PAUSED_INPUTS['pause_hdl']=='hdl'
 
 
+def test_lidar_silent_restarts_the_graph_after_the_stop(monkeypatch):
+    # User decision 2026-12-05: no same-graph recovery after the LiDAR silence; prove the stop, then restart the graph.
+    calls=[]
+    class Case:
+        def value(self,reply):return reply
+        def native(self,op,**kw):calls.append((op,kw.get('task_id')));return {}
+        def recover_graph(self,request_id,task_id):calls.append(('recover_graph',request_id,task_id))
+    monkeypatch.setattr(faults,'delay',lambda case,seconds:calls.append(('delay',seconds)))
+    monkeypatch.setattr(faults,'recover_localization',lambda case,task,since:calls.append(('recover_localization',task,since)))
+    faults.after_silence(Case(),'lidar_silent','old','req',7)
+    assert calls==[('delay',2.),('stopped','old'),('recover_graph','req','old')]
+    calls.clear();faults.after_silence(Case(),'imu_silent','old','req',7)
+    assert calls==[('recover_localization','old',7)]
+
+
 def test_recover_localization_opens_a_new_session_after_rearm(monkeypatch):
     # P4B shakedown 3: rearm advances the control epoch and clears the owner, so the old session's claim no longer
     # authorizes a submit (NO_CONTROL); like every P4A rearm path, recovery must open (claim) a new session first.

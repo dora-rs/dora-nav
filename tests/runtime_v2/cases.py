@@ -13,7 +13,11 @@ ESTIMATOR_FAULTS=('kill_super_lio','kill_hdl','pause_super_lio','pause_hdl','lid
 FAULTS_P4B=FAULTS+ESTIMATOR_FAULTS
 # After these the estimators recover in the same graph; the gate (and for imu_silent the driver) stays disarmed until
 # localization is valid again, the post-fence stop is proven and the SDK rearms explicitly.
-RECOVERING=('pause_super_lio','pause_hdl','lidar_silent','imu_silent','relocalization_reset')
+RECOVERING=('pause_super_lio','pause_hdl','imu_silent','relocalization_reset')
+# User decision 2026-12-05 (P4B shakedowns 3/4): over the 2 s LiDAR silence super_lio integrates on IMU alone and
+# diverges, so same-graph recovery is luck. lidar_silent proves the latch, its budget and attribution, that trust never
+# vouches for the diverged pose (pose_check), and recovery by a whole-graph restart, as for the estimator kills.
+RESTARTING=('lidar_silent',)
 GATE_LATCHES=('localization_invalid','authority_expired')
 CONVERGE_TIMEOUT_NS=10_000_000_000   # loc_refine converge_timeout_s as rendered for the Hunter (10 s)
 POSE_GROSS=dict(xy_m=.20,yaw_deg=5.)
@@ -251,6 +255,9 @@ def p4b_errors(select,expected_fault,limits):
         for interval in intervals:
             start,stop=int(interval['start_ns']),int(interval['end_ns'])
             if any(int(s['at_ns'])>=stop and 'oldest_last_ns' in s and int(s['oldest_last_ns'])<start for s in valid):errors.append('recovered basis spans the fault');break
+    if expected_fault in RESTARTING:
+        if not any(int(g.get('at_ns',0))>=end for g in select('graph_recovery_lookup')):errors.append('graph not recovered after the LiDAR silence')
+        return errors,side
     if not rearms or not any(int(a['at_ns'])>rearms[0] and a.get('task_id') not in old for a in select('recovery_arrival')):errors.append('recovery needs explicit rearm and a new arrival')
     return errors,side
 

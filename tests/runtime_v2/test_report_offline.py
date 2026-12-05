@@ -222,6 +222,7 @@ def p4b_trace(name,*,mechanism='localization_invalid',actor='cmd_gate',rearm=Tru
             dict(kind='fault_interval',name=name,start_ns=S,end_ns=end,task_id='t-old')]
     if latch_at is not None and not name.startswith('kill_'):trace.append(dict(kind='watchdog_observed',fault=name,actor=actor,mechanism=mechanism,at_ns=latch_at))
     if name.startswith('kill_'):trace+=[dict(kind='graph_exit_observed',at_ns=2*S,consumers_exited=['pose_fuser','loc_trust'],dora_run_exited=True),dict(kind='graph_recovery_lookup',at_ns=4*S)]
+    if name=='lidar_silent':trace.append(dict(kind='graph_recovery_lookup',at_ns=end+3*S));rearm=arrival=False   # recovers by graph restart
     if name=='relocalization_reset':
         trace+=[dict(kind='manual_reset',at_ns=S,reset_ref=MANUAL),
                 dict(kind='reset_request',at_ns=12*S,request_ref=dict(source_id='loc_refine',source_instance='l',seq='1'),base_reset_ref=MANUAL),
@@ -260,7 +261,7 @@ def test_imu_silent_accepts_driver_unsafe_feedback():
 
 
 def test_recovery_requires_rearm_and_new_arrival():
-    for name in ('pause_hdl','lidar_silent','imu_silent','relocalization_reset'):
+    for name in ('pause_hdl','imu_silent','relocalization_reset'):
         assert ev(p4b_trace(name),name)['passed'],name
         assert not ev(p4b_trace(name,rearm=False),name)['passed']
         assert not ev(p4b_trace(name,arrival=False),name)['passed']
@@ -268,6 +269,18 @@ def test_recovery_requires_rearm_and_new_arrival():
     assert not ev(early,'pause_hdl')['passed']
     same=p4b_trace('pause_hdl');next(e for e in same if e['kind']=='recovery_arrival')['task_id']='t-old'
     assert not ev(same,'pause_hdl')['passed']
+
+
+def test_lidar_silent_recovers_by_graph_restart():
+    # User decision 2026-12-05 (P4B shakedowns 3/4): super_lio integrates the 2 s silence on IMU alone and diverges;
+    # the case proves the latch and that trust never vouches for the diverged pose, then the graph restarts.
+    name='lidar_silent';trace=p4b_trace(name);assert ev(trace,name)['passed']
+    assert not any(e['kind'] in ('recovery_rearm','recovery_arrival') for e in trace)
+    assert 'graph not recovered after the LiDAR silence' in ev([e for e in trace if e['kind']!='graph_recovery_lookup'],name)['errors']
+    early=deepcopy(trace);next(e for e in early if e['kind']=='graph_recovery_lookup')['at_ns']=2*S   # inside the silence
+    assert 'graph not recovered after the LiDAR silence' in ev(early,name)['errors']
+    assert 'localization latch time unobserved' in ev(p4b_trace(name,latch_at=None),name)['errors']
+    assert 'recovery needs explicit rearm and a new arrival' in ev([e for e in p4b_trace('imu_silent') if e['kind']!='recovery_rearm'],'imu_silent')['errors']
 
 
 def test_kill_estimator_expects_graph_exit():

@@ -119,6 +119,16 @@ def recover_localization(case,task,since):
     case.value(case.native('stopped',task_id=new_id,timeout_s=10,_ipc_timeout=11))
 
 
+def after_silence(case,name,task,request_id,end):
+    """After a sensor silence. imu_silent: same-graph recovery. lidar_silent (user decision 2026-12-05): super_lio
+    diverges over the gap, so hold as long as the silence to record how trust treats the diverged pose, prove the
+    interrupted task's post-fence stop in the old graph, then restart the whole graph, as for the estimator kills."""
+    if name!='lidar_silent':return recover_localization(case,task,end)
+    delay(case,2.)
+    case.value(case.native('stopped',task_id=task,timeout_s=10,_ipc_timeout=11))
+    case.recover_graph(request_id,task)
+
+
 def wait_consumers_exit(case,identities,timeout):
     """Names of the estimator's downstream source nodes that exited (InputClosed aborts them), polled up to timeout."""
     def gone():
@@ -224,7 +234,7 @@ def run_fault(case,name):
         if observed is None:raise RuntimeError('no localization latch observed')
         mechanism,actor=observed['mechanism'],observed['actor']
         case.observe('fault_interval',name=name,start_ns=at,end_ns=end,task_id=task)
-        recover_localization(case,task,end)
+        after_silence(case,name,task,first['request_id'],end)
     elif name=='relocalization_reset':
         from .run import initialpose_request
         nav=TailEvents(root/'trace/navcmd/events.jsonl');nav.poll()
