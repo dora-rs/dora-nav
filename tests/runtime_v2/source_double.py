@@ -161,7 +161,7 @@ def trace_value(kind,node,port,wire,at):
         for k in ('source_id','source_instance','generation','seq','source_timestamp','valid','reset_ref'):
             if k in b:event[k]=b[k]
         if port in ('source_control','source_reply'):event['binding']=value
-        if port in ('execution_control','execution_reply','goal_status','initialpose','replan','gate'):event['payload']=value
+        if port in ('execution_control','execution_reply','goal_status','initialpose','replan','gate','localization_reset_request'):event['payload']=value
     except (KeyError,ValueError,TypeError,UnicodeDecodeError):event['metadata_unparsed']=True
     return event
 
