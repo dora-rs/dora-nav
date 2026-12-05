@@ -176,7 +176,8 @@ def test_truth_gap_is_recorded_with_its_size():
     s,out,clock,events=make_recorded('rslidar')
     feed(s,clock,1000*MS,1200*MS,skip=[(1040*MS,1080*MS)]);clock[0]=1200*MS;s.tick(clock[0])
     gaps=[e for e in events if e['kind']=='standin_truth_gap']
-    assert gaps==[dict(kind='standin_truth_gap',node='rslidar',seq=1,scan_start_ns=1000*MS,max_gap_ns=50*MS,truth_gap_ns=30*MS,at_ns=1200*MS)]
+    # P4B shakedown 5: the frame's stand-in instance, so a lost empty frame is matched to this instance only.
+    assert gaps==[dict(kind='standin_truth_gap',node='rslidar',source_instance='inst',seq=1,scan_start_ns=1000*MS,max_gap_ns=50*MS,truth_gap_ns=30*MS,at_ns=1200*MS)]
 
 
 def test_dispatch_does_output_work_only_on_tick(monkeypatch):

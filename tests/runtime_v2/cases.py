@@ -262,6 +262,39 @@ def p4b_errors(select,expected_fault,limits):
     return errors,side
 
 
+PLANT_HOST_PAUSES=('pause_driver',)   # the test plant lives in the Hunter driver process
+STANDINS=('rslidar','imu')
+
+
+def plant_pause_empty_frame_gaps(gaps,truth_gaps,resumes,fault):
+    """Lost empty stand-in frames after the plant resumes (user decision 2026-12-05, P4B shakedown 5).
+
+    The test plant lives in the driver process: pause_driver stops plant truth, and on resume a
+    sensor stand-in emits one invalid, empty truth_gap frame per missed slot in one burst, which
+    Dora may drop silently. Accepted only for pause_driver, when every missing seq of the gap is
+    such a frame (a standin_truth_gap record of the same stand-in instance and seq) and was sent
+    within OVERFLOW_OBSERVE_NS after SIGCONT was issued."""
+    resumes=[e for e in resumes if e.get('name')==fault]
+    if fault not in PLANT_HOST_PAUSES or len(resumes)!=1:return []
+    try:lo=int(resumes[0]['signal_ns'])
+    except (KeyError,TypeError,ValueError):return []
+    empty=set()
+    for r in truth_gaps:
+        try:empty.add((str(r['node']),str(r['source_instance']),int(r['seq'])))
+        except (KeyError,TypeError,ValueError):continue
+    out=[]
+    for g in gaps:
+        stream=[str(x) for x in g.get('stream',[])];published=g.get('published_ns')
+        try:missing=list(range(int(g['previous'])+1,int(g['current'])))
+        except (KeyError,TypeError,ValueError):continue
+        if len(stream)!=5 or stream[2] not in STANDINS or not missing:continue
+        if not isinstance(published,list) or len(published)!=len(missing):continue
+        if not all((stream[2],stream[3],k) in empty for k in missing):continue
+        if not all(isinstance(p,list) and p and all(type(t) is int and lo<=t<=lo+OVERFLOW_OBSERVE_NS for t in p) for p in published):continue
+        out.append(g)
+    return out
+
+
 def silence_catchup_gaps(gaps,summaries,intervals,fault):
     """imu_silent catch-up gaps (user decision 2026-12-05, P4B shakedown 4).
 
@@ -325,6 +358,7 @@ def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
     if gaps and expected_fault!='cloud_queue_overflow':
         attributed=pause_attributed_gaps(gaps,summaries,select('process_fault'),select('process_resumed'),expected_fault)
         attributed+=[g for g in silence_catchup_gaps(gaps,summaries,select('fault_interval'),expected_fault) if not any(g is a for a in attributed)]
+        attributed+=[g for g in plant_pause_empty_frame_gaps(gaps,select('standin_truth_gap'),select('process_resumed'),expected_fault) if not any(g is a for a in attributed)]
         if len(attributed)!=len(gaps):errors.append('unexplained consumer gaps')
     if select('trace_incomplete'):errors.append('trace capacity/write failure')
     motion=select('motion_send')

@@ -155,7 +155,7 @@ class SensorStandIn:
         scan=render_scan(self.ctx.surface,self.ctx.helios,self.ctx.lidar_mount,self.poses_at,start,self.rng,noise=self.ctx.noise,plane=self.ctx.plane)
         if scan is None:
             # A harness-made invalid frame (review C3): recorded with its cause, apart from localization faults.
-            end=start+int(self.ctx.helios.offsets_ns[-1]);event=dict(kind='standin_truth_gap',node=self.kind,seq=self.seq,scan_start_ns=start,
+            end=start+int(self.ctx.helios.offsets_ns[-1]);event=dict(kind='standin_truth_gap',node=self.kind,source_instance=self.p.instance,seq=self.seq,scan_start_ns=start,
                 max_gap_ns=self._truth_gap(start,end),truth_gap_ns=int(self.cfg['truth_gap_ns']),at_ns=self.clock())
             if not all(t['valid'] for t,at in zip(self.truths,self.times) if start-int(self.cfg['truth_gap_ns'])<=at<=end+int(self.cfg['truth_gap_ns'])):event['invalid_truth']=True
             self.record(event)
