@@ -80,3 +80,52 @@ def test_local_template_matches_descriptor_not_only_digest():
     validate_local_template(m,'navcmd',cfg)
     cfg['policy']['bindings']={'lio':'pinned-instance'};m['nodes']['navcmd']['config_sha256']=manifest_hash(cfg)
     with pytest.raises(ValueError):validate_local_template(m,'navcmd',cfg)
+
+
+# Orin P4A shakedown 2: tick() re-broadcast the unanswered startup stage on every 20 ms
+# tick and every peer answers every copy, so a lagging navcmd received ~1100 replies
+# in its first ~3 s, discarded hundreds and lost a loc_trust status. User decision
+# (2026-12-04): fix the flood. Stage changes still go out at once; an unanswered
+# stage is retransmitted only every RETRANSMIT_NS.
+MS=1_000_000
+
+
+def long_manifest():
+    m=manifest();m['timeout_ns']=str(10_000*MS);return m
+
+
+def kinds(out):return [o['payload']['kind'] for o in out]
+
+
+def test_unanswered_startup_stage_is_retransmitted_at_the_interval_not_every_tick():
+    r=SourceRegistry(long_manifest(),'graph','boot')
+    assert SourceRegistry.RETRANSMIT_NS==100*MS
+    assert kinds(r.tick(0))==['challenge']
+    assert all(r.tick(t*MS)==[] for t in range(20,100,20))
+    assert kinds(r.tick(100*MS))==['challenge']
+    sent=sum(len(r.tick(t*MS)) for t in range(120,1100,20))
+    assert sent==9  # at 200, 300, ... 1000 ms: one per interval, never per tick
+
+
+def test_stage_change_is_sent_at_once_and_restarts_the_interval():
+    r=SourceRegistry(long_manifest(),'graph','boot');r.tick(0)
+    r.on_reply('reply_lio',hello(r,'lio','lio-instance'),10*MS)
+    assert kinds(r.on_reply('reply_gate',hello(r,'gate','gate-instance'),90*MS))==['install']
+    assert r.tick(100*MS)==[] and r.tick(180*MS)==[]
+    assert kinds(r.tick(190*MS))==['install']
+    r.on_reply('reply_lio',installed(r,'lio','lio-instance'),200*MS)
+    assert kinds(r.on_reply('reply_gate',installed(r,'gate','gate-instance'),210*MS))==['activate']
+    assert r.tick(300*MS)==[] and kinds(r.tick(310*MS))==['activate']
+    for n in ['lio','gate']:r.on_reply('reply_'+n,installed(r,n,n+'-instance','activated'),320*MS)
+    assert r.description()['source_ready'] and r.tick(500*MS)==[]
+
+
+def test_a_reply_does_not_swallow_a_due_retransmission():
+    r=SourceRegistry(long_manifest(),'graph','boot');r.tick(0)
+    assert r.on_reply('reply_lio',hello(r,'lio','lio-instance'),150*MS)==[]
+    assert kinds(r.tick(160*MS))==['challenge']
+
+
+def test_startup_timeout_still_aborts_on_the_next_tick():
+    r=SourceRegistry(manifest(),'graph','boot');r.tick(0)
+    assert kinds(r.tick(100))==['abort'] and r.description()['reason']=='startup_timeout'

@@ -45,6 +45,10 @@ def validate_local_template(manifest, node_id, template):
 
 
 class SourceRegistry:
+    # An unanswered startup stage is retransmitted at this interval, not on every tick:
+    # every peer answers every copy (Orin P4A shakedown 2: ~1100 replies in 3 s).
+    RETRANSMIT_NS=100_000_000
+
     def __init__(self,manifest,graph_id,boot_id):
         validate_manifest(manifest)
         self.manifest=copy.deepcopy(manifest)
@@ -54,6 +58,7 @@ class SourceRegistry:
         if 'navcmd' not in manifest['nodes']:raise ValueError('navcmd descriptor required')
         self.hello={'navcmd':graph_id};self.installed=set();self.activated=set()
         self.roster={};self.failed=False;self.ready=False;self.reason='starting';self.deadline=None;self.now=None
+        self.sent=None  # (stage, sent_at_ns) of the last startup broadcast
 
     @property
     def challenge(self):
@@ -61,6 +66,7 @@ class SourceRegistry:
         return dict(self.base,kind='challenge',deadline_ns=str(self.deadline))
 
     def _broadcast(self,kind):
+        if kind in ('challenge','install','activate'):self.sent=(kind,self.now)
         msg=self.challenge if kind=='challenge' else dict(self.base,kind=kind)
         if kind in ('install','activate'):msg['roster_sha256']=manifest_hash(self.roster)
         if kind=='install':msg['roster']=copy.deepcopy(self.roster)
@@ -71,7 +77,7 @@ class SourceRegistry:
         self.failed=True;self.ready=False;self.reason=reason
         return self._broadcast('abort')
 
-    def tick(self,now_ns):
+    def _advance(self,now_ns):
         if type(now_ns) is not int or now_ns<0 or now_ns>=2**64:raise ValueError('clock')
         if self.now is not None and now_ns<self.now:return self.abort('clock_rollback')
         self.now=now_ns
@@ -80,11 +86,17 @@ class SourceRegistry:
             if self.deadline>=2**64:return self.abort('deadline_overflow')
         if self.failed:return []
         if not self.ready and now_ns>=self.deadline:return self.abort('startup_timeout')
-        if self.ready:return []
-        return self._broadcast('activate' if len(self.installed)==len(self.peers) else 'install' if self.roster else 'challenge')
+        return []
+
+    def tick(self,now_ns):
+        out=self._advance(now_ns)
+        if out or self.failed or self.ready:return out
+        stage='activate' if len(self.installed)==len(self.peers) else 'install' if self.roster else 'challenge'
+        if self.sent is not None and self.sent[0]==stage and now_ns-self.sent[1]<self.RETRANSMIT_NS:return []
+        return self._broadcast(stage)
 
     def on_reply(self,input_port,msg,now_ns):
-        self.tick(now_ns)
+        self._advance(now_ns)
         if self.failed:return []
         try:
             value=parse_message('SourceBinding',json.dumps(msg).encode()).value
