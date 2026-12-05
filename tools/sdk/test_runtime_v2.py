@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit P4A modes; preflight is passive and cannot start a graph."""
+"""Explicit P4A/P4B modes; preflight is passive and cannot start a graph."""
 import argparse
 from dataclasses import asdict
 import json
@@ -26,14 +26,20 @@ def paths_from_env():
     return paths
 
 
-def main(argv=None):
+def parser():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode',required=True,choices=('offline','preflight','runtime'))
     parser.add_argument('--output',required=True,type=Path)
     parser.add_argument('--config',type=Path,default=ROOT/'tests/runtime_v2/fixtures/p4a-v1.json')
-    args=parser.parse_args(argv)
+    # Matrix profile (design §19.8): p4a = 98 attempts on P4A doubles; p4b = 119 with real localization.
+    parser.add_argument('--profile',choices=('p4a','p4b'),default='p4a')
+    return parser
+
+
+def main(argv=None):
+    args=parser().parse_args(argv)
     writer=ArtifactWriter(args.output)
-    base=dict(hardware_used=False,dora_runtime_started=False,mode=args.mode,passed=False)
+    base=dict(hardware_used=False,dora_runtime_started=False,mode=args.mode,profile=args.profile,passed=False)
     try:
         paths=paths_from_env()
         if args.mode=='offline':
@@ -47,7 +53,7 @@ def main(argv=None):
             return 0 if check.allowed else 2
         # Runtime orchestration is supplied by the later graph/client tasks.
         from runtime_v2.run import run_runtime
-        return run_runtime(paths,config,args.output,writer)
+        return run_runtime(paths,config,args.output,writer,profile=args.profile)
     except (OSError,ValueError,ImportError,isolation.PreconditionFailed) as e:
         writer.record(dict(kind='precondition_failed',reason=str(e)))
         writer.finalize(dict(base,allowed=False,reasons=[str(e)]))

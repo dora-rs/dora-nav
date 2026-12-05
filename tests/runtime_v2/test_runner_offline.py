@@ -61,7 +61,7 @@ def test_graph_failure_recovery_keeps_store_and_reconciles_before_rearm(tmp_path
     from . import graph
     case=RuntimeCase();case.prepared=SimpleNamespace(yaml=tmp_path/'graph/dataflow.yaml',frozen_sources={'fixed':'sha'},manifest={'binaries':{}})
     from . import matrix
-    monkeypatch.setattr(matrix,'source_hashes',lambda paths:{'fixed':'sha'})
+    monkeypatch.setattr(matrix,'source_hashes',lambda paths,profile='p4a':{'fixed':'sha'})
     case.owner=SimpleNamespace(directory=tmp_path/'old',paths={},config=dict(run_id='old',ports={'execution':22001,'operator':22002,'websocket':22003}),terminate=lambda:True)
     case.gateway_config=dict(store_path=str(tmp_path/'durable.sqlite'));case.deadline=__import__('time').monotonic()+30
     case.sidecars=[];calls=[];case.observe=lambda *a,**k:calls.append(a[0])
@@ -243,3 +243,64 @@ def test_finish_evaluates_with_the_graph_profile(tmp_path,monkeypatch):
     writer=ArtifactWriter(tmp_path/'evidence');owner=SimpleNamespace(terminate=lambda:True)
     RuntimeCase.finish(owner,writer,CaseResult('pause_hdl',True,False,[]),evidence_root=tmp_path/'graph',fixture={},expected_fault='pause_hdl',profile='p4b')
     assert seen==[('pause_hdl',dict(route=None,profile='p4b'))]
+
+
+# ---- Task 9: --profile runner (design §19.8) ----
+def load_tool():
+    import importlib.util
+    path=Path(__file__).resolve().parents[2]/'tools/sdk/test_runtime_v2.py'
+    spec=importlib.util.spec_from_file_location('runtime_v2_tool',path);tool=importlib.util.module_from_spec(spec);spec.loader.exec_module(tool)
+    return tool
+
+
+def run_main(tool,monkeypatch,tmp_path,argv):
+    from . import run as run_module
+    seen=[]
+    monkeypatch.setattr(tool,'paths_from_env',lambda:{'nav_root':Path('/n')})
+    monkeypatch.setattr(tool.isolation,'inspect_host',lambda:None)
+    monkeypatch.setattr(tool.isolation,'preflight',lambda paths,config,snapshot:iso.PreflightResult(True,[],None,{}))
+    monkeypatch.setattr(run_module,'run_runtime',lambda paths,config,output,writer,**kw:seen.append(kw) or 0)
+    config=tmp_path/'runtime-config.json';config.write_text('{}')
+    assert tool.main(['--mode','runtime','--config',str(config),'--output',str(tmp_path/'out'),*argv])==0
+    return seen
+
+
+def test_default_profile_is_p4a(tmp_path,monkeypatch):
+    from .graph import prepare_graph
+    from .matrix import matrix_profile
+    from .test_graph_p4b_offline import PATHS
+    assert run_main(load_tool(),monkeypatch,tmp_path,[])==[dict(profile='p4a')]
+    m=matrix_profile(PATHS)
+    assert m['profile']=='p4a' and m['fixture'].name=='p4a-v1.json' and m['prepare'] is prepare_graph and len(m['cases'])==98
+
+
+def test_p4b_profile_selects_p4b(tmp_path,monkeypatch):
+    from .cases import batch_fingerprint
+    from .graph_p4b import prepare_graph_p4b
+    from .matrix import matrix_profile
+    from .test_graph_p4b_offline import PATHS
+    tool=load_tool()
+    assert run_main(tool,monkeypatch,tmp_path,['--profile','p4b'])==[dict(profile='p4b')]
+    with pytest.raises(SystemExit):tool.parser().parse_args(['--mode','preflight','--output','o','--profile','p5'])
+    m=matrix_profile(PATHS,'p4b');a=matrix_profile(PATHS)
+    assert m['fixture'].name=='p4b-v1.json' and m['prepare'] is prepare_graph_p4b and len(m['cases'])==119
+    assert m['fixture_sha256']==iso.sha256(m['fixture'])
+    # the batch fingerprint carries the profile's fixture
+    assert batch_fingerprint(json.loads(m['fixture'].read_text()),{})!=batch_fingerprint(json.loads(a['fixture'].read_text()),{})
+
+
+def test_run_runtime_passes_profile_to_the_matrix(tmp_path,monkeypatch):
+    from . import matrix
+    seen=[]
+    monkeypatch.setattr(matrix,'execute_matrix',lambda paths,config,output,writer,profile='p4a':seen.append(profile) or 0)
+    assert run_runtime({},dict(runtime_window_approved=True),tmp_path,ArtifactWriter(tmp_path/'w'),profile='p4b')==0 and seen==['p4b']
+
+
+def test_frozen_sources_cover_p4b_files():
+    from .matrix import source_hashes
+    from .test_graph_p4b_offline import PATHS,N,H
+    p4a=source_hashes(PATHS);p4b=source_hashes(PATHS,'p4b');rt=N/'tests/runtime_v2'
+    for name in ('site_map.py','sensor_render.py','sensor_standin.py','graph_p4b.py','fixtures/p4b-v1.json'):assert str(rt/name) in p4b,name
+    site=str(H/'sites/agilex_hunter_lab_20261127/site.yaml')
+    assert site in p4b and site not in p4a and set(p4a)<=set(p4b) and set(p4b)-set(p4a)=={site}
+    with pytest.raises(ValueError):source_hashes(PATHS,'p5')

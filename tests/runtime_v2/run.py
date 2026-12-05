@@ -247,7 +247,7 @@ class RuntimeCase:
         from .graph_p4b import validate_graph_p4b
         from .matrix import source_hashes
         p4b=profile_of(prepared)=='p4b'
-        if prepared.frozen_sources is None or source_hashes(owner.paths)!=prepared.frozen_sources:raise iso.PreconditionFailed('runtime inputs differ from batch freeze')
+        if prepared.frozen_sources is None or source_hashes(owner.paths,profile_of(prepared))!=prepared.frozen_sources:raise iso.PreconditionFailed('runtime inputs differ from batch freeze')
         self.prepared,self.owner=prepared,owner;self.token=owner.config['token']
         original_monitor=owner.monitor_host;last_load=[0.]
         def monitor():
@@ -301,7 +301,7 @@ class RuntimeCase:
         config['graph_seconds']=min(remaining,240)
         from .matrix import source_hashes
         frozen=self.prepared.frozen_sources
-        if frozen is None or source_hashes(old.paths)!=frozen:raise iso.PreconditionFailed('recovery inputs changed')
+        if frozen is None or source_hashes(old.paths,profile_of(self.prepared))!=frozen:raise iso.PreconditionFailed('recovery inputs changed')
         prepared=(prepare_graph_p4b if profile_of(self.prepared)=='p4b' else prepare_graph)(root/'recovery',old.paths,dict(run_id=run_id,case='straight',ports=config['ports'],token=token))
         prepared.frozen_sources=frozen
         if prepared.manifest['binaries']!=self.prepared.manifest['binaries']:raise iso.PreconditionFailed('recovery binaries changed')
@@ -333,9 +333,9 @@ class RuntimeCase:
             return self.finish(self.owner,self.writer,result,evidence_root=prepared.yaml.parent,fixture=prepared.config,expected_fault=name if name in faults_for(profile) else None,profile=profile)
 
 
-def run_runtime(paths,config,output,writer):
+def run_runtime(paths,config,output,writer,profile='p4a'):
     if config.get('runtime_window_approved') is not True:
         writer.finalize(dict(passed=False,dora_runtime_started=False,reason='runtime window not approved'));return 2
     # Full matrix driver is defined separately; no single case counts as P4A acceptance.
     from .matrix import execute_matrix
-    return execute_matrix(paths,config,output,writer)
+    return execute_matrix(paths,config,output,writer,profile=profile)
