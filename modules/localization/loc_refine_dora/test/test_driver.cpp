@@ -5,6 +5,9 @@
 #include <cmath>
 #include <memory>
 
+#include <dora_nav/source_basis.hpp>
+#include <nlohmann/json.hpp>
+
 #include "driver.h"
 #include "driver_config.h"
 #include "scene.hpp"
@@ -31,8 +34,9 @@ struct Rig {   // robot at map pose `truth` when its odom is the identity; 10 Hz
     d = std::make_unique<LocRefineDriver>(cfg, [s = solver](const std::vector<Eigen::Vector3f>& scan) { return s->solve(scan); },
                                           false);
   }
-  std::optional<Publish> step(double t, const Eigen::Isometry3d& odom = Eigen::Isometry3d::Identity()) {
-    d->onOdom(t, odom);
+  std::optional<Publish> step(double t, const Eigen::Isometry3d& odom = Eigen::Isometry3d::Identity(),
+                              std::optional<uint64_t> generation = std::nullopt) {
+    d->onOdom(t, odom, generation);
     d->onCloudBody(t, scene::scan_from(room(), truth * odom));
     return d->tick(t);
   }
@@ -161,6 +165,47 @@ TEST(LocRefineDriver, OdomGapResets) {   // I2: Super-LIO restarted (new odom fr
   ASSERT_GE(t, 0.0);
   r.step(t + 1.0);                          // 1 s gap > 0.5 s
   EXPECT_EQ(r.d->state(), RelocState::WAIT_DATA) << r.d->reason();
+}
+
+// P4B shakedown 4 pause_hdl: Super-LIO restarted (source generation advanced) with no 0.5 s odom gap. loc_trust resets
+// on the generation change and waits for an initial pose, so loc_refine must restart too and boot-publish.
+TEST(LocRefineDriver, OdomGenerationChangeResets) {
+  Rig r; double t = 0.0; std::optional<Publish> p;
+  for (; t < 3.0 && !p; t += 0.1) p = r.step(t, Eigen::Isometry3d::Identity(), 0);
+  ASSERT_TRUE(p.has_value());
+  r.step(t, Eigen::Isometry3d::Identity(), 0);
+  EXPECT_EQ(r.d->restarts(), 0u);                   // the same generation is not a restart
+  r.step(t + 0.1, Eigen::Isometry3d::Identity(), 1);   // 100 ms later, new generation
+  EXPECT_EQ(r.d->state(), RelocState::WAIT_DATA) << r.d->reason();
+  EXPECT_EQ(r.d->restarts(), 1u);
+}
+
+TEST(LocRefineDriver, GenerationRestartPublishesDespiteAgreeingMapPose) {   // the boot path does not defer to hdl
+  Rig r; double t = 0.0; std::optional<Publish> p;
+  for (; t < 3.0 && !p; t += 0.1) p = r.step(t, Eigen::Isometry3d::Identity(), 0);
+  ASSERT_TRUE(p.has_value());
+  for (int k = 0; k < 15; ++k) { t += 0.1; r.d->onTrust(t, true); r.step(t, Eigen::Isometry3d::Identity(), 0); }
+  ASSERT_EQ(r.d->state(), RelocState::TRACKING);
+  std::optional<Publish> again;
+  for (int k = 0; k < 40 && !again; ++k) {
+    t += 0.1; r.d->onTrust(t, false); r.d->onMapPose(t, 2.0, 2.5, 0.0);
+    again = r.step(t, Eigen::Isometry3d::Identity(), 1);
+  }
+  EXPECT_TRUE(again.has_value()) << r.d->reason();
+}
+
+TEST(LocRefineDriver, OdomGenerationFromSourceBasis) {
+  dora_nav::source::Basis b;
+  b.source_id = "super_lio"; b.source_instance = "lio-1"; b.boot_id = "boot-1"; b.config_revision = "r1";
+  b.generation = 3; b.seq = 9; b.simulated = true; b.valid = false; b.reason = "incomplete_consumption";
+  nlohmann::json odom = {{"header", {{"timestamp", 1.5}, {"frame_id", "odom"}}},
+                         {"pose", {{"position", {{"x", 0.0}, {"y", 0.0}, {"z", 0.0}}},
+                                   {"orientation", {{"x", 0.0}, {"y", 0.0}, {"z", 0.0}, {"w", 1.0}}}}},
+                         {"basis", dora_nav::source::encode_basis(b)}};
+  EXPECT_EQ(loc_refine_dora::odomGeneration(odom.dump()), std::optional<uint64_t>(3));
+  odom.erase("basis");
+  EXPECT_EQ(loc_refine_dora::odomGeneration(odom.dump()), std::nullopt);   // legacy odom: the gap rule alone
+  EXPECT_EQ(loc_refine_dora::odomGeneration("not json"), std::nullopt);
 }
 
 TEST(LocRefineDriver, ManualInitialPoseUsesDataTime) {   // I3: a manual pose stamped by another clock

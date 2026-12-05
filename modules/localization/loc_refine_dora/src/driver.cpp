@@ -4,6 +4,8 @@
 #include <cmath>
 #include <sstream>
 
+#include <dora_nav/source_basis.hpp>
+
 #include "superlio_loc_refine/pose_util.hpp"
 
 namespace loc_refine_dora {
@@ -11,6 +13,14 @@ using namespace superlio_loc_refine;
 
 LocRefineDriver::LocRefineDriver(DriverConfig cfg, SolveFn solve, bool async)
     : cfg_(std::move(cfg)), solve_(std::move(solve)), async_(async), fsm_(cfg_.fsm), acc_(cfg_.window_s, 0.05f) {}
+
+std::optional<uint64_t> odomGeneration(const std::string& odom_json) {
+  try {
+    return dora_nav::source::parse_basis(dora_nav::source::parse_json_strict(odom_json).at("basis")).generation;
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+}
 
 void LocRefineDriver::resetForRestart() {
   odom_.clear();
@@ -23,8 +33,12 @@ void LocRefineDriver::resetForRestart() {
   ++restarts_;
 }
 
-void LocRefineDriver::onOdom(double t, const Eigen::Isometry3d& odom_base) {
-  if (last_t_ && (t < *last_t_ || t - *last_t_ > kRestartGapS)) resetForRestart();
+void LocRefineDriver::onOdom(double t, const Eigen::Isometry3d& odom_base, std::optional<uint64_t> generation) {
+  // a new source generation is a Super-LIO restart even without a gap: loc_trust resets on it and waits for an
+  // initial pose, which only the boot path publishes (P4B shakedown 4 pause_hdl)
+  const bool restarted = generation && generation_ && *generation != *generation_;
+  if (restarted || (last_t_ && (t < *last_t_ || t - *last_t_ > kRestartGapS))) resetForRestart();
+  if (generation) generation_ = generation;
   last_t_ = t;
   odom_.emplace_back(t, odom_base);
   while (odom_.size() > 2 && odom_.front().first < t - 2.0) odom_.pop_front();

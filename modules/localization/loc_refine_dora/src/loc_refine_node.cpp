@@ -156,7 +156,7 @@ int main(int argc, char** argv) {
         else if (bad++ % 100 == 0) std::cerr << "[loc_refine_dora] bad cloud_body (" << len << " bytes)\n";
       } else if (id == "odom") {
         if (parsePose(std::string(data, len), t, T)) {
-          driver.onOdom(t, T);
+          driver.onOdom(t, T, source ? loc_refine_dora::odomGeneration(std::string(data, len)) : std::nullopt);
           if (const auto p = driver.tick(t)) {
             auto proposal=dora_nav::source::parse_json_strict(initialPoseJson(*p));
             if(source) {
