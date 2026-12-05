@@ -138,3 +138,21 @@ def test_reloc_evaluator_uses_rendered_converge_timeout(graph):
     from .cases import CONVERGE_TIMEOUT_NS
     lines=[l.split(':',1)[1] for l in gen(graph,'loc_refine.yaml').read_text().splitlines() if l.strip().startswith('converge_timeout_s:')]
     assert len(lines)==1 and round(float(lines[0])*1e9)==CONVERGE_TIMEOUT_NS
+
+
+def test_truth_gap_matches_the_imu_gap_budget(graph):
+    # C3: P4A chassis traces show 50-60 ms plant-truth intervals while moving; the stand-ins interpolate across gaps up
+    # to the system's own IMU max_gap (100 ms) and never beyond.
+    for key in STANDINS:
+        assert config(graph,'standin.'+key+'.json')['standin']['truth_gap_ns']==FIX['source_roles']['imu']['max_gap_ns']==100_000_000
+
+
+def test_ray_cast_library_is_frozen(graph):
+    # (e): the rendered scans depend on the native ray caster; it is in the graph binaries (fingerprint) and its source
+    # in the P4B freeze.
+    from .matrix import source_hashes
+    from .sensor_render import NATIVE
+    assert graph.manifest['binaries'][str(NATIVE)]==hashlib.sha256(NATIVE.read_bytes()).hexdigest()
+    validate_graph_p4b(graph)
+    frozen=source_hashes(PATHS,'p4b')
+    assert str(N/'tests/runtime_v2/sensor_ray_cast.cpp') in frozen and str(N/'tests/runtime_v2/sensor_ray_cast.cpp') not in source_hashes(PATHS)

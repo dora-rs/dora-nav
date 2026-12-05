@@ -301,6 +301,16 @@ def test_frozen_sources_cover_p4b_files():
     from .test_graph_p4b_offline import PATHS,N,H
     p4a=source_hashes(PATHS);p4b=source_hashes(PATHS,'p4b');rt=N/'tests/runtime_v2'
     for name in ('site_map.py','sensor_render.py','sensor_standin.py','graph_p4b.py','fixtures/p4b-v1.json'):assert str(rt/name) in p4b,name
-    site=str(H/'sites/agilex_hunter_lab_20261127/site.yaml')
-    assert site in p4b and site not in p4a and set(p4a)<=set(p4b) and set(p4b)-set(p4a)=={site}
+    site=str(H/'sites/agilex_hunter_lab_20261127/site.yaml');cpp={str(p) for p in rt.glob('*.cpp')}
+    assert site in p4b and site not in p4a and set(p4a)<=set(p4b) and set(p4b)-set(p4a)=={site}|cpp
     with pytest.raises(ValueError):source_hashes(PATHS,'p5')
+
+
+def test_localization_samples_carry_dependency_coverage():
+    # (c): valid trust/pose samples keep, per sample, the oldest dependency end and the largest gap per leaf role.
+    from .evidence import normalized_event
+    from .source_double import trace_value
+    def dep(role,first,last,gap):return dict(role=role,first_timestamp=dict(value_ns=str(first),uncertainty_ns='5',clock_domain='boot'),last_timestamp=dict(value_ns=str(last),uncertainty_ns='5',clock_domain='boot'),max_gap_ns=str(gap))
+    trust=dict(status=0,basis=dict(valid=True,dependencies=[dep('odom.scan',100,200,30),dep('odom.imu',150,210,10),dep('cloud.scan',90,190,40)]))
+    e=trace_value('source_receive','navcmd','trust',json.dumps(trust).encode(),1000)
+    assert list(normalized_event(e,{}))==[dict(kind='trust_sample',at_ns=1000,valid=True,oldest_last_ns=185,gaps=dict(scan=40,imu=10))]

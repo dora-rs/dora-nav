@@ -150,3 +150,62 @@ def test_trace_keeps_localization_reset_request_payload():
     from .source_double import trace_value
     request=dict(request_ref=dict(source_id='loc_refine',source_instance='i',seq='3'),base_reset_ref=dict(source_id='navcmd',seq='1'))
     assert trace_value('source_receive','navcmd','localization_reset_request',v.encode(request),1)['payload']==request
+
+
+# ---- Final review fixes (P4B Task 10) ----
+def make_recorded(kind,**extra):
+    out=[];clock=[0];events=[]
+    s=SensorStandIn(kind,template(kind,**extra),Participant(),lambda:clock[0],lambda port,wire:out.append((port,wire)),CTX,record=events.append)
+    return s,out,clock,events
+
+
+def test_scan_silent_records_intentional_drop(tmp_path):
+    # C1: the P4A evaluator proves scan loss from intentional_scan_drop; the stand-in must record each drop it makes.
+    from .evidence import normalized_event
+    trigger=tmp_path/'scan_silent';trigger.write_text('1')
+    s,out,clock,events=make_recorded('rslidar',scan_silent_trigger=str(trigger))
+    feed(s,clock,1000*MS,1210*MS);clock[0]=1210*MS;s.tick(clock[0])
+    drops=[e for e in events if e['kind']=='intentional_scan_drop']
+    assert [p for p,_ in out].count('pointcloud_execution')==2 and len(drops)==2
+    assert drops[0]==dict(kind='intentional_scan_drop',node='rslidar',port='scan',at_ns=1210*MS)
+    assert list(normalized_event(drops[0],{}))==[drops[0]]
+
+
+def test_truth_gap_is_recorded_with_its_size():
+    # C3: a harness-made invalid frame is recorded with the truth gap that caused it.
+    s,out,clock,events=make_recorded('rslidar')
+    feed(s,clock,1000*MS,1200*MS,skip=[(1040*MS,1080*MS)]);clock[0]=1200*MS;s.tick(clock[0])
+    gaps=[e for e in events if e['kind']=='standin_truth_gap']
+    assert gaps==[dict(kind='standin_truth_gap',node='rslidar',seq=1,scan_start_ns=1000*MS,max_gap_ns=50*MS,truth_gap_ns=30*MS,at_ns=1200*MS)]
+
+
+def test_dispatch_does_output_work_only_on_tick(monkeypatch):
+    # (d): plant_truth is only stored; rendering and IMU samples happen on Dora tick events (design §19.5).
+    calls=[];real=standin_module.render_scan
+    monkeypatch.setattr(standin_module,'render_scan',lambda *a,**k:calls.append(1) or real(*a,**k))
+    for kind in ('rslidar','imu'):
+        s,out,clock=make(kind);seq=1;before=len(calls)
+        for t in range(1000*MS,1121*MS,10*MS):clock[0]=t;standin_module.dispatch(s,'plant_truth',truth(seq,t),t);seq+=1
+        assert out==[] and len(calls)==before
+        standin_module.dispatch(s,'tick',b'',1120*MS)
+        assert out
+    assert len(calls)==1
+
+
+def test_wire_to_arrow_is_uint8_without_python_lists():
+    import time
+    a=standin_module.to_arrow(b'\x01\x02\xff');assert a.to_pylist()==[1,2,255] and str(a.type)=='uint8'
+    wire=bytes(700_000);start=time.perf_counter();standin_module.to_arrow(wire);assert time.perf_counter()-start<.005
+
+
+def test_vectorized_poses_match_per_column_poses():
+    s,out,clock=make('rslidar')
+    for k in range(30):
+        t=1000*MS+k*10*MS;clock[0]=t
+        s.on_event('plant_truth',v.encode(dict(schema='test.plant_truth/v1',run_id='run',boot_id='boot',seq=str(k+1),source_timestamp=v.timestamp(t,'boot'),
+            simulated=True,valid=True,reason='simulated',pose=dict(x=.15*k*.01,y=.01*k,yaw=3.1+.02*k),v=.15,yaw_rate=.2,accel=dict(linear_m_s2=0.,yaw_rad_s2=0.))))
+    times=np.arange(1000*MS,1290*MS,1_234_567,dtype=np.int64)
+    got=s.poses_at(times)
+    want=np.array([[p.x,p.y,p.z,p.roll,p.pitch,p.yaw] for p in map(s.pose_at,map(int,times))])
+    np.testing.assert_allclose(got,want,rtol=0,atol=1e-12)
+    assert s.poses_at(np.array([999*MS],dtype=np.int64)) is None           # before the first truth: no extrapolation

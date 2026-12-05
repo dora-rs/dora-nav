@@ -172,6 +172,13 @@ def trace_value(kind,node,port,wire,at):
             event['pose']=dict(x=float(p['x']),y=float(p['y']),yaw=yaw,timestamp=float(value['header']['timestamp']))
         elif port=='trust' and 'status' in value:event['trust_status']=value['status']
         elif port=='plant_truth' and 'pose' in value:event['truth']={k:float(value['pose'][k]) for k in ('x','y','yaw')}
+        if port in ('pose','trust') and b.get('valid') is True and b.get('dependencies'):
+            # Review (c): coverage of a valid basis, to prove recovery does not splice across a fault: the oldest
+            # dependency end (lower bound) and the largest gap per leaf role.
+            deps=b['dependencies'];gaps={}
+            event['oldest_last_ns']=min(int(d['last_timestamp']['value_ns'])-int(d['last_timestamp']['uncertainty_ns']) for d in deps)
+            for d in deps:leaf=d['role'].rsplit('.',1)[-1];gaps[leaf]=max(gaps.get(leaf,0),int(d['max_gap_ns']))
+            event['gaps']=gaps
     except (KeyError,ValueError,TypeError):event['sample_unparsed']=True
     return event
 

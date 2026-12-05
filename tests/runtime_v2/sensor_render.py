@@ -171,12 +171,22 @@ def _mount(mount):
     return np.asarray(mount['xyz'],float),rotation(*mount['rpy'])
 
 
-def render_scan(surface,helios,mount,pose_at,scan_start_ns,rng,*,noise,plane):
-    """One scan whose column i fires at scan_start_ns + column_offset(i); None when any column has no pose."""
+def columns(pose_at):
+    """A per-time pose function (Pose3 or None) as the vectorized poses_at that render_scan takes."""
+    def poses_at(times):
+        poses=[pose_at(int(t)) for t in times]
+        if any(p is None for p in poses):return None
+        return np.array([(p.x,p.y,p.z,p.roll,p.pitch,p.yaw) for p in poses])
+    return poses_at
+
+
+def render_scan(surface,helios,mount,poses_at,scan_start_ns,rng,*,noise,plane):
+    """One scan whose column i fires at scan_start_ns + column_offset(i). poses_at(times) returns every column's
+    (x, y, z, roll, pitch, yaw) as an (N, 6) array in one call, or None when any column has no pose (then None)."""
     cols=helios.columns;rings=helios.directions.shape[1]
-    poses=[pose_at(int(t)) for t in scan_start_ns+helios.offsets_ns]
-    if any(p is None for p in poses):return None
-    arr=np.array([(p.x,p.y,p.z,p.roll,p.pitch,p.yaw) for p in poses])
+    arr=poses_at(scan_start_ns+np.asarray(helios.offsets_ns,dtype=np.int64))
+    if arr is None:return None
+    arr=np.asarray(arr,dtype=float)
     R_base=_rotations(arr[:,3],arr[:,4],arr[:,5]);t_mount,R_mount=_mount(mount)
     origins=arr[:,:3]+R_base@t_mount
     d=np.matmul(helios.directions,np.transpose(R_base@R_mount,(0,2,1))).reshape(-1,3)

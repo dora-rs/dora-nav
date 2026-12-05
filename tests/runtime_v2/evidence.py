@@ -40,9 +40,10 @@ def normalized_event(event,fixture):
         yield dict(event,kind='pose_received')
     elif event.get('sample_unparsed'):yield dict(kind='trace_incomplete',reason='localization sample unparsed')
     elif event.get('kind')=='source_receive' and event.get('node')=='navcmd' and event.get('port')=='pose' and 'pose' in event:
-        p=event['pose'];yield dict(kind='pose_sample',at_ns=event['at_ns'],stamp_ns=round(p['timestamp']*1e9),x=p['x'],y=p['y'],yaw=p['yaw'],valid=event.get('valid') is True)
+        p=event['pose'];yield dict(kind='pose_sample',at_ns=event['at_ns'],stamp_ns=round(p['timestamp']*1e9),x=p['x'],y=p['y'],yaw=p['yaw'],valid=event.get('valid') is True,
+                                   **{k:event[k] for k in ('oldest_last_ns','gaps') if k in event})
     elif event.get('kind')=='source_receive' and event.get('node')=='navcmd' and event.get('port')=='trust' and 'trust_status' in event:
-        yield dict(kind='trust_sample',at_ns=event['at_ns'],valid=event.get('valid') is True and event['trust_status']==0)
+        yield dict(kind='trust_sample',at_ns=event['at_ns'],valid=event.get('valid') is True and event['trust_status']==0,**{k:event[k] for k in ('oldest_last_ns','gaps') if k in event})
     elif event.get('kind')=='source_receive' and event.get('node')=='imu' and event.get('port')=='plant_truth' and 'truth' in event:
         # One truth stream (the IMU stand-in's); both stand-ins receive the same plant samples.
         yield dict(kind='truth_sample',stamp_ns=int(event['source_timestamp']['value_ns']),**event['truth'],valid=event.get('valid') is True)
@@ -63,7 +64,8 @@ def normalized_event(event,fixture):
             policy=fixture['feedback'][role]
             yield dict(kind='stop_window',ack_ns=f['ack']['ack_at_ns'],receipt_ns=f['receipt_ns'],first_lower_ns=lo(r['first_timestamp']),first_upper_ns=hi(e['sampled_at']),last_lower_ns=lo(e['confirmed_at']),max_gap_ns=r['max_gap_ns'],gap_limit_ns=policy['max_gap_ns'],required_window_ns=fixture['budgets_ns']['stop_window'],contiguous=int(r['last_seq'])>int(r['first_seq']))
     elif event.get('kind') in ('runtime_started','host_load','lifecycle_verified','fault','trace_incomplete','cleanup','fault_interval','intentional_scan_drop','plant_disturbance','derived_cloud_burst','consumer_pause','watchdog_observed','session_expired','retired_target_rejected','delayed_path_held','delayed_path_sent','controller_decision','path_disposition','process_fault','process_resumed',
-                               'manual_reset','recovery_rearm','recovery_arrival','graph_exit_observed','graph_recovery_lookup','localization_recovered'):yield event
+                               'manual_reset','recovery_rearm','recovery_arrival','graph_exit_observed','graph_recovery_lookup','localization_recovered',
+                               'standin_truth_gap'):yield event
 
 
 MAX_ATTRIBUTED_GAP=4096

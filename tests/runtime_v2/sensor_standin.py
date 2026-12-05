@@ -5,7 +5,8 @@ into the real driver's output formats and nothing else: no odom, pose, trust or 
   'imu' (imu/v1 JSON in g with the basis attached, as wit::imuWithBasis) and 'imu_execution' (as
   wit::makeExecutionSample), sharing seq, timestamp and validity.
 - rslidar: one Helios-16P scan per 100 ms, rendered only from tick() once truth covers the whole scan (never while a
-  plant_truth event is being handled, Dora fair-scheduler lesson, Hunter b44ccb7): 'pointcloud' (FLIO XYZITRR),
+  plant_truth event is being handled, Dora fair-scheduler lesson, Hunter b44ccb7; run_standin calls tick() only for
+  Dora tick events, see dispatch): 'pointcloud' (FLIO XYZITRR),
   'pointcloud_execution' (DNAVSRC1 envelope, leaf role 'scan' covering the first..last point, as
   rslidar_dora::makeCloudBasis) and the obstacle 'scan'. Each column uses truth interpolated at its own time; a column
   without bracketing valid truth (a truth gap) makes the scan an invalid, empty envelope. Nothing is extrapolated.
@@ -23,7 +24,7 @@ import numpy as np
 from . import source_values as v
 from .sensor_render import (Pose3,encode_xyzitrr,obstacle_scan,imu_sample,render_scan,RenderContext,RenderedScan,SurfaceModel,
                             HeliosModel)
-from .site_map import floor_attitude,floor_z
+from .site_map import floor_attitude,floor_attitudes,floor_z
 from .source_double import trace_value
 
 TRUTH_HISTORY_NS=1_500_000_000
@@ -37,9 +38,10 @@ def wrap_xyzitrr(raw,basis,frame):
 class SensorStandIn:
     KINDS={'imu','rslidar'}
 
-    def __init__(self,kind,template,participant,clock,emit,ctx):
+    def __init__(self,kind,template,participant,clock,emit,ctx,record=None):
         if kind not in self.KINDS or template['simulated'] is not True:raise ValueError('simulated sensor stand-in only')
         self.kind=kind;self.cfg=deepcopy(template);self.p=participant;self.clock=clock;self.emit=emit;self.ctx=ctx
+        self.record=record or (lambda event:None)
         self.rng=np.random.default_rng(ctx.seed)
         self.times=[];self.truths=[];self.last_truth_seq=0;self.used_truth=0
         self.seq=0;self.last_tick=None;self.next_scan=None;self.silent=False
@@ -86,6 +88,30 @@ class SensorStandIn:
         roll,pitch=floor_attitude(self.ctx.plane,yaw)
         return Pose3(x,y,floor_z(self.ctx.plane,x,y),roll,pitch,yaw)
 
+    def poses_at(self,times):
+        """pose_at for an int64 array of times in one pass: an (N, 6) array of x, y, z, roll, pitch, yaw, or None when
+        any time lacks bracketing valid truth within truth_gap_ns. Same interpolation as pose_at; never extrapolates."""
+        if not self.times:return None
+        tt=np.asarray(self.times,dtype=np.int64);t=np.asarray(times,dtype=np.int64)
+        b=np.searchsorted(tt,t,side='left')
+        if (b>=len(tt)).any():return None
+        exact=tt[b]==t
+        if ((b==0)&~exact).any():return None
+        a=np.where(exact,b,b-1)
+        valid=np.fromiter((x['valid'] for x in self.truths),dtype=bool,count=len(self.truths))
+        if not (valid[a]&valid[b]).all() or ((tt[b]-tt[a])>int(self.cfg['truth_gap_ns'])).any():return None
+        pose=np.array([(x['pose']['x'],x['pose']['y'],x['pose']['yaw']) for x in self.truths])
+        span=tt[b]-tt[a];f=np.where(exact,0.,(t-tt[a])/np.where(span>0,span,1))
+        pa,pb=pose[a],pose[b];d=pb[:,2]-pa[:,2];dyaw=np.arctan2(np.sin(d),np.cos(d))
+        x=pa[:,0]+f*(pb[:,0]-pa[:,0]);y=pa[:,1]+f*(pb[:,1]-pa[:,1]);yaw=pa[:,2]+f*dyaw
+        roll,pitch=floor_attitudes(self.ctx.plane,yaw);pa_,pb_,pc_=self.ctx.plane
+        return np.stack([x,y,pa_*x+pb_*y+pc_,roll,pitch,yaw],axis=1)
+
+    def _truth_gap(self,lo,hi):
+        """The largest interval between consecutive truth samples around [lo, hi]."""
+        i=max(bisect_left(self.times,lo)-1,0);j=min(bisect_left(self.times,hi)+1,len(self.times));w=self.times[i:j]
+        return max((q-p for p,q in zip(w,w[1:])),default=None)
+
     def tick(self,now):
         self.p.tick(now)
         if not self.p.ready or self.p.failed:return
@@ -126,7 +152,13 @@ class SensorStandIn:
 
     def _scan(self,start):
         self.seq+=1;boot=self.p.boot_id
-        scan=render_scan(self.ctx.surface,self.ctx.helios,self.ctx.lidar_mount,self.pose_at,start,self.rng,noise=self.ctx.noise,plane=self.ctx.plane)
+        scan=render_scan(self.ctx.surface,self.ctx.helios,self.ctx.lidar_mount,self.poses_at,start,self.rng,noise=self.ctx.noise,plane=self.ctx.plane)
+        if scan is None:
+            # A harness-made invalid frame (review C3): recorded with its cause, apart from localization faults.
+            end=start+int(self.ctx.helios.offsets_ns[-1]);event=dict(kind='standin_truth_gap',node=self.kind,seq=self.seq,scan_start_ns=start,
+                max_gap_ns=self._truth_gap(start,end),truth_gap_ns=int(self.cfg['truth_gap_ns']),at_ns=self.clock())
+            if not all(t['valid'] for t,at in zip(self.truths,self.times) if start-int(self.cfg['truth_gap_ns'])<=at<=end+int(self.cfg['truth_gap_ns'])):event['invalid_truth']=True
+            self.record(event)
         if scan is None or not len(scan.points):
             nominal=v.cover([v.timestamp(start,boot),v.timestamp(start+int(self.ctx.helios.offsets_ns[-1]),boot)],boot)
             b=v.leaf(self.cfg['source_id'],self.p.instance,boot,self.seq,self.cfg['config_revision'],'scan',nominal,False)
@@ -140,6 +172,21 @@ class SensorStandIn:
         self.send('pointcloud',raw)
         self.send('pointcloud_execution',wrap_xyzitrr(raw,b,self.cfg['frame']))
         if not self._trigger('scan_silent_trigger'):self.send('scan',obstacle_scan(scan,self.cfg['obstacle_band'],start/1e9))
+        else:self.record(dict(kind='intentional_scan_drop',node=self.kind,port='scan',at_ns=self.clock()))   # review C1
+
+
+def dispatch(standin,port,wire,now):
+    """One Dora input event. plant_truth and source_control are only taken in; every sensor output (IMU samples, LiDAR
+    rendering) is produced on Dora tick events, never while an input is being handled (design §19.5)."""
+    if port=='tick':standin.tick(now)
+    else:standin.on_event(port,wire)
+
+
+def to_arrow(wire):
+    """A wire as the uint8 Arrow array Dora sends, without the per-byte Python list pa.array(bytes) builds (~48 ms per
+    667 KB cloud on the Orin, review C2)."""
+    import pyarrow as pa
+    return pa.array(np.frombuffer(wire,dtype=np.uint8))
 
 
 def standin_trace_value(kind,node,port,wire,at):
@@ -185,17 +232,15 @@ def run_standin(kind,config,node_factory=None,clock=None,record=None):
         node_factory=Node
     node=node_factory()
     def send(port,wire):
-        import pyarrow as pa
-        node.send_output(port,pa.array(wire,type=pa.uint8()))
+        node.send_output(port,to_arrow(wire))
         if record:record(standin_trace_value('source_send',kind,port,wire,clock()))
-    standin=SensorStandIn(kind,config['standin'],participant,clock,send,ctx)
+    standin=SensorStandIn(kind,config['standin'],participant,clock,send,ctx,record=record)
     try:
         for event in node:
             if event['type']!='INPUT':participant.abort();break
             port=event['id'];wire=b'' if port=='tick' else bytes(event['value'].to_pylist())
             if record:record(trace_value('source_receive',kind,port,wire,clock()))
-            if port!='tick':standin.on_event(port,wire)
-            standin.tick(clock())
+            dispatch(standin,port,wire,clock())
             if participant.failed:raise RuntimeError('source restart_required')
     finally:participant.abort()
 

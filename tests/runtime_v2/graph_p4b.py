@@ -161,7 +161,7 @@ def prepare_graph_p4b(directory,paths,scenario):
         elif key in STANDINS:
             cfg=deepcopy(overlay['source_templates'][key])
             cfg.update(run_id=scenario['run_id'],period_ns=frozen['periods_ns'][key],tick_timeout_ns=frozen['budgets_ns']['tick_timeout'],
-                       truth_gap_ns=3*frozen['periods_ns']['plant'],silent_trigger=str(directory/SILENT[key]))
+                       truth_gap_ns=frozen['source_roles']['imu']['max_gap_ns'],silent_trigger=str(directory/SILENT[key]))
             if key=='rslidar':cfg.update(scan_silent_trigger=str(directory/'scan-silent.trigger'),obstacle_band=frozen['map']['obstacle_band'])
             files['standin.'+key+'.json']=dict(standin=cfg,source_binding=dict(manifest=overlay['manifest'],node_id=key,config=overlay['source_templates'][key]),
                 trace_path=str(directory/'trace'/key/'events.jsonl'),
@@ -191,6 +191,10 @@ def prepare_graph_p4b(directory,paths,scenario):
     flowpath=directory/'dataflow.yaml';flowpath.write_text(yaml.safe_dump(dict(nodes=nodes),sort_keys=False))
     if any(not Path(node['path']).is_file() for node in nodes):raise ValueError('launch binary missing')
     manifest['binaries']={node['path']:sha256(node['path']) for node in nodes}
+    # The stand-ins' scans come from the native ray caster (review (e)): it is part of the batch fingerprint.
+    from .sensor_render import NATIVE
+    if not NATIVE.is_file():raise ValueError('ray cast library missing')
+    manifest['binaries'][str(NATIVE)]=sha256(NATIVE)
     manifest.update(yaml_sha256=sha256(flowpath),config_sha256={k:sha256(gen/k) for k in (*files,'map.yaml','map.pgm','map.pcd','raw.pcd','site.yaml')},queue_map=qmap,types_sha256=sha256(n/'types/types.yaml'),contracts_sha256=sha256(n/'contracts/versions.yaml'),robot_sha256=sha256(h/'robots/agilex_hunter_se/robot.yaml'),site_sha256=sha256(h/SITE))
     scenario_hash=canonical_sha(dict(fixture=manifest['fixture_sha256'],case=scenario['case']))
     prepared=PreparedGraph(flowpath,overlay,qmap,scenario_hash,manifest,roles,ports,frozen,paths)

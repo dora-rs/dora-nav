@@ -5,7 +5,7 @@ import time
 import numpy as np
 import pytest
 from .site_map import load_fixture,floor_attitude,prepare_site
-from .sensor_render import (Pose3,pose3_from_truth,SurfaceModel,HeliosModel,render_scan,encode_xyzitrr,obstacle_scan,
+from .sensor_render import (columns,Pose3,pose3_from_truth,SurfaceModel,HeliosModel,render_scan,encode_xyzitrr,obstacle_scan,
                             imu_sample,make_context,RenderContext)
 
 FIX=load_fixture('p4b-v1')
@@ -33,7 +33,7 @@ def still(pose):return lambda t:pose
 
 def test_rays_without_hit_emit_no_point():
     surface=SurfaceModel.from_points(wall())
-    scan=render_scan(surface,HELIOS,UP,still(Pose3(0.,0.,0.,0.,0.,0.)),0,np.random.default_rng(1),noise=QUIET,plane=LEVEL)
+    scan=render_scan(surface,HELIOS,UP,columns(still(Pose3(0.,0.,0.,0.,0.,0.))),0,np.random.default_rng(1),noise=QUIET,plane=LEVEL)
     assert len(scan.points)>0 and np.isfinite(scan.points).all()
     # every point lies on the wall in the world (sensor at (0, 0, 1), level): x == 3 within one voxel
     assert np.all(np.abs(scan.points[:,0]-3.)<=.06)
@@ -41,7 +41,7 @@ def test_rays_without_hit_emit_no_point():
 
 def test_point_times_follow_ts_first_point():
     surface=SurfaceModel.from_points(room())
-    scan=render_scan(surface,HELIOS,UP,still(Pose3(0.,0.,0.,0.,0.,0.)),5_000_000_000,np.random.default_rng(1),noise=QUIET,plane=LEVEL)
+    scan=render_scan(surface,HELIOS,UP,columns(still(Pose3(0.,0.,0.,0.,0.,0.))),5_000_000_000,np.random.default_rng(1),noise=QUIET,plane=LEVEL)
     t=scan.points[:,4];ring=scan.points[:,5]
     assert t.min()>=0 and t.max()<.1 and np.all(np.diff(t)>=0)
     assert set(np.unique(ring).astype(int))<=set(range(16)) and len(np.unique(ring))==16
@@ -51,7 +51,7 @@ def test_point_times_follow_ts_first_point():
 def test_columns_use_their_own_pose():
     surface=SurfaceModel.from_points(wall(half=2.))
     moving=lambda t:Pose3(1.*t*1e-9,0.,0.,0.,0.,0.)          # 1 m/s towards the wall at x = 3
-    scan=render_scan(surface,HELIOS,UP,moving,0,np.random.default_rng(1),noise=QUIET,plane=LEVEL)
+    scan=render_scan(surface,HELIOS,UP,columns(moving),0,np.random.default_rng(1),noise=QUIET,plane=LEVEL)
     p=scan.points;flat=np.abs(np.degrees(np.arcsin(p[:,2]/np.linalg.norm(p[:,:3],axis=1))))<=1.01
     ahead=flat&(np.abs(p[:,1])<.02)
     first=p[ahead&(p[:,4]<.01)];last=p[ahead&(p[:,4]>.09)]
@@ -62,12 +62,12 @@ def test_columns_use_their_own_pose():
 def test_render_returns_none_without_a_column_pose():
     surface=SurfaceModel.from_points(wall())
     gap=lambda t:None if t>50_000_000 else Pose3(0.,0.,0.,0.,0.,0.)
-    assert render_scan(surface,HELIOS,UP,gap,0,np.random.default_rng(1),noise=QUIET,plane=LEVEL) is None
+    assert render_scan(surface,HELIOS,UP,columns(gap),0,np.random.default_rng(1),noise=QUIET,plane=LEVEL) is None
 
 
 def test_xyzitrr_layout_matches_driver():
     surface=SurfaceModel.from_points(wall())
-    scan=render_scan(surface,HELIOS,UP,still(Pose3(0.,0.,0.,0.,0.,0.)),0,np.random.default_rng(1),noise=QUIET,plane=LEVEL)
+    scan=render_scan(surface,HELIOS,UP,columns(still(Pose3(0.,0.,0.,0.,0.,0.))),0,np.random.default_rng(1),noise=QUIET,plane=LEVEL)
     wire=encode_xyzitrr(scan,12.5,seq=7)
     assert wire[:4]==b'FLIO' and wire[4]==1 and wire[6]==1 and wire[7]==3 and wire[32]==3
     hsize,stride,seq,stamp,count,payload=struct.unpack_from('<HHIdII',wire,8)
@@ -110,7 +110,7 @@ def test_obstacle_scan_has_no_floor_hits_on_slope():
     surface=SurfaceModel.from_points(np.vstack([floor,box]))
     lidar={'xyz':[0.,0.,.8],'rpy':[0.,0.,0.]}
     pose=pose3_from_truth(dict(pose=dict(x=0.,y=0.,yaw=0.)),plane)
-    scan=render_scan(surface,HELIOS,lidar,still(pose),0,np.random.default_rng(1),noise=QUIET,plane=plane)
+    scan=render_scan(surface,HELIOS,lidar,columns(still(pose)),0,np.random.default_rng(1),noise=QUIET,plane=plane)
     assert (np.abs(scan.z_rel)<.06).sum()>1000                     # the floor is seen
     wire=obstacle_scan(scan,FIX['map']['obstacle_band'],0.)
     stamp,amin,inc,rmin,rmax,n=struct.unpack_from('<dffffI',wire,0);ranges=np.array(struct.unpack_from(f'<{n}f',wire,28))
@@ -122,7 +122,7 @@ def test_obstacle_scan_has_no_floor_hits_on_slope():
 def test_noise_reproducible_by_seed():
     surface=SurfaceModel.from_points(room())
     def wire(seed):
-        scan=render_scan(surface,HELIOS,UP,still(Pose3(0.,0.,0.,0.,0.,0.)),0,np.random.default_rng(seed),noise=FIX['noise'],plane=LEVEL)
+        scan=render_scan(surface,HELIOS,UP,columns(still(Pose3(0.,0.,0.,0.,0.,0.))),0,np.random.default_rng(seed),noise=FIX['noise'],plane=LEVEL)
         return encode_xyzitrr(scan,0.)
     assert wire(5)==wire(5) and wire(5)!=wire(6)
     truth=dict(pose=dict(x=0.,y=0.,yaw=0.),v=0.,yaw_rate=0.)
@@ -149,11 +149,11 @@ def test_make_context_uses_site_and_robot_mounts(site_context):
 def test_render_p99_within_30ms(site_context):
     ctx=site_context;rng=np.random.default_rng(ctx.seed)
     pose=pose3_from_truth(dict(pose=dict(x=-.09,y=.21,yaw=math.radians(2.9))),ctx.plane)
-    render_scan(ctx.surface,ctx.helios,ctx.lidar_mount,still(pose),0,rng,noise=ctx.noise,plane=ctx.plane)
+    render_scan(ctx.surface,ctx.helios,ctx.lidar_mount,columns(still(pose)),0,rng,noise=ctx.noise,plane=ctx.plane)
     times=[]
     for k in range(50):
         start=time.perf_counter()
-        scan=render_scan(ctx.surface,ctx.helios,ctx.lidar_mount,still(pose),k*100_000_000,rng,noise=ctx.noise,plane=ctx.plane)
+        scan=render_scan(ctx.surface,ctx.helios,ctx.lidar_mount,columns(still(pose)),k*100_000_000,rng,noise=ctx.noise,plane=ctx.plane)
         encode_xyzitrr(scan,k*.1);obstacle_scan(scan,FIX['map']['obstacle_band'],k*.1)
         times.append(time.perf_counter()-start)
     assert len(scan.points)>10000
@@ -171,3 +171,25 @@ def test_native_cast_matches_numpy_reference():
     ref=surface.cast_reference(origins,d,.4,20.);native=surface.cast(origins,d,.4,20.)
     assert np.isfinite(ref).sum()>n//2
     np.testing.assert_array_equal(native,ref)
+
+
+def test_standin_scan_tick_with_sends_p99_within_30ms(site_context):
+    # C2: the whole LiDAR tick (column poses, render, encode, envelope, obstacle scan and the Arrow conversion of every
+    # send) within the design's 30 ms, while the plant moves and turns.
+    from . import source_values as v
+    from .sensor_standin import SensorStandIn,to_arrow
+    from .test_sensor_standin_offline import Participant
+    MS=1_000_000;clock=[0];sent=[];ticks=[]
+    template=dict(source_id='rslidar',config_revision='p4b-test',frame='rslidar',simulated=True,run_id='run',tick_timeout_ns=500*MS,
+                  truth_gap_ns=100*MS,obstacle_band=FIX['map']['obstacle_band'],period_ns=100*MS)
+    s=SensorStandIn('rslidar',template,Participant(),lambda:clock[0],lambda port,wire:sent.append(to_arrow(wire)),site_context)
+    for k in range(400):
+        t=1000*MS+k*10*MS;clock[0]=t;yaw=math.radians(2.9)+.2*k*.01
+        s.on_event('plant_truth',v.encode(dict(schema='test.plant_truth/v1',run_id='run',boot_id='boot',seq=str(k+1),source_timestamp=v.timestamp(t,'boot'),
+            simulated=True,valid=True,reason='simulated',pose=dict(x=-.09+.15*k*.01,y=.21,yaw=yaw),v=.15,yaw_rate=.2,accel=dict(linear_m_s2=0.,yaw_rad_s2=0.))))
+        if k%2==0:
+            before=len(sent);start=time.perf_counter();s.tick(t);took=time.perf_counter()-start
+            if len(sent)>before:ticks.append(took)
+    assert len(ticks)>=35 and len(sent)==3*len(ticks)
+    ticks=sorted(ticks[1:])
+    assert ticks[int(.99*len(ticks))-1]<=.030,ticks[-5:]

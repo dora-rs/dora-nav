@@ -18,7 +18,11 @@ def source_hashes(paths,profile='p4a'):
         from .graph_p4b import SITE
         roots.append(h/Path(SITE).parent)
     suffixes={'.py','.json','.yaml','.yml','.so','.pgm','.png'}
-    return {str(p):iso.sha256(p) for root in roots for p in sorted(root.rglob('*')) if p.is_file() and p.suffix in suffixes}
+    out={str(p):iso.sha256(p) for root in roots for p in sorted(root.rglob('*')) if p.is_file() and p.suffix in suffixes}
+    if profile=='p4b':
+        # Test-only C++ (ray caster, route probe); their built binaries are in the graph fingerprint.
+        out.update({str(p):iso.sha256(p) for p in sorted((n/'tests/runtime_v2').glob('*.cpp'))})
+    return out
 
 
 def finalize_batch(writer,report):

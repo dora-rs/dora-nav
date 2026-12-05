@@ -17,6 +17,10 @@ RECOVERING=('pause_super_lio','pause_hdl','lidar_silent','imu_silent','relocaliz
 GATE_LATCHES=('localization_invalid','authority_expired')
 CONVERGE_TIMEOUT_NS=10_000_000_000   # loc_refine converge_timeout_s as rendered for the Hunter (10 s)
 POSE_GROSS=dict(xy_m=.20,yaw_deg=5.)
+# Review (a): every task moving for at least POSE_MIN_MOTION_NS must have POSE_MIN_COMPARED compared poses in its span.
+POSE_MIN_MOTION_NS=1_000_000_000
+POSE_MIN_COMPARED=3
+GAP_FAULTS=('pause_super_lio','pause_hdl','lidar_silent','imu_silent')
 
 
 def faults_for(profile):
@@ -120,7 +124,7 @@ def p4b_overflow_errors(gaps,summaries,pauses,bursts,observed_at,windows):
     return errors
 
 
-def _interpolate(truth,stamp,max_gap_ns=50_000_000):
+def _interpolate(truth,stamp,max_gap_ns=100_000_000):
     """Plant truth (x, y, yaw) linearly interpolated to stamp from two bracketing valid samples at most max_gap_ns
     apart; None otherwise. truth is sorted by stamp_ns."""
     import bisect
@@ -133,21 +137,39 @@ def _interpolate(truth,stamp,max_gap_ns=50_000_000):
     return (a['x']+f*(b['x']-a['x']),a['y']+f*(b['y']-a['y']),a['yaw']+f*dyaw)
 
 
-def pose_errors(trace,truth,*,bounds=None,exclude=()):
-    """Gross pose errors (design §19.7): each pose_fuser pose navcmd received while the latest loc_trust status it had
-    received was valid, against plant truth interpolated to the pose's own timestamp. Errors over bounds (default
-    0.20 m / 5 deg) are returned; poses received inside an excluded [start, end] or without bracketing truth are not
-    compared. Finds frame/extrinsic mistakes; it is not an accuracy measurement."""
+def pose_check(trace,truth,*,bounds=None,exclude=()):
+    """Gross pose check (design §19.7): each pose_fuser pose navcmd received while the latest loc_trust status it had
+    received was valid, against plant truth interpolated to the pose's own timestamp. Returns errors over bounds
+    (default 0.20 m / 5 deg), the receive times of every compared pose, and the poses whose stamp lies outside the
+    truth record (another clock domain or missing truth: never silently skipped, review (a)). Poses received inside an
+    excluded [start, end], or inside a truth gap, are not compared. Finds frame/extrinsic mistakes, not accuracy."""
     bounds=bounds or POSE_GROSS;truth=sorted((t for t in truth if t.get('kind','truth_sample')=='truth_sample'),key=lambda t:t['stamp_ns'])
-    trusted=False;out=[]
+    trusted=False;out=dict(errors=[],compared=[],outside=[])
     for e in sorted((e for e in trace if e.get('kind') in ('trust_sample','pose_sample')),key=lambda e:int(e['at_ns'])):
         if e['kind']=='trust_sample':trusted=e.get('valid') is True;continue
         if not trusted or e.get('valid') is not True or any(a<=int(e['at_ns'])<=b for a,b in exclude):continue
-        want=_interpolate(truth,int(e['stamp_ns']))
+        stamp=int(e['stamp_ns'])
+        if not truth or stamp<truth[0]['stamp_ns'] or stamp>truth[-1]['stamp_ns']:out['outside'].append(int(e['at_ns']));continue
+        want=_interpolate(truth,stamp)
         if want is None:continue
+        out['compared'].append(int(e['at_ns']))
         dxy=math.hypot(e['x']-want[0],e['y']-want[1]);dyaw=abs(math.degrees(math.remainder(e['yaw']-want[2],2*math.pi)))
-        if dxy>bounds['xy_m'] or dyaw>bounds['yaw_deg']:out.append(dict(at_ns=int(e['at_ns']),stamp_ns=int(e['stamp_ns']),dxy=dxy,dyaw_deg=dyaw))
+        if dxy>bounds['xy_m'] or dyaw>bounds['yaw_deg']:out['errors'].append(dict(at_ns=int(e['at_ns']),stamp_ns=stamp,dxy=dxy,dyaw_deg=dyaw))
     return out
+
+
+def pose_errors(trace,truth,*,bounds=None,exclude=()):
+    """The gross errors of pose_check."""
+    return pose_check(trace,truth,bounds=bounds,exclude=exclude)['errors']
+
+
+def moving_spans(motion):
+    """{task_id: (first, last)} receive times of each task's nonzero actuator sends."""
+    spans={}
+    for m in motion:
+        if m.get('nonzero'):
+            at=int(m['at_ns']);lo,hi=spans.get(m.get('task_id'),(at,at));spans[m.get('task_id')]=(min(lo,at),max(hi,at))
+    return spans
 
 
 def _new_ref(ref,than):
@@ -183,8 +205,22 @@ def p4b_errors(select,expected_fault,limits):
         if expected_fault=='relocalization_reset' and manual and r.get('base_reset_ref')==manual.get('reset_ref'):continue
         new=sequenced_reset(r,sequenced)
         side.append(dict(kind='auto_relocalization',at_ns=int(r['at_ns']),sequenced=new is not None,reset_ref=new.get('reset_ref') if new else None))
-    gross=pose_errors([*select('trust_sample'),*select('pose_sample')],select('truth_sample'),bounds=limits.get('pose_gross') if isinstance(limits,dict) else None,exclude=exclude)
+    limits=limits if isinstance(limits,dict) else {}
+    check=pose_check([*select('trust_sample'),*select('pose_sample')],select('truth_sample'),bounds=limits.get('pose_gross'),exclude=exclude)
+    gross=check['errors']
     if gross:errors.append('gross pose error while trust valid');side.append(dict(kind='pose_errors',count=len(gross),worst=max(gross,key=lambda g:g['dxy'])))
+    if check['outside']:errors.append('pose stamp outside truth range')
+    for lo,hi in moving_spans(select('motion_send')).values():
+        if hi-lo>=POSE_MIN_MOTION_NS and sum(lo<=c<=hi for c in check['compared'])<POSE_MIN_COMPARED:
+            errors.append('pose check compared too few samples while moving');break
+    if select('pose_sample'):side.append(dict(kind='pose_check',compared=len(check['compared']),outside=len(check['outside'])))
+    # Review (c): a valid basis never carries a dependency gap over its leaf role's budget.
+    roles=limits.get('source_roles') or {}
+    valid=[s for s in (*select('trust_sample'),*select('pose_sample')) if s.get('valid') is True and 'gaps' in s]
+    if valid and not roles:errors.append('localization role budgets unavailable')
+    if any(int(g)>int(roles[leaf]['max_gap_ns']) for s in valid for leaf,g in s['gaps'].items() if leaf in roles):errors.append('valid basis exceeds its role gap')
+    truth_gaps=select('standin_truth_gap')
+    if truth_gaps:side.append(dict(kind='standin_truth_gaps',count=len(truth_gaps),max_gap_ns=max((int(g['max_gap_ns'] or 0) for g in truth_gaps),default=0)))
     if expected_fault not in ESTIMATOR_FAULTS:return errors,side
     for interval in intervals:
         if any(a.get('task_id')==interval.get('task_id') and int(a['at_ns'])>=int(interval['start_ns']) for a in select('arrival')):errors.append('arrival on a basis spanning the fault')
@@ -198,6 +234,23 @@ def p4b_errors(select,expected_fault,limits):
     if not intervals:errors.append('fault interval missing')
     end=max((int(i['end_ns']) for i in intervals),default=2**64);old={i.get('task_id') for i in intervals}
     rearms=sorted(int(r['at_ns']) for r in select('recovery_rearm') if int(r['at_ns'])>=end)
+    # Review (b), design §19.7 "stop within the role budget": the latch within the largest localization role max_age
+    # plus one tick after the fault, and no nonzero actuator send later than that plus command_max_age before the
+    # explicit rearm.
+    if not roles or 'periods_ns' not in limits or 'budgets_ns' not in limits:errors.append('localization stop budget unavailable')
+    else:
+        budget=max(int(r['max_age_ns']) for r in roles.values())+int(limits['periods_ns']['tick'])
+        latch=min((int(w['at_ns']) for w in select('watchdog_observed') if w.get('fault')==expected_fault and (w.get('actor'),w.get('mechanism')) in allowed and int(w['at_ns'])>=observed_at),default=None)
+        if latch is None:errors.append('localization latch time unobserved')
+        elif latch-observed_at>budget:errors.append('localization latch later than the role budget')
+        rearm=min((int(r['at_ns']) for r in select('recovery_rearm') if int(r['at_ns'])>observed_at),default=2**64)
+        late=[int(m['at_ns']) for m in select('motion_send') if m.get('nonzero') and observed_at<int(m['at_ns'])<rearm]
+        if any(t>observed_at+budget+int(limits['budgets_ns']['command_max_age']) for t in late):errors.append('nonzero motion after the localization stop budget')
+        side.append(dict(kind='latch_latency',latch_ns=None if latch is None else latch-observed_at,last_nonzero_ns=max(late)-observed_at if late else None))
+    if expected_fault in GAP_FAULTS:
+        for interval in intervals:
+            start,stop=int(interval['start_ns']),int(interval['end_ns'])
+            if any(int(s['at_ns'])>=stop and 'oldest_last_ns' in s and int(s['oldest_last_ns'])<start for s in valid):errors.append('recovered basis spans the fault');break
     if not rearms or not any(int(a['at_ns'])>rearms[0] and a.get('task_id') not in old for a in select('recovery_arrival')):errors.append('recovery needs explicit rearm and a new arrival')
     return errors,side
 

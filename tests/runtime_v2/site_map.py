@@ -39,6 +39,17 @@ def floor_attitude(plane,yaw):
     return roll,pitch
 
 
+def floor_attitudes(plane,yaw):
+    """floor_attitude for an array of headings at once: (roll, pitch) arrays (P4B review C2: one closed-form pass per
+    scan instead of one scalar solve per column)."""
+    a,b,_=plane
+    z=np.array([-a,-b,1.0]);z/=np.linalg.norm(z)
+    c,s=np.cos(yaw),np.sin(yaw)
+    f=np.stack([c,s,a*c+b*s],axis=-1);x=f/np.linalg.norm(f,axis=-1,keepdims=True)
+    y=np.cross(z,x)
+    return np.arctan2(y[:,2],z[2]),-np.arcsin(np.clip(x[:,2],-1.0,1.0))
+
+
 def clean_points(points,boxes,plane,z_min):
     """points (N, >=3) without those inside any box [xmin, ymin, xmax, ymax] at least z_min above the plane."""
     a,b,c=plane

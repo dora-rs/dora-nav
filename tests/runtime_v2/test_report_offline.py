@@ -215,11 +215,12 @@ S=1_000_000_000
 MANUAL=dict(source_id='navcmd',source_instance='n',seq='2')
 
 
-def p4b_trace(name,*,mechanism='localization_invalid',actor='cmd_gate',rearm=True,arrival=True):
+def p4b_trace(name,*,mechanism='localization_invalid',actor='cmd_gate',rearm=True,arrival=True,latch_at=S+S//2):
     trace=clean_trace();trace[6].update(first_lower_ns=30*S,first_upper_ns=30*S,last_lower_ns=31*S)
     end=3*S if name!='relocalization_reset' else 13*S
     trace+=[dict(kind='fault',name=name,at_ns=S,applied=True,recovered=True,mechanism=mechanism,actor=actor),
             dict(kind='fault_interval',name=name,start_ns=S,end_ns=end,task_id='t-old')]
+    if latch_at is not None and not name.startswith('kill_'):trace.append(dict(kind='watchdog_observed',fault=name,actor=actor,mechanism=mechanism,at_ns=latch_at))
     if name.startswith('kill_'):trace+=[dict(kind='graph_exit_observed',at_ns=2*S,consumers_exited=['pose_fuser','loc_trust'],dora_run_exited=True),dict(kind='graph_recovery_lookup',at_ns=4*S)]
     if name=='relocalization_reset':
         trace+=[dict(kind='manual_reset',at_ns=S,reset_ref=MANUAL),
@@ -230,7 +231,7 @@ def p4b_trace(name,*,mechanism='localization_invalid',actor='cmd_gate',rearm=Tru
     return trace
 
 
-def ev(trace,name):return evaluate_case(trace,{},name,profile='p4b')
+def ev(trace,name):return evaluate_case(trace,FIX4B,name,profile='p4b')
 
 
 def test_p4b_matrix_has_119_attempts():
@@ -317,3 +318,60 @@ def test_no_arrival_on_basis_spanning_fault():
     assert 'arrival on a basis spanning the fault' in ev(trace,'pause_hdl')['errors']
     trace=p4b_trace('pause_hdl')+[dict(kind='arrival',task_id='t-old',at_ns=S//2,reset_ref=None)]   # before the fault
     assert ev(trace,'pause_hdl')['passed']
+
+
+# ---- Final review fixes (P4B Task 10): non-vacuous pose check, stop within role budget, no spliced recovery ----
+FIX4B=__import__('json').loads((Path(__file__).parent/'fixtures/p4b-v1.json').read_text())
+
+
+def moving(task,start,end,step=S//10):return [dict(kind='motion_send',at_ns=t,nonzero=True,task_id=task,valid_until_ns=t+1,hard_deadline_ns=t+2) for t in range(start,end+1,step)]
+
+
+def posed(start,end,step=S//20,dx=0.):
+    out=[dict(kind='trust_sample',at_ns=start-1,valid=True)]
+    out+=[dict(kind='pose_sample',at_ns=t+1,stamp_ns=t,x=t*1e-9+dx,y=0.,yaw=0.,valid=True) for t in range(start,end+1,step)]
+    return out
+
+
+def line_truth(start,end):return [dict(kind='truth_sample',stamp_ns=t,x=t*1e-9,y=0.,yaw=0.,valid=True) for t in range(start,end+1,S//100)]
+
+
+def test_pose_check_needs_compared_samples_on_every_moving_task():
+    base=clean_trace()+moving('t1',2*S,5*S)+line_truth(0,6*S)
+    assert evaluate_case(base+posed(2*S,5*S),FIX4B,None,profile='p4b')['passed']
+    assert 'pose check compared too few samples while moving' in evaluate_case(base,FIX4B,None,profile='p4b')['errors']
+    assert 'pose check compared too few samples while moving' in evaluate_case(base+posed(2*S,2*S+S//20),FIX4B,None,profile='p4b')['errors']   # 2 compared poses
+    short=clean_trace()+moving('t1',2*S,2*S+S//2)+line_truth(0,6*S)                      # under 1 s of motion: no minimum
+    assert evaluate_case(short,FIX4B,None,profile='p4b')['passed']
+    # a pose in another clock domain is not silently skipped
+    other=base+posed(2*S,5*S)+[dict(kind='pose_sample',at_ns=4*S,stamp_ns=50*S,x=0.,y=0.,yaw=0.,valid=True)]
+    assert 'pose stamp outside truth range' in evaluate_case(other,FIX4B,None,profile='p4b')['errors']
+
+
+def latched(name,trace,latch_at,actor='cmd_gate',mechanism='localization_invalid'):
+    return trace+[dict(kind='watchdog_observed',fault=name,actor=actor,mechanism=mechanism,at_ns=latch_at)]
+
+
+def test_localization_fault_stops_within_role_budget():
+    name='pause_super_lio';budget=max(r['max_age_ns'] for r in FIX4B['source_roles'].values())+FIX4B['periods_ns']['tick']
+    ok=latched(name,p4b_trace(name,latch_at=None),S+budget)
+    result=evaluate_case(ok,FIX4B,name,profile='p4b');assert result['passed'],result['errors']
+    assert [x for x in result['side_effects'] if x['kind']=='latch_latency']==[dict(kind='latch_latency',latch_ns=budget,last_nonzero_ns=None)]
+    assert 'localization latch later than the role budget' in evaluate_case(latched(name,p4b_trace(name,latch_at=None),S+budget+1),FIX4B,name,profile='p4b')['errors']
+    assert 'localization latch time unobserved' in evaluate_case(p4b_trace(name,latch_at=None),FIX4B,name,profile='p4b')['errors']
+    late=ok+moving('t-old',S+budget+FIX4B['budgets_ns']['command_max_age']+1,S+budget+FIX4B['budgets_ns']['command_max_age']+1)
+    assert 'nonzero motion after the localization stop budget' in evaluate_case(late,FIX4B,name,profile='p4b')['errors']
+    inside=ok+moving('t-old',S+budget,S+budget)
+    assert evaluate_case(inside,FIX4B,name,profile='p4b')['passed']
+
+
+def test_recovered_basis_does_not_span_the_fault():
+    name='lidar_silent';trace=latched(name,p4b_trace(name),S+S//2)                       # fault interval [1 s, 3 s]
+    good=dict(kind='trust_sample',at_ns=4*S,valid=True,oldest_last_ns=3*S+1,gaps=dict(scan=100_000_000,imu=10_000_000))
+    assert evaluate_case(trace+[good],FIX4B,name,profile='p4b')['passed']
+    spliced=dict(good,oldest_last_ns=S-1)                                                # a pre-fault dependency used after the fault
+    assert 'recovered basis spans the fault' in evaluate_case(trace+[spliced],FIX4B,name,profile='p4b')['errors']
+    wide=dict(good,gaps=dict(scan=FIX4B['source_roles']['scan']['max_gap_ns']+1))      # a valid basis over its role's gap
+    assert 'valid basis exceeds its role gap' in evaluate_case(trace+[wide],FIX4B,name,profile='p4b')['errors']
+    invalid=dict(spliced,valid=False)                                                    # invalid samples are not judged
+    assert evaluate_case(trace+[invalid],FIX4B,name,profile='p4b')['passed']
