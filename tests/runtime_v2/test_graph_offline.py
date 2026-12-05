@@ -90,21 +90,29 @@ def test_driver_send_guard_is_the_explicit_frozen_budget(graph):
     assert b['send_guard']==2_000_000 and authority['send_guard_ns']==b['send_guard']<b['command_max_age']
 
 
-def test_odom_role_age_is_the_user_decided_750ms_for_every_consumer(graph):
+def test_odom_and_cloud_role_ages_are_the_user_decided_750ms_for_every_consumer(graph):
     # User decision 2026-12-04 (Orin diagnostics 3-8): odom's oldest input is the
     # previous scan, already 81-228 ms old at super_lio publish and ~100 ms older at
     # renewal, so 500 ms left 143-330 ms of lease against an 80-240 ms renewal
-    # cadence; diagnostic 8's lease expired 54 ms before its renewal. Only the odom
-    # role changes; the global cap and every other role stay as frozen.
+    # cadence; diagnostic 8's lease expired 54 ms before its renewal.
+    # User decision 2026-12-04 (shakedown 2 final_heading): the cloud role then bound
+    # the lease. A cloud's lower bound is also the previous scan; one renewal lived
+    # 177 ms and the next came 208 ms later, 31 ms after expiry. Only odom and cloud
+    # change; the global cap and every other role stay as frozen.
     roles=graph.config['source_roles']
-    assert roles['odom']['max_age_ns']==750_000_000
-    assert {k:v['max_age_ns'] for k,v in roles.items() if k!='odom'}==dict(imu=500_000_000,lidar=600_000_000,correction=1_000_000_000,
-        cloud=600_000_000,transform=1_000_000_000,localization=500_000_000)
+    assert roles['odom']['max_age_ns']==roles['cloud']['max_age_ns']==750_000_000
+    assert {k:v['max_age_ns'] for k,v in roles.items() if k not in ('odom','cloud')}==dict(imu=500_000_000,lidar=600_000_000,correction=1_000_000_000,
+        transform=1_000_000_000,localization=500_000_000)
+    assert roles['cloud']['max_gap_ns']==300_000_000 and roles['odom']['max_gap_ns']==200_000_000
     assert graph.config['budgets_ns']['state_max_age']==1_000_000_000
     gateway=graph.overlay['gateway']['source_validation']['policy']
     nodes=graph.overlay['source_templates']
     policies=[gateway['pose'],gateway['localization']]+[nodes[n]['policy'] for n in ('pose_fuser','pure_pursuit','navcmd','loc_trust','cmd_gate')]
+    decided=('odom.','cloud.')
     for policy in policies:
         odom={k:v for k,v in policy['roles'].items() if k.startswith('odom.')}
-        assert set(odom)=={'odom.imu','odom.lidar'} and all(v['max_age_ns']=='750000000' for v in odom.values())
-        assert all(v['max_age_ns']!='750000000' for k,v in policy['roles'].items() if not k.startswith('odom.'))
+        assert set(odom)=={'odom.imu','odom.lidar'}
+        assert all(v['max_age_ns']=='750000000' for k,v in policy['roles'].items() if k.startswith(decided))
+        assert all(v['max_age_ns']!='750000000' for k,v in policy['roles'].items() if not k.startswith(decided))
+    for policy in (gateway['localization'],nodes['loc_trust']['policy']):
+        assert {k for k in policy['roles'] if k.startswith('cloud.')}=={'cloud.imu','cloud.lidar'}

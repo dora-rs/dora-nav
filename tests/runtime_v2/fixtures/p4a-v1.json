@@ -62,7 +62,7 @@
       "max_gap_ns": 600000000
     },
     "cloud": {
-      "max_age_ns": 600000000,
+      "max_age_ns": 750000000,
       "max_gap_ns": 300000000
     },
     "transform": {
