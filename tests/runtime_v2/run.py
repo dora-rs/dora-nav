@@ -96,7 +96,11 @@ class Sidecar:
                 # It exited between poll() and the identity read (the client sidecar returns
                 # after its 'close' reply). An unreaped child keeps its PID, so a zombie
                 # means it already exited: reap it. A live identity change stays an error.
-                if self.process.poll() is None:raise
+                # A multi-threaded child's leader shows Z before its last thread exits, and
+                # only then can it be reaped (shakedown 7 curve): wait for that, bounded.
+                if self.process.poll() is None:
+                    if iso.read_identity(self.identity.pid) is not None:raise
+                    if not iso.wait_group_exit(self.identity,self.process.poll):self.process.wait(timeout=1)
             else:
                 try:self.process.wait(timeout=1)
                 except subprocess.TimeoutExpired:

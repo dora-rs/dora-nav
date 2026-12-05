@@ -139,6 +139,36 @@ def wait_after_kill(identities,proc_root=Path('/proc')):
         time.sleep(.05)
 
 
+def exiting_thread_states(identity,proc_root=Path('/proc')):
+    """State letters of the threads other than the leader; [] once gone or reused."""
+    folder=Path(proc_root)/str(identity.pid)
+    try:stat=(folder/'stat').read_text()
+    except (FileNotFoundError,ProcessLookupError):return []
+    if int(stat[stat.rindex(')')+2:].split()[19])!=identity.start_ticks:return []
+    states=[]
+    for task in folder.glob('task/*'):
+        if task.name==str(identity.pid):continue
+        try:text=(task/'stat').read_text();states.append(text[text.rindex(')')+2:].split()[0])
+        except (FileNotFoundError,ProcessLookupError):pass
+    return states
+
+
+def wait_group_exit(identity,reaped,proc_root=Path('/proc'),plain_s=1.0):
+    """Wait for an exiting child of ours to become reapable.
+
+    A thread-group leader shows Z as soon as its own thread exits, but waitpid can reap
+    the process only after its last thread exits (Orin P4A shakedown 7 curve). Wait up to
+    plain_s, and up to KILL_D_STATE_WAIT_S only while a remaining thread is in D (the
+    NVMe-stall decision). reaped() is Popen.poll. Returns whether it was reaped."""
+    started=time.monotonic()
+    while reaped() is None:
+        elapsed=time.monotonic()-started
+        if elapsed>=KILL_D_STATE_WAIT_S:return False
+        if elapsed>=plain_s and 'D' not in exiting_thread_states(identity,proc_root):return False
+        time.sleep(.02)
+    return True
+
+
 def read_public_identity(pid,proc_root=Path('/proc')):
     """Global discovery needs stat/cmdline, never another user's exe or fd."""
     folder=Path(proc_root)/str(pid)

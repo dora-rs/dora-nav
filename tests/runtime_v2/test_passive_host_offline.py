@@ -273,3 +273,41 @@ def test_kill_wait_treats_a_reused_pid_as_gone(proc,monkeypatch):
     folder=process(proc,64,start=99);set_state(folder,'D')
     monkeypatch.setattr(iso.time,'sleep',lambda s:pytest.fail('waited for a reused PID'))
     assert iso.wait_after_kill([iso.ProcessIdentity(64,17,1,'/usr/bin/worker',('/usr/bin/worker',),1)],proc)==[]
+
+
+# Orin P4A shakedown 7 curve: a multi-threaded sidecar's leader thread shows Z as soon as it
+# exits, but the process is reapable only after its last thread exits (delay_group_leader).
+def thread(folder,tid,state,start=17):
+    task=folder/'task'/str(tid);task.mkdir(parents=True,exist_ok=True)
+    (task/'stat').write_text(f'{tid} (worker) {state} 1 1 '+' '.join(['0']*16)+f' {start}')
+
+
+def test_exiting_thread_states_list_the_leaders_remaining_threads(proc):
+    folder=process(proc,71);set_state(folder,'Z');thread(folder,71,'Z');thread(folder,72,'D');thread(folder,73,'R')
+    identity=iso.ProcessIdentity(71,17,1,'/usr/bin/worker',('/usr/bin/worker',),1)
+    assert sorted(iso.exiting_thread_states(identity,proc))==['D','R']
+    assert iso.exiting_thread_states(iso.ProcessIdentity(71,99,1,'x',('x',),1),proc)==[]  # reused PID
+    assert iso.exiting_thread_states(iso.ProcessIdentity(79,17,1,'x',('x',),1),proc)==[]  # gone
+
+
+def _clocked(monkeypatch):
+    clock=[0.0]
+    def sleep(seconds):clock[0]+=0.5
+    monkeypatch.setattr(iso.time,'sleep',sleep);monkeypatch.setattr(iso.time,'monotonic',lambda:clock[0])
+    return clock
+
+
+def test_group_exit_wait_returns_once_reaped(proc,monkeypatch):
+    folder=process(proc,74);set_state(folder,'Z');thread(folder,75,'R');_clocked(monkeypatch)
+    polls=iter([None,None,0])
+    assert iso.wait_group_exit(iso.ProcessIdentity(74,17,1,'w',('w',),1),lambda:next(polls),proc) is True
+
+
+def test_group_exit_wait_gives_up_after_a_second_without_d(proc,monkeypatch):
+    folder=process(proc,76);set_state(folder,'Z');thread(folder,77,'S');clock=_clocked(monkeypatch)
+    assert iso.wait_group_exit(iso.ProcessIdentity(76,17,1,'w',('w',),1),lambda:None,proc) is False and clock[0]==1.0
+
+
+def test_group_exit_wait_holds_while_a_thread_is_in_d_up_to_the_bound(proc,monkeypatch):
+    folder=process(proc,78);set_state(folder,'Z');thread(folder,80,'D');clock=_clocked(monkeypatch)
+    assert iso.wait_group_exit(iso.ProcessIdentity(78,17,1,'w',('w',),1),lambda:None,proc) is False and clock[0]==iso.KILL_D_STATE_WAIT_S

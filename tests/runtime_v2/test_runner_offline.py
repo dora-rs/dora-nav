@@ -102,6 +102,9 @@ def test_sidecar_that_exits_by_itself_during_close_is_reaped_not_an_error(monkey
 def test_sidecar_identity_change_while_still_running_stays_an_error(monkeypatch):
     def changed(identity,sig):raise iso.PreconditionFailed('process identity changed')
     monkeypatch.setattr(iso,'signal_owned',changed)
+    # still running: /proc shows a live task (an exec, not an exit)
+    monkeypatch.setattr(iso,'read_identity',lambda pid:iso.ProcessIdentity(pid,9,1,'/usr/bin/other',('other',),1))
+    monkeypatch.setattr(iso,'wait_group_exit',lambda *a:pytest.fail('waited for a live process'),raising=False)
     with pytest.raises(iso.PreconditionFailed):_sidecar(_Child([None])).close()
 
 
@@ -135,3 +138,34 @@ def test_sidecar_that_outlives_the_kill_wait_still_fails(monkeypatch):
     monkeypatch.setattr(iso,'signal_owned',lambda identity,sig:None)
     monkeypatch.setattr(iso,'wait_after_kill',lambda identities:list(identities))
     with pytest.raises(subprocess.TimeoutExpired):_sidecar(_StuckChild(3)).close()
+
+
+# Orin P4A shakedown 7 curve: the sidecar's leader thread exited first. /proc showed Z, so
+# the identity read reported it gone, while waitpid could not reap it until its last thread
+# exited. Reproduced with a real child whose main thread calls pthread_exit.
+def test_sidecar_whose_leader_thread_exited_first_is_awaited_until_reapable(monkeypatch):
+    import os,subprocess,sys,time
+    from .run import Sidecar
+    def signal_owned(identity,sig):  # the real identity check; os.kill where pidfd is unavailable
+        current=iso.read_identity(identity.pid)
+        if current is None or current.start_ticks!=identity.start_ticks:raise iso.PreconditionFailed('process identity changed')
+        os.kill(identity.pid,sig)
+    monkeypatch.setattr(iso,'signal_owned',signal_owned)
+    code='import ctypes,threading,time;threading.Thread(target=time.sleep,args=(0.6,)).start();print("ready",flush=True);time.sleep(.05);ctypes.CDLL(None).pthread_exit(None)'
+    child=subprocess.Popen([sys.executable,'-c',code],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    child.stdout.readline();identity=iso.read_identity(child.pid)
+    until=time.monotonic()+5
+    while iso.read_identity(child.pid) is not None and time.monotonic()<until:time.sleep(.01)
+    assert child.poll() is None  # leader is Z, group still exiting
+    s=object.__new__(Sidecar);s.process=child;s.identity=identity;s.selector=SimpleNamespace(close=lambda:None)
+    s.close()
+    assert child.returncode==0
+
+
+def test_sidecar_whose_exiting_group_never_becomes_reapable_still_fails(monkeypatch):
+    import subprocess
+    monkeypatch.setattr(iso,'signal_owned',lambda identity,sig:(_ for _ in ()).throw(iso.PreconditionFailed('process identity changed')))
+    monkeypatch.setattr(iso,'read_identity',lambda pid:None)
+    monkeypatch.setattr(iso,'wait_group_exit',lambda identity,reaped:False,raising=False)
+    child=_StuckChild(1)
+    with pytest.raises(subprocess.TimeoutExpired):_sidecar(child).close()
