@@ -104,6 +104,8 @@ class RppController {
   const char* trackSegments(double t, const nav_costmap::Pose2D& pose);  // cusp stop / next segment; a hold reason
   Command followSegment(double t, const nav_costmap::Pose2D& pose, double v_meas);
   bool goalCheckArmed(double v_meas) const;
+  // SDK goals: also within xy_goal_tolerance of the requested goal (the SDK checks the reported pose against it)
+  bool requestedGoalReached(const nav_costmap::Pose2D& pose) const;
   double feedbackCurvature(const Segment& seg, const nav_costmap::Pose2D& pose, double v_meas) const;
   std::array<double, 2> extendedCarrot(const Segment& seg, const nav_costmap::Pose2D& pose, double L) const;
   double lookahead(double v_meas) const;

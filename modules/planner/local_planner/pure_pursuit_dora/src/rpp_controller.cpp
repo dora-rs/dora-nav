@@ -183,7 +183,7 @@ const char* RppController::trackSegments(double t, const nav_costmap::Pose2D& po
       // stopped at a cusp within the goal tolerance (xy to the path's end, the goal's heading): the goal is reached,
       // even though the path would go on (a multi-point turn can pass through the goal pose)
       const auto& g = path_.back();
-      if (std::hypot(g[0] - pose.x, g[1] - pose.y) <= p_.xy_goal_tolerance &&
+      if (std::hypot(g[0] - pose.x, g[1] - pose.y) <= p_.xy_goal_tolerance && requestedGoalReached(pose) &&
           (!gyaw_ || std::fabs(wrap(*gyaw_ - pose.yaw)) <= p_.yaw_goal_tolerance))
         return "at_goal";
       if (wantReplan(pose)) { requestReplan(t, "cusp"); return "replan_wait"; }
@@ -191,6 +191,13 @@ const char* RppController::trackSegments(double t, const nav_costmap::Pose2D& po
     // stopped long enough at the cusp: the next segment, or past it at once if the robot already is at its end
     ++seg_; nearest_ = segs_[seg_].begin; cusp_latched_ = false;
   }
+}
+
+// The planner's path ends on its grid (or at a snapped goal), so its end can be centimetres from the requested goal.
+// Legacy goals succeed at the path end (Nav2 end_pose_); an SDK goal's reported final pose must also be within the
+// tolerance of the requested goal, because that is what the SDK verifies (P4B shakedown 3).
+bool RppController::requestedGoalReached(const nav_costmap::Pose2D& pose) const {
+  return execution_.empty() || std::hypot(gx_ - pose.x, gy_ - pose.y) <= p_.xy_goal_tolerance;
 }
 
 double RppController::lookahead(double v_meas) const {
@@ -388,7 +395,9 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
   // stateful goal checker (Nav2 SimpleGoalChecker); Ackermann: armed near the end of the last segment only
   const bool armed = !p_.allow_reversing || goalCheckArmed(v_meas);
   const double tx = path_.empty() ? gx_ : path_.back()[0], ty = path_.empty() ? gy_ : path_.back()[1];  // Nav2 end_pose_
-  if (armed && !xy_latched_ && std::hypot(tx - pose.x, ty - pose.y) <= p_.xy_goal_tolerance) xy_latched_ = true;
+  if (armed && !xy_latched_ && std::hypot(tx - pose.x, ty - pose.y) <= p_.xy_goal_tolerance && requestedGoalReached(pose))
+    xy_latched_ = true;
+  else if (xy_latched_ && !requestedGoalReached(pose)) xy_latched_ = false;  // an SDK goal never reports a pose outside
   if (xy_latched_) {
     if (!gyaw_) { end("SUCCEEDED", ""); return finish("succeeded"); }
     const double e = wrap(*gyaw_ - pose.yaw);

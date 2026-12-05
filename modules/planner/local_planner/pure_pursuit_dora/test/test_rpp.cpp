@@ -1363,3 +1363,51 @@ TEST(ExecutionArrival, ResultCapturesFinalPoseGoalAndConfiguredTolerance) {
   EXPECT_EQ(event->result["final_pose"]["yaw"],.7);
   EXPECT_EQ(event->result["tolerance"]["position_m"],.12);
 }
+
+// P4B shakedown 3: Hybrid A* ends its path on its 0.05 m grid, 1.4-2.2 cm from the requested goal. The goal checker
+// latched on the path end (Nav2 end_pose_) 0.093 m from it, i.e. 0.104 m from the requested goal, and reported that
+// pose; the SDK checks the reported pose against the requested goal and rejected the arrival. An SDK goal now succeeds
+// only while the reported pose is within the tolerance of the requested goal too; legacy goals keep the path end
+// (SucceedsAtSnappedPathEnd).
+namespace {
+const GoalEvent* succeeded(const RppController::Output& o) {
+  for (const auto& e : o.events) if (e.state == "SUCCEEDED") return &e;
+  return nullptr;
+}
+void expectReportedPoseWithinTolerance(const GoalEvent& e) {
+  const auto& g = e.result["goal"]; const auto& f = e.result["final_pose"];
+  EXPECT_LE(std::hypot(g["x"].get<double>() - f["x"].get<double>(), g["y"].get<double>() - f["y"].get<double>()),
+            e.result["tolerance"]["position_m"].get<double>());
+}
+}  // namespace
+TEST(ExecutionArrival, SdkGoalLatchesOnlyWithinToleranceOfTheRequestedGoal) {
+  auto p = tracer(); p.use_collision_detection = false; p.scan_timeout_s = 0; p.xy_goal_tolerance = 0.1;
+  RppController c(p); const auto execution = executionMeta("off-grid");
+  ASSERT_TRUE(c.setGoal(0, "off-grid", 2.0, 0.0, 0.0, execution));
+  c.setPath(0, "off-grid", line(0, 0, 1.986, 0), false, "", {}, -1, execution);
+  EXPECT_EQ(succeeded(c.update(0.05, {1.89, 0, 0}, 0.2, 0.05)), nullptr);  // 0.096 m from the path end, 0.110 m from the goal
+  const auto late = c.update(0.10, {1.905, 0, 0}, 0.2, 0.10);              // 0.081 m from the path end, 0.095 m from the goal
+  ASSERT_NE(succeeded(late), nullptr);
+  expectReportedPoseWithinTolerance(*succeeded(late));
+}
+TEST(ExecutionArrival, SdkGoalDriftAfterTheLatchDoesNotSucceed) {  // in-place final heading: the latched pose drifts away
+  auto p = tracer(); p.use_collision_detection = false; p.scan_timeout_s = 0; p.xy_goal_tolerance = 0.1;
+  p.final_heading_in_place = true;
+  RppController c(p); const auto execution = executionMeta("drift");
+  ASSERT_TRUE(c.setGoal(0, "drift", 2.0, 0.0, 1.0, execution));
+  c.setPath(0, "drift", line(0, 0, 2.0, 0), false, "", {}, -1, execution);
+  EXPECT_EQ(succeeded(c.update(0.05, {1.92, 0, 0}, 0.0, 0.05)), nullptr);  // within 0.1 m, heading 1 rad off: latched, rotating
+  const auto drifted = c.update(0.10, {1.88, 0, 1.0}, 0.0, 0.10);          // heading reached, but 0.12 m from the goal
+  if (const auto* e = succeeded(drifted)) expectReportedPoseWithinTolerance(*e);
+  EXPECT_EQ(succeeded(drifted), nullptr);
+}
+TEST(ExecutionArrival, SdkGoalStoppedAtCuspNearThePathEndButNotTheGoalDoesNotSucceed) {
+  RppController c(uturn()); const auto execution = executionMeta("cusp");  // tolerance 0.05 m
+  ASSERT_TRUE(c.setGoal(0.0, "cusp", 1.13, 0.0, 0.05, execution));
+  const DirPath q = legs(0, 0, {{1.2, 0, 1}, {0.7, 0, -1}, {1.17, 0, 1}});  // the path ends 0.04 m from the goal
+  c.setPath(0.0, "cusp", q.poses, false, "", q.dirs, -1, execution);
+  for (int k = 0; k <= 40; ++k) {  // at the cusp (1.2, 0): 0.03 m from the path end, 0.07 m from the requested goal
+    const auto o = step(c, k * 0.05, {1.2, 0, 0}, 0.0);
+    if (const auto* e = succeeded(o)) { expectReportedPoseWithinTolerance(*e); ADD_FAILURE() << "succeeded at t " << k * 0.05; break; }
+  }
+}
