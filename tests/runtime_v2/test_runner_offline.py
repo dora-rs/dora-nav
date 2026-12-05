@@ -73,3 +73,40 @@ def test_graph_failure_recovery_keeps_store_and_reconciles_before_rearm(tmp_path
     case.native=lambda op,**k:(calls.append(op) or dict(ok=True,value=dict(submission=dict(kind='accepted',value=dict(task_id='old-task')))))
     case.recover_graph(dict(namespace_id='ns',sequence=1),'old-task')
     assert calls.index('fresh_graph')<calls.index('lookup') and 'rearm' not in calls and 'submit' not in calls
+
+
+# Orin P4A shakedown 3 lost_submission_reply: the client sidecar returns right after its
+# 'close' reply. Sidecar.close() saw it alive, and then signal_owned read the zombie and
+# raised "process identity changed". An unreaped child of ours keeps its PID, so a zombie
+# means it already exited: reap it. Any other identity change still fails.
+class _Child:
+    def __init__(self,polls):self.polls=list(polls);self.waited=[];self.stdin=SimpleNamespace(close=lambda:None);self.stdout=SimpleNamespace(close=lambda:None)
+    def poll(self):return self.polls.pop(0) if len(self.polls)>1 else self.polls[0]
+    def wait(self,timeout):self.waited.append(timeout);return 0
+
+
+def _sidecar(child):
+    from .run import Sidecar
+    s=object.__new__(Sidecar);s.process=child;s.identity=SimpleNamespace(pid=7,start_ticks=9);s.selector=SimpleNamespace(close=lambda:None)
+    return s
+
+
+def test_sidecar_that_exits_by_itself_during_close_is_reaped_not_an_error(monkeypatch):
+    signals=[]
+    def gone(identity,sig):signals.append(sig);raise iso.PreconditionFailed('process identity changed')
+    monkeypatch.setattr(iso,'signal_owned',gone)
+    child=_Child([None,0]);_sidecar(child).close()
+    assert len(signals)==1 and child.polls==[0] and child.waited==[]
+
+
+def test_sidecar_identity_change_while_still_running_stays_an_error(monkeypatch):
+    def changed(identity,sig):raise iso.PreconditionFailed('process identity changed')
+    monkeypatch.setattr(iso,'signal_owned',changed)
+    with pytest.raises(iso.PreconditionFailed):_sidecar(_Child([None])).close()
+
+
+def test_sidecar_alive_at_close_is_terminated_and_waited(monkeypatch):
+    import signal
+    signals=[];monkeypatch.setattr(iso,'signal_owned',lambda identity,sig:signals.append(sig))
+    child=_Child([None]);_sidecar(child).close()
+    assert signals==[signal.SIGTERM] and child.waited==[1]

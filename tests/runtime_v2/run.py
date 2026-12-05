@@ -91,10 +91,16 @@ class Sidecar:
         self.process.stdin.write((json.dumps(dict(op=op))+'\n').encode());return self.receive(5)
     def close(self):
         if self.process.poll() is None:
-            iso.signal_owned(self.identity,__import__('signal').SIGTERM)
-            try:self.process.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                iso.signal_owned(self.identity,__import__('signal').SIGKILL);self.process.wait(timeout=1)
+            try:iso.signal_owned(self.identity,__import__('signal').SIGTERM)
+            except iso.PreconditionFailed:
+                # It exited between poll() and the identity read (the client sidecar returns
+                # after its 'close' reply). An unreaped child keeps its PID, so a zombie
+                # means it already exited: reap it. A live identity change stays an error.
+                if self.process.poll() is None:raise
+            else:
+                try:self.process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    iso.signal_owned(self.identity,__import__('signal').SIGKILL);self.process.wait(timeout=1)
         self.selector.close();self.process.stdin.close();self.process.stdout.close()
 
 

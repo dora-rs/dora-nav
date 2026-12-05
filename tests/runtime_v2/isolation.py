@@ -58,14 +58,24 @@ class PreflightResult:
 def read_identity(pid,proc_root=Path('/proc')):
     folder=Path(proc_root)/str(pid)
     try:
-        stat=(folder/'stat').read_text();fields=stat[stat.rindex(')')+2:].split()
+        fields,argv=_public_fields(folder)
         if fields[0] in ('Z', 'X'):return None
-        argv=tuple(x.decode(errors='replace') for x in (folder/'cmdline').read_bytes().split(b'\0') if x)
+        start=int(fields[19])
+        # Owned tasks pass the same do_exit/execve windows as any other task (Orin P4A
+        # shakedown 3: an owned gateway and node exiting during monitor_host read an
+        # empty cmdline and exe, and were reported as changed identities).
+        if not argv and not int(fields[6]) & PF_KTHREAD:
+            settled=_settle_empty_cmdline(folder,start)
+            if settled is None:return None
+            fields,argv=settled
         try:exe=os.readlink(folder/'exe')
         except FileNotFoundError:
-            if argv:raise
+            if argv:
+                # The address space may drop between the cmdline and exe reads.
+                if _settle_empty_cmdline(folder,start) is None:return None
+                raise
             exe=''  # Kernel thread/zombie; stat still establishes identity.
-        return ProcessIdentity(pid,int(fields[19]),int(fields[1]),exe,argv,int(fields[2]))
+        return ProcessIdentity(pid,start,int(fields[1]),exe,argv,int(fields[2]))
     except (FileNotFoundError, ProcessLookupError):
         # A PID can exit between stat and exe. Confirm withdrawal from proc
         # before reporting it gone; other read errors still fail closed.

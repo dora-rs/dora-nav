@@ -180,3 +180,57 @@ def test_empty_cmdline_that_persists_still_blocks(proc,monkeypatch,flags):
     snapshot=iso.inspect_host(proc)
     assert not snapshot.complete and any('pid 33' in e for e in snapshot.errors)
     assert 0<sum(polls)<=0.2  # bounded confirmation, then fail closed
+
+
+# Orin P4A shakedown 3 (reverse, kill_gate): monitor_host's owned-listener pass re-read an
+# owned gateway / node while do_exit had dropped its address space but before the zombie
+# state. read_identity returned an empty argv and exe, so the check reported "identity
+# changed" and aborted the case. Owned reads settle the same window as public reads.
+def begin_exit(folder,pid,*,start=17,flags=0x400004,exe=True):
+    fields=['R','1','1','0','0','0',str(flags)]+['0']*12+[str(start)]
+    (folder/'stat').write_text(f'{pid} (worker) '+' '.join(fields))
+    (folder/'cmdline').write_bytes(b'')
+    if not exe:(folder/'exe').unlink()
+
+
+def to_zombie(folder,polls,at=2):
+    def sleep(seconds):
+        polls.append(seconds)
+        if len(polls)==at:(folder/'stat').write_text((folder/'stat').read_text().replace(') R ',') Z ',1))
+    return sleep
+
+
+def test_owned_process_exiting_during_the_listener_pass_is_exited_not_changed(proc,monkeypatch):
+    folder=process(proc,41);identity=iso.read_identity(41,proc)
+    begin_exit(folder,41,exe=False);polls=[]
+    monkeypatch.setattr(iso.time,'sleep',to_zombie(folder,polls))
+    snapshot=iso.inspect_listeners((identity,),proc,allow_exited=True)
+    assert snapshot.complete,snapshot.errors
+    assert snapshot.processes==() and len(polls)==2
+
+
+def test_owned_exe_vanishing_after_the_cmdline_read_is_settled(proc,monkeypatch):
+    folder=process(proc,42);identity=iso.read_identity(42,proc);polls=[]
+    real_readlink=os.readlink
+    def readlink(path,*a,**kw):
+        if Path(path)==folder/'exe':begin_exit(folder,42);raise FileNotFoundError(path)
+        return real_readlink(path,*a,**kw)
+    monkeypatch.setattr(os,'readlink',readlink);monkeypatch.setattr(iso.time,'sleep',to_zombie(folder,polls,1))
+    assert iso.read_identity(42,proc) is None
+    assert identity.argv==('/usr/bin/worker',)
+
+
+def test_owned_empty_cmdline_that_persists_still_fails_closed(proc,monkeypatch):
+    folder=process(proc,43);identity=iso.read_identity(43,proc)
+    begin_exit(folder,43,exe=False)
+    monkeypatch.setattr(iso.time,'sleep',lambda s:None)
+    snapshot=iso.inspect_listeners((identity,),proc,allow_exited=True)
+    assert not snapshot.complete and any('cmdline unavailable' in e for e in snapshot.errors)
+
+
+def test_owned_process_that_execs_a_new_program_is_a_changed_identity(proc,monkeypatch):
+    folder=process(proc,44);identity=iso.read_identity(44,proc)
+    begin_exit(folder,44,flags=0)
+    monkeypatch.setattr(iso.time,'sleep',lambda s:(folder/'cmdline').write_bytes(b'/usr/bin/other\0'))
+    snapshot=iso.inspect_listeners((identity,),proc,allow_exited=True)
+    assert not snapshot.complete and any('identity changed' in e for e in snapshot.errors)
