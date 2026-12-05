@@ -317,3 +317,29 @@ def test_owned_process_still_running_after_a_monitor_sample_stays_owned(tmp_path
     monkeypatch.setattr(iso.Path,'iterdir',lambda self:iter(()))  # no fds
     owner.monitor_host()
     assert stopped==[]
+
+
+# Orin P4A shakedown 5: a SIGKILLed task in D state dies only when its I/O completes.
+def _stuck_owner(tmp_path,setup,monkeypatch,survivors):
+    paths,cfg,_=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);owner.config['cleanup_seconds']=0.05
+    identity=iso.ProcessIdentity(55,100,1,'dora',('dora','run'));owner.owned[55]=identity;alive={55:identity};calls=[]
+    monkeypatch.setattr(iso,'read_identity',lambda pid:alive.get(pid))
+    monkeypatch.setattr(iso,'signal_owned',lambda identity,sig:calls.append(sig))
+    monkeypatch.setattr(iso,'threads_stopped',lambda pid:True)
+    def wait_after_kill(identities,proc_root=None):
+        calls.append(('wait_after_kill',[p.pid for p in identities]))
+        if not survivors:alive.clear()
+        return [p for p in identities if p.pid in alive]
+    monkeypatch.setattr(iso,'wait_after_kill',wait_after_kill)
+    return owner,calls
+
+
+def test_teardown_waits_for_an_uninterruptible_task_after_sigkill(tmp_path,setup,monkeypatch):
+    owner,calls=_stuck_owner(tmp_path,setup,monkeypatch,survivors=False)
+    assert owner.terminate() and owner.cleanup_complete
+    assert calls[-2:]==[signal.SIGKILL,('wait_after_kill',[55])]
+
+
+def test_teardown_still_fails_if_the_task_outlives_the_kill_wait(tmp_path,setup,monkeypatch):
+    owner,calls=_stuck_owner(tmp_path,setup,monkeypatch,survivors=True)
+    assert owner.terminate() is False and owner.cleanup_complete is False

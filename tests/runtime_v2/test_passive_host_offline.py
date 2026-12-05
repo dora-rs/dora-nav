@@ -234,3 +234,42 @@ def test_owned_process_that_execs_a_new_program_is_a_changed_identity(proc,monke
     monkeypatch.setattr(iso.time,'sleep',lambda s:(folder/'cmdline').write_bytes(b'/usr/bin/other\0'))
     snapshot=iso.inspect_listeners((identity,),proc,allow_exited=True)
     assert not snapshot.complete and any('identity changed' in e for e in snapshot.errors)
+
+
+# Orin P4A shakedown 5: an NVMe I/O lost its completion interrupt and hung for the 30 s
+# nvme io_timeout. A SIGKILLed gateway in that I/O stayed in D state ~20 s, so cleanup was
+# unproven and the runner stopped. User decision: after SIGKILL, wait up to 35 s, but only
+# while an owned task is in uninterruptible sleep (D). Cleanup must still be proven.
+def set_state(folder,state):
+    stat=(folder/'stat').read_text();head,tail=stat.split(') ',1)
+    (folder/'stat').write_text(head+') '+state+tail[1:])
+
+
+def test_kill_wait_holds_only_while_the_task_is_uninterruptible(proc,monkeypatch):
+    folder=process(proc,61);identity=iso.read_identity(61,proc);set_state(folder,'D');polls=[]
+    def sleep(seconds):
+        polls.append(seconds)
+        if len(polls)==3:set_state(folder,'Z')
+    monkeypatch.setattr(iso.time,'sleep',sleep)
+    assert iso.wait_after_kill([identity],proc)==[] and len(polls)==3
+
+
+def test_kill_wait_does_not_hold_a_task_outside_d(proc,monkeypatch):
+    folder=process(proc,62);identity=iso.read_identity(62,proc)
+    monkeypatch.setattr(iso.time,'sleep',lambda s:pytest.fail('waited for a task not in D'))
+    assert iso.wait_after_kill([identity],proc)==[identity]
+
+
+def test_kill_wait_is_bounded(proc,monkeypatch):
+    folder=process(proc,63);identity=iso.read_identity(63,proc);set_state(folder,'D')
+    clock=[0.0]
+    def sleep(seconds):clock[0]+=1.0
+    monkeypatch.setattr(iso.time,'sleep',sleep);monkeypatch.setattr(iso.time,'monotonic',lambda:clock[0])
+    assert iso.KILL_D_STATE_WAIT_S==35
+    assert iso.wait_after_kill([identity],proc)==[identity] and clock[0]==35.0
+
+
+def test_kill_wait_treats_a_reused_pid_as_gone(proc,monkeypatch):
+    folder=process(proc,64,start=99);set_state(folder,'D')
+    monkeypatch.setattr(iso.time,'sleep',lambda s:pytest.fail('waited for a reused PID'))
+    assert iso.wait_after_kill([iso.ProcessIdentity(64,17,1,'/usr/bin/worker',('/usr/bin/worker',),1)],proc)==[]

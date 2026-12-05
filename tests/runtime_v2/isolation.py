@@ -112,6 +112,33 @@ def _settle_empty_cmdline(folder,start_ticks):
     raise ValueError('live process cmdline unavailable')
 
 
+# A SIGKILLed task in uninterruptible sleep (D) dies only when its I/O completes. On this
+# Orin an NVMe I/O that lost its completion interrupt hung for the 30 s nvme io_timeout
+# (shakedown 5). User decision 2026-12-04: after SIGKILL, wait up to 35 s, but only while
+# an owned task is in D. Anything still present afterwards fails cleanup as before.
+KILL_D_STATE_WAIT_S=35
+
+
+def task_state(identity,proc_root=Path('/proc')):
+    """The same task's state letter, or None once it is gone, a zombie or a reused PID."""
+    try:stat=(Path(proc_root)/str(identity.pid)/'stat').read_text()
+    except (FileNotFoundError,ProcessLookupError):return None
+    fields=stat[stat.rindex(')')+2:].split()
+    if int(fields[19])!=identity.start_ticks or fields[0] in ('Z','X'):return None
+    return fields[0]
+
+
+def wait_after_kill(identities,proc_root=Path('/proc')):
+    """After SIGKILL: wait while a remaining task is in D, up to KILL_D_STATE_WAIT_S.
+    Returns the tasks still present."""
+    until=time.monotonic()+KILL_D_STATE_WAIT_S
+    while True:
+        states=[(p,task_state(p,proc_root)) for p in identities]
+        alive=[p for p,state in states if state is not None]
+        if not any(state=='D' for _,state in states) or time.monotonic()>=until:return alive
+        time.sleep(.05)
+
+
 def read_public_identity(pid,proc_root=Path('/proc')):
     """Global discovery needs stat/cmdline, never another user's exe or fd."""
     folder=Path(proc_root)/str(pid)
@@ -392,6 +419,7 @@ class OwnedRun:
             try:signal_owned(p,signal.SIGKILL)
             except ProcessLookupError:pass
             except (OSError,PreconditionFailed):unknown=True
+        if live:live=wait_after_kill(live)
         if self.child is not None and hasattr(self.child,"wait"):
             try:self.child.wait(timeout=.1)
             except subprocess.TimeoutExpired:unknown=True

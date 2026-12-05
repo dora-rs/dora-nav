@@ -110,3 +110,28 @@ def test_sidecar_alive_at_close_is_terminated_and_waited(monkeypatch):
     signals=[];monkeypatch.setattr(iso,'signal_owned',lambda identity,sig:signals.append(sig))
     child=_Child([None]);_sidecar(child).close()
     assert signals==[signal.SIGTERM] and child.waited==[1]
+
+
+class _StuckChild(_Child):
+    def __init__(self,stuck_waits):super().__init__([None]);self.stuck=stuck_waits
+    def wait(self,timeout):
+        import subprocess
+        self.waited.append(timeout)
+        if len(self.waited)<=self.stuck:raise subprocess.TimeoutExpired('sidecar',timeout)
+        return 0
+
+
+def test_sidecar_killed_in_d_state_is_awaited_before_reaping(monkeypatch):
+    import signal
+    signals=[];waits=[]
+    monkeypatch.setattr(iso,'signal_owned',lambda identity,sig:signals.append(sig))
+    monkeypatch.setattr(iso,'wait_after_kill',lambda identities:waits.append([p.pid for p in identities]) or [])
+    child=_StuckChild(2);_sidecar(child).close()
+    assert signals==[signal.SIGTERM,signal.SIGKILL] and waits==[[7]] and child.waited==[1,1,1]
+
+
+def test_sidecar_that_outlives_the_kill_wait_still_fails(monkeypatch):
+    import subprocess
+    monkeypatch.setattr(iso,'signal_owned',lambda identity,sig:None)
+    monkeypatch.setattr(iso,'wait_after_kill',lambda identities:list(identities))
+    with pytest.raises(subprocess.TimeoutExpired):_sidecar(_StuckChild(3)).close()

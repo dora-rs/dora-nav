@@ -100,7 +100,10 @@ class Sidecar:
             else:
                 try:self.process.wait(timeout=1)
                 except subprocess.TimeoutExpired:
-                    iso.signal_owned(self.identity,__import__('signal').SIGKILL);self.process.wait(timeout=1)
+                    iso.signal_owned(self.identity,__import__('signal').SIGKILL)
+                    try:self.process.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        iso.wait_after_kill([self.identity]);self.process.wait(timeout=1)
         self.selector.close();self.process.stdin.close();self.process.stdout.close()
 
 
