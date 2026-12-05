@@ -127,7 +127,10 @@ def test_routes_match_site_poses():
 def test_routes_qualify_on_real_map(graph):
     report=qualify_routes(graph)
     assert report['scan']=='occupancy_grid' and report['heading_pulse'] is True
+    assert report['sdk_goal'] is True   # the controller holds an SDK execution: arrival is checked against the goal
     assert all(r['succeeded'] for r in report['routes'].values()),report
+    for name,r in report['routes'].items():   # runtime arrival rule (Nav 60de90cd): within tolerance of the request
+        goal=FIX['routes'][name];assert math.hypot(r['final_pose'][0]-goal[0],r['final_pose'][1]-goal[1])<=.1,(name,r)
     assert 'cusp' in report['routes']['cusp']['replans'] and report['routes']['cusp']['direction_changes']>=1
     assert 'final_heading' in report['routes']['final_heading']['replans'] and report['routes']['final_heading']['perturbed']
     rev=report['routes']['reverse'];start=FIX['start']

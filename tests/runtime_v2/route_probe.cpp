@@ -38,7 +38,14 @@ Json qualify(const Json& request){
   // The pulse may carry its own trigger distance: it needs time to build a yaw error before arrival.
   const double perturb_within=pulse?f.at("plant").at("heading_pulse").value("within_m",f.at("controller").at("perturb_at_xy").get<double>()):.10;
   auto pulse_yaw=[&](double tau){tau=std::min(std::max(tau,0.),pulse_T);return pulse_delta/pulse_T*(tau-pulse_T/(2*M_PI)*std::sin(2*M_PI*tau/pulse_T));};
-  Json report={{"minimum_turning_radius",pc.minimum_turning_radius},{"routes",Json::object()},{"scan",grid_scan?"occupancy_grid":"box"},{"heading_pulse",pulse}};
+  // sdk_goal (P4B): the controller holds an SDK execution, so arrival is also checked against the requested goal
+  // (Nav 60de90cd), as at runtime; P4A fixtures leave it out and keep the unscoped goal.
+  const bool sdk_goal=f.contains("route_probe")&&f.at("route_probe").value("sdk_goal",false);
+  const Json sdk_execution={{"robot_id","probe"},{"resource","base"},{"task_id","probe-task"},{"backend_goal_id","qualification"},
+    {"backend_instance","probe"},{"control_epoch","1"},{"boot_id","probe-boot"},{"hard_deadline_ns","1"},
+    {"limits",{{"linear_speed_m_s",f.at("controller").at("linear_speed_m_s")},{"angular_speed_rad_s",f.at("geometry").at("max_angular")}}}};
+  const Json execution=sdk_goal?sdk_execution:Json::object();
+  Json report={{"minimum_turning_radius",pc.minimum_turning_radius},{"routes",Json::object()},{"scan",grid_scan?"occupancy_grid":"box"},{"heading_pulse",pulse},{"sdk_goal",sdk_goal}};
   for(auto route=f.at("routes").begin();route!=f.at("routes").end();++route){
     const auto name=route.key();const auto goal=route.value();Pose2D robot{f.at("start")[0],f.at("start")[1],f.at("start")[2]},target{goal[0],goal[1],goal[2]};
     auto params=cc;params.yaw_goal_tolerance=name=="final_heading"?.02:.20;
@@ -47,7 +54,7 @@ Json qualify(const Json& request){
     hybrid_astar::HybridCore core(planner,pc.replan_period_s,pc.resend_period_s);
     Json row={{"succeeded",false},{"reason","budget_expired"},{"direction_changes",0},{"replans",Json::array()},{"perturbed",false},{"min_v",0.},{"max_v",0.}};
     double pulse_at=-1;
-    core.onPose(0,robot);core.onGoal(0,"qualification",target.x,target.y,target.yaw);controller.setGoal(0,"qualification",target.x,target.y,target.yaw);
+    core.onPose(0,robot);core.onGoal(0,"qualification",target.x,target.y,target.yaw);if(!controller.setGoal(0,"qualification",target.x,target.y,target.yaw,execution))throw std::runtime_error("goal not admitted");
     bool first_path=true,done=false;double measured=0;const double dt=.02;
     for(int step=0;step<9000&&!done;++step){double t=step*dt;
       if(name=="final_heading"&&!row["perturbed"].get<bool>()&&std::hypot(robot.x-target.x,robot.y-target.y)<=perturb_within){
@@ -59,7 +66,7 @@ Json qualify(const Json& request){
         auto msg=Json::parse(*wire);std::vector<std::array<double,2>> points;std::vector<int> dirs;
         for(const auto& p:msg.at("poses")){points.push_back({p.at("x"),p.at("y")});dirs.push_back(p.at("dir"));}
         if(first_path){for(size_t i=1;i<dirs.size();++i)if(dirs[i]!=dirs[i-1])row["direction_changes"]=row["direction_changes"].get<int>()+1;first_path=false;}
-        controller.setPath(t,"qualification",points,msg.at("error"),msg.value("reason",std::string()),dirs,msg.value("replan_seq",-1));
+        controller.setPath(t,"qualification",points,msg.at("error"),msg.value("reason",std::string()),dirs,msg.value("replan_seq",-1),execution);
       }
       if(step%5==0)controller.onScan(t,grid_scan?grid_rays(grid,robot,t):rays(robot,t));
       auto out=controller.update(t,robot,measured,t);row["last_why"]=out.why;

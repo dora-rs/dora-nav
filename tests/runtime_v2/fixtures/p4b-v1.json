@@ -275,6 +275,7 @@
   ]
  },
  "route_probe": {
-  "scan": "occupancy_grid"
+  "scan": "occupancy_grid",
+  "sdk_goal": true
  }
 }
