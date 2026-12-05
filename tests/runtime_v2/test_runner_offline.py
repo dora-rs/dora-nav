@@ -314,3 +314,11 @@ def test_localization_samples_carry_dependency_coverage():
     trust=dict(status=0,basis=dict(valid=True,dependencies=[dep('odom.scan',100,200,30),dep('odom.imu',150,210,10),dep('cloud.scan',90,190,40)]))
     e=trace_value('source_receive','navcmd','trust',json.dumps(trust).encode(),1000)
     assert list(normalized_event(e,{}))==[dict(kind='trust_sample',at_ns=1000,valid=True,oldest_last_ns=185,gaps=dict(scan=40,imu=10))]
+
+
+def test_trace_value_records_the_basis_reason():
+    # P4B shakedown 1: invalid estimator bases were traced without their reason.
+    from .source_double import trace_value
+    wire=json.dumps(dict(frame='map',basis=dict(source_id='hdl',seq='4',valid=False,reason='uncorrected_or_incomplete'))).encode()
+    e=trace_value('source_receive','navcmd','map_pose',wire,5)
+    assert e['valid'] is False and e['reason']=='uncorrected_or_incomplete'

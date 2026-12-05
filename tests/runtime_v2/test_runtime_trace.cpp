@@ -60,4 +60,9 @@ TEST(RuntimeTrace,SendRecordsTheSourceIdentityOfThePublishedMessage){
   std::ifstream in(path);std::string line;ASSERT_TRUE(std::getline(in,line));auto e=json::parse(line);
   EXPECT_EQ(e["kind"],"source_send");EXPECT_EQ(e["port"],"status");EXPECT_EQ(e["node"],"loc_trust");EXPECT_EQ(e["at_ns"],42);
   EXPECT_EQ(e["source_id"],"loc_trust");EXPECT_EQ(e["source_instance"],"i");EXPECT_EQ(e["generation"],"1");EXPECT_EQ(e["seq"],"7");
+  // P4B shakedown 1: an invalid basis is traced with its own reason (the sink is process-static, so this test owns it).
+  json invalid={{"frame","odom"},{"basis",{{"source_id","super_lio"},{"seq","3"},{"valid",false},{"reason","unproven_filter_boundary"}}}};
+  dora_nav::runtime_test::trace_receive("odom",invalid.dump(),43);
+  ASSERT_TRUE(std::getline(in,line));e=json::parse(line);
+  EXPECT_EQ(e["valid"],false);EXPECT_EQ(e["reason"],"unproven_filter_boundary");EXPECT_FALSE(e.contains("message_reason"));
   EXPECT_FALSE(std::getline(in,line));std::filesystem::remove(path);unsetenv("NAV_TEST_TRACE_PATH");unsetenv("NAV_TEST_NODE_ID");}

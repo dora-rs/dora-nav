@@ -39,7 +39,7 @@ inline void trace_wire(const char* kind,const std::string& port,std::string_view
       if(n>65536||n>wire.size()-12)throw std::invalid_argument("trace cloud");text=wire.substr(12,n);
     }
     if(!text.empty()&&text.size()<=65536){auto j=nlohmann::json::parse(text);const auto& b=j.contains("basis")?j.at("basis"):j;
-      for(auto k:{"source_id","source_instance","generation","seq","source_timestamp","valid","reset_ref"})if(b.contains(k))out[k]=b.at(k);
+      for(auto k:{"source_id","source_instance","generation","seq","source_timestamp","valid","reason","reset_ref"})if(b.contains(k))out[k]=b.at(k);
       if(port=="path")out["message_wire"]=std::string(wire);
       for(auto k:{"kind","goal_id","state","execution","fence_seq","cmd_seq","reason","graph_id","manifest_sha256","roster_sha256"})if(j.contains(k))out[std::string("message_")+k]=j.at(k);
     }
