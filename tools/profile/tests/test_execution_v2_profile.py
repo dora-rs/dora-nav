@@ -140,3 +140,41 @@ def test_centre_steering_over_the_driver_inner_cap_is_refused(robot_centre,drive
     p['driver']['authority']['max_steering_angle']=driver_centre
     with pytest.raises(ProfileError,match='inner'):
         render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+# P4B (design §19.3): source-mode HDL proves its scan offset only when scan_matching.time_offset is 0
+# (hdl_localization_dora_node: offset_proven = scan_time_offset_ == 0.0), so the /2 derive patches it.
+def base_render_files():
+    import os
+    from profile_lib.render_configs import render_configs
+    from profile_lib.schema import load_robot,load_site
+    repo=str(ROOT)
+    rig=load_robot(os.path.join(repo,'robots','sensor_rig_helios_wit','robot.yaml'))
+    site=load_site(os.path.join(repo,'sites','garage_20261121','site.yaml'))
+    return render_configs(rig,site,{},repo)
+
+
+def test_source_mode_hdl_time_offset_is_zero():
+    from profile_lib.execution_v2 import apply_overlay_files
+    base=base_render_files()
+    files=apply_overlay_files(base,render()['module_configs'])
+    sm=files['hdl.json']['scan_matching']
+    assert sm['time_offset']==0.0
+    assert sm['input_format']==base['hdl.json']['scan_matching']['input_format']
+    assert {k:v for k,v in sm.items() if k!='time_offset'}=={k:v for k,v in base['hdl.json']['scan_matching'].items() if k!='time_offset'}
+
+
+def test_module_patches_are_not_whole_overlay_files():
+    # graph.py (P4A) writes every overlay file it does not already have; a partial hdl.json must not reach it
+    assert 'hdl.json' not in render()['files']
+
+
+def test_legacy_hdl_render_keeps_time_offset():
+    assert base_render_files()['hdl.json']['scan_matching']['time_offset']==0.05
+
+
+def test_apply_overlay_files_deep_merges_without_mutation():
+    from profile_lib.execution_v2 import apply_overlay_files
+    base={'a.json':{'x':{'k':1,'m':2}}}
+    out=apply_overlay_files(base,{'a.json':{'x':{'k':3}},'b.json':{'y':1}})
+    assert out=={'a.json':{'x':{'k':3,'m':2}},'b.json':{'y':1}} and base['a.json']['x']['k']==1

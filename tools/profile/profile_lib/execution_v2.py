@@ -36,6 +36,16 @@ def declaration(value,*,chassis=False):
             if not isinstance(kind,str) or '/' not in kind:fail('execution type')
     return value
 
+def apply_overlay_files(base,overlay_files):
+    """base files ({name: dict}) with each overlay file deep-merged in; new dicts, inputs unchanged."""
+    def merge(a,b):
+        out=copy.deepcopy(a)
+        for k,v in b.items():out[k]=merge(out[k],v) if isinstance(v,dict) and isinstance(out.get(k),dict) else copy.deepcopy(v)
+        return out
+    out={k:copy.deepcopy(v) for k,v in base.items()}
+    for name,value in overlay_files.items():out[name]=merge(out.get(name,{}),value)
+    return out
+
 def render(profile,*,robot,drivers,modules):
     try:return _render(copy.deepcopy(profile),robot,drivers,modules)
     except (KeyError,TypeError,ValueError,OverflowError) as error:raise ProfileError('execution /2 configuration: '+str(error)) from error
@@ -167,4 +177,9 @@ def _render(p,robot,drivers,modules):
     for name,cfg in configs.items():
         files['source.'+name+'.json']=cfg
         files['binding.'+name+'.json']=dict(manifest=manifest,node_id=name)
-    return dict(files=files,protocol='nav-exec/2',bindings=binding,tick_ns=tick,cmd_gate=dict(execution=gate),navcmd=nav,driver=dict(execution=driver),gateway=gateway,goal_resume=p['goal_resume'],source_templates=configs,manifest=manifest,manifest_sha256=digest(manifest))
+    # Patches deep-merged over render_configs' module files (apply_overlay_files), not whole files: source-mode HDL
+    # marks a pose's scan offset proven only when scan_matching.time_offset is 0 (hdl_localization_dora_node
+    # offset_proven), so a non-zero default would make every source-mode pose invalid. Cost: HDL's yaw lags by about
+    # yaw_rate x 50 ms (under 0.4 deg on a Hunter), the bound the P2 source contract accepts. Legacy render unchanged.
+    module_configs={'hdl.json':{'scan_matching':{'time_offset':0.0}}}
+    return dict(files=files,module_configs=module_configs,protocol='nav-exec/2',bindings=binding,tick_ns=tick,cmd_gate=dict(execution=gate),navcmd=nav,driver=dict(execution=driver),gateway=gateway,goal_resume=p['goal_resume'],source_templates=configs,manifest=manifest,manifest_sha256=digest(manifest))
