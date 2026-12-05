@@ -235,8 +235,8 @@
   "yaw_deg": 5.0
  },
  "reloc_offset": {
-  "xy_m": 0.6,
-  "yaw_deg": 25.0
+  "xy_m": 1.0,
+  "yaw_deg": 90.0
  },
  "overflow": {
   "consumer_pause_ns": 800000000,

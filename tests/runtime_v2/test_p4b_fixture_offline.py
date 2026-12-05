@@ -24,7 +24,7 @@ def test_p4b_identity_and_simulation_constants():
     b=load_fixture('p4b-v1')
     assert (b['schema'],b['revision'],b['simulated'],b['runtime_window_approved'])==('test.p4b.fixture/v1','p4b-v1',True,False)
     assert b['noise']['gyro_rad_s']<=0.001
-    assert b['pose_gross']=={'xy_m':0.20,'yaw_deg':5.0} and b['reloc_offset']=={'xy_m':0.6,'yaw_deg':25.0}
+    assert b['pose_gross']=={'xy_m':0.20,'yaw_deg':5.0} and b['reloc_offset']=={'xy_m':1.0,'yaw_deg':90.0}
     assert b['map']['sha256']['pcd']=='c4d077b72f1991fd1b370e6e6f29e496ade5d8e3ead8dbafa563baa7dd3d6a0e'
     assert b['map']['sha256']['pgm']=='5b835f6e174d98dc8b55e17f18a026a16043c0ccdbfce56ed07ccb0ff219f876'
     assert b['map']['sha256']['yaml']=='e2bfcd4cdfc505a7a6554865efadd9579bbf17c63f5d886f4aec30ee46e1df90'

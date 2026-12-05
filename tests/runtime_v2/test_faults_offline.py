@@ -90,3 +90,24 @@ def test_estimator_identities_and_recovery_set():
     assert faults.SILENT_TRIGGERS=={'lidar_silent':'lidar-silent.trigger','imu_silent':'imu-silent.trigger'}
     from .cases import PAUSED_INPUTS
     assert PAUSED_INPUTS['pause_super_lio']=='super_lio' and PAUSED_INPUTS['pause_hdl']=='hdl'
+
+
+def test_recover_localization_opens_a_new_session_after_rearm(monkeypatch):
+    # P4B shakedown 3: rearm advances the control epoch and clears the owner, so the old session's claim no longer
+    # authorizes a submit (NO_CONTROL); like every P4A rearm path, recovery must open (claim) a new session first.
+    calls=[]
+    class Case:
+        prepared=type('P',(),{'config':dict(budgets_ns=dict(startup=20_000_000_000,task=180_000_000_000),routes=dict(straight=[0.91,0.26,0.05]))})()
+        deadline=float('inf')
+        def observe(self,kind,**kw):calls.append(kind)
+        def rearm(self):calls.append('rearm');return 3
+        def motion(self,goal):return dict(goal=goal)
+        def value(self,reply):return reply
+        def native(self,op,**kw):
+            calls.append(op)
+            if op=='submit':return dict(submission=dict(kind='accepted',value=dict(task_id='new')))
+            if op=='wait_task':return dict(phase='succeeded')
+            return {}
+    monkeypatch.setattr(faults,'localization_valid_since',lambda case,since,timeout:dict(at_ns=5))
+    faults.recover_localization(Case(),'old',1)
+    assert calls.index('rearm')<calls.index('open')<calls.index('submit')

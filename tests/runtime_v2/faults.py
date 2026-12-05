@@ -103,12 +103,13 @@ def localization_valid_since(case,since,timeout):
 
 def recover_localization(case,task,since):
     """Same-graph recovery (design §19.7): the gate (for imu_silent also the driver) stays disarmed. Wait for valid
-    localization after the fault, the interrupted task's post-fence stop, rearm explicitly, then a new straight task
-    must arrive."""
+    localization after the fault, the interrupted task's post-fence stop, rearm explicitly, open a new session (the
+    rearm advanced the epoch), then a new straight task must arrive."""
     f=case.prepared.config
     valid=localization_valid_since(case,since,f['budgets_ns']['startup']/1e9);case.observe('localization_recovered',at_ns=int(valid['at_ns']))
     case.value(case.native('stopped',task_id=task,timeout_s=10,_ipc_timeout=11))
     case.rearm();case.observe('recovery_rearm',at_ns=time.monotonic_ns())
+    case.value(case.native('open'))  # rearm cleared the owner and advanced the epoch: claim a new session
     new=case.value(case.native('submit',motion=case.motion(f['routes']['straight'])))
     if new['submission']['kind']!='accepted':raise RuntimeError('recovery task not accepted')
     new_id=new['submission']['value']['task_id']
