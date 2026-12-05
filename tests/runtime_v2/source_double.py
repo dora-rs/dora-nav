@@ -162,7 +162,17 @@ def trace_value(kind,node,port,wire,at):
             if k in b:event[k]=b[k]
         if port in ('source_control','source_reply'):event['binding']=value
         if port in ('execution_control','execution_reply','goal_status','initialpose','replan','gate','localization_reset_request'):event['payload']=value
-    except (KeyError,ValueError,TypeError,UnicodeDecodeError):event['metadata_unparsed']=True
+    except (KeyError,ValueError,TypeError,UnicodeDecodeError):event['metadata_unparsed']=True;return event
+    # P4B pose checks (design §19.7): the fused pose with its own (odom) time, loc_trust's status, plant truth. Only
+    # these few numbers are kept, not the payload.
+    try:
+        if port=='pose' and 'pose' in value:
+            p=value['pose']['position'];q=value['pose']['orientation']
+            yaw=math.atan2(2*(q['w']*q['z']+q['x']*q['y']),1-2*(q['y']**2+q['z']**2))
+            event['pose']=dict(x=float(p['x']),y=float(p['y']),yaw=yaw,timestamp=float(value['header']['timestamp']))
+        elif port=='trust' and 'status' in value:event['trust_status']=value['status']
+        elif port=='plant_truth' and 'pose' in value:event['truth']={k:float(value['pose'][k]) for k in ('x','y','yaw')}
+    except (KeyError,ValueError,TypeError):event['sample_unparsed']=True
     return event
 
 

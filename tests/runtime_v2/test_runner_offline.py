@@ -192,3 +192,54 @@ def test_teardown_terminates_a_process_whose_leader_thread_exited_first(tmp_path
         assert child.wait(timeout=2)==-signal.SIGTERM  # the whole group was terminated
     finally:
         if child.poll() is None:child.kill();child.wait()
+
+
+# ---- P4B startup waits and localization evidence (design §19.6/§19.7) ----
+def test_p4b_startup_waits_for_odom_then_hdl_then_trust():
+    from .run import localization_ready
+    odom=dict(kind='receive',node='pose_fuser',port='odom',valid=True,at_ns=10)
+    hdl=dict(kind='receive',node='pose_fuser',port='map_pose',valid=True,at_ns=20)
+    trust=dict(kind='source_receive',node='navcmd',port='trust',valid=True,trust_status=0,at_ns=30)
+    assert localization_ready([odom,hdl,trust])==dict(odom_valid_ns=10,hdl_corrected_ns=20,trust_valid_ns=30)
+    assert localization_ready([hdl,trust]) is None and localization_ready([odom,hdl]) is None
+    assert localization_ready([odom,hdl,dict(trust,trust_status=1)]) is None                       # status 0 only
+    assert localization_ready([odom,dict(trust,at_ns=15),hdl]) is None                               # trust must follow HDL
+    assert localization_ready([dict(trust,at_ns=15),hdl,odom,trust])==dict(odom_valid_ns=10,hdl_corrected_ns=20,trust_valid_ns=30)
+    assert localization_ready([odom,dict(hdl,valid=False),trust]) is None
+    assert localization_ready([odom,hdl,trust],since=15) is None
+
+
+def test_localization_samples_are_normalized():
+    from .evidence import normalized_event
+    from .source_double import trace_value
+    import math
+    pose=dict(header=dict(frame_id='map',timestamp=9e-7),pose=dict(position=dict(x=1.,y=2.,z=0.),orientation=dict(x=0.,y=0.,z=math.sin(.25),w=math.cos(.25))),
+              basis=dict(source_id='pose_fuser',seq='4',valid=True,source_timestamp=dict(value_ns='900',uncertainty_ns='0',clock_domain='boot')))
+    e=trace_value('source_receive','navcmd','pose',json.dumps(pose).encode(),1000)
+    [s]=list(normalized_event(e,{}));assert s['kind']=='pose_sample' and (s['x'],s['y'],s['stamp_ns'],s['at_ns'])==(1.,2.,900,1000) and s['yaw']==pytest.approx(.5)
+    e=trace_value('source_receive','navcmd','trust',json.dumps(dict(status=0,basis=dict(valid=True))).encode(),1001)
+    assert list(normalized_event(e,{}))==[dict(kind='trust_sample',at_ns=1001,valid=True)]
+    invalid=dict(frame='map',basis=dict(valid=False))                                                  # no pose: no sample
+    assert list(normalized_event(trace_value('source_receive','navcmd','pose',json.dumps(invalid).encode(),1),{}))==[]
+    e=trace_value('source_receive','navcmd','trust',json.dumps(dict(status=2,basis=dict(valid=True))).encode(),1002)
+    assert list(normalized_event(e,{}))==[dict(kind='trust_sample',at_ns=1002,valid=False)]
+    truth=dict(schema='test.plant_truth/v1',seq='1',valid=True,source_timestamp=dict(value_ns='800',uncertainty_ns='0',clock_domain='boot'),pose=dict(x=3.,y=4.,yaw=.1))
+    e=trace_value('source_receive','imu','plant_truth',json.dumps(truth).encode(),1003)
+    assert list(normalized_event(e,{}))==[dict(kind='truth_sample',stamp_ns=800,x=3.,y=4.,yaw=.1,valid=True)]
+    assert list(normalized_event(dict(e,node='rslidar'),{}))==[]                                    # one truth stream only
+    request=dict(request_ref=dict(source_id='loc_refine',source_instance='l',seq='1'),base_reset_ref=dict(source_id='navcmd',source_instance='n',seq='1'),header={})
+    e=trace_value('source_receive','navcmd','localization_reset_request',json.dumps(request).encode(),1004)
+    assert list(normalized_event(e,{}))==[dict(kind='reset_request',at_ns=1004,request_ref=request['request_ref'],base_reset_ref=request['base_reset_ref'])]
+    sent=dict(header={},reset_ref=dict(source_id='navcmd',source_instance='n',seq='2'))
+    e=trace_value('source_send','navcmd','initialpose',json.dumps(sent).encode(),1005)
+    assert list(normalized_event(e,{}))==[dict(kind='reset_sequenced',at_ns=1005,reset_ref=sent['reset_ref'])]
+
+
+def test_finish_evaluates_with_the_graph_profile(tmp_path,monkeypatch):
+    from . import cases
+    seen=[]
+    monkeypatch.setattr(cases,'evaluate_case',lambda trace,fixture,fault,**kw:seen.append((fault,kw)) or dict(passed=True,errors=[]))
+    (tmp_path/'graph').mkdir()
+    writer=ArtifactWriter(tmp_path/'evidence');owner=SimpleNamespace(terminate=lambda:True)
+    RuntimeCase.finish(owner,writer,CaseResult('pause_hdl',True,False,[]),evidence_root=tmp_path/'graph',fixture={},expected_fault='pause_hdl',profile='p4b')
+    assert seen==[('pause_hdl',dict(route=None,profile='p4b'))]

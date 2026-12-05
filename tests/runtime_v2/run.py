@@ -111,10 +111,25 @@ class Sidecar:
         self.selector.close();self.process.stdin.close();self.process.stdout.close()
 
 
+def profile_of(prepared):return prepared.manifest.get('profile','p4a')
+
+
+def localization_ready(events,since=0):
+    """P4B startup (design §19.6): the first valid super_lio odom and the first valid HDL pose at pose_fuser (HDL's
+    basis is valid only when CORRECTED), then a valid loc_trust status (0) at navcmd no earlier than both. The
+    receive times; None until all three are seen."""
+    def first(match,after=since):return min((int(e['at_ns']) for e in events if int(e.get('at_ns',-1))>=after and match(e)),default=None)
+    odom=first(lambda e:e.get('kind')=='receive' and e.get('node')=='pose_fuser' and e.get('port')=='odom' and e.get('valid') is True)
+    hdl=first(lambda e:e.get('kind')=='receive' and e.get('node')=='pose_fuser' and e.get('port')=='map_pose' and e.get('valid') is True)
+    if odom is None or hdl is None:return None
+    trust=first(lambda e:e.get('kind')=='source_receive' and e.get('node')=='navcmd' and e.get('port')=='trust' and e.get('valid') is True and e.get('trust_status')==0,max(odom,hdl))
+    return None if trust is None else dict(odom_valid_ns=odom,hdl_corrected_ns=hdl,trust_valid_ns=trust)
+
+
 class RuntimeCase:
     def __init__(self):self.sidecars=[];self.writer=None;self.deadline=None
     @staticmethod
-    def finish(owner,writer,result,*,evidence_root=None,fixture=None,expected_fault=None):
+    def finish(owner,writer,result,*,evidence_root=None,fixture=None,expected_fault=None,profile='p4a'):
         try:result.cleanup_complete=owner.terminate()
         except Exception as error:result.cleanup_complete=False;result.errors.append('cleanup '+type(error).__name__)
         if not result.cleanup_complete:result.errors.append('cleanup incomplete');result.passed=False
@@ -122,7 +137,7 @@ class RuntimeCase:
         if evidence_root is not None:
             from .evidence import collect_evidence
             from .cases import evaluate_case
-            report=evaluate_case(collect_evidence(evidence_root,fixture),fixture,expected_fault,route=result.name if expected_fault is None else None)
+            report=evaluate_case(collect_evidence(evidence_root,fixture),fixture,expected_fault,route=result.name if expected_fault is None else None,profile=profile)
             result.passed=result.passed and report['passed'];result.errors.extend(report['errors'])
             writer.record(dict(kind='evaluation',report=report))
         writer.finalize(asdict(result));return result
@@ -185,7 +200,7 @@ class RuntimeCase:
         status=self.gateway.receive(10)
         if status.get('kind')!='gateway_ready':raise RuntimeError('gateway bootstrap')
         self.observe('gateway_ready',status=status,pid=self.gateway.identity.pid)
-        self.client=Sidecar(self.owner,label+'-client',root/'client_cases.py',dict(verified=True,url=status['url'],token=self.gateway_config['client_token'],robot_id='p4a-hunter',definition_version=self.prepared.config['revision']));self.sidecars.append(self.client)
+        self.client=Sidecar(self.owner,label+'-client',root/'client_cases.py',dict(verified=True,url=status['url'],token=self.gateway_config['client_token'],robot_id=self.prepared.overlay['gateway']['robot_id'],definition_version=self.prepared.config['revision']));self.sidecars.append(self.client)
     def motion(self,goal):
         f=self.prepared.config
         return dict(frame='map',x=goal[0],y=goal[1],yaw=goal[2],mode='static_target',observation=None,limits=dict(linear_speed_m_s=f['controller']['linear_speed_m_s'],angular_speed_rad_s=f['geometry']['max_angular']),budget_ns=f['budgets_ns']['task'],valid_until=None)
@@ -229,7 +244,9 @@ class RuntimeCase:
         self.observe('lifecycle_verified',route=name,task_id=task,backend_goal_id=done['backend_goal_id'],arrival=True,cancel=True,stop=True,restart_lookup=True,new_namespace_sequence=1,same_epoch_tasks=same_epoch_tasks)
     def start_graph(self,name,prepared,owner,store_path=None):
         from .graph import validate_graph
+        from .graph_p4b import validate_graph_p4b
         from .matrix import source_hashes
+        p4b=profile_of(prepared)=='p4b'
         if prepared.frozen_sources is None or source_hashes(owner.paths)!=prepared.frozen_sources:raise iso.PreconditionFailed('runtime inputs differ from batch freeze')
         self.prepared,self.owner=prepared,owner;self.token=owner.config['token']
         original_monitor=owner.monitor_host;last_load=[0.]
@@ -239,8 +256,8 @@ class RuntimeCase:
                 last_load[0]=time.monotonic();self.observe('host_load',load=snapshot.load)
             return snapshot
         owner.monitor_host=monitor
-        owner.config['expected_scope']=dict(robot_id='p4a-hunter',resource='base',boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
-        validate_graph(prepared);owner.launch(prepared.yaml,prepared.manifest['yaml_sha256']);self.started=True
+        owner.config['expected_scope']=dict(robot_id=prepared.overlay['gateway']['robot_id'],resource='base',boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+        (validate_graph_p4b if p4b else validate_graph)(prepared);owner.launch(prepared.yaml,prepared.manifest['yaml_sha256']);self.started=True
         self.observe('runtime_started',yaml_sha256=prepared.manifest['yaml_sha256'])
         challenge=self.await_challenge(prepared,owner)
         def describe():
@@ -252,6 +269,7 @@ class RuntimeCase:
         reset=self.udp('operator','initialpose',initialpose_request(description,prepared.config['start'],1))
         if 'reset_ref' not in reset:raise RuntimeError('canonical initialpose failed')
         self.observe('canonical_reset',reset_ref=reset['reset_ref'])
+        if p4b:self.observe('localization_ready',**self.wait_localization(prepared))
         snapshot=owner.monitor_host();ids=snapshot.ports.get(owner.config['ports']['execution'],())
         if len(ids)!=1:raise iso.PreconditionFailed('ambiguous owned listener')
         identity=owner.owned[ids[0]]
@@ -259,8 +277,18 @@ class RuntimeCase:
         self.gateway_config['drop_submission_reply']=name=='lost_submission_reply'
         self.spawn_gateway('gateway')
 
+    def wait_localization(self,prepared):
+        """P4B startup before the first rearm (design §19.6): super_lio odom valid, HDL CORRECTED, loc_trust valid."""
+        from .evidence import TailEvents
+        root=prepared.yaml.parent;tails=[TailEvents(root/'trace/pose_fuser/receive.jsonl'),TailEvents(root/'trace/navcmd/events.jsonl')];seen=[]
+        def ready():
+            for tail in tails:seen.extend(e for e in tail.poll() if e.get('port') in ('odom','map_pose','trust'))
+            return localization_ready(seen)
+        return self.until(prepared.config['budgets_ns']['startup']/1e9,ready)
+
     def recover_graph(self,request_id,task_id):
         from .graph import prepare_graph
+        from .graph_p4b import prepare_graph_p4b
         old=self.owner;store=self.gateway_config['store_path'];root=self.prepared.yaml.parent
         for sidecar in reversed(self.sidecars):sidecar.close()
         self.sidecars=[]
@@ -274,7 +302,7 @@ class RuntimeCase:
         from .matrix import source_hashes
         frozen=self.prepared.frozen_sources
         if frozen is None or source_hashes(old.paths)!=frozen:raise iso.PreconditionFailed('recovery inputs changed')
-        prepared=prepare_graph(root/'recovery',old.paths,dict(run_id=run_id,case='straight',ports=config['ports'],token=token))
+        prepared=(prepare_graph_p4b if profile_of(self.prepared)=='p4b' else prepare_graph)(root/'recovery',old.paths,dict(run_id=run_id,case='straight',ports=config['ports'],token=token))
         prepared.frozen_sources=frozen
         if prepared.manifest['binaries']!=self.prepared.manifest['binaries']:raise iso.PreconditionFailed('recovery binaries changed')
         owner=iso.OwnedRun(prepared.yaml.parent/'processes',old.paths,config)
@@ -288,8 +316,8 @@ class RuntimeCase:
         result=CaseResult(name);self.deadline=time.monotonic()+owner.config['graph_seconds'];self.started=False
         try:
             self.start_graph(name,prepared,owner)
-            from .cases import FAULTS
-            if name in FAULTS:
+            from .cases import faults_for
+            if name in faults_for(profile_of(prepared)):
                 from .faults import run_fault
                 run_fault(self,name)
             else:self.clean(name)
@@ -300,8 +328,9 @@ class RuntimeCase:
                 try:child.close()
                 except Exception as error:result.errors.append('sidecar cleanup '+type(error).__name__);result.passed=False
             result.dora_runtime_started=self.started
-            from .cases import FAULTS
-            return self.finish(self.owner,self.writer,result,evidence_root=prepared.yaml.parent,fixture=prepared.config,expected_fault=name if name in FAULTS else None)
+            from .cases import faults_for
+            profile=profile_of(prepared)
+            return self.finish(self.owner,self.writer,result,evidence_root=prepared.yaml.parent,fixture=prepared.config,expected_fault=name if name in faults_for(profile) else None,profile=profile)
 
 
 def run_runtime(paths,config,output,writer):

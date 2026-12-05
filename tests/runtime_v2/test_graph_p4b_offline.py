@@ -132,3 +132,9 @@ def test_routes_qualify_on_real_map(graph):
     assert 'final_heading' in report['routes']['final_heading']['replans'] and report['routes']['final_heading']['perturbed']
     rev=report['routes']['reverse'];start=FIX['start']
     assert rev['min_v']<0 and math.hypot(rev['final_pose'][0]-start[0],rev['final_pose'][1]-start[1])>=.25   # actually backs up
+
+
+def test_reloc_evaluator_uses_rendered_converge_timeout(graph):
+    from .cases import CONVERGE_TIMEOUT_NS
+    lines=[l.split(':',1)[1] for l in gen(graph,'loc_refine.yaml').read_text().splitlines() if l.strip().startswith('converge_timeout_s:')]
+    assert len(lines)==1 and round(float(lines[0])*1e9)==CONVERGE_TIMEOUT_NS

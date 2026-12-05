@@ -8,15 +8,31 @@ ROUTES=('straight','curve','reverse','cusp','final_heading')
 FAULTS=tuple(action+'_'+node for node in ('gateway','navcmd','gate','driver') for action in ('kill','pause'))+('drop_fence','drop_ack','cloud_queue_overflow','reset_with_cached_planner','old_task_after_successor','scan_silent','session_lost','lost_submission_reply')
 
 
-def matrix_cases():
-    return [dict(attempt_id=str(uuid.uuid4()),case=name,repeat=i,route=name if name in ROUTES else 'straight',fault=None if name in ROUTES else name) for name in (*ROUTES,*FAULTS) for i in range(10 if name in ROUTES else 3)]
+# P4B (design §19.7): the 16 P4A faults plus the real-localization faults, each 3 times; 50 + 48 + 21 = 119.
+ESTIMATOR_FAULTS=('kill_super_lio','kill_hdl','pause_super_lio','pause_hdl','lidar_silent','imu_silent','relocalization_reset')
+FAULTS_P4B=FAULTS+ESTIMATOR_FAULTS
+# After these the estimators recover in the same graph; the gate (and for imu_silent the driver) stays disarmed until
+# localization is valid again, the post-fence stop is proven and the SDK rearms explicitly.
+RECOVERING=('pause_super_lio','pause_hdl','lidar_silent','imu_silent','relocalization_reset')
+GATE_LATCHES=('localization_invalid','authority_expired')
+CONVERGE_TIMEOUT_NS=10_000_000_000   # loc_refine converge_timeout_s as rendered for the Hunter (10 s)
+POSE_GROSS=dict(xy_m=.20,yaw_deg=5.)
+
+
+def faults_for(profile):
+    if profile not in ('p4a','p4b'):raise ValueError('unknown matrix profile')
+    return FAULTS_P4B if profile=='p4b' else FAULTS
+
+
+def matrix_cases(profile='p4a'):
+    return [dict(attempt_id=str(uuid.uuid4()),case=name,repeat=i,route=name if name in ROUTES else 'straight',fault=None if name in ROUTES else name) for name in (*ROUTES,*faults_for(profile)) for i in range(10 if name in ROUTES else 3)]
 
 
 def batch_fingerprint(fixture,binaries):return canonical_sha(dict(fixture=fixture,binaries=binaries))
 
 
-def summarize_batch(results):
-    expected=Counter({k:10 if k in ROUTES else 3 for k in (*ROUTES,*FAULTS)})
+def summarize_batch(results,profile='p4a'):
+    expected=Counter({k:10 if k in ROUTES else 3 for k in (*ROUTES,*faults_for(profile))})
     actual=Counter(r['case'] for r in results);errors=[]
     if actual!=expected:errors.append('required matrix attempts missing or duplicated')
     for name,count in expected.items():
@@ -25,11 +41,11 @@ def summarize_batch(results):
     if len({r.get('fingerprint') for r in results})!=1 or any(not r.get('fingerprint') for r in results):errors.append('mixed or missing frozen batch fingerprint')
     for r in results:
         if not r.get('passed') or r.get('skipped') or not r.get('complete') or not r.get('cleanup_complete'):errors.append('failed/incomplete/skipped attempt '+r['attempt_id'])
-    return dict(passed=not errors,errors=errors,required_attempts=98,attempts=len(results),counts=dict(actual))
+    return dict(passed=not errors,errors=errors,required_attempts=sum(expected.values()),attempts=len(results),counts=dict(actual))
 
 
 # The trace node whose own input queue a pause fault overflows.
-PAUSED_INPUTS={'pause_navcmd':'navcmd','pause_gate':'cmd_gate','pause_driver':'chassis'}
+PAUSED_INPUTS={'pause_navcmd':'navcmd','pause_gate':'cmd_gate','pause_driver':'chassis','pause_super_lio':'super_lio','pause_hdl':'hdl'}
 
 
 def in_flight_allowance(gap,gaps,stream,stop_ns):
@@ -104,6 +120,88 @@ def p4b_overflow_errors(gaps,summaries,pauses,bursts,observed_at,windows):
     return errors
 
 
+def _interpolate(truth,stamp,max_gap_ns=50_000_000):
+    """Plant truth (x, y, yaw) linearly interpolated to stamp from two bracketing valid samples at most max_gap_ns
+    apart; None otherwise. truth is sorted by stamp_ns."""
+    import bisect
+    stamps=[t['stamp_ns'] for t in truth];i=bisect.bisect_left(stamps,stamp)
+    if i<len(truth) and stamps[i]==stamp:return (truth[i]['x'],truth[i]['y'],truth[i]['yaw']) if truth[i].get('valid') else None
+    if i==0 or i==len(truth):return None
+    a,b=truth[i-1],truth[i]
+    if not (a.get('valid') and b.get('valid')) or b['stamp_ns']-a['stamp_ns']>max_gap_ns:return None
+    f=(stamp-a['stamp_ns'])/(b['stamp_ns']-a['stamp_ns']);dyaw=math.remainder(b['yaw']-a['yaw'],2*math.pi)
+    return (a['x']+f*(b['x']-a['x']),a['y']+f*(b['y']-a['y']),a['yaw']+f*dyaw)
+
+
+def pose_errors(trace,truth,*,bounds=None,exclude=()):
+    """Gross pose errors (design §19.7): each pose_fuser pose navcmd received while the latest loc_trust status it had
+    received was valid, against plant truth interpolated to the pose's own timestamp. Errors over bounds (default
+    0.20 m / 5 deg) are returned; poses received inside an excluded [start, end] or without bracketing truth are not
+    compared. Finds frame/extrinsic mistakes; it is not an accuracy measurement."""
+    bounds=bounds or POSE_GROSS;truth=sorted((t for t in truth if t.get('kind','truth_sample')=='truth_sample'),key=lambda t:t['stamp_ns'])
+    trusted=False;out=[]
+    for e in sorted((e for e in trace if e.get('kind') in ('trust_sample','pose_sample')),key=lambda e:int(e['at_ns'])):
+        if e['kind']=='trust_sample':trusted=e.get('valid') is True;continue
+        if not trusted or e.get('valid') is not True or any(a<=int(e['at_ns'])<=b for a,b in exclude):continue
+        want=_interpolate(truth,int(e['stamp_ns']))
+        if want is None:continue
+        dxy=math.hypot(e['x']-want[0],e['y']-want[1]);dyaw=abs(math.degrees(math.remainder(e['yaw']-want[2],2*math.pi)))
+        if dxy>bounds['xy_m'] or dyaw>bounds['yaw_deg']:out.append(dict(at_ns=int(e['at_ns']),stamp_ns=int(e['stamp_ns']),dxy=dxy,dyaw_deg=dyaw))
+    return out
+
+
+def _new_ref(ref,than):
+    try:return ref['source_id']==than['source_id'] and ref['source_instance']==than['source_instance'] and int(ref['seq'])>int(than['seq'])
+    except (KeyError,TypeError,ValueError):return False
+
+
+def sequenced_reset(request,sequenced,within_ns=1_000_000_000):
+    """navcmd's broadcast for a loc_refine proposal: its next initialpose send, a newer reference than the proposal's
+    base, within within_ns of receiving the proposal; None when navcmd did not sequence it."""
+    at=int(request['at_ns'])
+    return next((s for s in sorted(sequenced,key=lambda s:int(s['at_ns'])) if at<=int(s['at_ns'])<=at+within_ns and _new_ref(s.get('reset_ref'),request.get('base_reset_ref'))),None)
+
+
+def p4b_errors(select,expected_fault,limits):
+    """P4B rules on top of the P4A evaluation: gross pose error while trust is valid; for the localization faults
+    (design §19.7) the expected latch, no arrival of the in-flight task across the fault, graph exit for kills,
+    explicit rearm + a new arrival for recoveries, and the relocalization chain. Returns (errors, side effects)."""
+    errors=[];side=[]
+    faults=[f for f in select('fault') if f.get('name')==expected_fault and f.get('applied') is True and f.get('recovered') is True]
+    intervals=[i for i in select('fault_interval') if i.get('name')==expected_fault]
+    sequenced=select('reset_sequenced');exclude=[];manual=None
+    if expected_fault=='relocalization_reset':
+        manual=next(iter(select('manual_reset')),None)
+        request=next((r for r in select('reset_request') if manual and r.get('base_reset_ref')==manual.get('reset_ref') and isinstance(r.get('request_ref'),dict)),None)
+        new=sequenced_reset(request,sequenced) if request else None
+        if manual is None:errors.append('manual relocalization reset not recorded')
+        elif request is None:errors.append('loc_refine proposal on the manual reset not observed')
+        elif new is None:errors.append('proposal not sequenced by navcmd')
+        elif int(new['at_ns'])-int(manual['at_ns'])<CONVERGE_TIMEOUT_NS:errors.append('relocalization before converge timeout')
+        if manual is not None:exclude.append((int(manual['at_ns']),int(new['at_ns']) if new else 2**64))
+    for r in select('reset_request'):
+        if expected_fault=='relocalization_reset' and manual and r.get('base_reset_ref')==manual.get('reset_ref'):continue
+        new=sequenced_reset(r,sequenced)
+        side.append(dict(kind='auto_relocalization',at_ns=int(r['at_ns']),sequenced=new is not None,reset_ref=new.get('reset_ref') if new else None))
+    gross=pose_errors([*select('trust_sample'),*select('pose_sample')],select('truth_sample'),bounds=limits.get('pose_gross') if isinstance(limits,dict) else None,exclude=exclude)
+    if gross:errors.append('gross pose error while trust valid');side.append(dict(kind='pose_errors',count=len(gross),worst=max(gross,key=lambda g:g['dxy'])))
+    if expected_fault not in ESTIMATOR_FAULTS:return errors,side
+    for interval in intervals:
+        if any(a.get('task_id')==interval.get('task_id') and int(a['at_ns'])>=int(interval['start_ns']) for a in select('arrival')):errors.append('arrival on a basis spanning the fault')
+    observed_at=min((int(f['at_ns']) for f in faults),default=2**64)
+    if expected_fault.startswith('kill_'):
+        if not any(int(g.get('at_ns',0))>=observed_at and g.get('consumers_exited') for g in select('graph_exit_observed')):errors.append('estimator kill did not end the graph')
+        if not any(int(g.get('at_ns',0))>=observed_at for g in select('graph_recovery_lookup')):errors.append('graph not recovered after estimator kill')
+        return errors,side
+    allowed={('cmd_gate',m) for m in GATE_LATCHES}|({('driver','unsafe_feedback')} if expected_fault=='imu_silent' else set())
+    if not any((f.get('actor'),f.get('mechanism')) in allowed for f in faults):errors.append('localization fault not attributed to a gate/driver latch')
+    if not intervals:errors.append('fault interval missing')
+    end=max((int(i['end_ns']) for i in intervals),default=2**64);old={i.get('task_id') for i in intervals}
+    rearms=sorted(int(r['at_ns']) for r in select('recovery_rearm') if int(r['at_ns'])>=end)
+    if not rearms or not any(int(a['at_ns'])>rearms[0] and a.get('task_id') not in old for a in select('recovery_arrival')):errors.append('recovery needs explicit rearm and a new arrival')
+    return errors,side
+
+
 def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
     errors=[];events=list(trace)
     def select(kind):return [e for e in events if e.get('kind')==kind]
@@ -156,7 +254,7 @@ def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
         observed_at=max((int(f.get('at_ns',2**64)) for f in faults),default=2**64)
         windows=[w for w in windows if int(w.get('first_lower_ns',0))>observed_at]
         if not windows:errors.append('no fresh stop window after the fault')
-        if expected_fault.startswith('pause_') and not any(f.get('mechanism') in ('health_deadline','session_deadline','gate_state_stale','lease_deadline','local_authority_deadline') and f.get('actor') not in (None,expected_fault.split('_',1)[1]) for f in faults):errors.append('exit notification is not a watchdog deadline')
+        if expected_fault.startswith('pause_') and expected_fault not in ESTIMATOR_FAULTS and not any(f.get('mechanism') in ('health_deadline','session_deadline','gate_state_stale','lease_deadline','local_authority_deadline') and f.get('actor') not in (None,expected_fault.split('_',1)[1]) for f in faults):errors.append('exit notification is not a watchdog deadline')
         if expected_fault=='session_lost' and not any(f.get('mechanism')=='session_deadline' and f.get('actor')=='gateway' for f in faults):errors.append('session expiry not observed before explicit stop')
         if expected_fault=='old_task_after_successor' and not any(e.get('error')=='STALE_TARGET' for e in select('retired_target_rejected')):errors.append('retired target not proven at gate')
         if expected_fault=='cloud_queue_overflow' and profile=='p4b':
@@ -203,4 +301,6 @@ def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
     counts=[s.get('dora_drop_count') for s in summaries]
     # Recorded, never judged: e.g. the P4B overflow pause outlasting localization max_age disarms the gate (§19.7).
     side_effects=[dict(mechanism=w.get('mechanism'),actor=w.get('actor'),at_ns=w.get('at_ns')) for w in select('watchdog_observed') if expected_fault=='cloud_queue_overflow' and w.get('fault')==expected_fault]
+    if profile=='p4b':
+        more,side=p4b_errors(select,expected_fault,limits);errors.extend(more);side_effects.extend(side)
     return dict(passed=not errors,side_effects=side_effects,complete=bool(summaries) and all(s.get('complete') for s in summaries),errors=errors,dora_drop_count=sum(counts) if counts and all(type(n) is int for n in counts) else None,lateness_ns=lateness,p50=percentile(.5),p95=percentile(.95),max_lateness_ns=max(lateness) if lateness else None)

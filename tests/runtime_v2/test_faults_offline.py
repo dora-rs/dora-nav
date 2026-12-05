@@ -65,3 +65,28 @@ def test_p4b_overflow_records_expected_disarm_without_failing():
     result=evaluate_case(trace,{},'cloud_queue_overflow',profile='p4b')
     assert result['passed'] and result['side_effects']==[dict(mechanism='local_authority_deadline',actor='gate',at_ns=1_600_000_000)]
     assert evaluate_case(p4b_overflow_trace(),{},'cloud_queue_overflow',profile='p4b')['side_effects']==[]
+
+
+def test_localization_watchdog_names_gate_and_driver_latches():
+    events=[dict(kind='gate_state',at_ns=5,payload=dict(execution=dict(armed=False,reason='localization_invalid'))),
+            dict(kind='gate_state',at_ns=6,payload=dict(execution=dict(armed=False,reason='authority_expired'))),
+            dict(kind='authority_transition',at_ns=7,reason='unsafe_feedback',mechanism='unsafe_feedback'),
+            dict(kind='gate_state',at_ns=8,payload=dict(execution=dict(armed=False,reason='localization_invalid'))),
+            dict(kind='gate_state',at_ns=1,payload=dict(execution=dict(armed=False,reason='localization_invalid')))]
+    assert faults.localization_observations(events,since=2)==[dict(actor='cmd_gate',mechanism='localization_invalid',at_ns=5),
+        dict(actor='cmd_gate',mechanism='authority_expired',at_ns=6),dict(actor='driver',mechanism='unsafe_feedback',at_ns=7)]
+    # P4A's attribution is unchanged: authority_expired stays the gate's local_authority_deadline
+    assert [o['mechanism'] for o in faults.watchdog_observations(events,since=2)]==['local_authority_deadline']
+
+
+def test_relocalization_pose_is_offset_along_heading():
+    import math
+    x,y,yaw=faults.wrong_pose(dict(x=1.,y=2.,yaw=.5),dict(xy_m=.6,yaw_deg=25.))
+    assert (x,y)==pytest.approx((1+.6*math.cos(.5),2+.6*math.sin(.5))) and yaw==pytest.approx(.5+math.radians(25))
+
+
+def test_estimator_identities_and_recovery_set():
+    assert faults.NODE_PATTERNS['super_lio']==('super_lio_dora_node',) and faults.NODE_PATTERNS['hdl']==('hdl_localization_dora_node',)
+    assert faults.SILENT_TRIGGERS=={'lidar_silent':'lidar-silent.trigger','imu_silent':'imu-silent.trigger'}
+    from .cases import PAUSED_INPUTS
+    assert PAUSED_INPUTS['pause_super_lio']=='super_lio' and PAUSED_INPUTS['pause_hdl']=='hdl'

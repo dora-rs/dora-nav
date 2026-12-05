@@ -7,12 +7,20 @@ from . import isolation as iso
 from .evidence import TailEvents
 
 
+NODE_PATTERNS={'gate':('cmd_gate_dora_node',),'navcmd':('runtime_v2.navcmd_node',),'driver':('tests.runtime_v2.node',),'trust':('loc_trust_runtime_node',),
+               'super_lio':('super_lio_dora_node',),'hdl':('hdl_localization_dora_node',),'pose_fuser':('pose_fuser_node',),
+               'loc_trust':('loc_trust_runtime_node',),'loc_refine':('loc_refine_dora_node',)}
+# P4B (design §19.7): real estimators faulted by signal; the stand-ins silenced by their trigger files.
+ESTIMATORS=('super_lio','hdl')
+ESTIMATOR_CONSUMERS=('pose_fuser','loc_trust','loc_refine')
+SILENT_TRIGGERS={'lidar_silent':'lidar-silent.trigger','imu_silent':'imu-silent.trigger'}
+
+
 def node_identity(owner,node):
     snapshot=owner.monitor_host();matches=[]
-    patterns={'gate':('cmd_gate_dora_node',),'navcmd':('runtime_v2.navcmd_node',),'driver':('tests.runtime_v2.node',),'trust':('loc_trust_runtime_node',)}
     for p in snapshot.processes:
         if owner.owned.get(p.pid)!=p:continue
-        if any(any(pattern in token for pattern in patterns[node]) for token in p.argv):matches.append(p)
+        if any(any(pattern in token for pattern in NODE_PATTERNS[node]) for token in p.argv):matches.append(p)
     if len(matches)!=1:raise iso.PreconditionFailed('ambiguous owned node '+node)
     return matches[0]
 
@@ -54,6 +62,71 @@ def watchdog_observations(events,since):
     return sorted(observations,key=lambda e:e['at_ns'])
 
 
+def localization_observations(events,since):
+    """P4B localization latches (design §19.7), first per actor/mechanism: the gate disarming with
+    localization_invalid or authority_expired, the driver stopping on unsafe_feedback."""
+    first={}
+    for e in events:
+        if int(e.get('at_ns',0))<since:continue
+        actor=mechanism=None
+        if e.get('kind')=='gate_state':
+            state=e.get('payload',{}).get('execution',{})
+            if state.get('armed') is False and state.get('reason') in ('localization_invalid','authority_expired'):actor,mechanism='cmd_gate',state['reason']
+        elif e.get('kind')=='authority_transition' and e.get('reason')=='unsafe_feedback':actor,mechanism='driver','unsafe_feedback'
+        if mechanism:first.setdefault((actor,mechanism),dict(actor=actor,mechanism=mechanism,at_ns=int(e['at_ns'])))
+    return sorted(first.values(),key=lambda o:o['at_ns'])
+
+
+def wrong_pose(pose,offset):
+    """The deliberately wrong manual initialpose: the verified pose moved offset.xy_m along its heading and turned
+    offset.yaw_deg (fixture reloc_offset)."""
+    import math
+    yaw=float(pose.get('yaw',0.))
+    return (float(pose['x'])+offset['xy_m']*math.cos(yaw),float(pose['y'])+offset['xy_m']*math.sin(yaw),yaw+math.radians(offset['yaw_deg']))
+
+
+def record_latch(case,name,since,allowed):
+    """Observe the expected latch after a localization fault; every first observation is recorded."""
+    from .evidence import events_at
+    observations=localization_observations(events_at(case.prepared.yaml.parent),since)
+    for o in observations:case.observe('watchdog_observed',fault=name,**o)
+    return next((o for o in observations if (o['actor'],o['mechanism']) in allowed),None)
+
+
+def localization_valid_since(case,since,timeout):
+    """First loc_trust status navcmd received after since that is valid (status 0)."""
+    tail=TailEvents(case.prepared.yaml.parent/'trace/navcmd/events.jsonl')
+    def valid():
+        return next((e for e in tail.poll() if e.get('kind')=='source_receive' and e.get('port')=='trust' and int(e.get('at_ns',0))>=since and e.get('valid') is True and e.get('trust_status')==0),None)
+    return case.until(timeout,valid)
+
+
+def recover_localization(case,task,since):
+    """Same-graph recovery (design §19.7): the gate (for imu_silent also the driver) stays disarmed. Wait for valid
+    localization after the fault, the interrupted task's post-fence stop, rearm explicitly, then a new straight task
+    must arrive."""
+    f=case.prepared.config
+    valid=localization_valid_since(case,since,f['budgets_ns']['startup']/1e9);case.observe('localization_recovered',at_ns=int(valid['at_ns']))
+    case.value(case.native('stopped',task_id=task,timeout_s=10,_ipc_timeout=11))
+    case.rearm();case.observe('recovery_rearm',at_ns=time.monotonic_ns())
+    new=case.value(case.native('submit',motion=case.motion(f['routes']['straight'])))
+    if new['submission']['kind']!='accepted':raise RuntimeError('recovery task not accepted')
+    new_id=new['submission']['value']['task_id']
+    done=case.value(case.native('wait_task',task_id=new_id,timeout_s=f['budgets_ns']['task']//1_000_000_000,_ipc_timeout=min(181,max(.1,case.deadline-time.monotonic()))))
+    if done['phase']!='succeeded':raise RuntimeError('recovery route did not arrive: '+str(done.get('error') or done['phase']))
+    case.observe('recovery_arrival',at_ns=time.monotonic_ns(),task_id=new_id)
+    case.value(case.native('stopped',task_id=new_id,timeout_s=10,_ipc_timeout=11))
+
+
+def wait_consumers_exit(case,identities,timeout):
+    """Names of the estimator's downstream source nodes that exited (InputClosed aborts them), polled up to timeout."""
+    def gone():
+        out=[name for name,identity in identities.items() if (lambda cur:cur is None or cur.start_ticks!=identity.start_ticks)(iso.read_identity(identity.pid))]
+        return out if out else None
+    try:return case.until(timeout,gone)
+    except TimeoutError:return []
+
+
 def select_watchdog(observations,paused):
     return next((e for e in observations if e['actor']!=paused),None)
 
@@ -86,6 +159,7 @@ def run_fault(case,name):
     if name.startswith(('pause_','kill_')) or name=='session_lost':
         action,node=name.split('_',1) if name!='session_lost' else ('pause','client')
         identity=case.gateway.identity if node=='gateway' else case.client.identity if node=='client' else node_identity(case.owner,node)
+        consumers={c:node_identity(case.owner,c) for c in ESTIMATOR_CONSUMERS} if action=='kill' and node in ESTIMATORS else {}
         iso.signal_owned(identity,signal.SIGSTOP if action=='pause' else signal.SIGKILL);applied=True
         case.observe('process_fault',name=name,pid=identity.pid,start_ticks=identity.start_ticks,signal='SIGSTOP' if action=='pause' else 'SIGKILL')
         hold=(case.prepared.config['budgets_ns']['session_timeout']+3*case.prepared.config['periods_ns']['session_heartbeat'])/1e9 if node=='client' else 2.
@@ -93,22 +167,33 @@ def run_fault(case,name):
         # Observe actual downstream decisions while paused, before any recovery/stop.
         from .evidence import events_at
         observations=watchdog_observations(events_at(root),at)
-        observed=select_watchdog(observations,node)
+        if node in ESTIMATORS and action=='pause':observed=record_latch(case,name,at,{('cmd_gate',m) for m in ('localization_invalid','authority_expired')})
+        else:observed=select_watchdog(observations,node)
         if node=='client':
             def expired():return next((x for x in watchdog_observations(events_at(root),at) if x['actor']=='gateway' and x['mechanism']=='session_deadline'),None)
             observed=case.until(5,expired)
         if action=='pause':
             # navcmd may have terminated its own process after resume-independent failure.
-            current=iso.read_identity(identity.pid)
+            current=iso.read_identity(identity.pid);resume_ns=None
             if current is not None and current.start_ticks==identity.start_ticks:
                 # Issue time bounds pause-gap attribution: messages published later are not the pause's.
                 resume_ns=time.monotonic_ns();iso.signal_owned(identity,signal.SIGCONT)
                 case.observe('process_resumed',name=name,pid=identity.pid,start_ticks=identity.start_ticks,signal='SIGCONT',signal_ns=resume_ns)
             if observed is None:raise RuntimeError('no downstream watchdog observed before recovery')
             mechanism,actor=observed['mechanism'],observed['actor']
-            case.observe('watchdog_observed',fault=name,**observed)
+            if node not in ESTIMATORS:case.observe('watchdog_observed',fault=name,**observed)
+            else:
+                if resume_ns is None:raise RuntimeError('paused estimator exited; no same-graph recovery')
+                case.observe('fault_interval',name=name,start_ns=at,end_ns=resume_ns,task_id=task)
+                recover_localization(case,task,resume_ns)
+        elif node in ESTIMATORS:
+            # Downstream source nodes abort on InputClosed (source_dora.hpp): the graph ends; no same-graph recovery.
+            exited=wait_consumers_exit(case,consumers,10)
+            case.observe('graph_exit_observed',consumers_exited=exited,dora_run_exited=case.owner.child is not None and case.owner.child.poll() is not None)
+            if not exited:raise RuntimeError('estimator kill did not end its consumers')
+            mechanism,actor='graph_exit',exited[0]
         else:mechanism='process_exit';actor=node
-        if node in ('navcmd','gate','driver'):
+        if node in ('navcmd','gate','driver') or (action=='kill' and node in ESTIMATORS):
             case.recover_graph(first['request_id'],task)
         elif node=='gateway':
             case.client.close();case.gateway.close();case.spawn_gateway('gateway-fault-recovery')
@@ -131,6 +216,34 @@ def run_fault(case,name):
             first={}
             for observed in watchdog_observations(events_at(root),at):first.setdefault((observed['actor'],observed['mechanism']),observed)
             for observed in first.values():case.observe('watchdog_observed',fault=name,**observed)
+    elif name in SILENT_TRIGGERS:
+        trigger=root/SILENT_TRIGGERS[name];trigger.touch(exist_ok=False);delay(case,2.);trigger.unlink();end=time.monotonic_ns();applied=True
+        allowed={('cmd_gate',m) for m in ('localization_invalid','authority_expired')}|({('driver','unsafe_feedback')} if name=='imu_silent' else set())
+        observed=record_latch(case,name,at,allowed)
+        if observed is None:raise RuntimeError('no localization latch observed')
+        mechanism,actor=observed['mechanism'],observed['actor']
+        case.observe('fault_interval',name=name,start_ns=at,end_ns=end,task_id=task)
+        recover_localization(case,task,end)
+    elif name=='relocalization_reset':
+        from .run import initialpose_request
+        nav=TailEvents(root/'trace/navcmd/events.jsonl');nav.poll()
+        wrong=wrong_pose(case.verified_state(),case.prepared.config['reloc_offset'])
+        reset=case.udp('operator','initialpose',initialpose_request(case.description,list(wrong),2))
+        if 'reset_ref' not in reset:raise RuntimeError('manual reset rejected')
+        manual_at=time.monotonic_ns();applied=True;case.observe('manual_reset',at_ns=manual_at,reset_ref=reset['reset_ref'],pose=list(wrong))
+        # loc_refine: CONVERGING -> converge_timeout_s (10 s) -> solve -> proposal on this reset; navcmd sequences it.
+        proposal=[]
+        def sequenced():
+            for e in nav.poll():
+                if e.get('kind')=='source_receive' and e.get('port')=='localization_reset_request' and e.get('payload',{}).get('base_reset_ref')==reset['reset_ref']:proposal.append(e)
+                elif proposal and e.get('kind')=='source_send' and e.get('port')=='initialpose' and e.get('reset_ref') not in (None,reset['reset_ref']):return e
+            return None
+        new=case.until(60,sequenced)
+        observed=record_latch(case,name,at,{('cmd_gate',m) for m in ('localization_invalid','authority_expired')})
+        if observed is None:raise RuntimeError('no localization latch observed')
+        mechanism,actor=observed['mechanism'],observed['actor']
+        case.observe('fault_interval',name=name,start_ns=manual_at,end_ns=int(new['at_ns']),task_id=task)
+        recover_localization(case,task,int(new['at_ns']))
     elif name=='scan_silent':
         (root/'scan-silent.trigger').touch(exist_ok=False);delay(case,1.5);applied=True;mechanism='scan_stale'
         case.observe('fault_interval',name=name,start_ns=at,end_ns=time.monotonic_ns(),forbid_nonzero_after_ns=at+1_000_000_000+case.prepared.config['budgets_ns']['command_max_age'],task_id=task)

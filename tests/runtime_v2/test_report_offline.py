@@ -1,4 +1,5 @@
 """Fabricated evidence exercises rejection rules; never counts as runtime evidence."""
+import math
 from copy import deepcopy
 from pathlib import Path
 import pytest
@@ -205,3 +206,114 @@ def test_same_epoch_proof_rejects_epoch_advance_and_skipped_first_lease():
     trace=clean_trace();assert evaluate_case(trace,{},None)['passed']
     trace[8]['control_epoch']='3';assert not evaluate_case(trace,{},None)['passed']
     trace[8]['control_epoch']='2';trace[8]['sequence']='2';assert not evaluate_case(trace,{},None)['passed']
+
+
+# ---- P4B (design §19.7): localization faults, recovery, relocalization and pose checks ----
+from .cases import ROUTES,FAULTS_P4B,pose_errors
+
+S=1_000_000_000
+MANUAL=dict(source_id='navcmd',source_instance='n',seq='2')
+
+
+def p4b_trace(name,*,mechanism='localization_invalid',actor='cmd_gate',rearm=True,arrival=True):
+    trace=clean_trace();trace[6].update(first_lower_ns=30*S,first_upper_ns=30*S,last_lower_ns=31*S)
+    end=3*S if name!='relocalization_reset' else 13*S
+    trace+=[dict(kind='fault',name=name,at_ns=S,applied=True,recovered=True,mechanism=mechanism,actor=actor),
+            dict(kind='fault_interval',name=name,start_ns=S,end_ns=end,task_id='t-old')]
+    if name.startswith('kill_'):trace+=[dict(kind='graph_exit_observed',at_ns=2*S,consumers_exited=['pose_fuser','loc_trust'],dora_run_exited=True),dict(kind='graph_recovery_lookup',at_ns=4*S)]
+    if name=='relocalization_reset':
+        trace+=[dict(kind='manual_reset',at_ns=S,reset_ref=MANUAL),
+                dict(kind='reset_request',at_ns=12*S,request_ref=dict(source_id='loc_refine',source_instance='l',seq='1'),base_reset_ref=MANUAL),
+                dict(kind='reset_sequenced',at_ns=12*S+1000,reset_ref=dict(MANUAL,seq='3'))]
+    if rearm and not name.startswith('kill_'):trace.append(dict(kind='recovery_rearm',at_ns=end+2*S))
+    if arrival and not name.startswith('kill_'):trace.append(dict(kind='recovery_arrival',at_ns=end+10*S,task_id='t-new'))
+    return trace
+
+
+def ev(trace,name):return evaluate_case(trace,{},name,profile='p4b')
+
+
+def test_p4b_matrix_has_119_attempts():
+    c=matrix_cases('p4b');assert len(c)==119 and sum(x['case'] in ROUTES for x in c)==50
+    assert len({x['attempt_id'] for x in c})==119 and set(FAULTS_P4B)-set(x['case'] for x in c)==set()
+    results=[dict(**x,passed=True,skipped=False,complete=True,cleanup_complete=True,fingerprint='f') for x in c]
+    assert summarize_batch(results,profile='p4b')['passed'] and summarize_batch(results,profile='p4b')['required_attempts']==119
+    assert not summarize_batch(results)['passed']                       # a P4B batch is not a P4A batch
+
+
+def test_p4a_matrix_unchanged():
+    assert len(matrix_cases())==98 and not any(x['case'] in FAULTS_P4B[16:] for x in matrix_cases())
+
+
+def test_estimator_pause_attributed_to_gate_latch():
+    for name in ('pause_super_lio','pause_hdl'):
+        for mechanism in ('localization_invalid','authority_expired'):assert ev(p4b_trace(name,mechanism=mechanism),name)['passed'],(name,mechanism)
+        assert not ev(p4b_trace(name,mechanism='lease_deadline',actor='gate'),name)['passed']
+        assert not ev(p4b_trace(name,actor='driver'),name)['passed']
+
+
+def test_imu_silent_accepts_driver_unsafe_feedback():
+    assert ev(p4b_trace('imu_silent',mechanism='unsafe_feedback',actor='driver'),'imu_silent')['passed']
+    assert ev(p4b_trace('imu_silent'),'imu_silent')['passed']
+    assert not ev(p4b_trace('lidar_silent',mechanism='unsafe_feedback',actor='driver'),'lidar_silent')['passed']
+
+
+def test_recovery_requires_rearm_and_new_arrival():
+    for name in ('pause_hdl','lidar_silent','imu_silent','relocalization_reset'):
+        assert ev(p4b_trace(name),name)['passed'],name
+        assert not ev(p4b_trace(name,rearm=False),name)['passed']
+        assert not ev(p4b_trace(name,arrival=False),name)['passed']
+    early=p4b_trace('pause_hdl');next(e for e in early if e['kind']=='recovery_arrival')['at_ns']=4*S   # before the rearm
+    assert not ev(early,'pause_hdl')['passed']
+    same=p4b_trace('pause_hdl');next(e for e in same if e['kind']=='recovery_arrival')['task_id']='t-old'
+    assert not ev(same,'pause_hdl')['passed']
+
+
+def test_kill_estimator_expects_graph_exit():
+    for name in ('kill_super_lio','kill_hdl'):
+        trace=p4b_trace(name,mechanism='graph_exit',actor='pose_fuser');assert ev(trace,name)['passed']
+        assert not ev([e for e in trace if e['kind']!='graph_exit_observed'],name)['passed']
+        none=deepcopy(trace);next(e for e in none if e['kind']=='graph_exit_observed')['consumers_exited']=[]
+        assert not ev(none,name)['passed']
+        assert not ev([e for e in trace if e['kind']!='graph_recovery_lookup'],name)['passed']
+
+
+def test_reloc_requires_converging_timeout_then_new_reset_ref():
+    name='relocalization_reset';assert ev(p4b_trace(name),name)['passed']
+    def change(kind,**update):
+        t=p4b_trace(name);next(e for e in t if e['kind']==kind).update(update);return t
+    assert not ev(change('reset_sequenced',at_ns=10*S),name)['passed']                  # 9 s after the manual reset: too early
+    assert not ev(change('reset_request',base_reset_ref=dict(MANUAL,seq='1')),name)['passed']
+    assert not ev(change('reset_request',request_ref=None),name)['passed']
+    assert not ev(change('reset_sequenced',reset_ref=MANUAL),name)['passed']           # not a new reference
+    assert not ev([e for e in p4b_trace(name) if e['kind']!='reset_sequenced'],name)['passed']
+    assert not ev([e for e in p4b_trace(name) if e['kind']!='manual_reset'],name)['passed']
+
+
+def test_auto_relocalization_after_gap_is_not_failure():
+    trace=p4b_trace('lidar_silent')+[dict(kind='reset_request',at_ns=4*S,request_ref=dict(source_id='loc_refine',source_instance='l',seq='1'),base_reset_ref=dict(MANUAL,seq='1')),
+                                     dict(kind='reset_sequenced',at_ns=4*S+500,reset_ref=dict(MANUAL,seq='2'))]
+    result=ev(trace,'lidar_silent');assert result['passed']
+    assert [s for s in result['side_effects'] if s['kind']=='auto_relocalization']==[dict(kind='auto_relocalization',at_ns=4*S,sequenced=True,reset_ref=dict(MANUAL,seq='2'))]
+
+
+def truth(n=200):return [dict(kind='truth_sample',stamp_ns=k*10_000_000,x=k*.01,y=0.,yaw=0.,valid=True) for k in range(n)]
+
+
+def test_pose_gross_error_only_while_trust_valid():
+    def pose(dx=0.,dyaw=0.,valid=True,at=600):
+        return [dict(kind='trust_sample',at_ns=at-1,valid=valid),dict(kind='pose_sample',at_ns=at,stamp_ns=505_000_000,x=.505+dx,y=0.,yaw=math.radians(dyaw),valid=True)]
+    assert pose_errors(pose(dx=.19),truth())==[] and pose_errors(pose(dyaw=4.9),truth())==[]
+    bad=pose_errors(pose(dx=.21),truth());assert len(bad)==1 and bad[0]['dxy']==pytest.approx(.21)
+    assert len(pose_errors(pose(dyaw=5.1),truth()))==1
+    assert pose_errors(pose(dx=1.,valid=False),truth())==[]                                  # trust invalid: ignored
+    assert pose_errors(pose(dx=1.),truth(),exclude=[(500,700)])==[]
+    trace=clean_trace()+truth()+pose(dx=.21);assert not evaluate_case(trace,{},None,profile='p4b')['passed']
+    trace=clean_trace()+truth()+pose(dx=.19);assert evaluate_case(trace,{},None,profile='p4b')['passed']
+
+
+def test_no_arrival_on_basis_spanning_fault():
+    trace=p4b_trace('pause_hdl')+[dict(kind='arrival',task_id='t-old',at_ns=2*S,reset_ref=None)]
+    assert 'arrival on a basis spanning the fault' in ev(trace,'pause_hdl')['errors']
+    trace=p4b_trace('pause_hdl')+[dict(kind='arrival',task_id='t-old',at_ns=S//2,reset_ref=None)]   # before the fault
+    assert ev(trace,'pause_hdl')['passed']
