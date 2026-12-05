@@ -3,6 +3,7 @@
 #include "pose_json.h"
 #include "trust_node_core.h"
 #include "source_fixtures.hpp"
+#include <limits>
 using namespace dora_nav::source;
 namespace {
 ResetRef reset_ref(uint64_t n=1){return {"navcmd","n1",n};}
@@ -148,4 +149,30 @@ TEST(TrustExecution,RestartDropsAHeldTransform) {
   EXPECT_GT(t.core.restarts(),0);
   EXPECT_FALSE(t.status(time).valid);
   EXPECT_FALSE(role(t.status(time),"transform.sample"));
+}
+// P4A whole-branch review: only a transform that would be accepted may wait for its odom.
+// An invalid one (e.g. incomplete_alignment), one without the current reset or a
+// non-finite one is applied at once, so loc_trust stops vouching immediately, as it did
+// before transforms were held; holding it kept the previous valid transform in force.
+TEST(TrustExecution,InvalidTransformBeforeItsOdomInvalidatesAtOnce) {
+  Trust t;ASSERT_TRUE(t.status().valid);
+  const uint64_t seq=t.seq+1,time=t.time+10;const double at=seq*.1;
+  t.core.onMapPose(at,"CORRECTED",.01,.4,4.,observation("hdl","h1",seq,time,true));
+  auto x=observation("transform","x1",seq,time,true);x.valid=false;x.reason="incomplete_alignment";
+  t.core.onMapOdom(at,{0,0,0},x);t.core.onTick(time);
+  EXPECT_FALSE(t.status(time).valid);
+}
+TEST(TrustExecution,TransformWithoutTheCurrentResetBeforeItsOdomInvalidatesAtOnce) {
+  Trust t;ASSERT_TRUE(t.status().valid);
+  const uint64_t seq=t.seq+1,time=t.time+10;const double at=seq*.1;
+  t.core.onMapPose(at,"CORRECTED",.01,.4,4.,observation("hdl","h1",seq,time,true));
+  t.core.onMapOdom(at,{0,0,0},observation("transform","x1",seq,time,false));t.core.onTick(time);
+  EXPECT_FALSE(t.status(time).valid);
+}
+TEST(TrustExecution,NonFiniteTransformBeforeItsOdomInvalidatesAtOnce) {
+  Trust t;ASSERT_TRUE(t.status().valid);
+  const uint64_t seq=t.seq+1,time=t.time+10;const double at=seq*.1;
+  t.core.onMapPose(at,"CORRECTED",.01,.4,4.,observation("hdl","h1",seq,time,true));
+  t.core.onMapOdom(at,{std::numeric_limits<double>::quiet_NaN(),0,0},observation("transform","x1",seq,time,true));t.core.onTick(time);
+  EXPECT_FALSE(t.status(time).valid);
 }

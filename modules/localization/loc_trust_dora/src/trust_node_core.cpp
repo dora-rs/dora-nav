@@ -123,9 +123,13 @@ void TrustNodeCore::onMapPose(double t, const std::string& status, std::optional
 void TrustNodeCore::onMapOdom(double t, const Pose2& mo,std::optional<Basis> basis) {
   if(held_transform_){auto held=std::move(*held_transform_);held_transform_.reset();applyMapOdom(held.t,held.map_odom,std::move(held.basis));}
   if(source_&&std::isfinite(t)) {
+    // Only a transform observe() would accept may wait for its odom. Anything it would
+    // invalidate is applied at once, so loc_trust stops vouching immediately instead of
+    // keeping the previous valid transform in force while this one is held.
+    const bool acceptable=basis&&basis->valid&&finite_pose2(t,mo)&&reset_ref_&&basis->reset_ref&&same_reset(*reset_ref_,*basis->reset_ref);
     bool matched=false;
     for(const auto& o:odom_)matched|=std::abs(o.first-t)<kMatchWindowS;
-    if(!matched&&(odom_.empty()||odom_.back().first<t)){held_transform_=HeldTransform{t,mo,std::move(basis)};return;}
+    if(acceptable&&!matched&&(odom_.empty()||odom_.back().first<t)){held_transform_=HeldTransform{t,mo,std::move(basis)};return;}
   }
   applyMapOdom(t,mo,std::move(basis));
 }
