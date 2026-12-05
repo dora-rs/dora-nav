@@ -55,13 +55,28 @@ def normalized_event(event,fixture):
 
 MAX_ATTRIBUTED_GAP=4096
 SOURCE_KEYS=('source_id','source_instance','generation','seq')
+STREAM_KEYS=('node','port','source_id','source_instance','generation')
+
+
+def prior_latency(received,identity,last_seq,published):
+    """Largest send-to-receive latency of a consumer stream up to last_seq. A seq sent
+    more than once is matched to its latest send not after the receive (the smaller latency)."""
+    latencies=[]
+    for seq,at in received.items():
+        if seq>last_seq:continue
+        sends=[t for t in published.get((*identity,seq),()) if t<=at]
+        if sends:latencies.append(at-max(sends))
+    return max(latencies) if latencies else None
 
 
 def collect_evidence(root,fixture):
-    summary=TraceSummary();out=[];published={}
+    summary=TraceSummary();out=[];published={};received={}
     for event in events_at(root):
         # Only actual receive boundaries count. Sender side observation is not delivery.
-        if event.get('kind') in ('receive','source_receive','trace_incomplete'):summary.receive(event)
+        if event.get('kind') in ('receive','source_receive','trace_incomplete'):
+            summary.receive(event)
+            try:received.setdefault(tuple(str(event[k]) for k in STREAM_KEYS),{}).setdefault(int(event['seq']),int(event['at_ns']))
+            except (KeyError,TypeError,ValueError):pass  # incomplete receive evidence is the summary's to judge
         elif event.get('kind')=='source_send' and all(k in event for k in SOURCE_KEYS):
             # Producer publish witness: identifies when a seq missing at a consumer was sent.
             try:published.setdefault((*(str(event[k]) for k in SOURCE_KEYS[:3]),int(event['seq'])),[]).append(int(event['at_ns']))
@@ -72,6 +87,11 @@ def collect_evidence(root,fixture):
     for gap in report['gaps']:
         identity=tuple(str(x) for x in gap['stream'][2:])
         gap['published_ns']=None if gap['missing']>MAX_ATTRIBUTED_GAP else [sorted(published.get((*identity,seq),[])) for seq in range(gap['previous']+1,gap['current'])]
+        # In-flight evidence (user decision 2026-12-04): when this consumer received the last
+        # seq before the gap, and its largest delivery latency on the stream up to that seq.
+        stream=received.get(tuple(str(x) for x in gap['stream']),{})
+        gap['previous_at_ns']=stream.get(gap['previous'])
+        gap['prior_latency_ns']=prior_latency(stream,identity,gap['previous'],published)
     out.append(dict(kind='consumer_summary',**report));return out
 
 

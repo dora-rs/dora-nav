@@ -32,6 +32,19 @@ def summarize_batch(results):
 PAUSED_INPUTS={'pause_navcmd':'navcmd','pause_gate':'cmd_gate','pause_driver':'chassis'}
 
 
+def in_flight_allowance(gap,gaps,stream,stop_ns):
+    """The paused node's own largest pre-stop delivery latency on the stream, or 0."""
+    prior,previous_at=gap.get('prior_latency_ns'),gap.get('previous_at_ns')
+    if type(prior) is not int or prior<0 or type(previous_at) is not int or previous_at>=stop_ns:return 0
+    try:previous=int(gap['previous'])
+    except (KeyError,TypeError,ValueError):return 0
+    for other in gaps:  # every earlier seq of the stream must have been received
+        try:
+            if other is not gap and tuple(str(x) for x in other['stream'])==stream and int(other['current'])<=previous:return 0
+        except (KeyError,TypeError,ValueError):return 0
+    return prior
+
+
 def pause_attributed_gaps(gaps,summaries,stops,resumes,fault):
     """Gaps explained by a SIGSTOP of the consuming node (user decision 2026-12-04).
 
@@ -39,6 +52,11 @@ def pause_attributed_gaps(gaps,summaries,stops,resumes,fault):
     messages. Accepted only when the fault paused that node, the gap is on that node's own
     input, every missing seq has a producer send record strictly inside [SIGSTOP returned,
     SIGCONT issued] of the same process, and the stream received again after SIGCONT.
+
+    In-flight allowance (user decision 2026-12-04, shakedown 6): a seq published shortly
+    before SIGSTOP that had not yet reached the paused node is dropped first. The lower bound
+    moves back by that node's own largest pre-stop delivery latency on the stream, but only
+    when it received every earlier seq of the stream and the last of them before SIGSTOP.
     """
     node=PAUSED_INPUTS.get(fault)
     stops=[e for e in stops if e.get('name')==fault];resumes=[e for e in resumes if e.get('name')==fault]
@@ -53,7 +71,8 @@ def pause_attributed_gaps(gaps,summaries,stops,resumes,fault):
         stream=tuple(str(x) for x in g.get('stream',[]));published=g.get('published_ns')
         if len(stream)!=5 or stream[0]!=node or not lo<hi:continue
         if not isinstance(published,list) or len(published)!=g.get('missing'):continue
-        if not all(isinstance(p,list) and p and all(type(t) is int and lo<=t<=hi for t in p) for p in published):continue
+        low=lo-in_flight_allowance(g,gaps,stream,lo)
+        if not all(isinstance(p,list) and p and all(type(t) is int and low<=t<=hi for t in p) for p in published):continue
         if last.get(stream,-1)<=hi:continue  # contiguous again: received after SIGCONT
         out.append(g)
     return out

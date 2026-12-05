@@ -97,3 +97,58 @@ def test_pause_records_the_sigcont_issue_after_sigstop(tmp_path,monkeypatch):
     resumed=dict(observed)['process_resumed']
     assert (resumed['name'],resumed['pid'],resumed['start_ticks'],resumed['signal'])==('pause_navcmd',7,9,'SIGCONT')
     assert type(resumed['signal_ns']) is int
+
+
+# Orin P4A shakedown 6 pause_gate: loc_trust seq 179 was published 5.08 ms before SIGSTOP and
+# had not reached cmd_gate (it received seq 178 at -3.94 ms); the overflow dropped it first.
+# User decision 2026-12-04 (in-flight allowance): a missing seq published before SIGSTOP is
+# attributed only if the paused node received every earlier seq of that stream, the last of
+# them before SIGSTOP, and the seq was published no more than that node's own largest
+# pre-stop delivery latency on the stream before SIGSTOP. No constant; nothing else widens.
+def in_flight_trace(published=([95],[160]),prior=10,previous_at=97,extra_gap=None,stream=STREAM,fault='pause_navcmd'):
+    trace=pause_trace(fault=fault,stream=stream,published=published)
+    gap=trace[3]['gaps'][0];gap.update(prior_latency_ns=prior,previous_at_ns=previous_at)
+    if extra_gap is not None:trace[3]['gaps'].insert(0,extra_gap)
+    return trace
+
+
+def test_a_seq_in_flight_at_the_stop_is_attributed():
+    assert evaluate_case(in_flight_trace(),{},'pause_navcmd')['passed'],errors(in_flight_trace())
+    assert evaluate_case(in_flight_trace(published=([90],[160])),{},'pause_navcmd')['passed']  # exactly the latency
+    gate=['cmd_gate','status','loc_trust','i','1']
+    assert evaluate_case(in_flight_trace(stream=gate,fault='pause_gate'),{},'pause_gate')['passed']
+
+
+@pytest.mark.parametrize('trace',[
+    in_flight_trace(published=([89],[160])),               # earlier than the measured latency allows
+    in_flight_trace(prior=None),                           # no pre-stop delivery measured
+    in_flight_trace(prior=-1),                             # malformed latency
+    in_flight_trace(previous_at=None),                     # previous seq's receive unknown
+    in_flight_trace(previous_at=100),                      # previous seq received at/after the stop
+    in_flight_trace(published=([95],[301])),               # a seq published after SIGCONT
+    in_flight_trace(extra_gap=dict(stream=list(STREAM),previous=3,current=5,missing=1,at_ns=60,published_ns=[[95]],prior_latency_ns=10,previous_at_ns=40)),  # an earlier seq was lost
+    in_flight_trace(stream=['cmd_gate','status','loc_trust','i','1']),  # not the paused node's input
+])
+def test_the_in_flight_allowance_does_not_widen_anything_else(trace):
+    assert 'unexplained consumer gaps' in errors(trace)
+
+
+def test_evidence_measures_the_consumers_delivery_latency_before_the_gap(tmp_path):
+    def write(path,events):
+        path.parent.mkdir(parents=True,exist_ok=True);path.write_text(''.join(json.dumps(e)+'\n' for e in events))
+    ident=dict(source_id='loc_trust',source_instance='i',generation='1')
+    # navcmd receives seq 8, 9, 10, loses 11-12, receives 13; another node's receive is ignored.
+    write(tmp_path/'trace/navcmd/events.jsonl',[dict(kind='source_receive',node='navcmd',port='trust',seq=str(s),at_ns=t,**ident) for s,t in ((8,20),(9,45),(10,52),(13,350))])
+    write(tmp_path/'trace/hdl/events.jsonl',[dict(kind='source_receive',node='hdl',port='trust',seq='9',at_ns=99,**ident)])
+    # seq 9 was sent twice: the later send not after the receive gives the smaller (stricter) latency
+    write(tmp_path/'trace/loc_trust/receive.jsonl',[dict(kind='source_send',node='loc_trust',port='status',seq=str(s),at_ns=t,**ident) for s,t in ((8,18),(9,30),(9,38),(9,60),(10,51),(11,95),(12,160),(13,180))])
+    (summary,)=[e for e in collect_evidence(tmp_path,{}) if e['kind']=='consumer_summary']
+    (gap,)=summary['gaps']
+    assert gap['previous_at_ns']==52 and gap['prior_latency_ns']==7 and gap['published_ns']==[[95],[160]]
+
+
+def test_evidence_has_no_latency_without_a_matched_prior_delivery(tmp_path):
+    path=tmp_path/'trace/navcmd/events.jsonl';path.parent.mkdir(parents=True)
+    path.write_text(''.join(json.dumps(dict(kind='source_receive',node='navcmd',port='trust',source_id='s',source_instance='i',generation='1',seq=str(s),at_ns=s))+'\n' for s in (1,4)))
+    (summary,)=[e for e in collect_evidence(tmp_path,{}) if e['kind']=='consumer_summary']
+    assert summary['gaps'][0]['prior_latency_ns'] is None and summary['gaps'][0]['previous_at_ns']==1
