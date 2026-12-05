@@ -52,6 +52,14 @@ class TrustNodeCore {
  private:
   void advance(double t);
   void reset();
+  // Source mode: Dora does not order different inputs, so the transform pose_fuser built
+  // from odom N can reach loc_trust before odom N (Orin P4A shakedown 3). A transform with no
+  // buffered odom within kMatchWindowS, whose odom can still arrive, is held until the odom
+  // stream reaches its stamp or the data clock passes the window; it is then matched exactly
+  // as an in-order transform. Until then the previous transform and its odom stand.
+  static constexpr double kMatchWindowS = 0.1;
+  void applyMapOdom(double t,const Pose2& map_odom,std::optional<dora_nav::source::Basis> basis);
+  void settleHeldTransform(std::optional<double> odom_t,double data_t);
   void resetHdlWindow();
 
   bool observe(const std::string&,std::optional<dora_nav::source::Basis>,const std::string&,bool geometry_ok=true,bool require_reset=false);
@@ -69,6 +77,8 @@ class TrustNodeCore {
   struct ObservedOdom {double first;Pose2 second;std::optional<dora_nav::source::Basis> basis;};
   std::optional<dora_nav::source::Basis> matched_odom_basis_;
   std::deque<ObservedOdom> odom_;   // last ~2 s, to pair map->odom with the robot's odom pose
+  struct HeldTransform {double t;Pose2 map_odom;std::optional<dora_nav::source::Basis> basis;};
+  std::optional<HeldTransform> held_transform_;
   std::optional<double> now_, last_odom_t_, last_poll_t_;
   size_t restarts_ = 0;
 };

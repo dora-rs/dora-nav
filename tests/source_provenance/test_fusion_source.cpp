@@ -91,3 +91,61 @@ TEST(TrustExecution,MissingMatchSequenceCannotCarryHealthyWindow) {
     t.core.onMapOdom(t.seq*.1,{0,0,0},observation("transform","x1",t.seq,t.time,true));}
   EXPECT_FALSE(t.status().valid);
 }
+// Orin P4A shakedown 3 curve: pose_fuser built map_odom from odom N, but loc_trust's Dora
+// inputs delivered that transform 5 ms before odom N. Matching only the odoms already
+// buffered left robot_at_transform empty (incomplete_localization) and the gate fenced the
+// route. A transform whose odom can still arrive waits for it; the match rule is unchanged.
+namespace {
+auto role(const Basis& b,const std::string& name)->decltype(&b.dependencies.front()){
+  for(const auto& d:b.dependencies)if(d.role==name)return &d;
+  return nullptr;
+}
+}
+TEST(TrustExecution,TransformBeforeItsOdomWaitsForTheMatch) {
+  Trust t;ASSERT_TRUE(t.status().valid);
+  const uint64_t seq=t.seq+1,time=t.time+10;const double at=seq*.1;
+  t.core.onMapPose(at,"CORRECTED",.01,.4,4.,observation("hdl","h1",seq,time,true));
+  t.core.onMapOdom(at,{0,0,0},observation("transform","x1",seq,time,true));
+  t.core.onTick(time);
+  auto held=t.status(time);
+  EXPECT_TRUE(held.valid)<<held.reason;   // the previous transform and its odom still stand
+  ASSERT_TRUE(role(held,"transform.sample"));EXPECT_EQ(role(held,"transform.sample")->last_seq,seq-1);
+  t.core.onOdom(at,{0,0,0},observation("odom","o1",seq,time));t.core.onCloud(at,observation("cloud","c1",seq,time));
+  t.core.onTick(time);
+  auto b=t.status(time);
+  EXPECT_TRUE(b.valid)<<b.reason;
+  ASSERT_TRUE(role(b,"transform.sample")&&role(b,"robot_at_transform.sample"));
+  EXPECT_EQ(role(b,"transform.sample")->last_seq,seq);
+  EXPECT_EQ(role(b,"robot_at_transform.sample")->last_seq,seq);
+}
+TEST(TrustExecution,HeldTransformTakesTheNearestOdomNotTheFirstInWindow) {
+  Trust t;const uint64_t seq=t.seq+1,time=t.time+10;const double at=seq*.1;
+  t.core.onMapPose(at,"CORRECTED",.01,.4,4.,observation("hdl","h1",seq,time,true));
+  t.core.onMapOdom(at,{0,0,0},observation("transform","x1",seq,time,true));
+  t.core.onOdom(at-.05,{0,0,0},observation("odom","o1",seq,time-5));   // in the window, before the stamp
+  t.core.onOdom(at,{0,0,0},observation("odom","o1",seq+1,time));       // the exact match
+  t.core.onCloud(at,observation("cloud","c1",seq,time));t.core.onTick(time);
+  auto b=t.status(time);
+  ASSERT_TRUE(role(b,"robot_at_transform.sample"));EXPECT_EQ(role(b,"robot_at_transform.sample")->last_seq,seq+1);
+}
+TEST(TrustExecution,HeldTransformWithoutOdomFailsClosedOnceTheWindowCloses) {
+  Trust t;const uint64_t seq=t.seq+1,time=t.time+10;const double at=seq*.1;
+  t.core.onMapPose(at,"CORRECTED",.01,.4,4.,observation("hdl","h1",seq,time,true));
+  t.core.onMapOdom(at,{0,0,0},observation("transform","x1",seq,time,true));
+  // No odom: the next correction moves the data clock past the 0.1 s window.
+  t.core.onMapPose(at+.15,"CORRECTED",.01,.4,4.,observation("hdl","h1",seq+1,time+10,true));
+  t.core.onTick(time+10);
+  auto b=t.status(time+10);
+  EXPECT_FALSE(b.valid);
+  ASSERT_TRUE(role(b,"transform.sample"));EXPECT_EQ(role(b,"transform.sample")->last_seq,seq);
+  EXPECT_FALSE(role(b,"robot_at_transform.sample"));
+}
+TEST(TrustExecution,RestartDropsAHeldTransform) {
+  Trust t;const uint64_t seq=t.seq+1,time=t.time+10;const double at=seq*.1;
+  t.core.onMapOdom(at,{0,0,0},observation("transform","x1",seq,time,true));
+  auto b=observation("odom","o1",seq,time);b.generation=1;
+  t.core.onOdom(at,{0,0,0},b);
+  EXPECT_GT(t.core.restarts(),0);
+  EXPECT_FALSE(t.status(time).valid);
+  EXPECT_FALSE(role(t.status(time),"transform.sample"));
+}

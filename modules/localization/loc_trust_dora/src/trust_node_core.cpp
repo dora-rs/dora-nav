@@ -18,6 +18,7 @@ void TrustNodeCore::resetHdlWindow(){
 void TrustNodeCore::invalidateSource(const std::string& slot){
   if(!inputs_)return;
   if(slot=="correction")resetHdlWindow();
+  if(slot=="transform"||(slot!="odom"&&slot!="cloud"&&slot!="correction"))held_transform_.reset();
   if(slot=="odom"||slot=="cloud"||slot=="correction"||slot=="transform")inputs_->clear(slot);else inputs_->clear();
 }
 void TrustNodeCore::rejectSourcePacket(const std::string& slot,std::string_view packet){invalidateSource(slot);if(inputs_)inputs_->reject(slot,packet);}
@@ -55,7 +56,7 @@ void TrustNodeCore::reset() {
   lt_ = std::make_unique<LocTrust>(tp_);
   lio_ = std::make_unique<LioHealth>(lp_);
   hdl_ = std::make_unique<HdlSignals>(hp_);
-  odom_.clear();matched_odom_basis_.reset();
+  odom_.clear();matched_odom_basis_.reset();held_transform_.reset();
   last_poll_t_.reset();
 }
 
@@ -80,9 +81,11 @@ void TrustNodeCore::onOdom(double t, const Pose2& p,std::optional<Basis> basis) 
   odom_.push_back({t,p,basis});
   while (odom_.size() > 2 && odom_.front().first < t - 2.0) odom_.pop_front();
   lio_->on_odom(t, p.x, p.y, p.yaw);
+  settleHeldTransform(t,t);
 }
 
 void TrustNodeCore::onCloud(double t,std::optional<Basis> basis) {
+  if(std::isfinite(t))settleHeldTransform(std::nullopt,t);
   if(!observe("cloud",basis,Json{{"t",t}}.dump(),std::isfinite(t)))return;
   if (!std::isfinite(t)) return;
   advance(t);
@@ -91,6 +94,7 @@ void TrustNodeCore::onCloud(double t,std::optional<Basis> basis) {
 
 void TrustNodeCore::onMapPose(double t, const std::string& status, std::optional<double> fitness, double std_xy,
                               double std_yaw_deg,std::optional<Basis> basis) {
+  if(std::isfinite(t))settleHeldTransform(std::nullopt,t);
   if(source_) {
     const bool usable=status=="CORRECTED"&&std::isfinite(t)&&fitness&&std::isfinite(*fitness)&&std::isfinite(std_xy)&&std::isfinite(std_yaw_deg)
       &&reset_ref_&&basis&&basis->reset_ref&&same_reset(*reset_ref_,*basis->reset_ref);
@@ -100,7 +104,7 @@ void TrustNodeCore::onMapPose(double t, const std::string& status, std::optional
     if(!basis||(correction_seq_&&(basis->seq<=*correction_seq_||basis->seq-*correction_seq_!=1)))resetHdlWindow();
     if(basis&&(!correction_seq_||basis->seq>*correction_seq_))correction_seq_=basis->seq;
     if(basis&&correction_generation_&&*correction_generation_!=basis->generation){
-      resetHdlWindow();inputs_->clear("transform");matched_odom_basis_.reset();
+      resetHdlWindow();inputs_->clear("transform");matched_odom_basis_.reset();held_transform_.reset();
     }
     if(basis)correction_generation_=basis->generation;
     if(!usable||decision!=ObservationDecision::accepted){
@@ -117,10 +121,27 @@ void TrustNodeCore::onMapPose(double t, const std::string& status, std::optional
 }
 
 void TrustNodeCore::onMapOdom(double t, const Pose2& mo,std::optional<Basis> basis) {
+  if(held_transform_){auto held=std::move(*held_transform_);held_transform_.reset();applyMapOdom(held.t,held.map_odom,std::move(held.basis));}
+  if(source_&&std::isfinite(t)) {
+    bool matched=false;
+    for(const auto& o:odom_)matched|=std::abs(o.first-t)<kMatchWindowS;
+    if(!matched&&(odom_.empty()||odom_.back().first<t)){held_transform_=HeldTransform{t,mo,std::move(basis)};return;}
+  }
+  applyMapOdom(t,mo,std::move(basis));
+}
+
+void TrustNodeCore::settleHeldTransform(std::optional<double> odom_t,double data_t) {
+  if(!held_transform_)return;
+  if(!(odom_t&&*odom_t>=held_transform_->t)&&data_t<held_transform_->t+kMatchWindowS)return;
+  auto held=std::move(*held_transform_);held_transform_.reset();
+  applyMapOdom(held.t,held.map_odom,std::move(held.basis));
+}
+
+void TrustNodeCore::applyMapOdom(double t, const Pose2& mo,std::optional<Basis> basis) {
   if(!observe("transform",basis,pose_identity(t,mo),finite_pose2(t,mo),true))return;
   advance(t);
   Pose2 ob{0, 0, 0};   // the robot's odom pose at this stamp (nearest within 0.1 s)
-  double best = 0.1;
+  double best = kMatchWindowS;
   matched_odom_basis_.reset();
   for (const auto& o : odom_)
     if (std::abs(o.first - t) < best) { best = std::abs(o.first - t); ob = o.second;matched_odom_basis_=o.basis; }
