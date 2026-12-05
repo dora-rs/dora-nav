@@ -107,6 +107,10 @@ def collect_evidence(root,fixture):
         stream=received.get(tuple(str(x) for x in gap['stream']),{})
         gap['previous_at_ns']=stream.get(gap['previous'])
         gap['prior_latency_ns']=prior_latency(stream,identity,gap['previous'],published)
+    for reorder in report['reordered']:
+        # Pause-reorder evidence (user decision 2026-12-05): when the late seq was sent.
+        identity=tuple(str(x) for x in reorder['stream'][2:])
+        reorder['published_ns']=sorted(published.get((*identity,reorder['current']),[]))
     out.append(dict(kind='consumer_summary',**report));return out
 
 

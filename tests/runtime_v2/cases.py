@@ -255,6 +255,56 @@ def p4b_errors(select,expected_fault,limits):
     return errors,side
 
 
+def silence_catchup_gaps(gaps,summaries,intervals,fault):
+    """imu_silent catch-up gaps (user decision 2026-12-05, P4B shakedown 4).
+
+    After the IMU silence the real super_lio emits its backlog at once; Dora drops part of it at
+    loc_trust's cloud_execution queue (4, frozen). super_lio has no publish trace, so a gap is
+    attributed by time, as p4b_overflow_errors does: it is on loc_trust's cloud_execution from
+    super_lio, its last receive is not inside the silence (before it, or in the burst after it),
+    it is seen within OVERFLOW_OBSERVE_NS after the silence ends, and the stream resumes."""
+    intervals=[i for i in intervals if i.get('name')==fault]
+    if fault!='imu_silent' or len(intervals)!=1:return []
+    try:start,end=int(intervals[0]['start_ns']),int(intervals[0]['end_ns'])
+    except (KeyError,TypeError,ValueError):return []
+    if not start<end:return []
+    last={tuple(str(x) for x in s.get('stream',[])):int(s.get('last_at_ns',-1)) for summary in summaries for s in summary.get('streams',[])}
+    out=[]
+    for g in gaps:
+        stream=[str(x) for x in g.get('stream',[])]
+        try:previous=int(g['previous_at_ns']);at=int(g['at_ns'])
+        except (KeyError,TypeError,ValueError):continue
+        if len(stream)==5 and stream[:3]==['loc_trust','cloud_execution','super_lio'] and not start<previous<end \
+                and end<=at<=end+OVERFLOW_OBSERVE_NS and previous<=at and last.get(tuple(stream),-1)>at:
+            out.append(g)
+    return out
+
+
+def pause_attributed_reorders(reordered,stops,resumes,fault):
+    """Within-input reorders explained by a SIGSTOP of the consuming node (user decision 2026-12-05).
+
+    After a pause Dora may deliver the paused node's queued messages out of order (P4B shakedowns
+    3 and 4: super_lio got pointcloud_execution 98, then 94, 96, 97). Accepted only when the fault
+    paused that node, the reorder is on that node's own input, and every send record of the late
+    seq lies inside [SIGSTOP returned, SIGCONT issued] of the same process (the 2026-12-04
+    pause-gap bounds).
+    """
+    node=PAUSED_INPUTS.get(fault)
+    stops=[e for e in stops if e.get('name')==fault];resumes=[e for e in resumes if e.get('name')==fault]
+    if node is None or len(stops)!=1 or len(resumes)!=1:return []
+    try:
+        if (stops[0]['pid'],stops[0]['start_ticks'])!=(resumes[0]['pid'],resumes[0]['start_ticks']):return []
+        lo,hi=int(stops[0]['at_ns']),int(resumes[0]['signal_ns'])
+    except (KeyError,TypeError,ValueError):return []
+    out=[]
+    for r in reordered:
+        stream=tuple(str(x) for x in r.get('stream',[]));published=r.get('published_ns')
+        if len(stream)!=5 or stream[0]!=node or not lo<hi:continue
+        if not isinstance(published,list) or not published or not all(type(t) is int and lo<=t<=hi for t in published):continue
+        out.append(r)
+    return out
+
+
 def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
     errors=[];events=list(trace)
     def select(kind):return [e for e in events if e.get('kind')==kind]
@@ -262,9 +312,12 @@ def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
     if not any(e.get('complete') for e in select('cleanup')):errors.append('cleanup unproven')
     if not select('host_load'):errors.append('host load unavailable')
     summaries=select('consumer_summary');gaps=[g for s in summaries for g in s.get('gaps',[])]
-    if not summaries or any(not s.get('complete') or not s.get('received_streams') or s.get('reordered') for s in summaries):errors.append('consumer trace incomplete')
+    reorders=[r for s in summaries for r in s.get('reordered',[])]
+    explained=pause_attributed_reorders(reorders,select('process_fault'),select('process_resumed'),expected_fault)
+    if not summaries or any(not s.get('complete') or not s.get('received_streams') for s in summaries) or len(explained)!=len(reorders):errors.append('consumer trace incomplete')
     if gaps and expected_fault!='cloud_queue_overflow':
         attributed=pause_attributed_gaps(gaps,summaries,select('process_fault'),select('process_resumed'),expected_fault)
+        attributed+=[g for g in silence_catchup_gaps(gaps,summaries,select('fault_interval'),expected_fault) if not any(g is a for a in attributed)]
         if len(attributed)!=len(gaps):errors.append('unexplained consumer gaps')
     if select('trace_incomplete'):errors.append('trace capacity/write failure')
     motion=select('motion_send')
