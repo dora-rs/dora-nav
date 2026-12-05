@@ -25,6 +25,7 @@ int main(){
    else if(op=="localization")a=gate->on_localization(x.at("value"),now);
    else if(op=="tick")a=gate->tick(now);
    else if(op=="stop")a=gate->stop("probe_restart",now);
+   else if(op=="cancel")a=gate->cancel_target(x.at("value"),now);
    else if(op=="motion"){auto v=x.at("velocity");a=gate->filter({v.at("vx"),0.,v.at("wz")},x.at("context"),now);}
    else if(op!="state")throw std::invalid_argument("probe operation");
   }

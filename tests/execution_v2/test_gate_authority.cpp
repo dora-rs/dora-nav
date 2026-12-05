@@ -46,3 +46,21 @@ TEST(Gate, ForeignRetirementDoesNotCancelActiveTarget){
  J wrong={{"binding",binding()},{"simulated",true},{"kind","retire"},{"operation_id","old-target-new-operation"},{"control_epoch","2"},{"task_id","old-task"},{"backend_goal_id","old-goal"}};
  auto a=g.on_control(control("retire",wrong),43);EXPECT_TRUE(a.cancels.empty());EXPECT_TRUE(a.driver_commands.empty());EXPECT_EQ(g.state()["reason"],"lease");EXPECT_TRUE(g.state()["armed"]);
 }
+// Orin P4A shakedown old_task_after_successor (user decision 2026-12-04): a /2 cancel retires
+// through the coordinator first; the later legacy cancel_request for that retired goal must
+// only clean up the planner. A gate-owned fence here superseded the coordinator's retire
+// (STALE_TARGET, then FENCE_SUPERSEDED) and latched the resource.
+TEST(Gate, CancelOfAGoalTheCoordinatorRetiredOnlyCleansUpThePlanner){
+ ExecutionGateV2 g(gate_config(),"gate");arm_gate(g);auto lease=context();lease["sequence"]="1";lease["valid_until_ns"]="60";g.on_control(control("renew",lease),42);
+ J retire={{"binding",binding()},{"simulated",true},{"kind","retire"},{"operation_id","retire"},{"control_epoch","2"},{"task_id","task"},{"backend_goal_id","goal"}};
+ auto retired=g.on_control(control("retire",retire),43);ASSERT_EQ(retired.cancels.size(),1u);EXPECT_EQ(retired.cancels[0]["reason"],"execution_fence");
+ const auto fence=g.state()["fence_seq"];
+ auto a=g.cancel_target({{"goal_id","goal"},{"execution",context()}},44);
+ EXPECT_TRUE(a.driver_commands.empty());ASSERT_EQ(a.cancels.size(),1u);
+ EXPECT_EQ(a.cancels[0]["goal_id"],"goal");EXPECT_EQ(a.cancels[0]["reason"],"user");EXPECT_EQ(a.cancels[0]["execution"],context());
+ EXPECT_EQ(g.state()["fence_seq"],fence);EXPECT_EQ(g.state()["armed"],true);EXPECT_EQ(g.state()["control_epoch"],"2");
+ auto resend=g.on_control(control("retire",retire,"rpc2"),45);ASSERT_EQ(resend.relay_replies.size(),1u);
+ EXPECT_EQ(resend.relay_replies[0]["ok"],true);EXPECT_EQ(resend.relay_replies[0]["phase"],"pending");
+ auto other=context();other["control_epoch"]="1";
+ auto stale=g.cancel_target({{"goal_id","goal"},{"execution",other}},46);EXPECT_TRUE(stale.cancels.empty());EXPECT_TRUE(stale.driver_commands.empty());EXPECT_EQ(g.state()["armed"],true);
+}

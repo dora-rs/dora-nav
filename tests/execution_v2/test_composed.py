@@ -187,3 +187,21 @@ def test_fresh_old_goal_retirement_preserves_successor(system):
     before=s.state['fence_seq'];reply=s.rpc('retire',request)
     assert not reply['ok'] and reply['error']=='STALE_TARGET'
     assert s.state['armed'] and s.state['reason']=='lease' and s.state['fence_seq']==before
+
+def test_sdk_cancel_retires_first_and_the_legacy_cancel_only_cleans_up_the_planner(system):
+    # Orin P4A shakedown old_task_after_successor; user decision 2026-12-04: a /2 cancel stays
+    # armed. The coordinator's durable retire goes first; the legacy cancel that follows must
+    # not create a gate-owned fence (that superseded the retire and latched the resource).
+    s=system;f=s.fence('initial');s.advance(4);s.arm(f)
+    s.dispatch('A');s.motion('A');assert s.nonzero_sends
+    r=s.fence('retire-A',kind='retire',goal='A')
+    assert [c['reason'] for c in s.planner_cancels if c['goal_id']=='A']==['execution_fence']
+    before=s.state['fence_seq']
+    assert s.legacy_cancel('A')['ok']
+    assert s.planner_cancels[-1]==dict(goal_id='A',execution=s.contexts['A'],reason='user')
+    assert s.state['fence_seq']==before and s.state['armed'] and s.state['control_epoch']==s.contexts['A']['control_epoch']
+    resend=s.rpc('retire',r['ack']['request'])
+    assert resend['ok'] and resend['value']==r['ack'],resend
+    s.advance(4);assert s.evidence(r)['ok']
+    s.dispatch('B');s.motion('B')
+    assert s.nonzero_sends[-1]['epoch']==s.state['control_epoch']==s.contexts['A']['control_epoch']

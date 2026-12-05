@@ -154,7 +154,10 @@ GateActions ExecutionGateV2::cancel_target(const J&payload,uint64_t now){
   std::string goal=payload.value("goal_id",std::string());if(goal.empty())goal=context.at("backend_goal_id");
   if(!dora_nav::execution::valid(context,goal))throw std::invalid_argument("cancel context");
   for(auto k:{"robot_id","resource","backend_instance","boot_id"})if(context.at(k)!=binding_.at(k))throw std::invalid_argument("cancel scope");
-  if(uint64(context.at("control_epoch"))!=epoch_||retired_.count(goal))return take();
+  if(uint64(context.at("control_epoch"))!=epoch_)return take();
+  // Already fenced (the coordinator's /2 retire, or an earlier cancel): no new gate-owned
+  // fence, which would supersede the coordinator's; forward only the planner cleanup.
+  if(retired_.count(goal)){actions_.cancels.push_back({{"goal_id",goal},{"execution",context},{"reason","user"}});return take();}
   if(!active_.empty()&&active_!=context)return take();
   const bool had_active=!active_.empty();
   auto request=J{{"binding",binding_},{"simulated",cfg_.at("simulated")},{"kind","retire"},{"operation_id",own_instance_.substr(0,80)+".cancel."+std::to_string(fence_seq_+1)},

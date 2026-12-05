@@ -39,7 +39,7 @@ class Composed:
         p,r,d,m=fixture(hunter)
         if profile_patch:profile_patch(p)
         self.overlay=render_execution_configs(p,robot=r,drivers=d,modules=m)
-        self.now=0;self.queue=deque();self.replies={};self.trace=[];self.nonzero_sends=[];self.sent=[];self.last_feedback=None;self.state={};self.seq=0;self.health_seq=0;self.lease_seq=0;self._defer=False
+        self.now=0;self.queue=deque();self.replies={};self.trace=[];self.nonzero_sends=[];self.sent=[];self.last_feedback=None;self.state={};self.seq=0;self.health_seq=0;self.lease_seq=0;self._defer=False;self.planner_cancels=[];self.contexts={}
         self.drop_startup=drop_startup;self.dropped=[];self.blocked=set();self.drop_command=None;self.drop_feedback=None;self.lost=[]
         self.instances={n:n+'-'+uuid.uuid4().hex for n in self.overlay['manifest']['nodes']}
         self.driver=Pipe([hpython,str(hunter/'tests/execution_v2_peer.py')])
@@ -70,7 +70,7 @@ class Composed:
         for port,v in outputs:
             if port=='execution_control':self.queue.append(('gate','control',v))
             elif port=='arm':self.queue.append(('driver','arm',v))
-            elif port=='cancel_request':self.trace.append(dict(now=self.now,cancel=v))
+            elif port=='cancel_request':self.trace.append(dict(now=self.now,cancel=v));self.queue.append(('gate','cancel',v))
             elif port=='goal':self.trace.append(dict(now=self.now,goal=v))
             else:raise AssertionError(('relay port',port))
         for _,r in replies:self.replies[r['id']]=r
@@ -78,6 +78,7 @@ class Composed:
         if out.get('state') is not None:
             self.state=out['state']
         for cmd in out.get('commands',[]):self.queue.append(('driver','cmd_vel',cmd))
+        self.planner_cancels.extend(out.get('cancels',[]))
         for reply in out.get('replies',[]):self._relay(self.relay.on_gate_reply(reply,self.now))
         if self.state and self.relay.binding:self._relay(self.relay.on_gate_state(self.state,self.now))
     def _driver(self,out):
@@ -171,8 +172,17 @@ class Composed:
     def arm(self,f):
         reply=self.finish(self.begin_arm(f));assert reply['ok'],reply
         assert self.state['armed'];return reply
+    def context(self,goal):
+        return dict(robot_id='r',resource='base',task_id='task-'+goal,backend_goal_id=goal,backend_instance=self.instances['navcmd'],boot_id=self.boot_id,control_epoch=self.state['control_epoch'],hard_deadline_ns=str(self.now+500_000_000),limits=dict(linear_speed_m_s=.3,angular_speed_rad_s=.15))
+    def dispatch(self,goal):
+        # Through the real journal, as the provider's dispatch; motion() then reuses this context.
+        c=self.contexts[goal]=self.context(goal)
+        reply=self.rpc('dispatch',dict(goal=dict(id=goal,source='sdk',frame='map',x=1.,y=0.,execution=c)));assert reply['ok'],reply
+        return reply
+    def legacy_cancel(self,goal):
+        return self.rpc('cancel',dict(goal_id=goal,backend_instance=self.instances['navcmd'],control_epoch=self.contexts[goal]['control_epoch']))
     def motion(self,goal):
-        c=dict(robot_id='r',resource='base',task_id='task-'+goal,backend_goal_id=goal,backend_instance=self.instances['navcmd'],boot_id=self.boot_id,control_epoch=self.state['control_epoch'],hard_deadline_ns=str(self.now+500_000_000),limits=dict(linear_speed_m_s=.3,angular_speed_rad_s=.15))
+        c=self.contexts.get(goal) or self.context(goal)
         self.lease_seq+=1;reply=self.rpc('renew',dict(c,sequence=str(self.lease_seq),valid_until_ns=str(self.now+80_000_000)));assert reply['ok'],reply
         self._gate(self.gate.ask(dict(op='motion',now=self.now,context=c,velocity=dict(vx=.1,wz=.01))));self.pump()
     def inject_feedback(self,v):self._gate(self.gate.ask(dict(op='feedback',now=self.now,value=v)));self.pump()
