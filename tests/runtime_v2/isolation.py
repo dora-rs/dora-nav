@@ -128,14 +128,33 @@ def task_state(identity,proc_root=Path('/proc')):
     return fields[0]
 
 
+def live_task_states(identity,proc_root=Path('/proc')):
+    """States of the same process's threads that are not dead (Z/X), leader included; []
+    once it is gone, fully dead or the PID was reused. A thread-group leader shows Z as soon
+    as its own thread exits while other threads still run (P4A whole-branch review), so
+    cleanup presence is any live thread, not the leader's state."""
+    folder=Path(proc_root)/str(identity.pid)
+    try:stat=(folder/'stat').read_text()
+    except (FileNotFoundError,ProcessLookupError):return []
+    fields=stat[stat.rindex(')')+2:].split()
+    if int(fields[19])!=identity.start_ticks:return []
+    states=[]
+    for task in folder.glob('task/*'):
+        try:text=(task/'stat').read_text()
+        except (FileNotFoundError,ProcessLookupError):continue
+        states.append(text[text.rindex(')')+2:].split()[0])
+    if not states:states=[fields[0]]  # no task list: the leader's own state
+    return [state for state in states if state not in ('Z','X')]
+
+
 def wait_after_kill(identities,proc_root=Path('/proc')):
-    """After SIGKILL: wait while a remaining task is in D, up to KILL_D_STATE_WAIT_S.
-    Returns the tasks still present."""
+    """After SIGKILL: wait while a remaining thread is in D, up to KILL_D_STATE_WAIT_S.
+    Returns the processes that still have a live thread."""
     until=time.monotonic()+KILL_D_STATE_WAIT_S
     while True:
-        states=[(p,task_state(p,proc_root)) for p in identities]
-        alive=[p for p,state in states if state is not None]
-        if not any(state=='D' for _,state in states) or time.monotonic()>=until:return alive
+        states=[(p,live_task_states(p,proc_root)) for p in identities]
+        alive=[p for p,state in states if state]
+        if not any('D' in state for _,state in states) or time.monotonic()>=until:return alive
         time.sleep(.05)
 
 
@@ -335,6 +354,7 @@ def signal_owned(identity,sig):
     fd=os.pidfd_open(identity.pid)
     try:
         current=read_identity(identity.pid)
+        if current is None and live_task_states(identity):current=identity  # zombie leader, threads still running
         if current is None or current.start_ticks!=identity.start_ticks:raise PreconditionFailed('process identity changed')
         signal.pidfd_send_signal(fd,sig)
     finally:os.close(fd)
@@ -426,10 +446,15 @@ class OwnedRun:
         # never inside write(). SIGCONT lets processes with SIGTERM handlers (dora run)
         # shut down as before; the SIGKILL fallback and its bound are unchanged.
         self.verified=False;unknown=False
+        def present(p):  # the same process, including a zombie leader whose threads still run
+            c=read_identity(p.pid)
+            return c.start_ticks==p.start_ticks if c is not None else bool(live_task_states(p))
         live=[]
         for p in reversed(list(self.owned.values())):
             current=read_identity(p.pid)
-            if current is None:continue
+            if current is None:
+                if live_task_states(p):live.append(p)
+                continue
             if current.start_ticks!=p.start_ticks:unknown=True;continue
             live.append(p)
         frozen=[]
@@ -451,7 +476,7 @@ class OwnedRun:
         until=time.monotonic()+self.config['cleanup_seconds']
         while live and time.monotonic()<until:
             if self.child is not None and hasattr(self.child,"poll"):self.child.poll()  # reap our direct child
-            live=[p for p in live if (c:=read_identity(p.pid)) is not None and c.start_ticks==p.start_ticks]
+            live=[p for p in live if present(p)]
             if live:time.sleep(.02)
         for p in live:
             try:signal_owned(p,signal.SIGKILL)
@@ -461,7 +486,7 @@ class OwnedRun:
         if self.child is not None and hasattr(self.child,"wait"):
             try:self.child.wait(timeout=.1)
             except subprocess.TimeoutExpired:unknown=True
-        self.cleanup_complete=not unknown and not any((c:=read_identity(p.pid)) is not None and c.start_ticks==p.start_ticks for p in live)
+        self.cleanup_complete=not unknown and not any(present(p) for p in live)
         self.close_logs()
         return self.cleanup_complete
 

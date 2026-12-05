@@ -169,3 +169,26 @@ def test_sidecar_whose_exiting_group_never_becomes_reapable_still_fails(monkeypa
     monkeypatch.setattr(iso,'wait_group_exit',lambda identity,reaped:False,raising=False)
     child=_StuckChild(1)
     with pytest.raises(subprocess.TimeoutExpired):_sidecar(child).close()
+
+
+# P4A whole-branch review: teardown treated an owned process whose leader thread had
+# exited (Z) as gone, never signalled it, and recorded cleanup as proven while its other
+# threads kept running. Reproduced with a real child whose main thread calls pthread_exit.
+def test_teardown_terminates_a_process_whose_leader_thread_exited_first(tmp_path,monkeypatch):
+    import os,signal,subprocess,sys,time
+    opened={}
+    def pidfd_open(pid,flags=0):fd=os.open('/dev/null',os.O_RDONLY);opened[fd]=pid;return fd
+    monkeypatch.setattr(os,'pidfd_open',pidfd_open,raising=False)  # the real identity check; os.kill where pidfd is unavailable
+    monkeypatch.setattr(signal,'pidfd_send_signal',lambda fd,sig,*a:os.kill(opened[fd],sig),raising=False)
+    code='import ctypes,threading,time;threading.Thread(target=time.sleep,args=(30,)).start();print("ready",flush=True);time.sleep(.05);ctypes.CDLL(None).pthread_exit(None)'
+    child=subprocess.Popen([sys.executable,'-c',code],stdout=subprocess.PIPE)
+    try:
+        child.stdout.readline();identity=iso.read_identity(child.pid)
+        until=time.monotonic()+5
+        while iso.read_identity(child.pid) is not None and time.monotonic()<until:time.sleep(.01)
+        assert child.poll() is None  # leader is Z, the worker thread still runs
+        owner=iso.OwnedRun(tmp_path/'run',{},{'cleanup_seconds':2});owner.owned[child.pid]=identity
+        assert owner.terminate() and owner.cleanup_complete
+        assert child.wait(timeout=2)==-signal.SIGTERM  # the whole group was terminated
+    finally:
+        if child.poll() is None:child.kill();child.wait()

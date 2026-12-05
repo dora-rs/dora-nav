@@ -352,3 +352,40 @@ def test_fd_read_exit_race_is_still_an_error_when_exits_are_not_allowed(proc,mon
     monkeypatch.setattr(iso.time,'sleep',to_zombie(folder,[],1))
     snapshot=iso.inspect_listeners((identity,),proc)
     assert not snapshot.complete and any('owned pid 47' in e for e in snapshot.errors)
+
+
+# P4A whole-branch review: a thread-group leader shows Z as soon as its own thread exits,
+# while the other threads keep running. read_identity/task_state then report the process
+# gone, so teardown neither signalled nor waited for it and recorded cleanup as proven.
+# Presence for cleanup is any thread of the same process that is not dead.
+def threads(folder,pid,states):
+    for offset,state in enumerate(states):
+        d=folder/'task'/str(pid+offset);d.mkdir(parents=True,exist_ok=True)
+        (d/'stat').write_text(f'{pid+offset} (worker) {state} 1 1')
+
+
+def test_live_task_states_count_threads_behind_a_zombie_leader(proc):
+    folder=process(proc,71);identity=iso.read_identity(71,proc)
+    set_state(folder,'Z');threads(folder,71,['Z','S'])
+    assert iso.task_state(identity,proc) is None and iso.live_task_states(identity,proc)==['S']
+    threads(folder,71,['Z','Z'])
+    assert iso.live_task_states(identity,proc)==[]
+    other=process(proc,72);reused=iso.ProcessIdentity(72,99,1,'/usr/bin/worker',('/usr/bin/worker',))
+    assert iso.live_task_states(reused,proc)==[] and iso.live_task_states(iso.read_identity(72,proc),proc)==['S']
+
+
+def test_kill_wait_holds_while_a_thread_behind_a_zombie_leader_is_in_d(proc,monkeypatch):
+    folder=process(proc,73);identity=iso.read_identity(73,proc)
+    set_state(folder,'Z');threads(folder,73,['Z','D']);polls=[]
+    def sleep(seconds):
+        polls.append(seconds)
+        if len(polls)==3:threads(folder,73,['Z','Z'])
+    monkeypatch.setattr(iso.time,'sleep',sleep)
+    assert iso.wait_after_kill([identity],proc)==[] and len(polls)==3
+
+
+def test_kill_wait_reports_a_group_whose_thread_still_runs(proc,monkeypatch):
+    folder=process(proc,74);identity=iso.read_identity(74,proc)
+    set_state(folder,'Z');threads(folder,74,['Z','S'])
+    monkeypatch.setattr(iso.time,'sleep',lambda s:pytest.fail('waited for a task not in D'))
+    assert iso.wait_after_kill([identity],proc)==[identity]

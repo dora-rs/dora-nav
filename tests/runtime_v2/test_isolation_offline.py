@@ -86,7 +86,7 @@ def test_pid_reuse_not_signalled(tmp_path,setup,monkeypatch):
 def test_cleanup_never_invokes_global_dora(tmp_path,setup,monkeypatch):
     paths,cfg,_=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);identity=iso.ProcessIdentity(55,100,1,'dora',('dora','run'))
     owner.owned[55]=identity;alive={55:identity};calls=[]
-    monkeypatch.setattr(iso,'read_identity',lambda pid:alive.get(pid))
+    monkeypatch.setattr(iso,'read_identity',lambda pid:alive.get(pid));monkeypatch.setattr(iso,'live_task_states',lambda identity,proc_root=None:[])  # faked processes have no /proc entry
     def stop(identity,sig):
         if identity.pid not in alive:raise iso.PreconditionFailed('process identity changed')
         calls.append((identity,sig))
@@ -234,7 +234,7 @@ class FakeProcesses:
         self.alive={};self.state={};self.pending=set();self.calls=[];self.polls=0;self.handlers=set(handlers);self.stuck=set(stuck)
         for pid in (55,56,57):
             identity=iso.ProcessIdentity(pid,100+pid,1,'node',('node',str(pid)));owner.owned[pid]=identity;self.alive[pid]=identity;self.state[pid]='R'
-        monkeypatch.setattr(iso,'read_identity',lambda pid:self.alive.get(pid))
+        monkeypatch.setattr(iso,'read_identity',lambda pid:self.alive.get(pid));monkeypatch.setattr(iso,'live_task_states',lambda identity,proc_root=None:[])  # faked processes have no /proc entry
         monkeypatch.setattr(iso,'threads_stopped',self.stopped);monkeypatch.setattr(iso,'signal_owned',self.send)
     def stopped(self,pid):
         self.polls+=1
@@ -323,7 +323,7 @@ def test_owned_process_still_running_after_a_monitor_sample_stays_owned(tmp_path
 def _stuck_owner(tmp_path,setup,monkeypatch,survivors):
     paths,cfg,_=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);owner.config['cleanup_seconds']=0.05
     identity=iso.ProcessIdentity(55,100,1,'dora',('dora','run'));owner.owned[55]=identity;alive={55:identity};calls=[]
-    monkeypatch.setattr(iso,'read_identity',lambda pid:alive.get(pid))
+    monkeypatch.setattr(iso,'read_identity',lambda pid:alive.get(pid));monkeypatch.setattr(iso,'live_task_states',lambda identity,proc_root=None:[])  # faked processes have no /proc entry
     monkeypatch.setattr(iso,'signal_owned',lambda identity,sig:calls.append(sig))
     monkeypatch.setattr(iso,'threads_stopped',lambda pid:True)
     def wait_after_kill(identities,proc_root=None):
