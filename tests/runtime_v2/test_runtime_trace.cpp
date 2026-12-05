@@ -19,6 +19,20 @@ TEST(RuntimeHook,RequiresAllThreeGates){auto dir=std::filesystem::temp_directory
   EXPECT_FALSE(hook.pause_once("tick",4,true,wait));EXPECT_EQ(pauses,0);
 #endif
   EXPECT_FALSE(hook.pause_once("tick",5,true,wait));std::filesystem::remove_all(dir);unsetenv("NAV_RUNTIME_FAULT_CONFIG");}
+TEST(RuntimeHook,PauseLengthComesFromConfigWithinBound){
+  auto dir=std::filesystem::temp_directory_path()/(std::string("p4b-hook-")+std::to_string(getpid()));std::filesystem::create_directory(dir);
+  auto cfg=dir/"config.json",trigger=dir/"trigger";std::ofstream(trigger)<<"arm";setenv("NAV_RUNTIME_FAULT_CONFIG",cfg.c_str(),1);
+  for(uint64_t pause:{800000000ULL,0ULL,2000000001ULL}){
+    std::ofstream(cfg)<<json{{"simulated",true},{"pause_ns",pause},{"trigger_path",trigger.string()}};
+    dora_nav::runtime_test::PauseHook hook;uint64_t waited=0;auto wait=[&](uint64_t n){waited=n;};
+    const bool paused=hook.pause_once("tick",1,true,wait);
+#ifdef NAV_RUNTIME_TEST_HOOKS
+    const bool allowed=pause>0&&pause<=2000000000ULL;EXPECT_EQ(paused,allowed)<<pause;EXPECT_EQ(waited,allowed?pause:0)<<pause;
+#else
+    EXPECT_FALSE(paused);EXPECT_EQ(waited,0u);
+#endif
+  }
+  std::filesystem::remove_all(dir);unsetenv("NAV_RUNTIME_FAULT_CONFIG");}
 TEST(RuntimeHook,DelayedPathPreservesBytesAndRequiresExplicitRelease){
   auto dir=std::filesystem::temp_directory_path()/(std::string("p4a-path-")+std::to_string(getpid()));std::filesystem::create_directory(dir);
   auto cfg=dir/"config.json",trigger=dir/"hold",release=dir/"release";

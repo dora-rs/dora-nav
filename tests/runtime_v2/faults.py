@@ -17,6 +17,17 @@ def node_identity(owner,node):
     return matches[0]
 
 
+def profile_of(case):
+    """'p4b' for a graph prepared by graph_p4b (its manifest says so); P4A manifests carry no profile."""
+    return case.prepared.manifest.get('profile','p4a')
+
+
+def overflow_triggers(profile):
+    """Files the overflow fault writes, in order: the loc_trust pause, then (P4A only) the derived cloud burst. P4B's
+    real super_lio at 10 Hz overflows the paused queue on its own (design §19.7 option b)."""
+    return ('overflow.trigger',) if profile=='p4b' else ('overflow.trigger','burst.trigger')
+
+
 def delay(case,seconds):
     until=min(case.deadline,time.monotonic()+seconds)
     while time.monotonic()<until:case.owner.monitor_host();time.sleep(min(.1,max(0,until-time.monotonic())))
@@ -108,9 +119,18 @@ def run_fault(case,name):
         def dropped():return next((e for e in tail.poll() if e.get('kind')=='intentional_drop'),None)
         case.until(5,dropped);applied=True;mechanism='actual_driver_boundary_drop'
     elif name=='cloud_queue_overflow':
-        trust=TailEvents(root/'trace/loc_trust/receive.jsonl');trust.poll();(root/'overflow.trigger').touch(exist_ok=False)
+        first_trigger,*rest=overflow_triggers(profile_of(case))
+        trust=TailEvents(root/'trace/loc_trust/receive.jsonl');trust.poll();(root/first_trigger).touch(exist_ok=False)
         def paused():return next((e for e in trust.poll() if e.get('kind')=='consumer_pause'),None)
-        case.until(5,paused);(root/'burst.trigger').touch(exist_ok=False);applied=True;mechanism='consumer_gap';delay(case,1.)
+        case.until(5,paused)
+        for trigger in rest:(root/trigger).touch(exist_ok=False)
+        applied=True;mechanism='consumer_gap';delay(case,1.)
+        if profile_of(case)=='p4b':
+            # The 800 ms pause outlasts the localization max_age, so the gate is expected to disarm; record it.
+            from .evidence import events_at
+            first={}
+            for observed in watchdog_observations(events_at(root),at):first.setdefault((observed['actor'],observed['mechanism']),observed)
+            for observed in first.values():case.observe('watchdog_observed',fault=name,**observed)
     elif name=='scan_silent':
         (root/'scan-silent.trigger').touch(exist_ok=False);delay(case,1.5);applied=True;mechanism='scan_stale'
         case.observe('fault_interval',name=name,start_ns=at,end_ns=time.monotonic_ns(),forbid_nonzero_after_ns=at+1_000_000_000+case.prepared.config['budgets_ns']['command_max_age'],task_id=task)

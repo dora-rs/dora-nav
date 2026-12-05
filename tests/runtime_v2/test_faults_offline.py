@@ -20,3 +20,48 @@ def test_retired_target_probe_stays_valid_but_preserves_old_identity():
     assert probe['valid_until_ns']=='600' and probe['task_id']=='old' and probe['hard_deadline_ns']=='10000'
     assert old['valid_until_ns']=='12'
     with pytest.raises(ValueError):faults.retired_target_probe(old,10001,500)
+
+
+# P4B overflow (design §19.7 option b): the approved loc_trust pause hook, real super_lio cloud producer, no burst.
+def p4b_overflow_trace(gap_at=1_850_000_000,previous_at=900_000_000,producer='super_lio',burst=False,pauses=1):
+    from .test_report_offline import clean_trace
+    trace=clean_trace();trace[6].update(first_lower_ns=3_000_000_000,first_upper_ns=3_000_000_000,last_lower_ns=3_500_000_000)
+    trace+=[dict(kind='fault',name='cloud_queue_overflow',at_ns=500_000_000,applied=True,recovered=True,mechanism='consumer_gap')]
+    trace+=[dict(kind='consumer_pause',node='loc_trust',at_ns=1_000_000_000+k,pause_ns=800_000_000) for k in range(pauses)]
+    if burst:trace.append(dict(kind='derived_cloud_burst',at_ns=1_100_000_000,source_id=producer,source_instance='i',generation='0'))
+    stream=['loc_trust','cloud_execution',producer,'i','0']
+    trace[3]['gaps']=[dict(at_ns=gap_at,stream=stream,previous=10,current=15,missing=4,published_ns=[[],[],[],[]],previous_at_ns=previous_at)]
+    trace[3]['streams']=[dict(stream=stream,last_at_ns=2_500_000_000)]
+    return trace
+
+
+def test_p4b_overflow_attributes_gap_to_real_super_lio_cloud():
+    from .cases import evaluate_case
+    assert evaluate_case(p4b_overflow_trace(),{},'cloud_queue_overflow',profile='p4b')['passed']
+    for bad in (dict(producer='rslidar'),dict(burst=True),dict(gap_at=3_000_000_000),dict(gap_at=1_500_000_000),
+                dict(previous_at=1_200_000_000),dict(pauses=2),dict(pauses=0)):
+        assert not evaluate_case(p4b_overflow_trace(**bad),{},'cloud_queue_overflow',profile='p4b')['passed'],bad
+
+
+def test_p4a_overflow_evaluation_unchanged():
+    from .cases import evaluate_case
+    from .test_report_offline import clean_trace
+    trace=clean_trace()+[dict(kind='fault',name='cloud_queue_overflow',at_ns=1,applied=True,recovered=True,mechanism='consumer_gap'),
+                         dict(kind='derived_cloud_burst',at_ns=2,source_id='cloud',source_instance='i',generation='1'),dict(kind='consumer_pause',node='loc_trust',at_ns=1)]
+    trace[3]['gaps']=[dict(at_ns=2,stream=['loc_trust','cloud_execution','cloud','i','1'])]
+    assert evaluate_case(trace,{},'cloud_queue_overflow')['passed']
+    assert not evaluate_case(trace,{},'cloud_queue_overflow',profile='p4b')['passed']
+
+
+def test_overflow_triggers_by_profile():
+    assert faults.overflow_triggers('p4a')==('overflow.trigger','burst.trigger')
+    assert faults.overflow_triggers('p4b')==('overflow.trigger',)
+
+
+def test_p4b_overflow_records_expected_disarm_without_failing():
+    # 800 ms > the 500 ms localization max_age: cmd_gate revokes arm (authority_expired). Recorded, not a failure.
+    from .cases import evaluate_case
+    trace=p4b_overflow_trace()+[dict(kind='watchdog_observed',fault='cloud_queue_overflow',at_ns=1_600_000_000,mechanism='local_authority_deadline',actor='gate')]
+    result=evaluate_case(trace,{},'cloud_queue_overflow',profile='p4b')
+    assert result['passed'] and result['side_effects']==[dict(mechanism='local_authority_deadline',actor='gate',at_ns=1_600_000_000)]
+    assert evaluate_case(p4b_overflow_trace(),{},'cloud_queue_overflow',profile='p4b')['side_effects']==[]

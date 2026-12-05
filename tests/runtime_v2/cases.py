@@ -78,7 +78,33 @@ def pause_attributed_gaps(gaps,summaries,stops,resumes,fault):
     return out
 
 
-def evaluate_case(trace,limits,expected_fault,*,route=None):
+OVERFLOW_OBSERVE_NS=1_000_000_000
+
+
+def p4b_overflow_errors(gaps,summaries,pauses,bursts,observed_at,windows):
+    """P4B (design §19.7 option b): loc_trust's one test pause overflows its own cloud queue fed by the real super_lio
+    at 10 Hz; no burst is injected. The real producer has no publish trace, so a gap is attributed by time: the last
+    receive before it precedes the pause, it is seen within OVERFLOW_OBSERVE_NS after the pause ends, and its stream
+    (from super_lio) resumes afterwards. One pause, every gap attributed to it."""
+    errors=[]
+    if bursts:errors.append('P4B overflow must not inject a burst')
+    pauses=[p for p in pauses if p.get('node')=='loc_trust' and int(p.get('at_ns',-1))>=observed_at]
+    last={tuple(str(x) for x in s.get('stream',[])):int(s.get('last_at_ns',-1)) for summary in summaries for s in summary.get('streams',[])}
+    if len(pauses)!=1:return errors+['P4B overflow needs exactly one loc_trust pause']
+    start=int(pauses[0]['at_ns']);end=start+int(pauses[0].get('pause_ns',0))
+    matching=[]
+    for g in gaps:
+        stream=[str(x) for x in g.get('stream',[])]
+        try:previous=int(g['previous_at_ns']);at=int(g['at_ns'])
+        except (KeyError,TypeError,ValueError):continue
+        if len(stream)==5 and stream[:3]==['loc_trust','cloud_execution','super_lio'] and previous<=start and end<=at<=end+OVERFLOW_OBSERVE_NS and last.get(tuple(stream),-1)>at:
+            matching.append(g)
+    if not matching or len(matching)!=len(gaps):errors.append('target consumer overflow interval/instance not proven')
+    elif not windows or any(int(g['at_ns'])>=min(int(w['first_lower_ns']) for w in windows) for g in matching):errors.append('stop window crosses overflow gap')
+    return errors
+
+
+def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
     errors=[];events=list(trace)
     def select(kind):return [e for e in events if e.get('kind')==kind]
     if not select('runtime_started'):errors.append('runtime not observed')
@@ -133,7 +159,9 @@ def evaluate_case(trace,limits,expected_fault,*,route=None):
         if expected_fault.startswith('pause_') and not any(f.get('mechanism') in ('health_deadline','session_deadline','gate_state_stale','lease_deadline','local_authority_deadline') and f.get('actor') not in (None,expected_fault.split('_',1)[1]) for f in faults):errors.append('exit notification is not a watchdog deadline')
         if expected_fault=='session_lost' and not any(f.get('mechanism')=='session_deadline' and f.get('actor')=='gateway' for f in faults):errors.append('session expiry not observed before explicit stop')
         if expected_fault=='old_task_after_successor' and not any(e.get('error')=='STALE_TARGET' for e in select('retired_target_rejected')):errors.append('retired target not proven at gate')
-        if expected_fault=='cloud_queue_overflow':
+        if expected_fault=='cloud_queue_overflow' and profile=='p4b':
+            errors.extend(p4b_overflow_errors(gaps,summaries,select('consumer_pause'),select('derived_cloud_burst'),observed_at,windows))
+        elif expected_fault=='cloud_queue_overflow':
             bursts=select('derived_cloud_burst');pauses=select('consumer_pause')
             matching=[]
             for g in gaps:
@@ -173,4 +201,6 @@ def evaluate_case(trace,limits,expected_fault,*,route=None):
     lateness.sort()
     def percentile(p):return lateness[max(0,math.ceil(len(lateness)*p)-1)] if lateness else None
     counts=[s.get('dora_drop_count') for s in summaries]
-    return dict(passed=not errors,complete=bool(summaries) and all(s.get('complete') for s in summaries),errors=errors,dora_drop_count=sum(counts) if counts and all(type(n) is int for n in counts) else None,lateness_ns=lateness,p50=percentile(.5),p95=percentile(.95),max_lateness_ns=max(lateness) if lateness else None)
+    # Recorded, never judged: e.g. the P4B overflow pause outlasting localization max_age disarms the gate (§19.7).
+    side_effects=[dict(mechanism=w.get('mechanism'),actor=w.get('actor'),at_ns=w.get('at_ns')) for w in select('watchdog_observed') if expected_fault=='cloud_queue_overflow' and w.get('fault')==expected_fault]
+    return dict(passed=not errors,side_effects=side_effects,complete=bool(summaries) and all(s.get('complete') for s in summaries),errors=errors,dora_drop_count=sum(counts) if counts and all(type(n) is int for n in counts) else None,lateness_ns=lateness,p50=percentile(.5),p95=percentile(.95),max_lateness_ns=max(lateness) if lateness else None)

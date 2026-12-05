@@ -13,9 +13,11 @@ class PauseHook {
     const char* path=std::getenv("NAV_RUNTIME_FAULT_CONFIG");if(!path||!*path)return false;
     try{
       std::ifstream in(path);nlohmann::json cfg;in>>cfg;
-      if(cfg.at("simulated")!=true||cfg.at("pause_ns")!=200000000||!cfg.at("trigger_path").is_string())return false;
+      // P4A pauses 200 ms; P4B 800 ms (design §19.7). Any length in (0, 2 s], the delayed-path hold budget.
+      if(cfg.at("simulated")!=true||!cfg.at("pause_ns").is_number_unsigned()||!cfg.at("trigger_path").is_string())return false;
+      const auto pause=cfg.at("pause_ns").get<uint64_t>();if(pause==0||pause>2000000000ULL)return false;
       if(!std::filesystem::is_regular_file(cfg.at("trigger_path").get<std::string>()))return false;
-      used_=true;runtime_trace({{"kind","consumer_pause"},{"pause_ns",200000000}},now);wait(200000000);return true;
+      used_=true;runtime_trace({{"kind","consumer_pause"},{"pause_ns",pause}},now);wait(pause);return true;
     }catch(const std::exception&){runtime_trace({{"kind","invalid_fault_config"}},now);}
 #endif
     return false;
