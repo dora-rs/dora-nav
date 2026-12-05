@@ -77,7 +77,7 @@ def hunter_fixture(normalized=True):
     p,_,d,m=fixture(HUNTER)
     r=load_robot(path) if normalized else yaml.safe_load(path.read_text())
     r['robot_id']='r';r['chassis']['node_id']='chassis'
-    k=r['kinematics'];angular=.1472072816879318
+    k=r['kinematics'];angular=.14720142987523394
     p['gate'].update(max_linear=.3,max_reverse=.2,max_angular=angular)
     p['driver']['authority'].update(max_v=.3,max_reverse=.2,max_angular=angular,wheelbase=k['wheelbase'],max_steering_angle=k['max_steering_angle'],track_width=.52,max_inner_steer=.3)
     p['gateway']['limits'].update(linear_speed_m_s=.3,angular_speed_rad_s=angular)
@@ -86,9 +86,9 @@ def hunter_fixture(normalized=True):
 
 def test_normalized_hunter_geometry():
     p,r,d,m=hunter_fixture()
-    assert r['kinematics']['max_angular']==pytest.approx(.1472072816879318)
+    assert r['kinematics']['max_angular']==pytest.approx(.14720142987523394)
     out=render_execution_configs(p,robot=r,drivers=d,modules=m)
-    assert out['cmd_gate']['execution']['max_angular']==pytest.approx(.1472072816879318)
+    assert out['cmd_gate']['execution']['max_angular']==pytest.approx(.14720142987523394)
 
 
 def test_raw_hunter_geometry_requires_normalization():
@@ -129,3 +129,14 @@ def test_driver_send_guard_is_explicit_and_shorter_than_command_age(guard):
     if guard=='missing':p['driver']['authority'].pop('send_guard_ns')
     else:p['driver']['authority']['send_guard_ns']=guard
     with pytest.raises(ProfileError):render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+@pytest.mark.parametrize('robot_centre,driver_centre',[(.2636,.2636),(.2636,.26359)])
+def test_centre_steering_over_the_driver_inner_cap_is_refused(robot_centre,driver_centre):
+    # Orin P4A shakedown curve/cusp: the controller saturates at the robot's centre angle;
+    # 0.2636 is an inner wheel angle of 0.3000092 > the /2 driver's 0.30 cap, which disarms.
+    p,r,d,m=hunter_fixture()
+    r['kinematics']['max_steering_angle']=robot_centre
+    p['driver']['authority']['max_steering_angle']=driver_centre
+    with pytest.raises(ProfileError,match='inner'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)

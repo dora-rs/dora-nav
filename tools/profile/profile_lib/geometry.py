@@ -51,3 +51,15 @@ def inverse(p):
     Rt = [[R[j][i] for j in range(3)] for i in range(3)]
     t = _apply(Rt, p[0])
     return (tuple(-c for c in t), rpy_from_rot(Rt))
+
+
+def ackermann_inner_angle(centre, wheelbase, track_width):
+    """The inner front wheel angle of an Ackermann centre (bicycle) steering angle, same sign:
+    atan(tan|c| / (1 - T tan|c| / (2 L))). The Hunter SE base steers by this angle and its driver caps it
+    (modules/chassis/hunter_dora, agilex_hunter_node steering.center_to_inner). Beyond the inner wheel's
+    90 degrees it is pi/2."""
+    t = math.tan(abs(centre))
+    if t == 0:
+        return 0.0
+    d = 1.0 - track_width * t / (2.0 * wheelbase)
+    return math.copysign(math.atan(t / d) if d > 0 else math.pi / 2, centre)

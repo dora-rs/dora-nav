@@ -23,7 +23,7 @@ Driver description: `robots/_drivers/hunter_v2.yaml`; robot profile: `robots/hun
   0x221 reports the same quantities. Evidence: at an inner angle of 0.282 rad the car drove R ~2.17 m
   (= 0.55 / tan(0.282) + 0.52 / 2 = 2.16), and full lock 0.312 gives 1.96 m (the spec's 1.9 m). So the node turns the
   centre (bicycle) angle the planner means into `inner = atan(tan c / (1 - T tan|c| / 2L))`, capped at
-  `max_inner_steer` 0.30; the profile's `max_steering_angle` is the centre angle for that cap (0.2636, R 2.04 m).
+  `max_inner_steer` 0.30; the profile's `max_steering_angle` is the centre angle for that cap (0.26359, R 2.04 m; 0.2636 would be inner 0.3000092, over the cap).
   Wheelbase L 0.55 m, front track T 0.52 m (user).
 - 0x211 `control_mode`: 0 standby, 1 CAN command, **2 while the remote control has taken over** (ugv_sdk names 2
   UART and 3 RC; the node treats 2 and 3 as remote control: arm refused `rc_mode`, armed -> `rc_override`). The

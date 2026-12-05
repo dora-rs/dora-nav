@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import re
+from .geometry import ackermann_inner_angle
 from .schema import ProfileError
 
 CAPABILITIES={'execution.feedback/2','execution.arm_ack/2','execution.command_fence/2','execution.mode/1'}
@@ -124,6 +125,10 @@ def _render(p,robot,drivers,modules):
     if kin['type']=='ackermann':
         if authority['wheelbase']!=kin['wheelbase'] or authority['max_steering_angle']>kin['max_steering_angle']:fail('Ackermann geometry/steering')
         if not 0<authority['max_inner_steer']<math.pi/2:fail('inner steering cap')
+        # The controller saturates at the robot's centre angle; a /2 driver refuses (and disarms on) an inner wheel
+        # angle over its cap (Orin P4A shakedown 2026-12-04: 0.2636 was an inner 0.3000092 > 0.30).
+        for centre in (kin['max_steering_angle'],authority['max_steering_angle']):
+            if ackermann_inner_angle(centre,authority['wheelbase'],authority['track_width'])>authority['max_inner_steer']:fail('centre steering exceeds the driver inner cap')
     if authority['confirmation']!='simulated_test':fail('simulation confirmation must be explicit')
     if (authority['robot_id'],authority['resource'])!=(p['robot_id'],p['resource']):fail('driver scope')
     if 'boot_id' in authority:fail('driver boot identity must be runtime-owned')

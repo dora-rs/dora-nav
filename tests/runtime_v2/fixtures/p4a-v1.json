@@ -113,11 +113,11 @@
   "geometry": {
     "wheelbase": 0.55,
     "track_width": 0.52,
-    "max_steering_angle": 0.2636,
+    "max_steering_angle": 0.26359,
     "max_inner_steer": 0.3,
     "max_linear": 0.3,
     "max_reverse": 0.2,
-    "max_angular": 0.1472072816879318
+    "max_angular": 0.14720142987523394
   },
   "map": {
     "width": 5.3,

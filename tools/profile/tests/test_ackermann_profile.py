@@ -189,3 +189,33 @@ def test_replan_wiring_ackermann_only(tmp_path):
     assert "replan" not in tr["astar_planner"]["inputs"] and tr["astar_planner"]["outputs"] == ["path", "costmap"]
     assert tr["pure_pursuit"]["outputs"] == ["cmd_vel", "goal_status"]
     assert not {"replan", "controller_phase", "plan_info"} & set(tr["nav_logger"]["inputs"])
+
+
+HUNTER = os.path.join(REPO, "robots", "hunter_se", "robot.yaml")
+HUNTER_SITE = os.path.join(REPO, "sites", "area_3p2x4p6_20261127", "site.yaml")
+
+
+def _hunter_doc(**kin):
+    with open(HUNTER) as f:
+        doc = yaml.safe_load(f)
+    doc.pop("studio", None)
+    doc["kinematics"].update(kin)
+    return doc
+
+
+def test_hunter_steering_limit_fits_the_driver_inner_cap():
+    # Orin P4A shakedown curve/cusp (2026-12-04): the controller saturated at the centre limit
+    # 0.2636, an inner wheel angle of 0.3000092 > the driver's 0.30 cap, and the /2 driver
+    # disarmed. The centre limit every planner/controller uses must fit the driver's cap.
+    from profile_lib.geometry import ackermann_inner_angle
+    files = render_configs(load_robot(HUNTER), load_site(HUNTER_SITE), {}, REPO)
+    c = files["chassis.json"]
+    assert ackermann_inner_angle(c["max_steering_angle"], c["wheelbase"], c["track_width"]) <= c["max_inner_steer"]
+    centre = math.atan(c["wheelbase"] * files["pure_pursuit.json"]["max_curvature"])
+    assert ackermann_inner_angle(centre, c["wheelbase"], c["track_width"]) <= c["max_inner_steer"]
+
+
+def test_centre_steering_limit_over_the_driver_inner_cap_is_refused(tmp_path):
+    robot = load_robot(_write(tmp_path, _hunter_doc(max_steering_angle=0.2636), "hunter_over_cap"))
+    with pytest.raises(ProfileError, match="max_inner_steer"):
+        render_configs(robot, load_site(HUNTER_SITE), {}, REPO)

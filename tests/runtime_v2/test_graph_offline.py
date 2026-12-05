@@ -49,7 +49,7 @@ def test_canonical_reset_fanout(graph):
 
 def test_real_routes_use_hunter_geometry(graph):
     report=qualify_routes(graph)
-    assert report['minimum_turning_radius']==pytest.approx(.55/__import__('math').tan(.2636))
+    assert report['minimum_turning_radius']==pytest.approx(.55/__import__('math').tan(.26359))
     assert report['routes']['cusp']['direction_changes']>=1
     assert 'final_heading' in report['routes']['final_heading']['replans']
     assert all(r['succeeded'] for r in report['routes'].values()),report

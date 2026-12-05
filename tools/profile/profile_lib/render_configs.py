@@ -23,6 +23,7 @@ import os
 
 import yaml
 
+from .geometry import ackermann_inner_angle
 from .schema import SIM2D_TUNING, SUPER_LIO_POINT_FORMATS, ProfileError, load_driver_file
 
 # base.stop_zone_margin (default 0.10 m): the collision stop zone is the footprint grown by this (Nav2
@@ -334,7 +335,22 @@ def _render_driver(kind, name, field, robot, site, repo):
         doc.pop("_comment", None)
     elif "_comment" in doc:
         doc["_comment"] = _comment(robot, site, rel)
+    _check_inner_steer(doc, robot, "%s: config" % dfile)
     return _DRIVERS[kind], doc
+
+
+def _check_inner_steer(params, robot, at):
+    """A driver config that caps the inner wheel angle (max_inner_steer, with track_width, wheelbase and the centre
+    max_steering_angle) must fit that cap: the planners and the controller saturate at the centre angle, and a driver
+    that refuses an over-cap command disarms (Orin P4A shakedown, 2026-12-04: 0.2636 was an inner 0.3000092 > 0.30)."""
+    names = ("max_steering_angle", "wheelbase", "track_width", "max_inner_steer")
+    if not isinstance(params, dict) or not all(type(params.get(n)) in (int, float) for n in names):
+        return
+    inner = ackermann_inner_angle(params["max_steering_angle"], params["wheelbase"], params["track_width"])
+    if inner > params["max_inner_steer"]:
+        raise ProfileError("%s: kinematics.max_steering_angle: centre angle %r is an inner wheel angle %.9f rad, over "
+                           "the driver's max_inner_steer %r (%s)" % (_robot_file(robot), params["max_steering_angle"],
+                                                                     inner, params["max_inner_steer"], at))
 
 
 def _render_cloud_to_scan(robot, site):

@@ -169,7 +169,7 @@ def main():
     p.add_argument("--steer", type=float, default=0.15, help="rad (default 0.15, about 8.6 deg)")
     p.add_argument("--max-v", type=float, default=0.10)
     p.add_argument("--wheelbase", type=float, default=0.55)
-    p.add_argument("--max-steer", type=float, default=0.2636, help="rad, centre angle (the profile's)")
+    p.add_argument("--max-steer", type=float, default=0.26359, help="rad, centre angle (the profile's)")
     p.add_argument("--min-battery-v", type=float, default=22.0)
     p.add_argument("--log", default="hunter_bench_%s.jsonl" % time.strftime("%Y%m%d_%H%M%S"), help="jsonl log (default: in the current directory)")
     a = p.parse_args()
