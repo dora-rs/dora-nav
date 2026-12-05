@@ -225,7 +225,7 @@
    "yaw_rate_rad_s2": 0.5
   },
   "heading_pulse": {
-   "duration_ns": 400000000,
+   "duration_ns": 800000000,
    "yaw_delta": 0.04
   }
  },
