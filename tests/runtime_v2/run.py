@@ -135,6 +135,14 @@ class RuntimeCase:
             except (TimeoutError,LookupError) as error:last=error
             time.sleep(.05)
         raise TimeoutError('barrier deadline: '+str(last))
+    def await_challenge(self,prepared,owner):
+        try:return self.until(20,lambda:read_challenge(prepared.yaml.parent/'trace',owner.config['run_id'],prepared.overlay['manifest_sha256']))
+        except TimeoutError:
+            # Orin P4A shakedowns 4 and 6: a node stalled inside Dora's native init. Sample
+            # the nodes that never became ready before teardown; diagnostic only.
+            from . import stall_sample
+            stall_sample.sample_startup_stall(owner.owned,prepared.yaml.parent,prepared.yaml.parent)
+            raise
     def udp(self,endpoint,operation,params=None):
         rid=str(uuid.uuid4())
         request=(dict(v='nav-exec/2',id=rid,token=self.token,op=operation,params=params or {}) if endpoint=='execution' else params)
@@ -230,7 +238,7 @@ class RuntimeCase:
         owner.config['expected_scope']=dict(robot_id='p4a-hunter',resource='base',boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
         validate_graph(prepared);owner.launch(prepared.yaml,prepared.manifest['yaml_sha256']);self.started=True
         self.observe('runtime_started',yaml_sha256=prepared.manifest['yaml_sha256'])
-        challenge=self.until(20,lambda:read_challenge(prepared.yaml.parent/'trace',owner.config['run_id'],prepared.overlay['manifest_sha256']))
+        challenge=self.await_challenge(prepared,owner)
         def describe():
             reply=self.udp('execution','describe')
             if not reply.get('ok') or reply.get('value',{}).get('binding') is None or not reply['value'].get('ready'):return None
