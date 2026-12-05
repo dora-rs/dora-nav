@@ -50,17 +50,29 @@ def normalized_event(event,fixture):
         for role,r in roles.items():
             policy=fixture['feedback'][role]
             yield dict(kind='stop_window',ack_ns=f['ack']['ack_at_ns'],receipt_ns=f['receipt_ns'],first_lower_ns=lo(r['first_timestamp']),first_upper_ns=hi(e['sampled_at']),last_lower_ns=lo(e['confirmed_at']),max_gap_ns=r['max_gap_ns'],gap_limit_ns=policy['max_gap_ns'],required_window_ns=fixture['budgets_ns']['stop_window'],contiguous=int(r['last_seq'])>int(r['first_seq']))
-    elif event.get('kind') in ('runtime_started','host_load','lifecycle_verified','fault','trace_incomplete','cleanup','fault_interval','intentional_scan_drop','plant_disturbance','derived_cloud_burst','consumer_pause','watchdog_observed','session_expired','retired_target_rejected','delayed_path_held','delayed_path_sent','controller_decision','path_disposition'):yield event
+    elif event.get('kind') in ('runtime_started','host_load','lifecycle_verified','fault','trace_incomplete','cleanup','fault_interval','intentional_scan_drop','plant_disturbance','derived_cloud_burst','consumer_pause','watchdog_observed','session_expired','retired_target_rejected','delayed_path_held','delayed_path_sent','controller_decision','path_disposition','process_fault','process_resumed'):yield event
+
+
+MAX_ATTRIBUTED_GAP=4096
+SOURCE_KEYS=('source_id','source_instance','generation','seq')
 
 
 def collect_evidence(root,fixture):
-    summary=TraceSummary();out=[]
+    summary=TraceSummary();out=[];published={}
     for event in events_at(root):
         # Only actual receive boundaries count. Sender side observation is not delivery.
         if event.get('kind') in ('receive','source_receive','trace_incomplete'):summary.receive(event)
+        elif event.get('kind')=='source_send' and all(k in event for k in SOURCE_KEYS):
+            # Producer publish witness: identifies when a seq missing at a consumer was sent.
+            try:published.setdefault((*(str(event[k]) for k in SOURCE_KEYS[:3]),int(event['seq'])),[]).append(int(event['at_ns']))
+            except (ValueError,KeyError,TypeError):out.append(dict(kind='trace_incomplete',reason='malformed send evidence'))
         try:out.extend(normalized_event(event,fixture))
         except (ValueError,KeyError,TypeError):out.append(dict(kind='trace_incomplete',reason='malformed required evidence'))
-    out.append(dict(kind='consumer_summary',**summary.report()));return out
+    report=summary.report()
+    for gap in report['gaps']:
+        identity=tuple(str(x) for x in gap['stream'][2:])
+        gap['published_ns']=None if gap['missing']>MAX_ATTRIBUTED_GAP else [sorted(published.get((*identity,seq),[])) for seq in range(gap['previous']+1,gap['current'])]
+    out.append(dict(kind='consumer_summary',**report));return out
 
 
 class TailEvents:

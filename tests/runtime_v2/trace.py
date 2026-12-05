@@ -1,6 +1,6 @@
 """Evidence accounting based on actual consumer observations, never side subscribers."""
 class TraceSummary:
-    def __init__(self):self.last={};self.gaps=[];self.reordered=[];self.incomplete=False;self.lateness=[]
+    def __init__(self):self.last={};self.last_at={};self.gaps=[];self.reordered=[];self.incomplete=False;self.lateness=[]
     def receive(self,event):
         if event.get('kind')=='trace_incomplete':self.incomplete=True;return
         if not all(k in event for k in ('node','port','source_id','source_instance','generation','seq')):return
@@ -8,10 +8,12 @@ class TraceSummary:
         if last is not None:
             if seq>last+1:self.gaps.append(dict(stream=key,previous=last,current=seq,missing=seq-last-1,at_ns=event['at_ns']))
             if seq<last:self.reordered.append(dict(stream=key,previous=last,current=seq))
+        if last is None or seq>=last:self.last_at[key]=int(event['at_ns'])  # receive time of the stream's newest seq
         self.last[key]=max(seq,last or 0)
         if 'deadline_ns' in event:self.lateness.append(max(0,int(event['at_ns'])-int(event['deadline_ns'])))
     def report(self):
-        return dict(clean=not(self.gaps or self.reordered or self.incomplete),complete=not self.incomplete,gaps=self.gaps,reordered=self.reordered,dora_drop_count=None,received_streams=len(self.last),lateness_ns=sorted(self.lateness))
+        return dict(clean=not(self.gaps or self.reordered or self.incomplete),complete=not self.incomplete,gaps=self.gaps,reordered=self.reordered,dora_drop_count=None,received_streams=len(self.last),lateness_ns=sorted(self.lateness),
+                    streams=[dict(stream=list(k),last_seq=self.last[k],last_at_ns=self.last_at[k]) for k in sorted(self.last)])
 
 class FaultSchedule:
     ACTIONS={'pause_gate','pause_navcmd','pause_driver','kill_gate','kill_navcmd','kill_driver','pause_gateway','kill_gateway','overflow','drop_fence','drop_ack','source_gap','reset_crossing','delay_command','drop_submission_reply'}

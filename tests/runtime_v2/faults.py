@@ -89,7 +89,10 @@ def run_fault(case,name):
         if action=='pause':
             # navcmd may have terminated its own process after resume-independent failure.
             current=iso.read_identity(identity.pid)
-            if current is not None and current.start_ticks==identity.start_ticks:iso.signal_owned(identity,signal.SIGCONT)
+            if current is not None and current.start_ticks==identity.start_ticks:
+                # Issue time bounds pause-gap attribution: messages published later are not the pause's.
+                resume_ns=time.monotonic_ns();iso.signal_owned(identity,signal.SIGCONT)
+                case.observe('process_resumed',name=name,pid=identity.pid,start_ticks=identity.start_ticks,signal='SIGCONT',signal_ns=resume_ns)
             if observed is None:raise RuntimeError('no downstream watchdog observed before recovery')
             mechanism,actor=observed['mechanism'],observed['actor']
             case.observe('watchdog_observed',fault=name,**observed)

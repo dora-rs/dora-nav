@@ -28,6 +28,37 @@ def summarize_batch(results):
     return dict(passed=not errors,errors=errors,required_attempts=98,attempts=len(results),counts=dict(actual))
 
 
+# The trace node whose own input queue a pause fault overflows.
+PAUSED_INPUTS={'pause_navcmd':'navcmd','pause_gate':'cmd_gate','pause_driver':'chassis'}
+
+
+def pause_attributed_gaps(gaps,summaries,stops,resumes,fault):
+    """Gaps explained by a SIGSTOP of the consuming node (user decision 2026-12-04).
+
+    A 2 s pause overflows the paused node's own input queue; Dora drops the oldest queued
+    messages. Accepted only when the fault paused that node, the gap is on that node's own
+    input, every missing seq has a producer send record strictly inside [SIGSTOP returned,
+    SIGCONT issued] of the same process, and the stream received again after SIGCONT.
+    """
+    node=PAUSED_INPUTS.get(fault)
+    stops=[e for e in stops if e.get('name')==fault];resumes=[e for e in resumes if e.get('name')==fault]
+    if node is None or len(stops)!=1 or len(resumes)!=1:return []
+    try:
+        if (stops[0]['pid'],stops[0]['start_ticks'])!=(resumes[0]['pid'],resumes[0]['start_ticks']):return []
+        lo,hi=int(stops[0]['at_ns']),int(resumes[0]['signal_ns'])
+        last={tuple(str(x) for x in s['stream']):int(s['last_at_ns']) for summary in summaries for s in summary.get('streams',[])}
+    except (KeyError,TypeError,ValueError):return []
+    out=[]
+    for g in gaps:
+        stream=tuple(str(x) for x in g.get('stream',[]));published=g.get('published_ns')
+        if len(stream)!=5 or stream[0]!=node or not lo<hi:continue
+        if not isinstance(published,list) or len(published)!=g.get('missing'):continue
+        if not all(isinstance(p,list) and p and all(type(t) is int and lo<=t<=hi for t in p) for p in published):continue
+        if last.get(stream,-1)<=hi:continue  # contiguous again: received after SIGCONT
+        out.append(g)
+    return out
+
+
 def evaluate_case(trace,limits,expected_fault,*,route=None):
     errors=[];events=list(trace)
     def select(kind):return [e for e in events if e.get('kind')==kind]
@@ -36,7 +67,9 @@ def evaluate_case(trace,limits,expected_fault,*,route=None):
     if not select('host_load'):errors.append('host load unavailable')
     summaries=select('consumer_summary');gaps=[g for s in summaries for g in s.get('gaps',[])]
     if not summaries or any(not s.get('complete') or not s.get('received_streams') or s.get('reordered') for s in summaries):errors.append('consumer trace incomplete')
-    if gaps and expected_fault!='cloud_queue_overflow':errors.append('unexplained consumer gaps')
+    if gaps and expected_fault!='cloud_queue_overflow':
+        attributed=pause_attributed_gaps(gaps,summaries,select('process_fault'),select('process_resumed'),expected_fault)
+        if len(attributed)!=len(gaps):errors.append('unexplained consumer gaps')
     if select('trace_incomplete'):errors.append('trace capacity/write failure')
     motion=select('motion_send')
     if not any(e.get('nonzero') for e in motion):errors.append('no actual nonzero driver send')

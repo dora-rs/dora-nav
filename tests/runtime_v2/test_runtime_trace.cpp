@@ -36,3 +36,14 @@ TEST(RuntimeHook,DelayedPathPreservesBytesAndRequiresExplicitRelease){
 #endif
   std::filesystem::remove_all(dir);unsetenv("NAV_RUNTIME_PATH_FAULT_CONFIG");
 }
+// Pause-gap attribution needs each producer publish time (Orin P4A shakedown 1). This is the first
+// runtime_trace call in this process, so its static sink opens this path.
+TEST(RuntimeTrace,SendRecordsTheSourceIdentityOfThePublishedMessage){
+  auto path=std::filesystem::temp_directory_path()/(std::string("p4a-send-")+std::to_string(getpid()));std::filesystem::remove(path);
+  setenv("NAV_TEST_TRACE_PATH",path.c_str(),1);setenv("NAV_TEST_NODE_ID","loc_trust",1);
+  json msg={{"status",0},{"basis",{{"source_id","loc_trust"},{"source_instance","i"},{"generation","1"},{"seq","7"}}}};
+  dora_nav::runtime_test::trace_send("status",msg.dump(),42);
+  std::ifstream in(path);std::string line;ASSERT_TRUE(std::getline(in,line));auto e=json::parse(line);
+  EXPECT_EQ(e["kind"],"source_send");EXPECT_EQ(e["port"],"status");EXPECT_EQ(e["node"],"loc_trust");EXPECT_EQ(e["at_ns"],42);
+  EXPECT_EQ(e["source_id"],"loc_trust");EXPECT_EQ(e["source_instance"],"i");EXPECT_EQ(e["generation"],"1");EXPECT_EQ(e["seq"],"7");
+  EXPECT_FALSE(std::getline(in,line));std::filesystem::remove(path);unsetenv("NAV_TEST_TRACE_PATH");unsetenv("NAV_TEST_NODE_ID");}

@@ -18,8 +18,11 @@
 
 namespace {
 void send(void* ctx, const char* id, const std::string& s) {
+  const uint64_t at = dora_nav::source::clock_ns(CLOCK_MONOTONIC);  // publish witness (test traces only)
   if (dora_send_output(ctx, id, std::strlen(id), s.data(), s.size()) != 0)
     std::cerr << "[pose_fuser] failed to send " << id << "\n";
+  else
+    dora_nav::runtime_test::trace_send(id, s, at);
 }
 }  // namespace
 

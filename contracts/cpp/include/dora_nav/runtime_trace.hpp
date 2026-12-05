@@ -30,9 +30,9 @@ inline void runtime_trace(nlohmann::json event,uint64_t now){
   static TraceSink sink;if(!sink.enabled())return;
   const char* node=std::getenv("NAV_TEST_NODE_ID");event["node"]=node?node:"unknown";event["at_ns"]=now;sink.write(event);
 }
-inline void trace_receive(const std::string& port,std::string_view wire,uint64_t now){
+inline void trace_wire(const char* kind,const std::string& port,std::string_view wire,uint64_t now){
   if(!std::getenv("NAV_TEST_TRACE_PATH"))return;
-  nlohmann::json out={{"kind","receive"},{"port",port},{"bytes",wire.size()}};
+  nlohmann::json out={{"kind",kind},{"port",port},{"bytes",wire.size()}};
   try{
     auto text=wire;if(wire.size()>=12&&wire.substr(0,8)=="DNAVSRC1"){
       uint32_t n=0;for(unsigned i=0;i<4;++i)n|=uint32_t(uint8_t(wire[8+i]))<<(i*8);
@@ -46,4 +46,8 @@ inline void trace_receive(const std::string& port,std::string_view wire,uint64_t
   }catch(const std::exception&){out["metadata_unparsed"]=true;}
   runtime_trace(std::move(out),now);
 }
+inline void trace_receive(const std::string& port,std::string_view wire,uint64_t now){trace_wire("receive",port,wire,now);}
+// Producer publish witness (kind as the Python nodes'): call with the time taken just before a
+// successful send. Pause-gap attribution checks it against the SIGSTOP/SIGCONT window.
+inline void trace_send(const std::string& port,std::string_view wire,uint64_t now){trace_wire("source_send",port,wire,now);}
 }
