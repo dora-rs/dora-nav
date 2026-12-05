@@ -111,13 +111,16 @@ class SourceRegistry:
                 if len(self.hello)==len(self.manifest['nodes']):
                     new={s:self.hello[n] for n,d in self.manifest['nodes'].items() for s in d['source_ids']}
                     if self.roster and self.roster!=new:raise ValueError('roster_changed')
-                    self.roster=new
-                    return self._broadcast('activate' if self.ready else 'install')
+                    # Peers answer every copy of a stage. Only the hello that completes the
+                    # roster sends install; duplicates send nothing and an unanswered stage
+                    # is retransmitted by tick (Orin P4A shakedown 8 startup flood).
+                    first=not self.roster;self.roster=new
+                    return self._broadcast('install') if first else []
                 return []
             if node not in self.hello or not self.roster or value.get('roster_sha256')!=manifest_hash(self.roster):raise ValueError('roster_not_installed')
             if kind=='installed':
-                self.installed.add(node)
-                return self._broadcast('activate') if len(self.installed)==len(self.peers) else []
+                first=node not in self.installed;self.installed.add(node)
+                return self._broadcast('activate') if first and len(self.installed)==len(self.peers) else []
             if kind=='activated' and len(self.installed)==len(self.peers):
                 self.activated.add(node)
                 self.ready=len(self.activated)==len(self.peers)

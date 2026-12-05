@@ -129,3 +129,51 @@ def test_a_reply_does_not_swallow_a_due_retransmission():
 def test_startup_timeout_still_aborts_on_the_next_tick():
     r=SourceRegistry(manifest(),'graph','boot');r.tick(0)
     assert kinds(r.tick(100))==['abort'] and r.description()['reason']=='startup_timeout'
+
+
+# Orin P4A shakedown 8 drop_ack: peers answer every copy of a startup stage, and on_reply
+# re-broadcast install for every duplicate hello and activate for every duplicate
+# installed, every 5-15 ms (750 replies in 1.6 s). navcmd fell behind and silently lost a
+# loc_trust status. User decision: broadcast only on the first transition; a duplicate
+# sends nothing, and an unanswered stage is still retransmitted by tick every 100 ms.
+def test_duplicate_hello_after_the_roster_is_complete_sends_nothing():
+    r=SourceRegistry(long_manifest(),'graph','boot');r.tick(0)
+    r.on_reply('reply_lio',hello(r,'lio','lio-instance'),1*MS)
+    assert kinds(r.on_reply('reply_gate',hello(r,'gate','gate-instance'),2*MS))==['install']
+    assert r.on_reply('reply_lio',hello(r,'lio','lio-instance'),3*MS)==[]
+    assert r.on_reply('reply_gate',hello(r,'gate','gate-instance'),4*MS)==[]
+    assert kinds(r.tick(102*MS))==['install']  # still unanswered: the interval retransmit
+
+
+def test_duplicate_installed_after_all_installed_sends_nothing():
+    r=SourceRegistry(long_manifest(),'graph','boot');prepare(r)
+    assert r.on_reply('reply_lio',installed(r,'lio','lio-instance'),2*MS)==[]
+    assert r.on_reply('reply_lio',installed(r,'lio','lio-instance'),3*MS)==[]  # before completion too
+    assert kinds(r.on_reply('reply_gate',installed(r,'gate','gate-instance'),4*MS))==['activate']
+    assert r.on_reply('reply_gate',installed(r,'gate','gate-instance'),5*MS)==[]
+    assert r.on_reply('reply_lio',installed(r,'lio','lio-instance'),6*MS)==[]
+    assert kinds(r.tick(104*MS))==['activate']
+
+
+def test_duplicates_after_ready_send_nothing_and_keep_ready():
+    r=SourceRegistry(long_manifest(),'graph','boot');prepare(r)
+    for n in ['lio','gate']:r.on_reply('reply_'+n,installed(r,n,n+'-instance'),2*MS)
+    for n in ['lio','gate']:r.on_reply('reply_'+n,installed(r,n,n+'-instance','activated'),3*MS)
+    assert r.description()['source_ready']
+    for i,n in enumerate(['lio','gate']):
+        assert r.on_reply('reply_'+n,hello(r,n,n+'-instance'),(4+3*i)*MS)==[]
+        assert r.on_reply('reply_'+n,installed(r,n,n+'-instance'),(5+3*i)*MS)==[]
+        assert r.on_reply('reply_'+n,installed(r,n,n+'-instance','activated'),(6+3*i)*MS)==[]
+    assert r.description()['source_ready'] and r.tick(200*MS)==[]
+
+
+def test_every_copy_answered_startup_sends_one_broadcast_per_transition():
+    r=SourceRegistry(long_manifest(),'graph','boot');sent=[]
+    for t in (0,100,200):sent+=kinds(r.tick(t*MS))  # three challenge copies, all answered late
+    for copy in range(3):
+        for n in ['lio','gate']:sent+=kinds(r.on_reply('reply_'+n,hello(r,n,n+'-instance'),(210+copy)*MS))
+    for copy in range(3):
+        for n in ['lio','gate']:sent+=kinds(r.on_reply('reply_'+n,installed(r,n,n+'-instance'),(220+copy)*MS))
+    for copy in range(3):
+        for n in ['lio','gate']:sent+=kinds(r.on_reply('reply_'+n,installed(r,n,n+'-instance','activated'),(230+copy)*MS))
+    assert r.description()['source_ready'] and sent==['challenge']*3+['install','activate']
