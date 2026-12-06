@@ -22,6 +22,10 @@ void ExecutionGateV2::unbound_stop(){armed_=false;bound_=false;active_=J();pendi
 bool ExecutionGateV2::remember(const std::string&key,const J&m){auto it=records_.find(key);if(it!=records_.end()){if(it->second!=m){fatal_=true;unbound_stop();throw std::invalid_argument("operation conflict");}return false;}if(records_.size()>=cfg_.at("max_records").get<size_t>()){fatal_=true;unbound_stop();throw std::invalid_argument("operation capacity");}records_[key]=m;return true;}
 void ExecutionGateV2::apply_fence(const J&r,const std::string&rpc,uint64_t now){
  if(fence_seq_==UINT64_MAX){fatal_=true;unbound_stop();return;}
+ // Requests still waiting on the fence this one replaces get a final FENCE_SUPERSEDED, as a later resend of it would;
+ // left unanswered, the provider times out on an unconfirmed fence (P4B shakedown 9 relocalization_reset).
+ std::vector<J> superseded;const J replaced=current_fence_;
+ if(!replaced.is_null()){auto it=fence_waiters_.find(replaced.at("operation_id").get<std::string>());if(it!=fence_waiters_.end()){superseded=std::move(it->second);fence_waiters_.erase(it);}}
  ++fence_seq_;current_fence_=r;current_ack_=J();window_.invalidate();
  if(!active_.empty()){actions_.cancels.push_back({{"goal_id",active_.at("backend_goal_id")},{"execution",active_},{"reason","execution_fence"}});active_=J();}lease_until_=0;lease_seq_=0;
  if(r.at("kind")=="revoke"){
@@ -29,6 +33,7 @@ void ExecutionGateV2::apply_fence(const J&r,const std::string&rpc,uint64_t now){
   pending_=J();armed_=false;epoch_=uint64(r.at("control_epoch"));revision_=uint64(r.at("stop_revision"));reason_="revoked";
  }else{retired_.insert(r.at("backend_goal_id").get<std::string>());reason_=armed_?"awaiting_lease":"revoked";}
  auto m=driver(r.at("kind"));m["request"]=r;m["fence_seq"]=std::to_string(fence_seq_);actions_.driver_commands.push_back(m);
+ for(const auto&w:superseded)reply(w,false,"final",{{"binding",binding_},{"simulated",cfg_.at("simulated")},{"requested_operation_id",replaced.at("operation_id")},{"current_operation_id",r.at("operation_id")},{"current_fence_seq",std::to_string(fence_seq_)},{"ack_pending",true}},"FENCE_SUPERSEDED");
 }
 void ExecutionGateV2::latch(const std::string&why,uint64_t now){
  bool positive=armed_||!pending_.is_null()||!active_.empty();if(!positive&&reason_==why)return;

@@ -64,3 +64,20 @@ TEST(Gate, CancelOfAGoalTheCoordinatorRetiredOnlyCleansUpThePlanner){
  auto other=context();other["control_epoch"]="1";
  auto stale=g.cancel_target({{"goal_id","goal"},{"execution",other}},46);EXPECT_TRUE(stale.cancels.empty());EXPECT_TRUE(stale.driver_commands.empty());EXPECT_EQ(g.state()["armed"],true);
 }
+// P4B shakedown 9 relocalization_reset: a retire was pending at the gate when a concurrent revoke replaced it; its
+// waiter was never answered, the gateway RPC timed out and the coordinator's health hold for it never cleared.
+static const J*reply_to(const cmd_gate_dora::GateActions&a,const std::string&id){for(const auto&r:a.relay_replies)if(r["id"]==id)return &r;return nullptr;}
+TEST(Gate, NewerFenceAnswersWaitersOfThePendingFenceItReplaces){
+ {ExecutionGateV2 g(gate_config(),"gate");arm_gate(g);J retire={{"binding",binding()},{"simulated",true},{"kind","retire"},{"operation_id","retire"},{"control_epoch","2"},{"task_id","task"},{"backend_goal_id","goal"}};
+  auto p=g.on_control(control("retire",retire,"retire-rpc"),42);ASSERT_NE(reply_to(p,"retire-rpc"),nullptr);EXPECT_EQ((*reply_to(p,"retire-rpc"))["phase"],"pending");
+  auto a=g.on_control(control("revoke",request("new-stop",2),"revoke-rpc"),43);const J*old=reply_to(a,"retire-rpc");ASSERT_NE(old,nullptr);
+  EXPECT_EQ((*old)["ok"],false);EXPECT_EQ((*old)["phase"],"final");EXPECT_EQ((*old)["error"],"FENCE_SUPERSEDED");
+  EXPECT_EQ((*old)["value"]["requested_operation_id"],"retire");EXPECT_EQ((*old)["value"]["current_operation_id"],"new-stop");
+  EXPECT_EQ((*old)["value"]["current_fence_seq"],g.state()["fence_seq"]);EXPECT_EQ((*old)["value"]["ack_pending"],true);
+  EXPECT_NO_THROW(dora_nav::execution_v2::encode_message("FenceSuperseded",(*old)["value"]));
+  ASSERT_NE(reply_to(a,"revoke-rpc"),nullptr);EXPECT_EQ((*reply_to(a,"revoke-rpc"))["phase"],"pending");}
+ {ExecutionGateV2 g(gate_config(),"gate");bound(g);g.on_control(control("revoke",request("a"),"a-rpc"),31);auto a=g.on_control(control("revoke",request("b"),"b-rpc"),32);
+  const J*old=reply_to(a,"a-rpc");ASSERT_NE(old,nullptr);EXPECT_EQ((*old)["error"],"FENCE_SUPERSEDED");EXPECT_EQ((*old)["value"]["current_operation_id"],"b");
+  auto ack=feedback(4,33);ack["authorization"]["applied_fence_seq"]=g.state()["fence_seq"];ack["authorization"]["last_fence"]={{"request",request("b")},{"fence_seq",g.state()["fence_seq"]},{"applied_fence_seq",g.state()["fence_seq"]}};
+  auto done=g.on_feedback(ack,33);ASSERT_EQ(done.relay_replies.size(),1u);EXPECT_EQ(done.relay_replies[0]["id"],"b-rpc");EXPECT_EQ(done.relay_replies[0]["phase"],"final");}
+}

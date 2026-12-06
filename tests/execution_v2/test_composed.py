@@ -205,3 +205,18 @@ def test_sdk_cancel_retires_first_and_the_legacy_cancel_only_cleans_up_the_plann
     s.advance(4);assert s.evidence(r)['ok']
     s.dispatch('B');s.motion('B')
     assert s.nonzero_sends[-1]['epoch']==s.state['control_epoch']==s.contexts['A']['control_epoch']
+
+def test_newer_fence_answers_a_pending_fence_through_the_relay(system):
+    # Orin P4B shakedown 9 relocalization_reset: a retire pending at the gate was crossed by a concurrent revoke and
+    # never answered; the gateway timed out on it and its health hold for that fence never cleared.
+    s=system;f=s.fence('initial');s.advance(4);s.arm(f);s.drop_command='pending-retire'
+    retire=dict(binding=s.relay.binding,simulated=True,kind='retire',operation_id='pending-retire',control_epoch=s.state['control_epoch'],task_id='task-A',backend_goal_id='A')
+    first=s.begin('retire',retire)
+    assert first not in s.replies and s.lost==[('command','pending-retire')]
+    revoke=dict(binding=s.relay.binding,simulated=True,kind='revoke',operation_id='crossing-revoke',control_epoch=s.state['control_epoch'],stop_revision='0')
+    second=s.begin('revoke',revoke)
+    old=s.finish(first)
+    assert not old['ok'] and old['error']=='FENCE_SUPERSEDED',old
+    assert old['value']['requested_operation_id']=='pending-retire' and old['value']['current_operation_id']=='crossing-revoke'
+    new=s.finish(second)
+    assert new['ok'] and new['value']['request']==revoke
