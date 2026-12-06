@@ -127,7 +127,7 @@ nav_api:
 ```
 
 - `robot`：`NAV_ROBOT_ID`，没设就是 `null`。`resources`：导航只管底盘，永远是 `["base"]`。`frames`：目标和位姿的坐标系，`["map"]`。
-- `commands`：这次运行**实际收**的每个命令，带收它的端口和每个参数的一句话说明。应用端口关掉（`NAV_API_PORT=off`）时只剩 `["operator"]`。执行模式只列 `status`、`disarm`、`estop`、`capabilities`；有定位重置序列（`NAV_SOURCE_CONFIG`）时 `initialpose` 只在操作员端口，还要带 `request_ref`。
+- `commands`：这次运行**实际收**的每个命令，带收它的端口和每个参数的一句话说明。应用端口关掉（`NAV_API_PORT=off`）时只剩 `["operator"]`。执行模式只列 `status`、`disarm`、`estop`、`capabilities`；有定位重置序列（`NAV_SOURCE_CONFIG`）时 `initialpose` 只在操作员端口，还要带 `request_ref`：对象 `{source_id, source_instance, seq}`，来源须是重置策略里绑定的生产者，`seq` 是十进制 uint64 字符串，按生产者严格递增。
 - `limits`：机器人档案 `kinematics` 的 `max_linear`（m/s）、`max_angular`（rad/s）、`max_reverse`（m/s，0 = 不倒车）和由它得出的 `reverse`。值来自 `NAV_CAPABILITIES_CONFIG` 指向的 JSON 文件 `{"limits": {"max_linear", "max_angular", "max_reverse"}}`；没设这个变量时四项都是 `null`（未知，不猜）。文件写错（多了或少了键、重复键、不是有限数、`max_linear` 或 `max_angular` 不大于 0、`max_reverse` 小于 0 或大于 `max_linear`），节点在绑定端口之前就报错退出：报错的限值比没有更糟。限值只是告诉客户端，执行仍由安全门和底盘按档案限。现在的生成器还不写这个变量（见 `contracts/CHANGELOG.md` 1.5）。
 - `ports`：两个端口号；`app` 在应用端口关掉时是 `null`。
 - **`instance_id`**：节点启动时生成一次的随机 UUID（版本 4），这次运行的每个 `capabilities` 应答（以及 nav-exec/2 的 `describe`）都一样。客户端看到它变了，就知道 `nav_command` 重启了。

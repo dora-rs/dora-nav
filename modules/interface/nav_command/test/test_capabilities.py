@@ -93,6 +93,21 @@ def test_execution_mode_lists_only_what_the_operator_port_still_accepts():
     assert "request_ref" in with_resets["commands"]["initialpose"]["params"]
 
 
+def test_initialpose_request_ref_is_advertised_as_the_object_the_server_accepts():
+    from localization_reset import LocalizationResetSequencer
+    text = caps(operator_resets=True)["commands"]["initialpose"]["params"]["request_ref"]
+    assert text.startswith("object, required")
+    assert all(field in text for field in ("source_id", "source_instance", "seq"))
+    resets = LocalizationResetSequencer("navcmd", "n1", {"operator": "o1"})
+    advertised = dict(cmd="initialpose", x=1, y=2, yaw=0,
+                      request_ref=dict(source_id="operator", source_instance="o1", seq="1"))
+    _, r = nc.handle(json.dumps(advertised).encode(), nc.OPERATOR, None, 0, localization_resets=resets)
+    assert r["ok"]
+    _, r = nc.handle(json.dumps(dict(advertised, request_ref="r-2")).encode(), nc.OPERATOR, None, 0,
+                     localization_resets=resets)
+    assert not r["ok"]                                  # the string the old text described is refused
+
+
 def test_source_mode_initialpose_is_operator_only_in_the_command_table():
     c = caps(operator_resets=True)
     assert c["commands"]["initialpose"]["ports"] == ["operator"]

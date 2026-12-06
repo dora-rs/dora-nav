@@ -292,8 +292,10 @@ def build_capabilities(robot, instance_id, *, operator_port, app_port, config=No
                          "arm": {"ports": operator, "params": {}},
                          "release": {"ports": operator, "params": {}}})
     if operator_resets:
-        commands["initialpose"] = {"ports": operator, "params": dict(_POSE, request_ref="string, required: the "
-                                                                     "reset request reference (retry identity)")}
+        commands["initialpose"] = {"ports": operator, "params": dict(_POSE, request_ref=(
+            "object, required: {source_id, source_instance, seq}; source_id/source_instance name a producer bound "
+            "in the reset policy, seq is a canonical uint64 decimal string, strictly increasing per producer; "
+            "a retry with the same object and pose returns the same reset"))}
     elif not execution_mode:
         commands["initialpose"] = {"ports": both, "params": dict(_POSE)}
     if config is None:
