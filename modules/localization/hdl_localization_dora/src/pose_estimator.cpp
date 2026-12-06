@@ -87,6 +87,7 @@ void PoseEstimator::predict(double timestamp) {
 
   double dt = timestamp - prev_stamp;
   prev_stamp = timestamp;
+  if (diagnostics_) diag_.scan_dt = dt;
 
   ukf->setProcessNoiseCov(process_noise * dt);
   ukf->system.dt = dt;
@@ -134,6 +135,7 @@ void PoseEstimator::predict(double timestamp, const Eigen::Vector3f& acc, const 
 
   double dt = timestamp - prev_stamp;
   prev_stamp = timestamp;
+  if (diagnostics_) diag_.add_predict(dt);
 
   ukf->setProcessNoiseCov(process_noise * dt);
   ukf->system.dt = dt;
@@ -192,6 +194,13 @@ pcl::PointCloud<PoseEstimator::PointT>::Ptr PoseEstimator::correct(double timest
   }
 
   last_correction_stamp = timestamp;
+
+  // test trace only: close this cycle's diagnostics on every return path
+  struct DiagnosticsCycle {
+    PoseEstimator& e;
+    ~DiagnosticsCycle() { if (e.diagnostics_) { e.last_diag_ = e.diag_; e.diag_ = CorrectionDiagnostics{}; } }
+  } cycle{*this};
+  if (diagnostics_) { diag_.prior = filter_snapshot(ukf->mean, ukf->cov); diag_.prior_set = true; }
 
   Eigen::Matrix4f no_guess = last_observation;
   Eigen::Matrix4f imu_guess;
@@ -268,6 +277,7 @@ pcl::PointCloud<PoseEstimator::PointT>::Ptr PoseEstimator::correct(double timest
   wo_pred_error = no_guess.inverse() * registration->getFinalTransformation();
 
   ukf->correct(observation);
+  if (diagnostics_) { diag_.after_correct = filter_snapshot(ukf->mean, ukf->cov); diag_.corrected = true; }
 
   // Soft-enforce Vz ≈ 0 for ground vehicle (~0.22 m/s 1-sigma tolerance)
   // Only active after gravity alignment to avoid fighting initial orientation correction
@@ -277,6 +287,7 @@ pcl::PointCloud<PoseEstimator::PointT>::Ptr PoseEstimator::correct(double timest
     Eigen::Matrix<float, 16, 1> K = ukf->cov.col(5) / S;
     ukf->mean -= K * ukf->mean[5];
     ukf->cov  -= K * ukf->cov.row(5);
+    if (diagnostics_) { diag_.after_vz = filter_snapshot(ukf->mean, ukf->cov); diag_.vz = true; }
   }
 
   imu_pred_error = imu_guess.inverse() * registration->getFinalTransformation();

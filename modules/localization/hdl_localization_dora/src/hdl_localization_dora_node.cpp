@@ -262,6 +262,7 @@ private:
                   << initial_pos.x() << ", " << initial_pos.y() << ", " << initial_pos.z() << "]" << std::endl;
 
         pose_estimator_.reset(new PoseEstimator(registration_, initial_pos, initial_quat, cool_time));
+        pose_estimator_->enable_diagnostics(std::getenv("NAV_TEST_TRACE_PATH") != nullptr);   // test trace only
     }
 
     void handlePointCloudInput(const char* data, size_t len) {
@@ -499,6 +500,13 @@ private:
         const auto t_ndt0 = Clock::now();
         auto aligned = pose_estimator_->correct(timestamp, filtered);
         const double ndt_ms = Ms(Clock::now() - t_ndt0).count();
+        if (std::getenv("NAV_TEST_TRACE_PATH")) {
+            // P4B cusp large_std investigation (user decision 2026-12-05): the filter around this correction
+            auto event = to_json(pose_estimator_->last_diagnostics());
+            event["kind"] = "hdl_filter";event["scan_stamp"] = timestamp;event["generation"] = std::to_string(task.generation);
+            event["status"] = statusStr(pose_estimator_->last_status());event["fitness"] = pose_estimator_->last_fitness();
+            dora_nav::runtime_test::runtime_trace(std::move(event), dora_nav::source::source_now());
+        }
 
         if (!aligned || aligned->empty()) {
             std::cerr << "Scan matching failed or returned empty cloud" << std::endl;
@@ -635,6 +643,7 @@ private:
         const Eigen::Vector3f pos = p->second.block<3, 1>(0, 3);
         const Eigen::Quaternionf quat(Eigen::Matrix3f(p->second.block<3, 3>(0, 0)));
         pose_estimator_.reset(new PoseEstimator(registration_, pos, quat.normalized(), config_.getCoolTimeDuration()));
+        pose_estimator_->enable_diagnostics(std::getenv("NAV_TEST_TRACE_PATH") != nullptr);   // test trace only
         {
             std::lock_guard<std::mutex> lock(imu_mutex_);
             while (!imu_buffer_.empty() && imu_buffer_.front().data.timestamp < now) imu_buffer_.pop_front();

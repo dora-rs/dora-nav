@@ -65,7 +65,7 @@ find_package(GTest)
 if(GTest_FOUND)
     enable_testing()
     add_executable(test_hdl_localization_dora test/test_json_serialization.cpp src/json_serialization.cpp
-        test/test_config_manager.cpp src/config_manager.cpp test/test_binary_serialization.cpp)
+        test/test_config_manager.cpp src/config_manager.cpp test/test_binary_serialization.cpp test/test_filter_trace.cpp)
     target_link_libraries(test_hdl_localization_dora ${PCL_LIBRARIES} GTest::gtest_main)
     include(GoogleTest)
     gtest_discover_tests(test_hdl_localization_dora)
