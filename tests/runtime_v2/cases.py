@@ -118,6 +118,10 @@ def pause_attributed_gaps(gaps,summaries,stops,resumes,fault):
 OVERFLOW_OBSERVE_NS=1_000_000_000
 
 
+# cmd_gate execution_v2 fresh_feedback roles: a verified stop carries one window per role.
+FEEDBACK_ROLES=('system','linear_motion','yaw_motion')
+
+
 def p4b_overflow_errors(gaps,summaries,pauses,bursts,observed_at,windows,recovery_stops=()):
     """P4B (design §19.7 option b): loc_trust's one test pause overflows its own cloud queue fed by the real super_lio
     at 10 Hz; no burst is injected. The real producer has no publish trace, so a gap is attributed by time: the last
@@ -126,8 +130,10 @@ def p4b_overflow_errors(gaps,summaries,pauses,bursts,observed_at,windows,recover
 
     The recovery stop window must follow the gap (design §18). The 800 ms pause outlasts the gate's local authority
     deadline, so the gate disarms during it and the gateway's revoke may confirm a window before loc_trust resumes and
-    sees the gap (P4B batch 1). Decision 2026-12-06 (recommended, no-pause): the recovery windows are those of fences
-    confirmed (max of ack and receipt) after the case's recorded recovery stop request; earlier windows are side effects."""
+    sees the gap (P4B batch 1). Decision 2026-12-06 (recommended, no-pause; pending user ratification), tightened by the
+    user's review: W2 is every fence whose gate ack is at or after the case's recorded recovery_stop_requested_at_ns
+    (grouped by fence_seq/operation_id); each needs all three gate feedback roles, each role window must start strictly
+    after every overflow gap, and the request itself must follow the gap. Earlier fences' windows are side effects."""
     errors=[]
     if bursts:errors.append('P4B overflow must not inject a burst')
     pauses=[p for p in pauses if p.get('node')=='loc_trust' and int(p.get('at_ns',-1))>=observed_at]
@@ -142,10 +148,17 @@ def p4b_overflow_errors(gaps,summaries,pauses,bursts,observed_at,windows,recover
         if len(stream)==5 and stream[:3]==['loc_trust','cloud_execution','super_lio'] and previous<=start and end<=at<=end+OVERFLOW_OBSERVE_NS and last.get(tuple(stream),-1)>at:
             matching.append(g)
     if not matching or len(matching)!=len(gaps):errors.append('target consumer overflow interval/instance not proven');return errors
-    requested=[int(r['at_ns']) for r in recovery_stops if int(r.get('at_ns',-1))>=observed_at]
-    recovery=[w for w in windows if requested and max(int(w['ack_ns']),int(w['receipt_ns']))>=max(requested)]
-    if not recovery:errors.append('recovery stop window unproven')
-    elif any(int(g['at_ns'])>=min(int(w['first_lower_ns']) for w in recovery) for g in matching):errors.append('stop window crosses overflow gap')
+    requested=[r['recovery_stop_requested_at_ns'] for r in recovery_stops if type(r.get('recovery_stop_requested_at_ns')) is int and r['recovery_stop_requested_at_ns']>=observed_at]
+    if len(requested)!=1:return errors+['recovery stop window unproven']
+    requested=requested[0]
+    if any(int(g['at_ns'])>=requested for g in matching):errors.append('recovery stop requested before the overflow gap')
+    fences={}
+    for w in windows:
+        if int(w['ack_ns'])>=requested:fences.setdefault((w.get('fence_seq'),w.get('operation_id')),[]).append(w)
+    if not fences:errors.append('recovery stop window unproven')
+    for recovery in fences.values():
+        if {w.get('role') for w in recovery}!=set(FEEDBACK_ROLES):errors.append('recovery stop window roles incomplete')
+        elif any(int(g['at_ns'])>=int(w['first_lower_ns']) for w in recovery for g in matching):errors.append('stop window crosses overflow gap')
     return errors
 
 

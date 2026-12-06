@@ -238,10 +238,18 @@ def run_fault(case,name):
         first_trigger,*rest=overflow_triggers(profile_of(case))
         trust=TailEvents(root/'trace/loc_trust/receive.jsonl');trust.poll();(root/first_trigger).touch(exist_ok=False)
         def paused():return next((e for e in trust.poll() if e.get('kind')=='consumer_pause'),None)
-        case.until(5,paused)
+        pause=case.until(5,paused)
         for trigger in rest:(root/trigger).touch(exist_ok=False)
-        applied=True;mechanism='consumer_gap';delay(case,1.)
-        if profile_of(case)=='p4b':
+        applied=True;mechanism='consumer_gap'
+        if profile_of(case)!='p4b':delay(case,1.)
+        else:
+            # Deterministic resume (user review, 2026-12-06): wait for loc_trust's first cloud receive at or after the pause
+            # end, the receive that reveals the overflow gap, instead of a fixed 1 s; the recovery stop follows it.
+            end=int(pause['at_ns'])+int(pause['pause_ns'])
+            def resumed():return next((e for e in trust.poll() if e.get('port')=='cloud_execution' and e.get('kind')=='receive' and int(e.get('at_ns',0))>=end),None)
+            try:receive=case.until(5,resumed)
+            except TimeoutError as error:raise RuntimeError('no loc_trust cloud receive after the pause') from error
+            case.observe('overflow_gap_receive',at_ns=int(receive['at_ns']),pause_end_ns=end,seq=receive.get('seq'))
             # The 800 ms pause outlasts the localization max_age, so the gate is expected to disarm; record it.
             from .evidence import events_at
             first={}
@@ -300,7 +308,9 @@ def run_fault(case,name):
         applied=True;mechanism='canonical_reset_late_path_rejected'
         case.observe('fault_interval',name=name,start_ns=reset_at,end_ns=time.monotonic_ns(),task_id=task,reset_ref=reset['reset_ref'],command_max_age_ns=case.prepared.config['budgets_ns']['command_max_age'])
     elif name=='old_task_after_successor':
-        nav=TailEvents(root/'trace/navcmd/events.jsonl');nav.poll()
+        # Drain: a poll reads at most 1 MiB and a long startup stop barrier can push the first renewal past it (batch 1 r1).
+        nav=TailEvents(root/'trace/navcmd/events.jsonl')
+        while nav.poll():pass
         old=next((e['payload']['params'] for e in nav.recent if e.get('port')=='execution_control' and e.get('payload',{}).get('op')=='renew'),None)
         if old is None:raise RuntimeError('no actually issued old renewal captured')
         case.value(case.native('cancel',task_id=task,request_id='retire-old'));case.value(case.native('stopped',task_id=task,timeout_s=10,_ipc_timeout=11))
@@ -322,7 +332,7 @@ def run_fault(case,name):
     from .run import stop_request_id
     scope=case.value(case.native('open_unclaimed'))
     # Windows of fences confirmed after this request are the recovery stop's (the P4B overflow evaluator's recovery windows).
-    case.observe('recovery_stop',name=name,at_ns=time.monotonic_ns())
+    requested=time.monotonic_ns();case.observe('recovery_stop',name=name,at_ns=requested,recovery_stop_requested_at_ns=requested)
     stop=case.value(case.native('stop',request_id=stop_request_id(scope['namespace_id'],'fault-stop')))
     case.value(case.native('stopped',request_id=stop['stop_request_id'],timeout_s=10,_ipc_timeout=11))
     case.observe('fault',name=name,at_ns=at,applied=applied,recovered=True,mechanism=mechanism,actor=actor)

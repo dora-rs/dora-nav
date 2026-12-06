@@ -1,5 +1,6 @@
 import pytest
 from pathlib import Path
+from types import SimpleNamespace
 from . import faults
 
 
@@ -24,11 +25,24 @@ def test_retired_target_probe_stays_valid_but_preserves_old_identity():
 
 
 # P4B overflow (design §19.7 option b): the approved loc_trust pause hook, real super_lio cloud producer, no burst.
-def p4b_overflow_trace(gap_at=1_850_000_000,previous_at=900_000_000,producer='super_lio',burst=False,pauses=1,recovery_stop=2_900_000_000):
+FEEDBACK_ROLES=('system','linear_motion','yaw_motion')
+
+
+def role_windows(window,roles=FEEDBACK_ROLES,fence_seq='9'):
+    """One normalized stop_window per gate feedback role of one verified stop (evidence.normalized_event)."""
+    return [dict(window,role=role,fence_seq=fence_seq,operation_id='fence-'+fence_seq) for role in roles]
+
+
+def p4b_overflow_trace(gap_at=1_850_000_000,previous_at=900_000_000,producer='super_lio',burst=False,pauses=1,recovery_stop=2_900_000_000,
+                       roles=FEEDBACK_ROLES,recovery_fence=True,requested_field=True):
     from .test_report_offline import clean_trace
-    trace=clean_trace();trace[6].update(ack_ns=2_950_000_000,receipt_ns=2_960_000_000,first_lower_ns=3_000_000_000,first_upper_ns=3_000_000_000,last_lower_ns=3_500_000_000)
+    trace=clean_trace()
+    if recovery_fence:trace[6].update(ack_ns=2_950_000_000,receipt_ns=2_960_000_000,first_lower_ns=3_000_000_000,first_upper_ns=3_000_000_000,last_lower_ns=3_500_000_000)
+    else:trace[6].update(ack_ns=1_750_000_000,receipt_ns=2_950_000_000,first_lower_ns=1_950_000_000,first_upper_ns=1_950_000_000,last_lower_ns=2_600_000_000)
+    first,*rest=role_windows(trace[6],roles);trace[6]=first;trace+=rest
     trace+=[dict(kind='fault',name='cloud_queue_overflow',at_ns=500_000_000,applied=True,recovered=True,mechanism='consumer_gap')]
-    if recovery_stop is not None:trace.append(dict(kind='recovery_stop',name='cloud_queue_overflow',at_ns=recovery_stop))
+    if recovery_stop is not None:
+        trace.append(dict(kind='recovery_stop',name='cloud_queue_overflow',at_ns=recovery_stop,**(dict(recovery_stop_requested_at_ns=recovery_stop) if requested_field else {})))
     trace+=[dict(kind='consumer_pause',node='loc_trust',at_ns=1_000_000_000+k,pause_ns=800_000_000) for k in range(pauses)]
     if burst:trace.append(dict(kind='derived_cloud_burst',at_ns=1_100_000_000,source_id=producer,source_instance='i',generation='0'))
     stream=['loc_trust','cloud_execution',producer,'i','0']
@@ -194,18 +208,18 @@ def test_operator_pose_is_taken_only_before_the_imu_silence():
 # §18: the recovery stop window must follow the gap. Decision 2026-12-06 (recommended, no-pause): the recovery windows
 # are those of fences confirmed after the recorded recovery stop request; windows of the expected disarm may start earlier.
 def disarm_window(first_lower=1_770_000_000):
-    return dict(kind='stop_window',ack_ns=1_750_000_000,receipt_ns=1_760_000_000,first_lower_ns=first_lower,first_upper_ns=first_lower,
-                last_lower_ns=2_400_000_000,max_gap_ns=2,gap_limit_ns=2,required_window_ns=5,contiguous=True)
+    return role_windows(dict(kind='stop_window',ack_ns=1_750_000_000,receipt_ns=1_760_000_000,first_lower_ns=first_lower,first_upper_ns=first_lower,
+                             last_lower_ns=2_400_000_000,max_gap_ns=2,gap_limit_ns=2,required_window_ns=5,contiguous=True),fence_seq='4')
 
 
 def test_p4b_overflow_window_of_the_expected_disarm_may_start_before_the_gap():
     from .cases import evaluate_case
-    result=evaluate_case(p4b_overflow_trace()+[disarm_window()],{},'cloud_queue_overflow',profile='p4b')
+    result=evaluate_case(p4b_overflow_trace()+disarm_window(),{},'cloud_queue_overflow',profile='p4b')
     assert result['passed'],result['errors']
 
 
 @pytest.mark.parametrize('trace,error',[
-    (p4b_overflow_trace(recovery_stop=1_700_000_000)+[disarm_window()],'stop window crosses overflow gap'),  # recovery window starts before the gap
+    (p4b_overflow_trace(recovery_stop=1_700_000_000)+disarm_window(),'stop window crosses overflow gap'),  # recovery window starts before the gap
     (p4b_overflow_trace(recovery_stop=None),'recovery stop window unproven'),           # no recovery stop recorded
     (p4b_overflow_trace(recovery_stop=3_100_000_000),'recovery stop window unproven'),  # no fence confirmed after it
     (p4b_overflow_trace(recovery_stop=400_000_000),'recovery stop window unproven'),    # recorded before the fault
@@ -213,6 +227,108 @@ def test_p4b_overflow_window_of_the_expected_disarm_may_start_before_the_gap():
 def test_p4b_overflow_recovery_window_must_follow_the_gap(trace,error):
     from .cases import evaluate_case
     assert error in evaluate_case(trace,{},'cloud_queue_overflow',profile='p4b')['errors']
+
+
+# User review of the batch 1 fix (2026-12-06): W2 is the recovery stop's fence, correlated by a gate ack at or after the
+# recorded recovery_stop_requested_at_ns; all three gate feedback roles of it must be present and each must start
+# strictly after the overflow gap, and the request itself must follow the gap.
+@pytest.mark.parametrize('trace,error',[
+    (p4b_overflow_trace(roles=('system','linear_motion')),'recovery stop window roles incomplete'),
+    (p4b_overflow_trace(roles=('system',)),'recovery stop window roles incomplete'),
+    (p4b_overflow_trace(recovery_fence=False),'recovery stop window unproven'),   # acked before the request, received after it
+    (p4b_overflow_trace(requested_field=False),'recovery stop window unproven'),  # request time not recorded
+    (p4b_overflow_trace(recovery_stop=1_800_000_000),'recovery stop requested before the overflow gap'),
+])
+def test_p4b_overflow_correlates_all_three_roles_of_the_recovery_stop_window(trace,error):
+    from .cases import evaluate_case
+    assert error in evaluate_case(trace,{},'cloud_queue_overflow',profile='p4b')['errors']
+
+
+def test_p4b_overflow_any_role_of_the_recovery_window_before_the_gap_crosses_it():
+    from .cases import evaluate_case
+    trace=p4b_overflow_trace()+[dict(w,first_lower_ns=1_840_000_000) for w in role_windows(dict(p4b_overflow_trace()[6]),('yaw_motion',))]
+    assert 'stop window crosses overflow gap' in evaluate_case(trace,{},'cloud_queue_overflow',profile='p4b')['errors']
+
+
+def test_evidence_names_the_role_and_fence_of_each_stop_window():
+    from .evidence import normalized_event
+    stamp=lambda v:dict(clock_domain='b',uncertainty_ns='0',value_ns=str(v))
+    role=lambda seq:dict(first_seq=str(seq),last_seq=str(seq+4),first_timestamp=stamp(10),last_timestamp=stamp(20),max_gap_ns='3')
+    event=dict(kind='verified_stop',window=dict(
+        fence=dict(receipt_ns='7',ack=dict(ack_at_ns='6',fence_seq='9',applied_fence_seq='9',request=dict(operation_id='fence-x',kind='revoke'))),
+        evidence=dict(sampled_at=stamp(15),confirmed_at=stamp(30)),roles={r:role(k) for k,r in enumerate(FEEDBACK_ROLES)}))
+    fixture=dict(feedback={r:dict(max_gap_ns=50) for r in FEEDBACK_ROLES},budgets_ns=dict(stop_window=5))
+    windows=list(normalized_event(event,fixture))
+    assert sorted(w['role'] for w in windows)==sorted(FEEDBACK_ROLES)
+    assert {(w['fence_seq'],w['operation_id']) for w in windows}=={('9','fence-x')}
+
+
+# P4B batch 1 old_task_after_successor r1 (2026-12-06): a 7.5 s startup stop barrier grew the navcmd trace past 1 MiB
+# before the first renewal; TailEvents' first poll reads at most 1 MiB, so the case found no issued renewal. The case
+# drains the trace before taking the old task's renewal.
+def test_old_task_captures_a_renewal_issued_past_the_first_mib_of_the_navcmd_trace(tmp_path,monkeypatch):
+    from .test_stop_namespace_offline import make_case
+    import json
+    case,gateway,observed=make_case(tmp_path,monkeypatch)
+    trace=tmp_path/'graph/trace/navcmd/events.jsonl';trace.parent.mkdir(parents=True)
+    filler=json.dumps(dict(kind='source_receive',node='navcmd',port='chassis',at_ns=1))+'\n'
+    renew=dict(kind='source_send',node='navcmd',port='execution_control',payload=dict(op='renew',params=dict(task_id='old',sequence='3')))
+    trace.write_text(filler*(1_100_000//len(filler))+json.dumps(renew)+'\n'+filler*10)
+    class Cancelled(Exception):pass
+    native=case.native
+    def stop_at_cancel(op,**p):
+        if op=='cancel':raise Cancelled
+        return native(op,**p)
+    case.native=stop_at_cancel
+    with pytest.raises(Cancelled):faults.run_fault(case,'old_task_after_successor')
+
+
+class ScriptedTail:
+    """TailEvents stand-in: each poll returns the next scripted batch (the first poll, before the trigger, returns [])."""
+    def __init__(self,batches,order):self.batches=list(batches);self.order=order;self.recent=[]
+    def poll(self):
+        if not self.batches:return []
+        batch=self.batches.pop(0)
+        for e in batch:
+            if e.get('port')=='cloud_execution' and e.get('at_ns',0)>=1_800:self.order.append('post_pause_cloud_receive')
+        return batch
+
+
+def overflow_case(tmp_path,monkeypatch,trust_batches):
+    from .test_stop_namespace_offline import make_case
+    case,gateway,observed=make_case(tmp_path,monkeypatch)
+    case.prepared.manifest=dict(profile='p4b');case.owner=SimpleNamespace(monitor_host=lambda:None)
+    order=[];native=case.native;observe=case.observe
+    case.native=lambda op,**p:(order.append(op),native(op,**p))[1]
+    case.observe=lambda kind,**v:(order.append(kind),observe(kind,**v))[1]
+    tails={'receive.jsonl':ScriptedTail([[],*trust_batches],order)}
+    monkeypatch.setattr(faults,'TailEvents',lambda path:tails.get(__import__('pathlib').Path(path).name,ScriptedTail([],order)) if 'loc_trust' in str(path) else ScriptedTail([],order))
+    return case,observed,order
+
+
+CLOUD=dict(kind='receive',node='loc_trust',port='cloud_execution',source_id='super_lio')
+
+
+# P4B batch 1 review (2026-12-06): the recovery stop must not race the pause/resume boundary. After the 800 ms loc_trust
+# pause the fault waits for loc_trust's first cloud receive at or after the pause end (the receive that reveals the
+# overflow gap) instead of a fixed 1 s delay, and records the recovery stop request only after it.
+def test_p4b_overflow_requests_the_recovery_stop_after_the_first_cloud_receive_after_the_pause(tmp_path,monkeypatch):
+    case,observed,order=overflow_case(tmp_path,monkeypatch,[[dict(kind='consumer_pause',node='loc_trust',at_ns=1_000,pause_ns=800)],
+                                                             [dict(CLOUD,at_ns=900)],[],[dict(CLOUD,at_ns=1_812)]])
+    faults.run_fault(case,'cloud_queue_overflow')
+    assert order.index('post_pause_cloud_receive')<order.index('recovery_stop')<order.index('stop')
+    (stop,)=[v for kind,v in observed if kind=='recovery_stop']
+    assert type(stop['recovery_stop_requested_at_ns']) is int
+    (receive,)=[v for kind,v in observed if kind=='overflow_gap_receive']
+    assert receive['at_ns']==1_812 and receive['pause_end_ns']==1_800
+
+
+def test_p4b_overflow_without_a_cloud_receive_after_the_pause_fails_the_case(tmp_path,monkeypatch):
+    case,observed,order=overflow_case(tmp_path,monkeypatch,[[dict(kind='consumer_pause',node='loc_trust',at_ns=1_000,pause_ns=800)],
+                                                             [dict(CLOUD,at_ns=900)]])
+    case.deadline=__import__('time').monotonic()+1
+    with pytest.raises(RuntimeError,match='no loc_trust cloud receive after the pause'):faults.run_fault(case,'cloud_queue_overflow')
+    assert 'stop' not in order
 
 
 def test_fault_records_the_recovery_stop_request_before_issuing_it(tmp_path,monkeypatch):
