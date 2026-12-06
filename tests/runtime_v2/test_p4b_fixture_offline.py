@@ -22,7 +22,9 @@ def test_p4b_safety_values_equal_p4a():
 
 def test_harness_limits_name_only_harness_budgets():
     b=load_fixture('p4b-v1')
-    assert set(b['harness_limits']['keys'])==HARNESS_KEYS and b['harness_limits']['frozen'] is False
+    # Frozen after the shakedowns (Task 11 Step 3): the unchanged graph 240 / source_bootstrap 10 / startup 20 / task
+    # 180 s are >=2x the maxima measured in shakedowns 6 and 9 (77.2 / 2.42 / 5.22 / 67.6 s).
+    assert set(b['harness_limits']['keys'])==HARNESS_KEYS and b['harness_limits']['frozen'] is True
 
 
 def test_p4b_identity_and_simulation_constants():

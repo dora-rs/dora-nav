@@ -146,7 +146,7 @@
    "startup",
    "task"
   ],
-  "frozen": false
+  "frozen": true
  },
  "map": {
   "source_dir": "/home/nvidia/nvme/dora-lab/tmp/hunter_check/maps/area_3p2x4p6_20261127/site",
