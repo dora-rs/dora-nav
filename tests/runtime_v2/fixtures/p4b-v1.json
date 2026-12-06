@@ -124,12 +124,12 @@
   "replan_at_cusp": true,
   "final_heading_replans": 2,
   "yaw_tolerance": 0.2,
-  "final_heading_yaw_tolerance": 0.02,
+  "final_heading_yaw_tolerance": 0.04,
   "final_heading_perturbation": 0.04,
   "perturb_at_xy": 0.1,
   "use_collision_detection": true,
   "scan_timeout_s": 1.0,
-  "final_heading_planner_yaw_tolerance": 0.02
+  "final_heading_planner_yaw_tolerance": 0.04
  },
  "repeats": {
   "clean": 10,
@@ -225,8 +225,8 @@
    "yaw_rate_rad_s2": 0.5
   },
   "heading_pulse": {
-   "duration_ns": 900000000,
-   "yaw_delta": -0.06,
+   "duration_ns": 1200000000,
+   "yaw_delta": -0.1,
    "within_m": 0.3
   }
  },

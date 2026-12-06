@@ -98,11 +98,23 @@ def test_plant_uses_accel_limits_and_heading_pulse(graph):
     assert plant['heading_pulse']==dict(goal=FIX['routes']['final_heading'][:2],**FIX['plant']['heading_pulse'])
     # Own trigger distance (route qualification): at P4A's 0.10 m an 800 ms pulse starts only at arrival.
     assert plant['heading_pulse']['within_m']==.30 and FIX['controller']['perturb_at_xy']==.1
-    # User decision 2026-12-05 (diagnostic runtime runs): the robot approaches ~0.045 rad below the goal yaw, so the
-    # pulse pushes further away: -0.06 rad over 0.9 s gave 2/2 final_heading replans (+0.04: 0/2, -0.04: 1/2).
-    pulse=FIX['plant']['heading_pulse'];assert (pulse['yaw_delta'],pulse['duration_ns'])==(-.06,900_000_000)
+    # User decisions 2026-12-05: the robot approaches ~0.045 rad below the goal yaw, so the pulse pushes further away
+    # (-0.06 rad over 0.9 s gave 2/2 final_heading replans; +0.04: 0/2, -0.04: 1/2). Shakedown 7 (5 runs, real
+    # localization yaw error up to 2 deg): -0.10 rad, over 1.2 s to stay within the plant's yaw acceleration limit.
+    pulse=FIX['plant']['heading_pulse'];assert (pulse['yaw_delta'],pulse['duration_ns'])==(-.10,1_200_000_000)
     assert 2*math.pi*abs(pulse['yaw_delta'])/(pulse['duration_ns']*1e-9)**2<=FIX['plant']['accel_limits']['yaw_rate_rad_s2']
     assert [plant['pose'][k] for k in ('x','y','yaw')]==FIX['start']
+
+
+def test_final_heading_tolerance_matches_the_real_localization(graph,tmp_path):
+    # User decision 2026-12-05 (shakedown 7): 0.02 rad was set in P4A with exact simulated localization; the real
+    # localization's heading is off by up to 2 deg, so the final_heading case uses 0.04 rad (controller and planner).
+    assert (FIX['controller']['final_heading_yaw_tolerance'],FIX['controller']['final_heading_planner_yaw_tolerance'])==(.04,.04)
+    assert config(graph,'pure_pursuit.json')['yaw_goal_tolerance']==.04 and config(graph,'hybrid_astar.json')['goal_tolerance_yaw']==.04
+    # The ~5.7 deg pulse clears the tolerance plus 2 deg of localization error.
+    assert abs(FIX['plant']['heading_pulse']['yaw_delta'])-FIX['controller']['final_heading_yaw_tolerance']>math.radians(2)
+    other=prepare_graph_p4b(tmp_path/'graph',PATHS,dict(SCENARIO,case='straight'))
+    assert config(other,'pure_pursuit.json')['yaw_goal_tolerance']!=.04 and config(other,'hybrid_astar.json')['goal_tolerance_yaw']!=.04
 
 
 def test_p4b_graph_passes_check_safety(tmp_path):

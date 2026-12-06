@@ -6,8 +6,13 @@ HARNESS_KEYS={'source_bootstrap','startup','task','graph'}
 
 def test_p4b_safety_values_equal_p4a():
     a,b=load_fixture('p4a-v1'),load_fixture('p4b-v1')
-    for key in ('periods_ns','feedback','stop','queues','geometry','controller','repeats','trace_caps_bytes'):
+    for key in ('periods_ns','feedback','stop','queues','geometry','repeats','trace_caps_bytes'):
         assert b[key]==a[key],key
+    # The one P4B difference (user decision 2026-12-05, shakedown 7): the final_heading case's yaw tolerance, 0.02 rad
+    # in P4A with exact simulated localization, is 0.04 rad against the real localization (heading error up to 2 deg).
+    final={'final_heading_yaw_tolerance','final_heading_planner_yaw_tolerance'}
+    assert {k:v for k,v in b['controller'].items() if k not in final}=={k:v for k,v in a['controller'].items() if k not in final}
+    assert set(b['controller'])==set(a['controller']) and {k:(a['controller'][k],b['controller'][k]) for k in final}=={k:(.02,.04) for k in final}
     roles=dict(a['source_roles']);roles['scan']=roles.pop('lidar')
     assert b['source_roles']==roles
     safety={k:v for k,v in a['budgets_ns'].items() if k not in HARNESS_KEYS}
