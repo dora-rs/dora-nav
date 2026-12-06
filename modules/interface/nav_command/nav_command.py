@@ -551,12 +551,21 @@ def main():
         config=json.loads(Path(os.environ["NAV_SOURCE_CONFIG"]).read_text())
         source_bindings=config["policy"]["bindings"]
         localization_resets=LocalizationResetSequencer(config["source_id"],str(__import__("uuid").uuid4()),config["policy"]["bindings"])
+    # cache and capabilities exist before the /2 relay's describe closure that reads them
+    execution_mode = bool(os.environ.get("NAV_EXECUTION_CONFIG"))
+    port = int(os.environ.get("NAV_COMMAND_PORT", "9998"))
+    app_port = "off" if execution_mode else os.environ.get("NAV_API_PORT", "9999")
+    cache = StatusCache(os.environ.get("NAV_ROBOT_ID") or None)
+    capabilities = build_capabilities(cache.robot_id, uuid.uuid4(), operator_port=port,
+                                      app_port=int(app_port) if app_port.lower() != "off" else None,
+                                      config=capabilities_config, execution_mode=execution_mode,
+                                      operator_resets=bool(os.environ.get("NAV_SOURCE_CONFIG")))
     execution = None
     execution_sock = None
     execution_token = None
     execution_channel = None
     execution_v2 = False
-    if os.environ.get("NAV_EXECUTION_CONFIG"):
+    if execution_mode:
         from pathlib import Path
         from execution_journal import ExecutionJournal
         config = json.loads(Path(os.environ["NAV_EXECUTION_CONFIG"]).read_text())
@@ -571,21 +580,13 @@ def main():
         execution_sock = make_socket(int(config["port"]))
         if execution_v2:
             from execution_v2 import ExecutionRelayV2
-            # the describe's api_capabilities: read at describe time, after `capabilities` and `cache` are set below
             execution_channel=ExecutionRelayV2(source_registry,execution,config,
                                                api_capabilities=lambda: observed_capabilities(capabilities, cache))
         else:
             from execution_channel import ExecutionChannel
             execution_channel=ExecutionChannel(execution,token=execution_token,timeout_ns=config['relay_timeout_ns'],max_pending=config['max_pending'])
-    port = int(os.environ.get("NAV_COMMAND_PORT", "9998"))
-    app_port = "off" if execution else os.environ.get("NAV_API_PORT", "9999")
     sock = make_socket(port)
     app = make_socket(int(app_port)) if app_port.lower() != "off" else None
-    cache = StatusCache(os.environ.get("NAV_ROBOT_ID") or None)
-    capabilities = build_capabilities(cache.robot_id, uuid.uuid4(), operator_port=port,
-                                      app_port=int(app_port) if app is not None else None, config=capabilities_config,
-                                      execution_mode=execution is not None,
-                                      operator_resets=bool(os.environ.get("NAV_SOURCE_CONFIG")))
     node = Node()
     bad = [0]
     print(f"nav_command: operator port 127.0.0.1:{port}, navigation interface v{API_VERSION} "
