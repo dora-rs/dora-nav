@@ -263,6 +263,28 @@ def test_evidence_names_the_role_and_fence_of_each_stop_window():
     assert {(w['fence_seq'],w['operation_id']) for w in windows}=={('9','fence-x')}
 
 
+# P4B batch 2 (2026-12-06): faults.py recorded recovery_stop, but evidence.normalized_event did not pass it through, so
+# every overflow attempt failed 'recovery stop window unproven'. The tests above feed already-normalized events.
+def test_collected_evidence_keeps_the_recorded_recovery_stop_request(tmp_path):
+    import json
+    from .evidence import collect_evidence
+    stop=dict(at_ns=179480162672923,kind='recovery_stop',name='cloud_queue_overflow',recovery_stop_requested_at_ns=179480162672923)
+    (tmp_path/'case-evidence').mkdir();(tmp_path/'case-evidence/events.jsonl').write_text(json.dumps(stop)+'\n')
+    assert [e for e in collect_evidence(tmp_path,{}) if e.get('kind')=='recovery_stop']==[stop]
+
+
+def test_every_recorded_observation_the_evaluator_reads_reaches_it():
+    import re
+    from .evidence import normalized_event
+    here=Path(__file__).parent
+    observed={k for p in here.glob('*.py') if not p.name.startswith('test_') for k in re.findall(r"\.observe\(\s*'([a-z_]+)'",p.read_text())}
+    selected=set(re.findall(r"select\('([a-z_]+)'\)",(here/'cases.py').read_text()))
+    assert 'recovery_stop' in observed&selected
+    for kind in sorted(observed&selected):
+        event=dict(kind=kind,at_ns=1,name='x')
+        assert list(normalized_event(event,{}))==[event],kind
+
+
 # P4B batch 1 old_task_after_successor r1 (2026-12-06): a 7.5 s startup stop barrier grew the navcmd trace past 1 MiB
 # before the first renewal; TailEvents' first poll reads at most 1 MiB, so the case found no issued renewal. The case
 # drains the trace before taking the old task's renewal.

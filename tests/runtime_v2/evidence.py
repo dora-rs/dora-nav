@@ -66,7 +66,7 @@ def normalized_event(event,fixture):
             yield dict(kind='stop_window',role=role,fence_seq=f['ack'].get('fence_seq'),operation_id=f['ack'].get('request',{}).get('operation_id'),ack_ns=f['ack']['ack_at_ns'],receipt_ns=f['receipt_ns'],first_lower_ns=lo(r['first_timestamp']),first_upper_ns=hi(e['sampled_at']),last_lower_ns=lo(e['confirmed_at']),max_gap_ns=r['max_gap_ns'],gap_limit_ns=policy['max_gap_ns'],required_window_ns=fixture['budgets_ns']['stop_window'],contiguous=int(r['last_seq'])>int(r['first_seq']))
     elif event.get('kind') in ('runtime_started','host_load','lifecycle_verified','fault','trace_incomplete','cleanup','fault_interval','intentional_scan_drop','plant_disturbance','derived_cloud_burst','consumer_pause','watchdog_observed','session_expired','retired_target_rejected','delayed_path_held','delayed_path_sent','controller_decision','path_disposition','process_fault','process_resumed',
                                'manual_reset','recovery_rearm','recovery_arrival','graph_exit_observed','graph_recovery_lookup','localization_recovered',
-                               'standin_truth_gap'):yield event
+                               'standin_truth_gap','recovery_stop'):yield event
 
 
 MAX_ATTRIBUTED_GAP=4096
