@@ -24,10 +24,11 @@ def test_retired_target_probe_stays_valid_but_preserves_old_identity():
 
 
 # P4B overflow (design §19.7 option b): the approved loc_trust pause hook, real super_lio cloud producer, no burst.
-def p4b_overflow_trace(gap_at=1_850_000_000,previous_at=900_000_000,producer='super_lio',burst=False,pauses=1):
+def p4b_overflow_trace(gap_at=1_850_000_000,previous_at=900_000_000,producer='super_lio',burst=False,pauses=1,recovery_stop=2_900_000_000):
     from .test_report_offline import clean_trace
-    trace=clean_trace();trace[6].update(first_lower_ns=3_000_000_000,first_upper_ns=3_000_000_000,last_lower_ns=3_500_000_000)
+    trace=clean_trace();trace[6].update(ack_ns=2_950_000_000,receipt_ns=2_960_000_000,first_lower_ns=3_000_000_000,first_upper_ns=3_000_000_000,last_lower_ns=3_500_000_000)
     trace+=[dict(kind='fault',name='cloud_queue_overflow',at_ns=500_000_000,applied=True,recovered=True,mechanism='consumer_gap')]
+    if recovery_stop is not None:trace.append(dict(kind='recovery_stop',name='cloud_queue_overflow',at_ns=recovery_stop))
     trace+=[dict(kind='consumer_pause',node='loc_trust',at_ns=1_000_000_000+k,pause_ns=800_000_000) for k in range(pauses)]
     if burst:trace.append(dict(kind='derived_cloud_burst',at_ns=1_100_000_000,source_id=producer,source_instance='i',generation='0'))
     stream=['loc_trust','cloud_execution',producer,'i','0']
@@ -185,3 +186,42 @@ def test_operator_pose_is_taken_only_before_the_imu_silence():
     assert faults.pose_before_fault(case,'imu_silent')==(1.,2.,.3) and case.reads==1
     for name in ('lidar_silent','pause_hdl','relocalization_reset'):assert faults.pose_before_fault(case,name) is None
     assert case.reads==1
+
+
+# P4B batch 1 cloud_queue_overflow r0: the 800 ms pause outlasts the gate's local authority deadline, so the gate disarmed
+# at +544 ms and the gateway's revoke confirmed a stop window starting at +771 ms, before loc_trust resumed and saw the
+# gap (+812 ms). The case's own recovery stop (fault-stop) was confirmed at +1.59 s, its window after the gap. Design
+# §18: the recovery stop window must follow the gap. Decision 2026-12-06 (recommended, no-pause): the recovery windows
+# are those of fences confirmed after the recorded recovery stop request; windows of the expected disarm may start earlier.
+def disarm_window(first_lower=1_770_000_000):
+    return dict(kind='stop_window',ack_ns=1_750_000_000,receipt_ns=1_760_000_000,first_lower_ns=first_lower,first_upper_ns=first_lower,
+                last_lower_ns=2_400_000_000,max_gap_ns=2,gap_limit_ns=2,required_window_ns=5,contiguous=True)
+
+
+def test_p4b_overflow_window_of_the_expected_disarm_may_start_before_the_gap():
+    from .cases import evaluate_case
+    result=evaluate_case(p4b_overflow_trace()+[disarm_window()],{},'cloud_queue_overflow',profile='p4b')
+    assert result['passed'],result['errors']
+
+
+@pytest.mark.parametrize('trace,error',[
+    (p4b_overflow_trace(recovery_stop=1_700_000_000)+[disarm_window()],'stop window crosses overflow gap'),  # recovery window starts before the gap
+    (p4b_overflow_trace(recovery_stop=None),'recovery stop window unproven'),           # no recovery stop recorded
+    (p4b_overflow_trace(recovery_stop=3_100_000_000),'recovery stop window unproven'),  # no fence confirmed after it
+    (p4b_overflow_trace(recovery_stop=400_000_000),'recovery stop window unproven'),    # recorded before the fault
+])
+def test_p4b_overflow_recovery_window_must_follow_the_gap(trace,error):
+    from .cases import evaluate_case
+    assert error in evaluate_case(trace,{},'cloud_queue_overflow',profile='p4b')['errors']
+
+
+def test_fault_records_the_recovery_stop_request_before_issuing_it(tmp_path,monkeypatch):
+    from .test_stop_namespace_offline import make_case
+    case,gateway,observed=make_case(tmp_path,monkeypatch)
+    order=[];native=case.native;observe=case.observe
+    case.native=lambda op,**p:(order.append(op),native(op,**p))[1]
+    case.observe=lambda kind,**v:(order.append(kind),observe(kind,**v))[1]
+    faults.run_fault(case,'kill_gateway')
+    assert order.index('recovery_stop')<order.index('stop') and order.index('open_unclaimed')<order.index('recovery_stop')
+    (stop,)=[v for kind,v in observed if kind=='recovery_stop']
+    assert stop['name']=='kill_gateway' and type(stop['at_ns']) is int

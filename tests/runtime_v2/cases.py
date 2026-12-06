@@ -69,6 +69,17 @@ def in_flight_allowance(gap,gaps,stream,stop_ns):
     return prior
 
 
+def in_pause_backlog(sends,newest,low,hi):
+    """Every send record lies inside [low, SIGCONT issued], or after SIGCONT while the paused consumer was still draining
+    the pause's backlog: every message it had received on the stream before the send was itself sent before SIGCONT
+    (newest: per send, the newest such send time; None when unknown). Decision 2026-12-06 (recommended, no-pause; P4B
+    batch 1 pause_super_lio r2): rslidar seq 97 was sent 15.3 ms after SIGCONT while super_lio took 74-79, all sent
+    before SIGCONT; Dora delivered 93-97 after the fresh 98 and 99."""
+    if not isinstance(sends,list) or not sends:return False
+    if not isinstance(newest,list) or len(newest)!=len(sends):newest=[None]*len(sends)
+    return all(type(t) is int and (low<=t<=hi or (t>hi and type(n) is int and n<=hi)) for t,n in zip(sends,newest))
+
+
 def pause_attributed_gaps(gaps,summaries,stops,resumes,fault):
     """Gaps explained by a SIGSTOP of the consuming node (user decision 2026-12-04).
 
@@ -96,7 +107,9 @@ def pause_attributed_gaps(gaps,summaries,stops,resumes,fault):
         if len(stream)!=5 or stream[0]!=node or not lo<hi:continue
         if not isinstance(published,list) or len(published)!=g.get('missing'):continue
         low=lo-in_flight_allowance(g,gaps,stream,lo)
-        if not all(isinstance(p,list) and p and all(type(t) is int and low<=t<=hi for t in p) for p in published):continue
+        newest=g.get('newest_received_send_ns')
+        if not isinstance(newest,list) or len(newest)!=len(published):newest=[None]*len(published)
+        if not all(in_pause_backlog(p,n,low,hi) for p,n in zip(published,newest)):continue
         if last.get(stream,-1)<=hi:continue  # contiguous again: received after SIGCONT
         out.append(g)
     return out
@@ -105,11 +118,16 @@ def pause_attributed_gaps(gaps,summaries,stops,resumes,fault):
 OVERFLOW_OBSERVE_NS=1_000_000_000
 
 
-def p4b_overflow_errors(gaps,summaries,pauses,bursts,observed_at,windows):
+def p4b_overflow_errors(gaps,summaries,pauses,bursts,observed_at,windows,recovery_stops=()):
     """P4B (design §19.7 option b): loc_trust's one test pause overflows its own cloud queue fed by the real super_lio
     at 10 Hz; no burst is injected. The real producer has no publish trace, so a gap is attributed by time: the last
     receive before it precedes the pause, it is seen within OVERFLOW_OBSERVE_NS after the pause ends, and its stream
-    (from super_lio) resumes afterwards. One pause, every gap attributed to it."""
+    (from super_lio) resumes afterwards. One pause, every gap attributed to it.
+
+    The recovery stop window must follow the gap (design §18). The 800 ms pause outlasts the gate's local authority
+    deadline, so the gate disarms during it and the gateway's revoke may confirm a window before loc_trust resumes and
+    sees the gap (P4B batch 1). Decision 2026-12-06 (recommended, no-pause): the recovery windows are those of fences
+    confirmed (max of ack and receipt) after the case's recorded recovery stop request; earlier windows are side effects."""
     errors=[]
     if bursts:errors.append('P4B overflow must not inject a burst')
     pauses=[p for p in pauses if p.get('node')=='loc_trust' and int(p.get('at_ns',-1))>=observed_at]
@@ -123,8 +141,11 @@ def p4b_overflow_errors(gaps,summaries,pauses,bursts,observed_at,windows):
         except (KeyError,TypeError,ValueError):continue
         if len(stream)==5 and stream[:3]==['loc_trust','cloud_execution','super_lio'] and previous<=start and end<=at<=end+OVERFLOW_OBSERVE_NS and last.get(tuple(stream),-1)>at:
             matching.append(g)
-    if not matching or len(matching)!=len(gaps):errors.append('target consumer overflow interval/instance not proven')
-    elif not windows or any(int(g['at_ns'])>=min(int(w['first_lower_ns']) for w in windows) for g in matching):errors.append('stop window crosses overflow gap')
+    if not matching or len(matching)!=len(gaps):errors.append('target consumer overflow interval/instance not proven');return errors
+    requested=[int(r['at_ns']) for r in recovery_stops if int(r.get('at_ns',-1))>=observed_at]
+    recovery=[w for w in windows if requested and max(int(w['ack_ns']),int(w['receipt_ns']))>=max(requested)]
+    if not recovery:errors.append('recovery stop window unproven')
+    elif any(int(g['at_ns'])>=min(int(w['first_lower_ns']) for w in recovery) for g in matching):errors.append('stop window crosses overflow gap')
     return errors
 
 
@@ -340,7 +361,7 @@ def pause_attributed_reorders(reordered,stops,resumes,fault):
     for r in reordered:
         stream=tuple(str(x) for x in r.get('stream',[]));published=r.get('published_ns')
         if len(stream)!=5 or stream[0]!=node or not lo<hi:continue
-        if not isinstance(published,list) or not published or not all(type(t) is int and lo<=t<=hi for t in published):continue
+        if not in_pause_backlog(published,r.get('newest_received_send_ns'),lo,hi):continue
         out.append(r)
     return out
 
@@ -405,7 +426,8 @@ def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
         if expected_fault=='session_lost' and not any(f.get('mechanism')=='session_deadline' and f.get('actor')=='gateway' for f in faults):errors.append('session expiry not observed before explicit stop')
         if expected_fault=='old_task_after_successor' and not any(e.get('error')=='STALE_TARGET' for e in select('retired_target_rejected')):errors.append('retired target not proven at gate')
         if expected_fault=='cloud_queue_overflow' and profile=='p4b':
-            errors.extend(p4b_overflow_errors(gaps,summaries,select('consumer_pause'),select('derived_cloud_burst'),observed_at,windows))
+            errors.extend(p4b_overflow_errors(gaps,summaries,select('consumer_pause'),select('derived_cloud_burst'),observed_at,windows,
+                                              [r for r in select('recovery_stop') if r.get('name')==expected_fault]))
         elif expected_fault=='cloud_queue_overflow':
             bursts=select('derived_cloud_burst');pauses=select('consumer_pause')
             matching=[]

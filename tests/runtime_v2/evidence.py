@@ -1,4 +1,5 @@
 """Derive report observations from recorded production/provider boundaries."""
+import bisect
 import json
 from pathlib import Path
 from .trace import TraceSummary
@@ -99,6 +100,18 @@ def collect_evidence(root,fixture):
         try:out.extend(normalized_event(event,fixture))
         except (ValueError,KeyError,TypeError):out.append(dict(kind='trace_incomplete',reason='malformed required evidence'))
     report=summary.report()
+    # Pause-backlog evidence (decision 2026-12-06): per consumer stream, in receive order, the newest send time among the
+    # seqs received so far (each seq's earliest send record); None from the first received seq without a send record on.
+    newest={}
+    for stream,at in received.items():
+        times,values,high=[],[],-1
+        for t,seq in sorted((t,seq) for seq,t in at.items()):
+            sends=published.get((*stream[2:],seq))
+            high=None if high is None or not sends else max(high,min(sends));times.append(t);values.append(high)
+        newest[stream]=(times,values)
+    def before(stream,t):
+        # The newest send among the messages the consumer received on the stream strictly before t; None if unknown.
+        times,values=newest.get(tuple(str(x) for x in stream),([],[]));i=bisect.bisect_left(times,t);return values[i-1] if i else None
     for gap in report['gaps']:
         identity=tuple(str(x) for x in gap['stream'][2:])
         gap['published_ns']=None if gap['missing']>MAX_ATTRIBUTED_GAP else [sorted(published.get((*identity,seq),[])) for seq in range(gap['previous']+1,gap['current'])]
@@ -107,10 +120,12 @@ def collect_evidence(root,fixture):
         stream=received.get(tuple(str(x) for x in gap['stream']),{})
         gap['previous_at_ns']=stream.get(gap['previous'])
         gap['prior_latency_ns']=prior_latency(stream,identity,gap['previous'],published)
+        gap['newest_received_send_ns']=None if gap['published_ns'] is None else [[before(gap['stream'],t) for t in p] for p in gap['published_ns']]
     for reorder in report['reordered']:
         # Pause-reorder evidence (user decision 2026-12-05): when the late seq was sent.
         identity=tuple(str(x) for x in reorder['stream'][2:])
         reorder['published_ns']=sorted(published.get((*identity,reorder['current']),[]))
+        reorder['newest_received_send_ns']=[before(reorder['stream'],t) for t in reorder['published_ns']]
     out.append(dict(kind='consumer_summary',**report));return out
 
 

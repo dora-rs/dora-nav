@@ -19,10 +19,11 @@ from .test_stop_namespace_offline import make_case
 STREAM=['navcmd','trust','loc_trust','i','1']
 
 
-def pause_trace(fault='pause_navcmd',stream=STREAM,published=([150],[160]),last_at=400,resumed=True,pid=7):
+def pause_trace(fault='pause_navcmd',stream=STREAM,published=([150],[160]),last_at=400,resumed=True,pid=7,newest=None):
     trace=clean_trace()
     trace[3]=dict(trace[3],gaps=[dict(stream=list(stream),previous=10,current=13,missing=2,at_ns=350,published_ns=[list(p) for p in published])],
                   streams=[dict(stream=list(stream),last_seq=20,last_at_ns=last_at)])
+    if newest is not None:trace[3]['gaps'][0]['newest_received_send_ns']=[list(b) for b in newest]
     trace+=[dict(kind='process_fault',name=fault,pid=7,start_ticks=9,signal='SIGSTOP',at_ns=100),
             dict(kind='fault',name=fault,at_ns=1,actor='driver',mechanism='health_deadline',applied=True,recovered=True)]
     if resumed:trace.append(dict(kind='process_resumed',name=fault,pid=pid,start_ticks=9,signal='SIGCONT',signal_ns=300,at_ns=301))
@@ -152,3 +153,43 @@ def test_evidence_has_no_latency_without_a_matched_prior_delivery(tmp_path):
     path.write_text(''.join(json.dumps(dict(kind='source_receive',node='navcmd',port='trust',source_id='s',source_instance='i',generation='1',seq=str(s),at_ns=s))+'\n' for s in (1,4)))
     (summary,)=[e for e in collect_evidence(tmp_path,{}) if e['kind']=='consumer_summary']
     assert summary['gaps'][0]['prior_latency_ns'] is None and summary['gaps'][0]['previous_at_ns']==1
+
+
+# P4B batch 1 pause_super_lio r2: the gap's missing seqs included 97, sent 15.3 ms after SIGCONT was issued while
+# super_lio was still taking messages sent before SIGCONT. Decision 2026-12-06 (recommended, no-pause): such a send
+# belongs to the pause's backlog when every message the paused node had received on the stream before it was sent
+# before SIGCONT.
+def test_a_missing_seq_sent_while_the_paused_node_drained_its_backlog_is_attributed():
+    trace=pause_trace(published=([150],[301]),newest=([45],[290]))
+    assert evaluate_case(trace,{},'pause_navcmd')['passed'],errors(trace)
+
+
+@pytest.mark.parametrize('published,newest',[
+    (([150],[320]),([45],[310])),     # the paused node had already received a message sent after SIGCONT
+    (([150],[301]),([45],[None])),    # a received message has no send record
+    (([150],[301]),([45],)),          # the evidence does not match the missing seqs
+    (([150],[301]),([45],[45,45])),   # nor the send records
+])
+def test_the_backlog_rule_does_not_widen_other_gaps(published,newest):
+    assert 'unexplained consumer gaps' in errors(pause_trace(published=published,newest=newest))
+
+
+def test_evidence_attaches_the_newest_send_received_before_each_missing_send(tmp_path):
+    def write(path,events):
+        path.parent.mkdir(parents=True,exist_ok=True);path.write_text(''.join(json.dumps(e)+'\n' for e in events))
+    ident=dict(source_id='loc_trust',source_instance='i',generation='1')
+    write(tmp_path/'trace/navcmd/events.jsonl',[dict(kind='source_receive',node='navcmd',port='trust',seq=str(s),at_ns=t,**ident) for s,t in ((9,40),(10,50),(13,350),(14,360))])
+    write(tmp_path/'trace/loc_trust/receive.jsonl',[dict(kind='source_send',node='loc_trust',port='status',seq=str(s),at_ns=t,**ident) for s,t in ((9,30),(10,45),(11,150),(12,355),(12,160),(13,340))])
+    (summary,)=[e for e in collect_evidence(tmp_path,{}) if e['kind']=='consumer_summary']
+    (gap,)=summary['gaps']
+    assert gap['published_ns']==[[150],[160,355]] and gap['newest_received_send_ns']==[[45],[45,340]]
+
+
+def test_a_received_message_without_a_send_record_withholds_the_backlog_evidence(tmp_path):
+    def write(path,events):
+        path.parent.mkdir(parents=True,exist_ok=True);path.write_text(''.join(json.dumps(e)+'\n' for e in events))
+    ident=dict(source_id='loc_trust',source_instance='i',generation='1')
+    write(tmp_path/'trace/navcmd/events.jsonl',[dict(kind='source_receive',node='navcmd',port='trust',seq=str(s),at_ns=t,**ident) for s,t in ((9,40),(10,50),(13,350))])
+    write(tmp_path/'trace/loc_trust/receive.jsonl',[dict(kind='source_send',node='loc_trust',port='status',seq=str(s),at_ns=t,**ident) for s,t in ((10,45),(11,150),(12,160),(13,340))])
+    (summary,)=[e for e in collect_evidence(tmp_path,{}) if e['kind']=='consumer_summary']
+    assert summary['gaps'][0]['newest_received_send_ns']==[[None],[None]]

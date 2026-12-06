@@ -321,6 +321,8 @@ def run_fault(case,name):
     # and left the resource latched, so open a stop-only session without claiming.
     from .run import stop_request_id
     scope=case.value(case.native('open_unclaimed'))
+    # Windows of fences confirmed after this request are the recovery stop's (the P4B overflow evaluator's recovery windows).
+    case.observe('recovery_stop',name=name,at_ns=time.monotonic_ns())
     stop=case.value(case.native('stop',request_id=stop_request_id(scope['namespace_id'],'fault-stop')))
     case.value(case.native('stopped',request_id=stop['stop_request_id'],timeout_s=10,_ipc_timeout=11))
     case.observe('fault',name=name,at_ns=at,applied=applied,recovered=True,mechanism=mechanism,actor=actor)
