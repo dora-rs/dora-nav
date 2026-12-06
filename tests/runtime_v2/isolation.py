@@ -461,13 +461,21 @@ class OwnedRun:
         # cut the last line of a trace (Orin P4A diagnostic 6). A stopped process is
         # never inside write(). SIGCONT lets processes with SIGTERM handlers (dora run)
         # shut down as before; the SIGKILL fallback and its bound are unchanged.
+        # An owned task that has released its address space but not finished exiting has an empty cmdline; read_identity
+        # raises once that outlasts its settle (P4B 2026-12-06: super_lio freeing a 64 MiB SHM pool, >100 ms in R).
+        # Teardown knows the owned identity, so that task is present while a thread of the same start ticks lives: it
+        # is waited for within the bounds below and never signalled unverified.
         self.verified=False;unknown=False
         def present(p):  # the same process, including a zombie leader whose threads still run
-            c=read_identity(p.pid)
+            try:c=read_identity(p.pid)
+            except ValueError:return bool(live_task_states(p))
             return c.start_ticks==p.start_ticks if c is not None else bool(live_task_states(p))
         live=[]
         for p in reversed(list(self.owned.values())):
-            current=read_identity(p.pid)
+            try:current=read_identity(p.pid)
+            except ValueError:
+                if live_task_states(p):live.append(p)
+                continue
             if current is None:
                 if live_task_states(p):live.append(p)
                 continue
@@ -476,18 +484,18 @@ class OwnedRun:
         frozen=[]
         for p in live:
             try:signal_owned(p,signal.SIGSTOP);frozen.append(p)
-            except ProcessLookupError:pass
+            except (ProcessLookupError,ValueError):pass  # gone, or exiting with its identity unverifiable: not signalled
             except (OSError,PreconditionFailed):unknown=True
         until=time.monotonic()+min(FREEZE_SECONDS,self.config['cleanup_seconds'])
         while time.monotonic()<until and not all(threads_stopped(p.pid) for p in frozen):time.sleep(.002)
         for p in live:
             try:signal_owned(p,signal.SIGTERM)
-            except ProcessLookupError:pass
+            except (ProcessLookupError,ValueError):pass
             except (OSError,PreconditionFailed):unknown=True
         for p in frozen:
             # A process that died of SIGTERM is gone or a zombie: nothing to continue.
             try:signal_owned(p,signal.SIGCONT)
-            except (ProcessLookupError,PreconditionFailed):pass
+            except (ProcessLookupError,PreconditionFailed,ValueError):pass
             except OSError:unknown=True
         until=time.monotonic()+self.config['cleanup_seconds']
         while live and time.monotonic()<until:
@@ -496,7 +504,7 @@ class OwnedRun:
             if live:time.sleep(.02)
         for p in live:
             try:signal_owned(p,signal.SIGKILL)
-            except ProcessLookupError:pass
+            except (ProcessLookupError,ValueError):pass  # still exiting: presence below decides, never signalled unverified
             except (OSError,PreconditionFailed):unknown=True
         if live:live=wait_after_kill(live)
         if self.child is not None and hasattr(self.child,"wait"):

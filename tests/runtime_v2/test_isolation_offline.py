@@ -383,3 +383,48 @@ def test_launch_refuses_other_env_before_spawn(tmp_path,setup,monkeypatch,case):
     else:extra['DORA_ZENOH_CONFIG_OVERLAY']=str(tmp_path/'absent.json5')
     with pytest.raises(iso.PreconditionFailed):owner.launch(flow,iso.sha256(flow),extra_env=extra)
     assert not calls and not owner.owned
+
+
+# P4B targeted check 2026-12-06 (after fix A): at teardown an owned super_lio, whose 64 MiB SHM pool the kernel was
+# still freeing, stayed alive in R with no address space (empty cmdline, same start ticks) for more than the 100 ms
+# read_identity settles, and the ValueError escaped terminate as "cleanup ValueError". Teardown knows the owned
+# identity: the same task still exiting is present, so it is waited for within the existing bounds, never signalled
+# unverified, and cleanup is proven only once it is gone.
+def _owned_task_exiting_at_teardown(tmp_path,paths,cfg,monkeypatch,*,live_checks,exiting_from='sigcont'):
+    owner=iso.OwnedRun(tmp_path/'run',paths,dict(cfg,cleanup_seconds=0.2))
+    identity=iso.ProcessIdentity(55,100,1,'super_lio_dora_node',('super_lio_dora_node',))
+    owner.owned[55]=identity;state=dict(phase='exiting' if exiting_from=='start' else 'alive',checks=0);calls=[]
+    def read_identity(pid):
+        if state['phase']=='alive':return identity
+        if state['phase']=='exiting':raise ValueError('live process cmdline unavailable')
+        return None
+    def live_task_states(ident,proc_root=None):
+        if state['phase']=='exiting':
+            state['checks']+=1
+            if state['checks']>live_checks:state['phase']='gone'
+        return {'alive':['S'],'exiting':['R']}.get(state['phase'],[])
+    def signal_owned(ident,sig):
+        read_identity(ident.pid)  # the real one verifies identity first
+        calls.append(sig)
+        if sig==signal.SIGCONT:state['phase']='exiting'  # the pending SIGTERM takes effect
+    monkeypatch.setattr(iso,'read_identity',read_identity);monkeypatch.setattr(iso,'live_task_states',live_task_states)
+    monkeypatch.setattr(iso,'signal_owned',signal_owned);monkeypatch.setattr(iso,'threads_stopped',lambda pid:True)
+    return owner,calls
+
+
+def test_teardown_waits_for_an_owned_task_exiting_without_an_address_space(tmp_path,setup,monkeypatch):
+    paths,cfg,_=setup;owner,calls=_owned_task_exiting_at_teardown(tmp_path,paths,cfg,monkeypatch,live_checks=3)
+    assert owner.terminate() is True and owner.cleanup_complete
+    assert calls==[signal.SIGSTOP,signal.SIGTERM,signal.SIGCONT]
+
+
+def test_teardown_never_signals_an_unverifiable_exiting_task_and_waits_for_it(tmp_path,setup,monkeypatch):
+    paths,cfg,_=setup;owner,calls=_owned_task_exiting_at_teardown(tmp_path,paths,cfg,monkeypatch,live_checks=3,exiting_from='start')
+    assert owner.terminate() is True and owner.cleanup_complete
+    assert calls==[]
+
+
+def test_teardown_still_fails_closed_when_the_exiting_task_outlives_the_bound(tmp_path,setup,monkeypatch):
+    paths,cfg,_=setup;owner,calls=_owned_task_exiting_at_teardown(tmp_path,paths,cfg,monkeypatch,live_checks=10**9)
+    assert owner.terminate() is False and owner.cleanup_complete is False
+    assert signal.SIGKILL not in calls  # identity unverifiable: never signalled
