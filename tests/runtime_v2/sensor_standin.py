@@ -1,9 +1,12 @@
 """P4B LiDAR and IMU stand-ins (design §19.5): they replace only the rslidar and WIT drivers. Each turns plant truth
 into the real driver's output formats and nothing else: no odom, pose, trust or other provenance is produced here.
 
-- imu: one WIT sample per plant-truth sample (100 Hz), in order, starting at the newest truth (no startup backlog):
-  'imu' (imu/v1 JSON in g with the basis attached, as wit::imuWithBasis) and 'imu_execution' (as
-  wit::makeExecutionSample), sharing seq, timestamp and validity.
+- imu: one WIT sample per period_ns (10 ms) of source time on a fixed grid, starting at the newest truth (no startup
+  backlog): 'imu' (imu/v1 JSON in g with the basis attached, as wit::imuWithBasis) and 'imu_execution' (as
+  wit::makeExecutionSample), sharing seq, timestamp and validity. Each sample interpolates the two bracketing truth
+  samples (invalid when either is); plant truth runs at about 63 Hz with gaps up to 63 ms (P4B cusp root cause, user
+  decision 2026-12-05), the WIT IMU is a regular 100 Hz sensor. Across a truth gap wider than truth_gap_ns no sample is
+  made up and none is owed: the grid resumes at the truth after the gap.
 - rslidar: one Helios-16P scan per 100 ms, rendered only from tick() once truth covers the whole scan (never while a
   plant_truth event is being handled, Dora fair-scheduler lesson, Hunter b44ccb7; run_standin calls tick() only for
   Dora tick events, see dispatch): 'pointcloud' (FLIO XYZITRR),
@@ -43,8 +46,8 @@ class SensorStandIn:
         self.kind=kind;self.cfg=deepcopy(template);self.p=participant;self.clock=clock;self.emit=emit;self.ctx=ctx
         self.record=record or (lambda event:None)
         self.rng=np.random.default_rng(ctx.seed)
-        self.times=[];self.truths=[];self.last_truth_seq=0;self.used_truth=0
-        self.seq=0;self.last_tick=None;self.next_scan=None;self.silent=False
+        self.times=[];self.truths=[];self.last_truth_seq=0
+        self.seq=0;self.last_tick=None;self.next_scan=None;self.next_imu=None;self.silent=False
 
     def send(self,port,wire):self.emit(port,wire if isinstance(wire,bytes) else v.encode(wire))
 
@@ -123,18 +126,37 @@ class SensorStandIn:
         if self.kind=='imu':self._imu(silent)
         else:self._lidar(silent)
 
+    def truth_at(self,t):
+        """(truth record, valid) interpolated at source time t between the bracketing truth samples; None when t is
+        outside the truth record or the bracket is wider than truth_gap_ns. Never extrapolates."""
+        i=bisect_left(self.times,t)
+        if i<len(self.times) and self.times[i]==t:a=b=i
+        elif 0<i<len(self.times):a,b=i-1,i
+        else:return None
+        if self.times[b]-self.times[a]>int(self.cfg['truth_gap_ns']):return None
+        ta,tb=self.truths[a],self.truths[b];f=0. if a==b else (t-self.times[a])/(self.times[b]-self.times[a])
+        lerp=lambda x,y:x+f*(y-x)
+        pa,pb=ta['pose'],tb['pose'];dyaw=math.atan2(math.sin(pb['yaw']-pa['yaw']),math.cos(pb['yaw']-pa['yaw']))
+        zero={'linear_m_s2':0.,'yaw_rad_s2':0.};aa,ab=ta.get('accel') or zero,tb.get('accel') or zero
+        out=dict(pose=dict(x=lerp(pa['x'],pb['x']),y=lerp(pa['y'],pb['y']),yaw=pa['yaw']+f*dyaw),v=lerp(ta['v'],tb['v']),
+                 yaw_rate=lerp(ta['yaw_rate'],tb['yaw_rate']),accel={k:lerp(aa[k],ab[k]) for k in ('linear_m_s2','yaw_rad_s2')})
+        return out,bool(ta['valid'] and tb['valid'])
+
     def _imu(self,silent):
-        newest=self.truths[-1]
-        if int(newest['seq'])<=self.used_truth:return
-        pending=[t for t in self.truths if int(t['seq'])>self.used_truth] if self.used_truth else [newest]
-        self.used_truth=int(newest['seq'])
-        if silent:return
-        for t in pending:
-            self.seq+=1;stamp=t['source_timestamp']
-            b=v.leaf(self.cfg['source_id'],self.p.instance,self.p.boot_id,self.seq,self.cfg['config_revision'],'imu',stamp,t['valid'])
-            s=imu_sample(t,self.ctx.plane,self.ctx.imu_mount,self.rng,self.ctx.noise)
+        newest=self.times[-1];period=int(self.cfg['period_ns'])
+        if silent or self.next_imu is None:
+            self.next_imu=None if silent else newest   # no backlog of the silence, nor at startup
+            if silent:return
+        while self.next_imu<=newest:
+            t=self.next_imu;sample=self.truth_at(t)
+            if sample is None:                           # inside a truth gap: resume at the truth after it, nothing owed
+                self.next_imu=self.times[bisect_left(self.times,t)];continue
+            self.next_imu=t+period;truth,valid=sample
+            self.seq+=1;stamp=v.timestamp(t,self.p.boot_id)
+            b=v.leaf(self.cfg['source_id'],self.p.instance,self.p.boot_id,self.seq,self.cfg['config_revision'],'imu',stamp,valid)
+            s=imu_sample(truth,self.ctx.plane,self.ctx.imu_mount,self.rng,self.ctx.noise)
             ax,ay,az=s['accel_g'];gx,gy,gz=s['gyro_rad_s'];angular=dict(x=gx,y=gy,z=gz)
-            imu=dict(header=dict(timestamp=int(stamp['value_ns'])/1e9,seq=self.seq,frame_id=self.cfg['frame']),
+            imu=dict(header=dict(timestamp=t/1e9,seq=self.seq,frame_id=self.cfg['frame']),
                      linear_acceleration=dict(x=ax,y=ay,z=az),angular_velocity=angular,
                      basis=b,source_id=b['source_id'],source_timestamp=b['source_timestamp'],valid=b['valid'],simulated=True)
             self.send('imu',imu)

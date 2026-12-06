@@ -119,6 +119,54 @@ def test_imu_execution_mirrors_imu_identity():
     assert [int(i['header']['seq']) for i in imus]==[1,2,3,4]
 
 
+def imu_out(out):return [json.loads(w) for p,w in out if p=='imu']
+
+
+def feed_at(s,clock,times,seq0=1,**kw):
+    for k,t in enumerate(times):clock[0]=t;s.on_event('plant_truth',truth(seq0+k,t,**kw))
+    return seq0+len(times)
+
+
+def test_imu_is_a_regular_100hz_sensor_over_jittery_truth():
+    # P4B cusp root cause (user decision 2026-12-05): plant truth runs at ~63 Hz with gaps up to 63 ms; one IMU sample
+    # per truth sample left HDL predicting up to 48 ms without IMU. The WIT IMU is a regular 100 Hz sensor.
+    s,out,clock=make('imu',truth_gap_ns=100*MS)
+    feed_at(s,clock,[1000*MS]);s.tick(1000*MS)
+    feed_at(s,clock,[1016*MS,1032*MS,1081*MS,1097*MS,1113*MS],seq0=2);s.tick(1113*MS)
+    stamps=[int(i['source_timestamp']['value_ns']) for i in imu_out(out)]
+    assert stamps==list(range(1000*MS,1111*MS,10*MS))           # every 10 ms of source time, none past the newest truth
+    assert all(i['valid'] for i in imu_out(out)) and [int(i['header']['seq']) for i in imu_out(out)]==list(range(1,13))
+    execs=[json.loads(w) for p,w in out if p=='imu_execution'];assert [e['seq'] for e in execs]==[i['basis']['seq'] for i in imu_out(out)]
+
+
+def test_imu_sample_interpolates_truth_between_samples():
+    s,out,clock=make('imu',truth_gap_ns=100*MS)
+    for k,(t,w) in enumerate([(1000*MS,0.),(1040*MS,.4)]):
+        clock[0]=t;s.on_event('plant_truth',v.encode(dict(schema='test.plant_truth/v1',run_id='run',boot_id='boot',seq=str(k+1),source_timestamp=v.timestamp(t,'boot'),
+            simulated=True,valid=True,reason='simulated',pose=dict(x=0.,y=0.,yaw=0.),v=0.,yaw_rate=w,accel=dict(linear_m_s2=0.,yaw_rad_s2=0.))))
+        s.tick(t)
+    gz=[i['angular_velocity']['z'] for i in imu_out(out)]
+    tol=5*FIX['noise']['gyro_rad_s']                              # level IMU mount: gyro z is the yaw rate plus noise
+    assert gz==pytest.approx([0.,.1,.2,.3,.4],abs=tol)
+
+
+def test_imu_never_bridges_a_truth_gap_and_keeps_no_backlog():
+    s,out,clock=make('imu',truth_gap_ns=30*MS)
+    feed_at(s,clock,[1000*MS]);s.tick(1000*MS)                     # no startup backlog: start at the first tick's truth
+    seq=feed(s,clock,1010*MS,1100*MS,seq0=2);s.tick(1100*MS)
+    feed(s,clock,1300*MS,1350*MS,seq0=seq);s.tick(1350*MS)        # 200 ms without truth (a paused plant)
+    stamps=[int(i['source_timestamp']['value_ns']) for i in imu_out(out)]
+    assert stamps==[*range(1000*MS,1101*MS,10*MS),*range(1300*MS,1351*MS,10*MS)]
+    assert [int(i['header']['seq']) for i in imu_out(out)]==list(range(1,len(stamps)+1))
+
+
+def test_imu_sample_is_invalid_when_a_bracketing_truth_is():
+    s,out,clock=make('imu',truth_gap_ns=100*MS)
+    feed_at(s,clock,[1000*MS]);s.tick(1000*MS)
+    feed_at(s,clock,[1015*MS],seq0=2,valid=False);feed_at(s,clock,[1030*MS],seq0=3);s.tick(1030*MS)
+    assert [(int(i['source_timestamp']['value_ns'])//MS,i['valid']) for i in imu_out(out)]==[(1000,True),(1010,False),(1020,False),(1030,True)]
+
+
 def test_silent_trigger_stops_all_outputs_then_resumes(tmp_path):
     trigger=tmp_path/'silent'
     for kind in ('imu','rslidar'):
