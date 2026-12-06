@@ -257,7 +257,7 @@ class RuntimeCase:
             return snapshot
         owner.monitor_host=monitor
         owner.config['expected_scope']=dict(robot_id=prepared.overlay['gateway']['robot_id'],resource='base',boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
-        (validate_graph_p4b if p4b else validate_graph)(prepared);owner.launch(prepared.yaml,prepared.manifest['yaml_sha256']);self.started=True
+        (validate_graph_p4b if p4b else validate_graph)(prepared);owner.launch(prepared.yaml,prepared.manifest['yaml_sha256'],extra_env=prepared.manifest.get('launch_env'));self.started=True
         self.observe('runtime_started',yaml_sha256=prepared.manifest['yaml_sha256'])
         challenge=self.await_challenge(prepared,owner)
         def describe():

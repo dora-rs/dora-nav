@@ -32,6 +32,15 @@ LEAVES=('imu','scan')
 FRAMES={'imu':'imu','rslidar':'rslidar','chassis':'base_footprint','super_lio':'odom'}
 SILENT={'imu':'imu-silent.trigger','rslidar':'lidar-silent.trigger'}
 SITE='sites/agilex_hunter_lab_20261127/site.yaml'
+# User decisions 2026-12-06 (Dora root cause of the batch 2 pause failures; P4B only, P4A keeps Dora's defaults).
+# Fix A: a stalled consumer pins the producer's SHM chunks. The 8 MiB default ran out ~0.8 s into a pause, so large
+# outputs fell back to the daemon path and a later direct one overtook them. 64 MiB holds ~100 LiDAR clouds.
+SHM_POOL_BYTES={'rslidar':64*1024*1024,'super_lio':64*1024*1024}
+# Fix B: small outputs are zenoh express/Drop; 2 real-time batches per link dropped loc_trust status 395 on two links.
+# 16 is zenoh's maximum; the 1 ms wait before a drop stays as it was. Layered onto Dora's computed config by
+# DORA_ZENOH_CONFIG_OVERLAY, which `dora run` passes to every node it spawns.
+ZENOH_OVERLAY={'transport':{'link':{'tx':{'queue':{'size':{'real_time':16},'congestion_control':{'drop':{'wait_before_drop':1000}}}}}}}
+OVERLAY_FILE='zenoh-overlay.json5'
 FIXTURE=ROOT/'tests/runtime_v2/fixtures/p4b-v1.json'
 ROBOT_ID='p4b-hunter'
 
@@ -182,9 +191,12 @@ def prepare_graph_p4b(directory,paths,scenario):
         env.update(NAV_TEST_NODE_ID=key,NAV_TEST_TRACE_PATH=str(directory/'trace'/key/'receive.jsonl'))
         if key=='loc_trust':env['NAV_RUNTIME_FAULT_CONFIG']=str(gen/'overflow.json')
         if key=='astar_planner':env['NAV_RUNTIME_PATH_FAULT_CONFIG']=str(gen/'delayed-path.json')
+        if key in SHM_POOL_BYTES:node['shared_memory_pool_size']=SHM_POOL_BYTES[key]
         for port,value in list(node['inputs'].items()):
             source=value if isinstance(value,str) else value['source'];capacity=queue_for(port,source,frozen['queues'])
             node['inputs'][port]=dict(source=source,queue_size=capacity);qmap[key+'/'+port]=dict(source=source,queue_size=capacity)
+    files[OVERLAY_FILE]=deepcopy(ZENOH_OVERLAY)
+    manifest.update(shm_pool_bytes=dict(SHM_POOL_BYTES),launch_env={'DORA_ZENOH_CONFIG_OVERLAY':str(gen/OVERLAY_FILE)})
     files['delayed-path.json']=dict(simulated=True,max_hold_ns=2_000_000_000,trigger_path=str(directory/'path-hold.trigger'),release_path=str(directory/'path-release.trigger'))
     files['overflow.json']=dict(simulated=True,pause_ns=frozen['overflow']['consumer_pause_ns'],trigger_path=str(directory/'overflow.trigger'))
     for name,value in files.items():write_file(gen,name,value)
@@ -212,6 +224,10 @@ def validate_graph_p4b(prepared):
     allowed=set(BINARIES)|set(ESTIMATORS)|STANDINS|{'navcmd','chassis'}
     if len(nodes)!=len(allowed) or set(by)!=allowed:raise ValueError('launch node allowlist')
     gen=prepared.yaml.parent/'gen';nav=Path(prepared.paths['nav_root'])
+    if {k:n['shared_memory_pool_size'] for k,n in by.items() if 'shared_memory_pool_size' in n}!=SHM_POOL_BYTES or prepared.manifest.get('shm_pool_bytes')!=SHM_POOL_BYTES:raise ValueError('SHM pool sizes changed')
+    if prepared.manifest.get('launch_env')!={'DORA_ZENOH_CONFIG_OVERLAY':str(gen/OVERLAY_FILE)} or OVERLAY_FILE not in prepared.manifest['config_sha256']:raise ValueError('zenoh overlay launch env changed')
+    if json.loads((gen/OVERLAY_FILE).read_text())!=ZENOH_OVERLAY:raise ValueError('zenoh overlay changed')
+    if any('DORA_ZENOH_CONFIG_OVERLAY' in n.get('env',{}) or 'ZENOH_CONFIG' in n.get('env',{}) for n in nodes):raise ValueError('zenoh config in a node env')
     for n in nodes:
         key=n['id']
         if key in BINARIES:

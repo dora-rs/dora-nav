@@ -343,3 +343,43 @@ def test_teardown_waits_for_an_uninterruptible_task_after_sigkill(tmp_path,setup
 def test_teardown_still_fails_if_the_task_outlives_the_kill_wait(tmp_path,setup,monkeypatch):
     owner,calls=_stuck_owner(tmp_path,setup,monkeypatch,survivors=True)
     assert owner.terminate() is False and owner.cleanup_complete is False
+
+
+def _spawn_recorder(monkeypatch,paths):
+    calls=[];identity=iso.ProcessIdentity(55,100,1,str(paths['dora_cli']),('dora','run'))
+    class Child:pid=55
+    def spawn(args,**kwargs):calls.append((args,kwargs));return Child()
+    monkeypatch.setattr(iso.subprocess,'Popen',spawn);monkeypatch.setattr(iso,'read_identity',lambda pid:identity)
+    return calls
+
+
+def test_launch_without_extra_env_inherits_the_environment_unchanged(tmp_path,setup,monkeypatch):
+    # P4A path: no explicit env, exactly as before the P4B zenoh overlay.
+    paths,cfg,clean=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);calls=_spawn_recorder(monkeypatch,paths)
+    flow=tmp_path/'flow.yml';flow.write_text('nodes: []\n')
+    owner.launch(flow,iso.sha256(flow))
+    assert 'env' not in calls[0][1]
+    owner.close_logs()
+
+
+def test_launch_passes_the_p4b_zenoh_overlay_to_dora_run(tmp_path,setup,monkeypatch):
+    paths,cfg,clean=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);calls=_spawn_recorder(monkeypatch,paths)
+    flow=tmp_path/'flow.yml';flow.write_text('nodes: []\n');overlay=tmp_path/'zenoh-overlay.json5';overlay.write_text('{}')
+    monkeypatch.delenv('ZENOH_CONFIG',raising=False)
+    owner.launch(flow,iso.sha256(flow),extra_env={'DORA_ZENOH_CONFIG_OVERLAY':str(overlay)})
+    env=calls[0][1]['env']
+    assert env['DORA_ZENOH_CONFIG_OVERLAY']==str(overlay) and env['PATH']==iso.os.environ['PATH']
+    assert calls[0][0]==[str(paths['dora_cli']),'run',str(flow),'--stop-after','240s']
+    owner.close_logs()
+
+
+@pytest.mark.parametrize('case',['unknown_key','whole_config','missing_file'])
+def test_launch_refuses_other_env_before_spawn(tmp_path,setup,monkeypatch,case):
+    paths,cfg,clean=setup;owner=iso.OwnedRun(tmp_path/'run',paths,cfg);calls=_spawn_recorder(monkeypatch,paths)
+    flow=tmp_path/'flow.yml';flow.write_text('nodes: []\n');overlay=tmp_path/'zenoh-overlay.json5';overlay.write_text('{}')
+    extra={'DORA_ZENOH_CONFIG_OVERLAY':str(overlay)}
+    if case=='unknown_key':extra['RUST_LOG']='debug'
+    elif case=='whole_config':monkeypatch.setenv('ZENOH_CONFIG',str(overlay))
+    else:extra['DORA_ZENOH_CONFIG_OVERLAY']=str(tmp_path/'absent.json5')
+    with pytest.raises(iso.PreconditionFailed):owner.launch(flow,iso.sha256(flow),extra_env=extra)
+    assert not calls and not owner.owned

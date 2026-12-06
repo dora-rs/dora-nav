@@ -372,8 +372,15 @@ class OwnedRun:
         self.directory=Path(directory);self.paths=deepcopy(paths);self.config=deepcopy(config)
         self.owned={};self.verified=False;self.cleanup_complete=False;self.child=None;self._logs=[];self.last_snapshot=None
 
-    def launch(self,yaml_path,expected_sha):
+    def launch(self,yaml_path,expected_sha,extra_env=None):
         if self.child is not None:raise PreconditionFailed('run already launched')
+        env=None
+        if extra_env:
+            # P4B fix B (2026-12-06): only the zenoh overlay file, inherited by every node `dora run` spawns.
+            if set(extra_env)!={'DORA_ZENOH_CONFIG_OVERLAY'}:raise PreconditionFailed('launch env allowlist')
+            if 'ZENOH_CONFIG' in os.environ:raise PreconditionFailed('ZENOH_CONFIG would replace the whole zenoh config')
+            if not Path(extra_env['DORA_ZENOH_CONFIG_OVERLAY']).is_file():raise PreconditionFailed('zenoh overlay missing')
+            env=dict(os.environ,**extra_env)
         flow=Path(yaml_path).absolute()
         if sha256(flow)!=expected_sha:raise PreconditionFailed('YAML changed after validation')
         result=preflight(self.paths,self.config,inspect_host());self.last_snapshot=result.snapshot
@@ -382,7 +389,9 @@ class OwnedRun:
         log=(self.directory/'dora.log').open('xb');self._logs.append(log)
         # Hash again after preflight, directly before spawn.
         if sha256(flow)!=expected_sha:raise PreconditionFailed('YAML changed during preflight')
-        self.child=subprocess.Popen([str(self.paths['dora_cli']),'run',str(flow),'--stop-after',str(self.config['graph_seconds'])+'s'],cwd=str(self.directory),stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+        argv=[str(self.paths['dora_cli']),'run',str(flow),'--stop-after',str(self.config['graph_seconds'])+'s']
+        if env is None:self.child=subprocess.Popen(argv,cwd=str(self.directory),stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+        else:self.child=subprocess.Popen(argv,cwd=str(self.directory),stdout=log,stderr=subprocess.STDOUT,start_new_session=True,env=env)
         identity=read_identity(self.child.pid)
         if identity is None:raise PreconditionFailed('launched process exited before ownership capture')
         self.owned[identity.pid]=identity

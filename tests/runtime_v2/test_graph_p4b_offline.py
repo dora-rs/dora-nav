@@ -175,3 +175,47 @@ def test_ray_cast_library_is_frozen(graph):
     validate_graph_p4b(graph)
     frozen=source_hashes(PATHS,'p4b')
     assert str(N/'tests/runtime_v2/sensor_ray_cast.cpp') in frozen and str(N/'tests/runtime_v2/sensor_ray_cast.cpp') not in source_hashes(PATHS)
+
+
+# User decisions 2026-12-06 (Dora root cause of the batch 2 pause failures), P4B graph only.
+MIB64=64*1024*1024
+OVERLAY={'transport':{'link':{'tx':{'queue':{'size':{'real_time':16},'congestion_control':{'drop':{'wait_before_drop':1000}}}}}}}
+
+
+def test_fix_a_large_output_producers_get_a_64_mib_shm_pool(graph):
+    # A stalled consumer pins the producer's SHM chunks; with the 8 MiB default the pool ran out ~0.8 s into a pause and
+    # clouds fell back to the daemon path, so a later direct cloud overtook them (sibling reorder).
+    by=nodes(graph)
+    assert {k:n['shared_memory_pool_size'] for k,n in by.items() if 'shared_memory_pool_size' in n}=={'rslidar':MIB64,'super_lio':MIB64}
+    assert graph.manifest['shm_pool_bytes']=={'rslidar':MIB64,'super_lio':MIB64}
+
+
+def test_fix_b_zenoh_overlay_is_a_hashed_launch_env(graph):
+    path=gen(graph,'zenoh-overlay.json5')
+    assert json.loads(path.read_text())==OVERLAY
+    assert graph.manifest['launch_env']=={'DORA_ZENOH_CONFIG_OVERLAY':str(path)}
+    assert graph.manifest['config_sha256']['zenoh-overlay.json5']==hashlib.sha256(path.read_bytes()).hexdigest()
+    # Dora refuses the overlay in a descriptor env: it is process-tree wiring, inherited from `dora run`.
+    assert all('DORA_ZENOH_CONFIG_OVERLAY' not in n.get('env',{}) for n in nodes(graph).values())
+
+
+def test_p4a_graph_keeps_dora_delivery_defaults(tmp_path):
+    g=prepare_graph(tmp_path/'p4a',PATHS,dict(SCENARIO,run_id='p4a-defaults',case='straight'))
+    assert all('shared_memory_pool_size' not in n for n in nodes(g).values())
+    assert 'launch_env' not in g.manifest and 'shm_pool_bytes' not in g.manifest
+
+
+@pytest.mark.parametrize('change',['pool','overlay','env'])
+def test_validate_refuses_changed_dora_delivery_settings(tmp_path,change):
+    g=prepare_graph_p4b(tmp_path/'graph',PATHS,dict(SCENARIO,run_id='tamper-'+change))
+    validate_graph_p4b(g)
+    if change=='pool':
+        flow=yaml.safe_load(g.yaml.read_text())
+        for n in flow['nodes']:
+            if n['id']=='rslidar':n['shared_memory_pool_size']=8*1024*1024
+        g.yaml.write_text(yaml.safe_dump(flow,sort_keys=False));g.manifest['yaml_sha256']=hashlib.sha256(g.yaml.read_bytes()).hexdigest()
+    elif change=='overlay':
+        p=gen(g,'zenoh-overlay.json5');p.write_text(json.dumps({'transport':{'link':{'tx':{'queue':{'size':{'real_time':2}}}}}}))
+        g.manifest['config_sha256']['zenoh-overlay.json5']=hashlib.sha256(p.read_bytes()).hexdigest()
+    else:g.manifest['launch_env']={}
+    with pytest.raises(ValueError):validate_graph_p4b(g)
