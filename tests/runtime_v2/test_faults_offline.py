@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 from . import faults
 
 
@@ -100,11 +101,11 @@ def test_lidar_silent_restarts_the_graph_after_the_stop(monkeypatch):
         def native(self,op,**kw):calls.append((op,kw.get('task_id')));return {}
         def recover_graph(self,request_id,task_id):calls.append(('recover_graph',request_id,task_id))
     monkeypatch.setattr(faults,'delay',lambda case,seconds:calls.append(('delay',seconds)))
-    monkeypatch.setattr(faults,'recover_localization',lambda case,task,since:calls.append(('recover_localization',task,since)))
+    monkeypatch.setattr(faults,'recover_localization',lambda case,task,since,operator_pose=None:calls.append(('recover_localization',task,since,operator_pose)))
     faults.after_silence(Case(),'lidar_silent','old','req',7)
     assert calls==[('delay',2.),('stopped','old'),('recover_graph','req','old')]
-    calls.clear();faults.after_silence(Case(),'imu_silent','old','req',7)
-    assert calls==[('recover_localization','old',7)]
+    calls.clear();faults.after_silence(Case(),'imu_silent','old','req',7,operator_pose=(1.,2.,.3))
+    assert calls==[('recover_localization','old',7,(1.,2.,.3))]
 
 
 def test_recover_localization_opens_a_new_session_after_rearm(monkeypatch):
@@ -123,6 +124,64 @@ def test_recover_localization_opens_a_new_session_after_rearm(monkeypatch):
             if op=='submit':return dict(submission=dict(kind='accepted',value=dict(task_id='new')))
             if op=='wait_task':return dict(phase='succeeded')
             return {}
-    monkeypatch.setattr(faults,'localization_valid_since',lambda case,since,timeout:dict(at_ns=5))
+    monkeypatch.setattr(faults,'localization_valid_since',lambda case,since,timeout,operator_pose=None:dict(at_ns=5))
     faults.recover_localization(Case(),'old',1)
     assert calls.index('rearm')<calls.index('open')<calls.index('submit')
+
+
+# imu_silent recovery (user decision 2026-12-05, P4B shakedown 6): after the silence loc_refine waits in a global solve
+# ("no initial pose") that may not converge; the operator re-sends the last verified pose before the fault, once.
+class TrustTail:
+    def __init__(self,batches):self.batches=list(batches)
+    def poll(self):return self.batches.pop(0) if self.batches else []
+
+
+def trust(at,valid=False,status=2,reason=None):
+    return dict(kind='source_receive',port='trust',at_ns=at,valid=valid,trust_status=status,reason=reason)
+
+
+class RecoveryCase:
+    description=dict(roster=dict(navcmd='nav-instance'))
+    prepared=type('P',(),{'yaml':Path('/nonexistent/dataflow.yml')})()
+    def __init__(self):self.sent=[];self.observed=[]
+    def until(self,timeout,check):
+        for _ in range(20):
+            got=check()
+            if got is not None:return got
+        raise TimeoutError
+    def udp(self,endpoint,op,params):self.sent.append((endpoint,op,params));return dict(reset_ref=dict(source_id='navcmd',seq='9'))
+    def observe(self,kind,**kw):self.observed.append((kind,kw))
+
+
+def test_imu_silence_recovery_resends_the_last_verified_pose_once_on_no_initialpose(monkeypatch):
+    batches=[[trust(5,reason='localization:no_initialpose'),trust(11,reason='localization:converging')],
+             [trust(12,reason='localization:no_initialpose'),trust(13,reason='localization:no_initialpose')],
+             [trust(14,reason='localization:converging')],[trust(15,True,0)]]
+    monkeypatch.setattr(faults,'TailEvents',lambda path:TrustTail(batches))
+    case=RecoveryCase()
+    assert faults.localization_valid_since(case,10,1,operator_pose=(1.,2.,.3))['at_ns']==15
+    ((endpoint,op,params),)=case.sent
+    assert (endpoint,op)==('operator','initialpose') and (params['x'],params['y'],params['yaw'])==(1.,2.,.3)
+    ((kind,kw),)=case.observed
+    assert kind=='operator_initialpose' and kw['reset_ref']==dict(source_id='navcmd',seq='9') and kw['pose']==[1.,2.,.3]
+
+
+@pytest.mark.parametrize('pose,batches',[
+    (None,[[trust(12,reason='localization:no_initialpose')],[trust(15,True,0)]]),        # other faults: never
+    ((1.,2.,.3),[[trust(5,reason='localization:no_initialpose')],[trust(15,True,0)]]),  # before the silence ended
+    ((1.,2.,.3),[[trust(12,reason='localization:converging')],[trust(15,True,0)]]),     # no "no initial pose"
+])
+def test_no_operator_pose_without_no_initialpose_after_the_silence(monkeypatch,pose,batches):
+    monkeypatch.setattr(faults,'TailEvents',lambda path:TrustTail(batches))
+    case=RecoveryCase()
+    assert faults.localization_valid_since(case,10,1,operator_pose=pose)['at_ns']==15 and case.sent==[]
+
+
+def test_operator_pose_is_taken_only_before_the_imu_silence():
+    class Case:
+        reads=0
+        def verified_state(self):self.reads+=1;return dict(x=1.,y=2.,yaw=.3,valid=True)
+    case=Case()
+    assert faults.pose_before_fault(case,'imu_silent')==(1.,2.,.3) and case.reads==1
+    for name in ('lidar_silent','pause_hdl','relocalization_reset'):assert faults.pose_before_fault(case,name) is None
+    assert case.reads==1

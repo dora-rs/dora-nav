@@ -93,20 +93,39 @@ def record_latch(case,name,since,allowed):
     return next((o for o in observations if (o['actor'],o['mechanism']) in allowed),None)
 
 
-def localization_valid_since(case,since,timeout):
-    """First loc_trust status navcmd received after since that is valid (status 0)."""
-    tail=TailEvents(case.prepared.yaml.parent/'trace/navcmd/events.jsonl')
+def pose_before_fault(case,name):
+    """imu_silent (user decision 2026-12-05): the last verified pose before the fault, (x, y, yaw), read just before the
+    fault starts; the operator re-sends it if localization then reports no initial pose. None for other faults."""
+    if name!='imu_silent':return None
+    pose=case.verified_state()
+    return (float(pose['x']),float(pose['y']),float(pose.get('yaw',0.)))
+
+
+def localization_valid_since(case,since,timeout,operator_pose=None):
+    """First loc_trust status navcmd received after since that is valid (status 0). With operator_pose (imu_silent,
+    user decision 2026-12-05, P4B shakedown 6): once trust reports localization:no_initialpose after since (loc_refine
+    in a global solve that may not converge), the operator re-sends that pose once, through the run's own operator
+    endpoint, as an initialpose; navcmd sequences it as a canonical reset."""
+    tail=TailEvents(case.prepared.yaml.parent/'trace/navcmd/events.jsonl');sent=[]
     def valid():
-        return next((e for e in tail.poll() if e.get('kind')=='source_receive' and e.get('port')=='trust' and int(e.get('at_ns',0))>=since and e.get('valid') is True and e.get('trust_status')==0),None)
+        for e in tail.poll():
+            if e.get('kind')!='source_receive' or e.get('port')!='trust' or int(e.get('at_ns',0))<since:continue
+            if e.get('valid') is True and e.get('trust_status')==0:return e
+            if operator_pose is not None and not sent and e.get('reason')=='localization:no_initialpose':
+                from .run import initialpose_request
+                reset=case.udp('operator','initialpose',initialpose_request(case.description,list(operator_pose),2))
+                if 'reset_ref' not in reset:raise RuntimeError('operator initialpose rejected')
+                sent.append(reset);case.observe('operator_initialpose',at_ns=time.monotonic_ns(),reset_ref=reset['reset_ref'],pose=list(operator_pose))
+        return None
     return case.until(timeout,valid)
 
 
-def recover_localization(case,task,since):
+def recover_localization(case,task,since,operator_pose=None):
     """Same-graph recovery (design §19.7): the gate (for imu_silent also the driver) stays disarmed. Wait for valid
     localization after the fault, the interrupted task's post-fence stop, rearm explicitly, open a new session (the
     rearm advanced the epoch), then a new straight task must arrive."""
     f=case.prepared.config
-    valid=localization_valid_since(case,since,f['budgets_ns']['startup']/1e9);case.observe('localization_recovered',at_ns=int(valid['at_ns']))
+    valid=localization_valid_since(case,since,f['budgets_ns']['startup']/1e9,operator_pose);case.observe('localization_recovered',at_ns=int(valid['at_ns']))
     case.value(case.native('stopped',task_id=task,timeout_s=10,_ipc_timeout=11))
     case.rearm();case.observe('recovery_rearm',at_ns=time.monotonic_ns())
     case.value(case.native('open'))  # rearm cleared the owner and advanced the epoch: claim a new session
@@ -119,11 +138,11 @@ def recover_localization(case,task,since):
     case.value(case.native('stopped',task_id=new_id,timeout_s=10,_ipc_timeout=11))
 
 
-def after_silence(case,name,task,request_id,end):
+def after_silence(case,name,task,request_id,end,operator_pose=None):
     """After a sensor silence. imu_silent: same-graph recovery. lidar_silent (user decision 2026-12-05): super_lio
     diverges over the gap, so hold as long as the silence to record how trust treats the diverged pose, prove the
     interrupted task's post-fence stop in the old graph, then restart the whole graph, as for the estimator kills."""
-    if name!='lidar_silent':return recover_localization(case,task,end)
+    if name!='lidar_silent':return recover_localization(case,task,end,operator_pose=operator_pose)
     delay(case,2.)
     case.value(case.native('stopped',task_id=task,timeout_s=10,_ipc_timeout=11))
     case.recover_graph(request_id,task)
@@ -166,6 +185,7 @@ def run_fault(case,name):
         first=case.value(case.native('lookup',request_id=first['request_id']))
     if first['submission']['kind']!='accepted':raise RuntimeError('fault task not accepted')
     task=first['submission']['value']['task_id'];wait_motion(case,tail,task);delay(case,.1)
+    operator_pose=pose_before_fault(case,name)
     at=time.monotonic_ns();mechanism='unobserved';actor=None;applied=False
     if name.startswith(('pause_','kill_')) or name=='session_lost':
         action,node=name.split('_',1) if name!='session_lost' else ('pause','client')
@@ -234,7 +254,7 @@ def run_fault(case,name):
         if observed is None:raise RuntimeError('no localization latch observed')
         mechanism,actor=observed['mechanism'],observed['actor']
         case.observe('fault_interval',name=name,start_ns=at,end_ns=end,task_id=task)
-        after_silence(case,name,task,first['request_id'],end)
+        after_silence(case,name,task,first['request_id'],end,operator_pose=operator_pose)
     elif name=='relocalization_reset':
         from .run import initialpose_request
         nav=TailEvents(root/'trace/navcmd/events.jsonl');nav.poll()
