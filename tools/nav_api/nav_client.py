@@ -2,7 +2,7 @@
 """nav_client -- reference client of Dora Nav's navigation interface v1 (docs/NAV_API.md), standard library only.
 
 Talks to nav_command's application port (loopback UDP, default 9999): goal, cancel, estop, disarm, status,
-initialpose. arm and release are refused there (not_allowed): they belong to the people at the robot (operator port
+initialpose, capabilities (nav_api 1.5). arm and release are refused there (not_allowed): they belong to the people at the robot (operator port
 9998, tools/nav_ctl.py). No dora import: an application can use it from any process or any dora version.
 
     from nav_client import NavClient
@@ -10,9 +10,10 @@ initialpose. arm and release are refused there (not_allowed): they belong to the
     r = nav.goal(1.0, 0.5, yaw=0.0)                      # r["result"]: ok / not_armed / estop_active / gate_unknown
     final = nav.wait_goal(r["goal_id"], timeout=60)      # the goal's status when it ended (or None on timeout)
     nav.cancel(r["goal_id"]); nav.estop(); nav.status()
+    caps = nav.capabilities()                            # api, version, instance_id, config_sha256, limits, ...
 
-CLI: nav_client.py [--port P] status | goal X Y [YAW] [--goal-id ID] [--wait S] | cancel [GOAL_ID] | estop | disarm |
-     initialpose X Y YAW   (prints the reply JSON; exit 0 ok, 1 refused, 2 no reply)"""
+CLI: nav_client.py [--port P] status | capabilities | goal X Y [YAW] [--goal-id ID] [--wait S] | cancel [GOAL_ID] |
+     estop | disarm | initialpose X Y YAW   (prints the reply JSON; exit 0 ok, 1 refused, 2 no reply)"""
 import argparse
 import itertools
 import json
@@ -105,6 +106,14 @@ class NavClient:
             raise NavApiError("status refused: %s" % r)
         return r["status"]
 
+    def capabilities(self):
+        """The capabilities dict (docs/NAV_API.md "能力", nav_api 1.5). NavApiError on no reply, or when the server
+        refuses it (a nav_command older than 1.5 answers bad_request)."""
+        r = self.request("capabilities")
+        if not r.get("ok") or not isinstance(r.get("capabilities"), dict):
+            raise NavApiError("capabilities refused: %s (%s)" % (r.get("result"), r.get("reason")))
+        return r["capabilities"]
+
     def wait_goal(self, goal_id, states=TERMINAL, timeout=60.0, poll_s=0.2):
         """Poll the status until the goal (or a goal_resume resend <goal_id>-r<n>), as its newest status says, is in
         one of states; that status dict, or None on timeout. A goal preempted between two polls is found in the
@@ -124,6 +133,7 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=None, help="application port (default $NAV_API_PORT or 9999)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
+    sub.add_parser("capabilities")
     g = sub.add_parser("goal")
     g.add_argument("x", type=float)
     g.add_argument("y", type=float)

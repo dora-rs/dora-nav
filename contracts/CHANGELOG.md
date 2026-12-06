@@ -1,5 +1,17 @@
 # 接口版本变更记录
 
+## 2026-12-06 capabilities — `nav_api` 1.5
+
+Adds the read-only `capabilities` command on both nav_command ports (and the operator port in execution mode), a
+`NavClient.capabilities()` helper and `nav_client.py capabilities`, and an optional `api_capabilities` block in the
+nav-exec/2 `describe`. The object follows the shape agreed with arm_api 1.0: api, version, robot, a per-start
+version-4 `instance_id`, `config_sha256`, resources `["base"]`, commands with their ports and params, limits
+(`max_linear`, `max_angular`, `max_reverse`, `reverse`), frames, units, ports and the observed chassis `rc` flag.
+Minor version: an added command and an added optional field; the replies keep `"v": 1` and no existing field changes
+meaning. Limits come from the optional `NAV_CAPABILITIES_CONFIG` file and are `null` without it. The profile
+generator does not write it yet, so generated dataflows and the P4A/P4B manifests are byte-for-byte unchanged. The
+Zenoh gateway does not forward `capabilities` yet (`bad_request`). Vehicle packages need no change.
+
 ## 2026-12-04 execution overlay — `driver_description` 1.2, `module_description` 1.1, `port_types` 1.4
 
 Optional `execution` declarations specify exact private capabilities, measured feedback roles, implemented nodes and typed inputs/outputs. Added distinct /2 relay and gate state port types. Rendered /2 graphs require immutable source startup, explicit simulation and deadlines; legacy node blocks and default graphs stay unchanged. Hardware execution remains unadmitted.

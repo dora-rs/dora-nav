@@ -21,8 +21,12 @@ class OperationCapacity(ValueError):
 class ExecutionRelayV2:
     protocol = 'nav-exec/2'
 
-    def __init__(self, registry, journal, config):
+    def __init__(self, registry, journal, config, *, api_capabilities=None):
         self.registry, self.journal, self.config = registry, journal, deepcopy(config)
+        # nav_api 1.5: () -> the capabilities dict, added to the describe as "api_capabilities" (optional, additive)
+        if api_capabilities is not None and not callable(api_capabilities):
+            raise ValueError('api_capabilities must be callable')
+        self.api_capabilities = api_capabilities
         if not isinstance(config['token'], str) or not config['token'] or len(config['token']) > 8192:
             raise ValueError('explicit credential required')
         for key in ('relay_timeout_ns', 'startup_timeout_ns', 'tick_timeout_ns', 'max_pending', 'max_operations', 'health_max_ttl_ns', 'gate_state_timeout_ns'):
@@ -330,6 +334,7 @@ class ExecutionRelayV2:
                     roster_sha256=description.get('roster_sha256'),control_epoch=str(self.journal.epoch),armed=self.journal.armed,
                     capabilities=['execution.feedback/2','execution.arm_ack/2','execution.command_fence/2','execution.mode/1'],
                     initial_fence=deepcopy(self._initial_fence),max_goals=self.journal.max_goals)
+                if self.api_capabilities is not None:value['api_capabilities']=deepcopy(self.api_capabilities())
                 self._reply(peer,rid,True,value)
                 return self._take()
             if not healthy or not self.ready: raise ValueError('execution startup pending')

@@ -23,6 +23,9 @@ Requests and their messages:
                                                   act on it only while their goal is that goal or a resend of it)
   {"cmd":"status"}                             -> nothing; the reply carries "status" (StatusCache.snapshot: the
                                                   latest goal, and the last RECENT_GOALS goals newest first)
+  {"cmd":"capabilities"}                       -> nothing; the reply carries "capabilities" (nav_api 1.5, read-only,
+                                                  both ports, execution mode included: build_capabilities). Limits
+                                                  from ${NAV_CAPABILITIES_CONFIG} (a JSON file), null without it
 Reply: {"v":1,"id":<the request's id>,"cmd","result":"ok"|"not_allowed"|"not_armed"|"estop_active"|"gate_unknown"|
 "not_active"|"bad_request","reason","ok":result=="ok"} (+ "goal_id" for an accepted goal, "status" for status, and on the
 operator port "outputs"). Anything that is not a valid request is counted, dropped and answered bad_request.
@@ -32,14 +35,19 @@ Inputs feeding the status (all optional; a flow without one reports that part nu
 state); tick drives the sockets. NAV_ROBOT_ID names the robot in the status.
 """
 import collections
+import copy
+import hashlib
 import json
 import math
 import os
 import re
 import socket
 import time
+import uuid
 
 API_VERSION = 1
+NAV_API = "nav_api"
+NAV_API_VERSION = "1.5"                   # contracts/versions.yaml nav_api; the reply envelope stays "v": 1
 OPERATOR, APP = "operator", "app"
 APP_REFUSED = ("arm", "release")          # arming and releasing the e-stop stay with the people at the robot
 STALE_S = 2.0                             # a status part older than this is listed in "stale"
@@ -81,7 +89,7 @@ def _request(raw):
     if not isinstance(c, dict) or not isinstance(c.get("cmd"), str):
         return None
     k = c["cmd"]
-    if k in ("arm", "disarm", "estop", "release", "status"):
+    if k in ("arm", "disarm", "estop", "release", "status", "capabilities"):
         return c
     if k == "goal":
         if not (_num(c.get("x")) and _num(c.get("y"))) or ("yaw" in c and not _num(c["yaw"])):
@@ -139,6 +147,7 @@ class StatusCache:
         self.robot_id = robot_id
         self.parts = {}                        # part -> (value, t)
         self.goals = collections.OrderedDict()  # goal id -> (its latest status, t), the last updated last
+        self.rc_reported = False               # a chassis state carried a boolean rc (CHASSIS_CONTRACT 1.1)
 
     def on_input(self, input_id, msg, t):
         """One dataflow message (decoded JSON). Unknown inputs and malformed messages are ignored."""
@@ -161,6 +170,8 @@ class StatusCache:
                 if not isinstance(msg.get("armed"), bool):
                     return
                 v = dict(msg)
+                if isinstance(msg.get("rc"), bool):
+                    self.rc_reported = True
         except (KeyError, TypeError, ValueError):
             return
         self.parts[part] = (v, t)
@@ -208,11 +219,107 @@ class StatusCache:
         goal, _ = self.part("goal", t)
         return goal if goal is not None and goal["state"] == "ACTIVE" else None
 
+    def rc_capability(self):
+        """capabilities "rc": True once the chassis reported a boolean rc, False while its states carry none, None
+        before any chassis state. A driver leaves rc out until it knows the mode, so one report is enough."""
+        if self.rc_reported:
+            return True
+        return False if "chassis" in self.parts else None
+
+
+# --- capabilities (nav_api 1.5) -----------------------------------------------------------------------------------
+
+LIMIT_KEYS = ("max_linear", "max_angular", "max_reverse")
+CAPABILITY_UNITS = {"position": "m", "angle": "rad", "linear_speed": "m/s", "angular_speed": "rad/s"}
+HASHED = ("robot", "resources", "commands", "limits", "frames", "units")   # the configuration the server acts on
+_GOAL = {"x": "number, m, map frame, required", "y": "number, m, map frame, required",
+         "yaw": "number, rad, optional (no final heading without it)",
+         "goal_id": "string, optional (default the request id, else generated)"}
+_POSE = {"x": "number, m, map frame, required", "y": "number, m, map frame, required",
+         "yaw": "number, rad, required"}
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+
+
+def config_sha256(capabilities):
+    """Lowercase hex SHA-256 of the canonical JSON of the HASHED fields: the same across restarts while the
+    configuration stays the same; the port numbers, instance_id and the observed rc are not part of it."""
+    return hashlib.sha256(_canonical({k: capabilities[k] for k in HASHED})).hexdigest()
+
+
+def _strict_json(raw):
+    def reject(value):
+        raise ValueError("non-finite JSON number")
+    return json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=reject)
+
+
+def load_capabilities_config(path):
+    """${NAV_CAPABILITIES_CONFIG}: {"limits": {"max_linear", "max_angular", "max_reverse"}} in m/s and rad/s, the
+    robot profile's kinematics. ValueError on anything else: a wrong advertised limit is worse than none."""
+    with open(path, "rb") as f:
+        config = _strict_json(f.read())
+    if not isinstance(config, dict) or set(config) != {"limits"}:
+        raise ValueError("capabilities config: exactly {\"limits\"}")
+    limits = config["limits"]
+    if not isinstance(limits, dict) or set(limits) != set(LIMIT_KEYS):
+        raise ValueError("capabilities limits: exactly %s" % ", ".join(LIMIT_KEYS))
+    for k in LIMIT_KEYS:
+        if not _num(limits[k]) or limits[k] < 0 or (k != "max_reverse" and limits[k] == 0):
+            raise ValueError("capabilities limits: %s must be a finite number %s" % (k, ">= 0" if k == "max_reverse"
+                                                                                       else "> 0"))
+    if limits["max_reverse"] > limits["max_linear"]:
+        raise ValueError("capabilities limits: max_reverse must be <= max_linear")
+    return config
+
+
+def build_capabilities(robot, instance_id, *, operator_port, app_port, config=None, execution_mode=False,
+                       operator_resets=False):
+    """The capabilities of this server (docs/NAV_API.md "能力"), without the observed "rc" (handle adds it).
+    app_port None = the app port is off; execution_mode = only status / disarm / estop (and the operator reset with
+    operator_resets) are accepted; operator_resets = initialpose is a sequenced reset from the operator port."""
+    both = ["app", "operator"] if app_port is not None else ["operator"]
+    operator = ["operator"]
+    commands = {"status": {"ports": both, "params": {}},
+                "capabilities": {"ports": both, "params": {}},
+                "estop": {"ports": both, "params": {}},
+                "disarm": {"ports": both, "params": {}}}
+    if not execution_mode:
+        commands.update({"goal": {"ports": both, "params": dict(_GOAL)},
+                         "cancel": {"ports": both, "params": {"goal_id": "string, optional: cancel only while it is "
+                                                                         "the active goal (or a resend of it)"}},
+                         "arm": {"ports": operator, "params": {}},
+                         "release": {"ports": operator, "params": {}}})
+    if operator_resets:
+        commands["initialpose"] = {"ports": operator, "params": dict(_POSE, request_ref="string, required: the "
+                                                                     "reset request reference (retry identity)")}
+    elif not execution_mode:
+        commands["initialpose"] = {"ports": both, "params": dict(_POSE)}
+    if config is None:
+        limits = dict.fromkeys(LIMIT_KEYS + ("reverse",))
+    else:
+        limits = {k: float(config["limits"][k]) for k in LIMIT_KEYS}
+        limits["reverse"] = limits["max_reverse"] > 0
+    out = {"api": NAV_API, "version": NAV_API_VERSION, "robot": robot, "instance_id": str(instance_id),
+           "resources": ["base"], "commands": commands, "limits": limits, "frames": ["map"],
+           "units": dict(CAPABILITY_UNITS), "ports": {"operator": operator_port, "app": app_port}}
+    out["config_sha256"] = config_sha256(out)
+    return out
+
+
+def observed_capabilities(capabilities, cache):
+    """A reply's capabilities: a copy of the configured ones plus the observed "rc"."""
+    out = copy.deepcopy(capabilities)
+    out["rc"] = cache.rc_capability() if cache is not None else None
+    return out
+
 
 # --- requests -------------------------------------------------------------------------------------------------------
 
-def handle(raw, kind, cache, t, *, execution_mode=False, localization_resets=None):
-    """One datagram from port kind (OPERATOR / APP): ([(output_id, payload)], reply dict). Never raises."""
+def handle(raw, kind, cache, t, *, execution_mode=False, localization_resets=None, capabilities=None):
+    """One datagram from port kind (OPERATOR / APP): ([(output_id, payload)], reply dict). Never raises.
+    capabilities: build_capabilities' result, answered to "capabilities" (bad_request without it)."""
     try:
         c = _request(raw)
     except Exception:
@@ -239,6 +346,12 @@ def handle(raw, kind, cache, t, *, execution_mode=False, localization_resets=Non
             reply=_reply(rid,k,"ok","",kind,[port for port,_ in outputs]);reply["reset_ref"]=canonical["reset_ref"]
             return outputs,reply
         except (ValueError,KeyError,TypeError,OverflowError):return [],_reply(rid,k,"bad_request","invalid localization reset",kind,[])
+    if k == "capabilities":                    # read-only: both ports, execution mode included, no dataflow message
+        if capabilities is None:
+            return [], _reply(rid, k, "bad_request", "capabilities not configured", kind, [])
+        reply = _reply(rid, k, "ok", "", kind, [])
+        reply["capabilities"] = observed_capabilities(capabilities, cache)
+        return [], reply
     if execution_mode and k not in ("status", "disarm", "estop"):
         return [], _reply(rid, k, "not_allowed", "execution profile requires its private gateway interface", kind, [])
     if kind == APP:
@@ -350,7 +463,8 @@ def make_socket(port):
     return s
 
 
-def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic, *, execution_mode=False, localization_resets=None):
+def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic, *, execution_mode=False, localization_resets=None,
+          capabilities=None):
     """Read every pending datagram: emit(out, payload) for each message its request sends, then reply to its sender.
     If emit raises, the exception propagates before the reply (an undelivered command is never acknowledged)."""
     while True:
@@ -358,7 +472,8 @@ def drain(sock, emit, on_bad=None, kind=OPERATOR, cache=None, now=time.monotonic
             raw, addr = sock.recvfrom(4096)
         except BlockingIOError:
             return
-        outs, reply = handle(raw, kind, cache, now(), execution_mode=execution_mode, localization_resets=localization_resets)
+        outs, reply = handle(raw, kind, cache, now(), execution_mode=execution_mode, localization_resets=localization_resets,
+                             capabilities=capabilities)
         for out, payload in outs:
             emit(out, payload)
         if reply["result"] == "bad_request" and on_bad:
@@ -416,6 +531,9 @@ def main():
     source_bindings = {}
     source_registry = None
     source_template = None
+    # before any port is bound: a wrong advertised limit stops the node instead of being served
+    capabilities_config = (load_capabilities_config(os.environ["NAV_CAPABILITIES_CONFIG"])
+                           if os.environ.get("NAV_CAPABILITIES_CONFIG") else None)
     if os.environ.get("NAV_SOURCE_BINDING"):
         from pathlib import Path
         from source_binding import SourceRegistry, validate_local_template
@@ -453,7 +571,9 @@ def main():
         execution_sock = make_socket(int(config["port"]))
         if execution_v2:
             from execution_v2 import ExecutionRelayV2
-            execution_channel=ExecutionRelayV2(source_registry,execution,config)
+            # the describe's api_capabilities: read at describe time, after `capabilities` and `cache` are set below
+            execution_channel=ExecutionRelayV2(source_registry,execution,config,
+                                               api_capabilities=lambda: observed_capabilities(capabilities, cache))
         else:
             from execution_channel import ExecutionChannel
             execution_channel=ExecutionChannel(execution,token=execution_token,timeout_ns=config['relay_timeout_ns'],max_pending=config['max_pending'])
@@ -462,6 +582,10 @@ def main():
     sock = make_socket(port)
     app = make_socket(int(app_port)) if app_port.lower() != "off" else None
     cache = StatusCache(os.environ.get("NAV_ROBOT_ID") or None)
+    capabilities = build_capabilities(cache.robot_id, uuid.uuid4(), operator_port=port,
+                                      app_port=int(app_port) if app is not None else None, config=capabilities_config,
+                                      execution_mode=execution is not None,
+                                      operator_resets=bool(os.environ.get("NAV_SOURCE_CONFIG")))
     node = Node()
     bad = [0]
     print(f"nav_command: operator port 127.0.0.1:{port}, navigation interface v{API_VERSION} "
@@ -523,11 +647,12 @@ def main():
                     localization_resets=LocalizationResetSequencer(source_template["source_id"],source_registry.graph_id,source_bindings)
                     if execution_v2:execution.source_bindings=dict(source_bindings)
             if ev["id"] == "tick":
-                drain(sock, emit, on_bad, OPERATOR, cache, execution_mode=execution is not None, localization_resets=localization_resets)
+                drain(sock, emit, on_bad, OPERATOR, cache, execution_mode=execution is not None, localization_resets=localization_resets,
+                      capabilities=capabilities)
                 if execution_sock is not None:
                     drain_execution(execution_sock,emit,execution,token=execution_token,channel=execution_channel)
                 if app is not None:
-                    drain(app, emit, on_bad, APP, cache)
+                    drain(app, emit, on_bad, APP, cache, capabilities=capabilities)
             else:
                 payload = _decode(ev["value"],strict=localization_resets is not None)
                 if localization_resets and ev["id"]=="localization_reset_request":

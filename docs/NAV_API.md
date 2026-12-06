@@ -4,7 +4,7 @@
 - 底盘契约规定 Dora Nav 怎么指挥车；
 - 本接口规定别人怎么指挥 Dora Nav。
 
-设计比较和决定见 `docs/superpowers/plans/2026-11-29-m3-nav-api-design.md`。**接口版本：`nav_api` 1.4**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。应答里的 `"v": 1` 是大版本，加可选的命令或字段只升小版本，`"v"` 不变。
+设计比较和决定见 `docs/superpowers/plans/2026-11-29-m3-nav-api-design.md`。**接口版本：`nav_api` 1.5**（`contracts/versions.yaml`；规则见 `contracts/README.md`）。应答里的 `"v": 1` 是大版本，加可选的命令或字段只升小版本，`"v"` 不变。
 
 ## 传输
 
@@ -40,7 +40,7 @@ nav_api:
 | `estop`、`disarm` | 不要 | 无：网络上谁都能让车停下 |
 | `goal`、`cancel`、`initialpose`、`status` | 要 | `bad_token`（没带或不对）、`disabled`（车上没有可用的令牌文件）、`rate_limited`（只限 goal 和 initialpose） |
 | `arm`、`release` | — | `not_allowed`：网络上永远不开放 |
-| 别的、或者超过 1024 字节 | — | `bad_request` |
+| 别的、或者超过 1024 字节 | — | `bad_request`（1.5 的 `capabilities` 也在这里：网关还不转发它，只在车上本机问） |
 
 `nav_command` 不应答时，网关回 `unavailable`。
 
@@ -65,6 +65,7 @@ nav_api:
 | `estop` | — | 急停：立即停车并撤防，一直保持到车旁的人 `release` | 永远收 |
 | `disarm` | — | 撤防：停车，当前目标变成 `CANCELED`（`disarm`） | 永远收 |
 | `status` | — | 查状态，不改变任何东西 | 永远收 |
+| `capabilities` | — | 查这个服务端提供什么（1.5，见"能力"一节），不改变任何东西 | 永远收 |
 | `initialpose` | `x`、`y`、`yaw` | 给定位一个初始位姿 | 收（它不会让车动） |
 | `arm`、`release` | — | 武装 / 松开急停 | **拒绝**：`not_allowed` |
 
@@ -78,6 +79,7 @@ nav_api:
 - `ok` 等于 `result == "ok"`。操作员端口的应答还带 `outputs`（向数据流发出的消息），兼容以前的 `tools/nav_ctl.py` 和 Studio 桥。
 - `goal` 被接受时带上 `goal_id`。
 - `status` 的应答带上 `status`（见下节）。
+- `capabilities` 的应答带上 `capabilities`（见"能力"一节）。1.4 及更早的 `nav_command` 不认识它，回 `bad_request`。
 
 `ok` 只表示命令送进了数据流，不表示目标已经完成。目标完成与否要看状态。
 
@@ -105,6 +107,33 @@ nav_api:
 - `age_s`：这部分数据距离上次收到过了多久。超过 2 s 或者从没收到过的部分，名字会列在 `stale` 里，它的值是最后一次收到的（没收到过就是 `null`）。
 - **流程不同，状态里有的部分也不同**：定位流程里没有安全门、底盘和目标，这三项就是 `null`，也会列在 `stale` 里。
 
+## 能力
+
+`capabilities`（1.5 起）是只读的：两个端口一样回答，和安全门的状态无关，执行模式（下面 nav-exec）里操作员端口也收。客户端启动时问一次，就知道这台车的导航接口提供什么。形状和机械臂接口 `arm_api` 1.0 的 `capabilities` 一致（`api`、`version`、`robot`、`instance_id`、一个配置哈希、`resources`、`commands`、`limits`、`frames`、`units`、`ports`）。
+
+```json
+{"api": "nav_api", "version": "1.5", "robot": "hunter",
+ "instance_id": "1e04c6eb-0c34-472c-8352-97554bff09df",
+ "config_sha256": "<64 个小写十六进制>",
+ "resources": ["base"],
+ "commands": {"goal": {"ports": ["app", "operator"],
+                       "params": {"x": "number, m, map frame, required", "...": "..."}},
+              "arm": {"ports": ["operator"], "params": {}}, "...": "..."},
+ "limits": {"max_linear": 0.15, "max_angular": 0.1472, "max_reverse": 0.1, "reverse": true},
+ "frames": ["map"],
+ "units": {"position": "m", "angle": "rad", "linear_speed": "m/s", "angular_speed": "rad/s"},
+ "ports": {"operator": 9998, "app": 9999},
+ "rc": true}
+```
+
+- `robot`：`NAV_ROBOT_ID`，没设就是 `null`。`resources`：导航只管底盘，永远是 `["base"]`。`frames`：目标和位姿的坐标系，`["map"]`。
+- `commands`：这次运行**实际收**的每个命令，带收它的端口和每个参数的一句话说明。应用端口关掉（`NAV_API_PORT=off`）时只剩 `["operator"]`。执行模式只列 `status`、`disarm`、`estop`、`capabilities`；有定位重置序列（`NAV_SOURCE_CONFIG`）时 `initialpose` 只在操作员端口，还要带 `request_ref`。
+- `limits`：机器人档案 `kinematics` 的 `max_linear`（m/s）、`max_angular`（rad/s）、`max_reverse`（m/s，0 = 不倒车）和由它得出的 `reverse`。值来自 `NAV_CAPABILITIES_CONFIG` 指向的 JSON 文件 `{"limits": {"max_linear", "max_angular", "max_reverse"}}`；没设这个变量时四项都是 `null`（未知，不猜）。文件写错（多了或少了键、重复键、不是有限数、`max_linear` 或 `max_angular` 不大于 0、`max_reverse` 小于 0 或大于 `max_linear`），节点在绑定端口之前就报错退出：报错的限值比没有更糟。限值只是告诉客户端，执行仍由安全门和底盘按档案限。现在的生成器还不写这个变量（见 `contracts/CHANGELOG.md` 1.5）。
+- `ports`：两个端口号；`app` 在应用端口关掉时是 `null`。
+- **`instance_id`**：节点启动时生成一次的随机 UUID（版本 4），这次运行的每个 `capabilities` 应答（以及 nav-exec/2 的 `describe`）都一样。客户端看到它变了，就知道 `nav_command` 重启了。
+- **`config_sha256`**：下面这些字段组成的对象的规范 JSON 的 SHA-256（小写十六进制）：`robot`、`resources`、`commands`、`limits`、`frames`、`units`。配置不变时重启前后一样，变了就不一样；端口号、`instance_id` 和 `rc` 不算在里面。规范 JSON：键排序，分隔符 `","`、`":"` 不带空格，保留非 ASCII 字符，UTF-8；限值都是浮点数（`0.0`，不是 `0`）。
+- `rc`：底盘驱动报不报遥控接管（底盘契约 1.1 的可选 `rc`）：收到过一次布尔的 `rc` 以后是 `true`；有底盘状态但都不带 `rc` 是 `false`；还没收到底盘状态是 `null`。这是观察到的，不是配置，所以不在哈希里。
+
 ## 时限（L2 检查 N1 按这些判）
 
 | 项 | 时限 |
@@ -124,7 +153,7 @@ Dora Nav 是导航时唯一给底盘发运动命令的：路径经过安全门 `
 
 ## 版本
 
-本文是 1.2（`contracts/versions.yaml` 的 `nav_api`）。只加字段、加命令，不改原有的含义时升小版本（1.1，仍是 v1）；改了含义、删了命令或字段要升大版本（2.0，v2）。应答里的 `"v": 1` 是大版本号。车型包和上层应用按 `contracts/README.md` 的规则声明它需要的范围。
+本文是 1.5（`contracts/versions.yaml` 的 `nav_api`）。只加字段、加命令，不改原有的含义时升小版本（1.5 加了 `capabilities`，仍是 v1）；改了含义、删了命令或字段要升大版本（2.0，v2）。应答里的 `"v": 1` 是大版本号。车型包和上层应用按 `contracts/README.md` 的规则声明它需要的范围。
 
 ## SDK execution extension: nav-exec/1
 
@@ -194,7 +223,7 @@ durable task authority. Losing an emission/reply is an unknown delivery outcome,
 not proof of non-execution and not permission to resend with another ID.
 
 In execution mode the old app port is disabled. The operator port permits
-status, disarm and estop; direct goals, initial poses, arm/release and unscoped
+status, disarm, estop and (since 1.5) the read-only capabilities; direct goals, initial poses, arm/release and unscoped
 cancels must not bypass the execution authority. A task terminal phase or a
 cancellation acknowledgement is not physical stopped evidence. Lease, retirement,
 revocation and reset acknowledgements remain distinct from feedback; these
@@ -268,3 +297,7 @@ no suspend during operation and separately verified driver watchdogs.
 ## Opt-in execution /2
 
 See [execution_v2 contract](../contracts/execution_v2.md). Registration of the optional schema does not imply a driver implements its capabilities; profiles must explicitly select and validate /2. Legacy ports remain unchanged.
+
+Since nav_api 1.5 the /2 `describe` value also carries `api_capabilities`: the same object as the operator port's
+`capabilities` reply (same `instance_id`, observed `rc`). It is optional and additive. The existing `capabilities`
+list of execution capability names keeps its meaning, and a provider must not require the new block.

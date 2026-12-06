@@ -57,7 +57,7 @@ StopEnvelope's public evidence and per-role interval summary are completed with 
 
 Fixed graph ports authenticate the participant identity within the trusted host graph. The challenge prevents replay, not malicious host access. Same transaction/content retries are idempotent; changed identity/configuration aborts. Gate requires activate; navcmd waits for every activated ack before positive control. A later source restart requires a new complete execution graph, never first-data rebinding.
 
-`NavRequest` has v:"nav-exec/2", id/token/op/params. `NavReply` has v/id/ok/value and optional error. params/value are strict JSON but **untrusted until the operation-specific decoder validates them**. Transport IDs are not persistent fence/attempt IDs. Internal prepare is not final success.
+`NavRequest` has v:"nav-exec/2", id/token/op/params. `NavReply` has v/id/ok/value and optional error. Since nav_api 1.5 a `describe` value may carry `api_capabilities`, the navigation interface's `capabilities` object (docs/NAV_API.md "能力"). It is additive and optional, never part of the execution capability set, and not an authority input. params/value are strict JSON but **untrusted until the operation-specific decoder validates them**. Transport IDs are not persistent fence/attempt IDs. Internal prepare is not final success.
 
 `FenceSuperseded` identifies binding/mode, requested_operation_id, current_operation_id/current_fence_seq and ack_pending. It is control status, not a stop proof. Gateway durably deduplicates the transition, latches the resource, invalidates pending rearm, advances stop_revision once and reserves a fresh resource revoke. Repeated notifications do not move barriers. New evidence must follow the replacement fence.
 

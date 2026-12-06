@@ -39,9 +39,9 @@ def ack(c,req,at=9):
     return dict(request=req,fence_seq='1',applied_fence_seq='1',ack_at_ns=str(at),receipt=receipt)
 
 
-def started(capacity=4):
+def started(capacity=4,**relay_kw):
     r=registry();j=ExecutionJournal(robot_id='r',resource='base',boot_id='boot',backend_instance='nav',max_goals=32,source_protocol='nav-source/1')
-    c=ExecutionRelayV2(r,j,config(capacity))
+    c=ExecutionRelayV2(r,j,config(capacity),**relay_kw)
     out,_=c.tick(4);discover=next(x[1] for x in out if x[0]=='arm')
     d={k:discover[k] for k in ['v','operation_id','robot_id','resource','boot_id','driver_instance','simulated','valid_until_ns']};d.update(kind='discovery',bind_nonce='nonce',state='disarmed')
     out,_=c.on_chassis(d,5);bind=next(x[1] for x in out if x[0]=='arm')
