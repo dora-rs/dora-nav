@@ -23,9 +23,9 @@
 #include <nlohmann/json.hpp>
 
 // The chassis_contract version this header was written for (contracts/versions.yaml; checked by
-// tools/conformance/tests/test_package_template.py). A driver declares the major (chassis_contract_version: 1).
+// tools/conformance/tests/test_new_kit_package.py). A driver declares the major (chassis_contract_version: 1).
 #define DORA_NAV_CHASSIS_CONTRACT_MAJOR 1
-#define DORA_NAV_CHASSIS_CONTRACT_MINOR 1
+#define DORA_NAV_CHASSIS_CONTRACT_MINOR 3
 
 namespace dora_nav {
 namespace chassis {
