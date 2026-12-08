@@ -3,6 +3,11 @@
 # or the module descriptions (modules/_catalog/lio3d_hdl.yaml, modules/_catalog/cloud_to_scan.yaml, modules/_catalog/spine/navcmd.yaml, modules/_catalog/spine/goal_resume.yaml, modules/_catalog/hybrid_astar.yaml, modules/_catalog/pure_pursuit.yaml, modules/_catalog/spine/cmd_gate.yaml, modules/_catalog/spine/nav_logger.yaml), then render again.
 # Run from this directory (nodes use paths relative to it): dora start hunter-nav.gen.yml --name hunter-nav  (or autostart.sh)
 # The base is NOT armed at start: the chassis node only listens and cmd_gate outputs zero until a person arms both (tools/nav_ctl.py arm).
+# Dora's zenoh overlay (gen/zenoh-overlay.json5, the robot profile's dora.zenoh_real_time_queue) reaches the nodes
+# only through the Dora daemon's environment. autostart.sh starts the daemon with it and refuses one without it.
+# By hand, stop any other daemon (dora stop, dora destroy), then, from this directory, before dora start:
+#   DORA_ZENOH_CONFIG_OVERLAY=$PWD/gen/zenoh-overlay.json5 dora up
+#   python3 <Dora Nav>/apps/common/daemon_overlay.py $PWD/gen/zenoh-overlay.json5   (exit 0: the daemon has it)
 nodes:
   - id: rslidar
     path: @CORE@/build/modules/drivers/rslidar_sdk/rslidar_dora_node

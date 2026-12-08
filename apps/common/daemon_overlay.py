@@ -13,7 +13,9 @@ before `dora up` reaches only a daemon that `dora up` starts. A daemon started w
 the variable from it for its nodes: the flag counts, and wins over the daemon's inherited environment.
 
 The overlay of a daemon is read from /proc/<pid>/cmdline and /proc/<pid>/environ (readable for this user's own
-processes); a process that ends while /proc is listed is skipped.
+processes); a process that ends while /proc is listed is skipped. An absolute path names the render's overlay when it
+is the same file (symbolic links resolved); a relative one never does, since each process reads it from its own
+working directory.
 """
 import os
 import sys
@@ -38,8 +40,8 @@ def _argv(pid_dir):
 
 
 def is_daemon(argv):
-    """`dora daemon ...`, or `<interpreter> .../dora daemon ...`."""
-    return any(os.path.basename(argv[i]) == "dora" and argv[i + 1] == "daemon" for i in range(min(2, len(argv) - 1)))
+    """`dora daemon ...`, or `<interpreter> [its flags] .../dora daemon ...`."""
+    return any(os.path.basename(argv[i]) == "dora" and argv[i + 1] == "daemon" for i in range(len(argv) - 1))
 
 
 def flag_value(argv):
@@ -96,7 +98,10 @@ def check(path, proc_root="/proc", uid=None):
             return "cannot read the environment of the dora daemon (pid %d): %s" % (pid, e.strerror)
     if have is None:
         return "the dora daemon (pid %d) has no %s; this render needs %s" % (pid, VAR, path)
-    if have != path:
+    if not os.path.isabs(have):
+        return ("the dora daemon (pid %d) has a relative %s=%s, which each process reads from its own directory; "
+                "this render needs %s" % (pid, VAR, have, path))
+    if have != path and os.path.realpath(have) != os.path.realpath(path):
         return "the dora daemon (pid %d) has %s=%s; this render needs %s" % (pid, VAR, have, path)
     return None
 

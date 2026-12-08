@@ -395,4 +395,4 @@ def test_cli_package_and_workspace(tmp_path, monkeypatch, capsys):
     future = future_package(tmp_path / "f")
     assert run.main(["scenario", UTURN, "--robot", "pkgbot", "--site", "pkgsite", "--package", future,
                      "--workspace", ws]) == 2
-    assert "requires robot_profile >=1.5,<2" in capsys.readouterr().err and seen == {}    # refused before any run
+    assert "requires robot_profile >=1.6,<2" in capsys.readouterr().err and seen == {}    # refused before any run

@@ -41,3 +41,22 @@ def test_the_p4_graphs_leave_the_profile_s_dora_block_out(tmp_path):
     robot = graph.hunter_robot(tmp_path)
     assert robot['robot'] == 'agilex_hunter_se' and robot['dora'] is None
     assert graph_p4b.hunter_robot is graph.hunter_robot
+
+
+def test_the_p4_graphs_ignore_a_dora_block_in_the_hunter_profile(tmp_path, monkeypatch):
+    # P4A and P4B as prepared, from a Hunter profile whose dora: block differs from P4B's: neither graph takes it
+    from .test_graph_p4b_offline import PATHS, SCENARIO, gen, nodes
+    load = graph.load_robot
+
+    def with_block(path):
+        robot = load(path)
+        robot['dora'] = {'shared_memory_pool_size': {'hdl': 32 * 1024 * 1024}, 'zenoh_real_time_queue': 4}
+        return robot
+    monkeypatch.setattr(graph, 'load_robot', with_block)
+    p4a = graph.prepare_graph(tmp_path / 'p4a', PATHS, dict(SCENARIO, run_id='p4a-dora-block', case='straight'))
+    assert all('shared_memory_pool_size' not in n for n in nodes(p4a).values())
+    assert not gen(p4a, graph_p4b.OVERLAY_FILE).exists() and 'launch_env' not in p4a.manifest
+    p4b = graph_p4b.prepare_graph_p4b(tmp_path / 'p4b', PATHS, dict(SCENARIO, run_id='p4b-dora-block'))
+    assert {k: n['shared_memory_pool_size'] for k, n in nodes(p4b).items() if 'shared_memory_pool_size' in n} == \
+        graph_p4b.SHM_POOL_BYTES
+    assert json.loads(gen(p4b, graph_p4b.OVERLAY_FILE).read_text()) == graph_p4b.ZENOH_OVERLAY

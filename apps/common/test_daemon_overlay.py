@@ -44,8 +44,11 @@ def test_the_flag_counts_and_wins_over_the_environment(tmp_path, args):
     assert check(tmp_path) is None
 
 
-def test_a_dora_run_by_its_interpreter_is_a_daemon_too(tmp_path):
-    proc(tmp_path, 7, ["/opt/venv/bin/python3", "/opt/venv/bin/dora", "daemon"], {"DORA_ZENOH_CONFIG_OVERLAY": OV})
+@pytest.mark.parametrize("argv", [["/opt/venv/bin/python3", "/opt/venv/bin/dora", "daemon"],
+                                  ["/opt/venv/bin/python3", "-I", "-X", "utf8", "/opt/venv/bin/dora", "daemon"]])
+def test_a_dora_run_by_its_interpreter_is_a_daemon_too(tmp_path, argv):
+    # a console script, with or without the interpreter's own flags from its shebang
+    proc(tmp_path, 7, argv, {"DORA_ZENOH_CONFIG_OVERLAY": OV})
     assert check(tmp_path) is None
 
 
@@ -55,9 +58,25 @@ def test_a_daemon_without_the_overlay(tmp_path):
 
 
 def test_a_daemon_with_another_overlay(tmp_path):
+    proc(tmp_path, 100, DAEMON, {"DORA_ZENOH_CONFIG_OVERLAY": "/ws/apps/tracer/gen/zenoh-overlay.json5"})
+    assert check(tmp_path) == ("the dora daemon (pid 100) has DORA_ZENOH_CONFIG_OVERLAY=/ws/apps/tracer/gen/"
+                               "zenoh-overlay.json5; this render needs %s" % OV)
+
+
+def test_the_same_file_by_another_absolute_path_is_the_overlay(tmp_path):
+    gen = tmp_path / "ws" / "apps" / "hunter" / "gen"
+    gen.mkdir(parents=True)
+    (gen / "zenoh-overlay.json5").write_text("{}")
+    (tmp_path / "link").symlink_to(tmp_path / "ws")
+    proc(tmp_path / "proc", 100, DAEMON, {"DORA_ZENOH_CONFIG_OVERLAY": str(tmp_path / "link/apps/hunter/gen/zenoh-overlay.json5")})
+    assert check(tmp_path / "proc", str(gen / "zenoh-overlay.json5")) is None
+
+
+def test_a_relative_overlay_is_not_the_render_s(tmp_path):
+    # each process reads it from its own working directory: the daemon's is not the dataflow's
     proc(tmp_path, 100, DAEMON, {"DORA_ZENOH_CONFIG_OVERLAY": "gen/zenoh-overlay.json5"})
-    assert check(tmp_path) == ("the dora daemon (pid 100) has DORA_ZENOH_CONFIG_OVERLAY=gen/zenoh-overlay.json5; this "
-                               "render needs %s" % OV)
+    assert check(tmp_path) == ("the dora daemon (pid 100) has a relative DORA_ZENOH_CONFIG_OVERLAY=gen/zenoh-overlay."
+                               "json5, which each process reads from its own directory; this render needs %s" % OV)
 
 
 def test_no_daemon(tmp_path):

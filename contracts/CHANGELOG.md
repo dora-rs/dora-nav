@@ -7,7 +7,8 @@
 - `robot_profile` 1.5（小）：机器人档案多一个可选的 `dora:` 块，是 P4B 验收时用户定下的两项 Dora 投递设置（2026-12-06），以前只在 `tests/runtime_v2/graph_p4b.py` 里：
   - `dora.shared_memory_pool_size: {<节点 id>: <N>MiB}`（修复 A）：渲染器给每个流程里这些节点写 Dora 的 `shared_memory_pool_size`（字节）。整数 MiB，8 到 256；流程里没有这个节点就报错。模块描述和驱动描述不能自己写这个键。
   - `dora.zenoh_real_time_queue: <2 到 16>`（修复 B）：渲染器写 `gen/zenoh-overlay.json5`（`real_time` 是这个值，`wait_before_drop` 保持 1000 µs），在 `bringup.env` 里加 `ZENOH_OVERLAY=gen/zenoh-overlay.json5`。范围由渲染器自己检查：overlay 的叶子绕过 zenoh 对队列长度的检查，17 也会被收下。
-  - **overlay 只能交给 Dora 的 daemon。** Dora 1.1 的 daemon 从节点的 `env:` 里丢掉 `DORA_ZENOH_CONFIG_OVERLAY` 和 `ZENOH_CONFIG`（只打一条警告），只认它自己环境里的、并传给它启动的每个节点（`binaries/daemon/src/spawn/spawner.rs` 的 `DEPLOYMENT_ZENOH_ENV`）。所以渲染器不往节点 env 里写它；描述或驱动的 env 写了这两个变量就报错。`autostart.sh` 在 `dora up` 之前导出它，并在启动数据流之前检查正在运行的 daemon 带着同一个文件，不带就不启动（见 `docs/ROBOT_PROFILE.md`"开机"）。
+  - **overlay 只能交给 Dora 的 daemon。** Dora 1.1 的 daemon 从节点的 `env:` 里丢掉 `DORA_ZENOH_CONFIG_OVERLAY` 和 `ZENOH_CONFIG`（只打一条警告），只认它自己环境里的、并传给它启动的每个节点（`binaries/daemon/src/spawn/spawner.rs` 的 `DEPLOYMENT_ZENOH_ENV`）。所以渲染器不往节点 env 里写它。`autostart.sh` 在 `dora up` 之前导出它，并在启动数据流之前检查正在运行的 daemon 带着同一个文件，不带就不启动（见 `docs/ROBOT_PROFILE.md`"开机"）。手动启动不会检查，所以每个带 overlay 的流程，数据流开头都写了怎样带着它启动 daemon、怎样检查。
+  - **描述和驱动的 `env:` 不能写 Dora 会丢掉的变量。** 包括 `DEPLOYMENT_ZENOH_ENV` 的三个（`ZENOH_CONFIG`、`DORA_ZENOH_CONFIG_OVERLAY`、`DORA_ZENOH_OPEN_TIMEOUT_MS`），以及 `CONTROL_PLANE_ENV` 里 daemon 给每个节点自己设的接线变量。写了就报错，消息写明原因。Dora 1.1 从来不把这些变量交给节点，所以以前写了它们的描述也没有生效过。这一条只拒绝原本就无效的写法，`module_description` 和 `driver_description` 的版本不变。树里和两个车型包都没有写。
 - 不写 `dora:` 的档案生成结果逐字节不变；Tracer、仿真车和树里的档案都没写。
 - **对车型包的影响：** 写了 `dora:` 的包要写 `robot_profile: ">=1.5,<2"`（1.4 的核心按"未知字段"拒绝它）。其余包不用改。
 - **不变：** 其余接口的版本和指纹；P4A 的图保持 Dora 的默认值，P4B 的图保持它验收时的做法（`dora run` 的启动环境），两者都不读档案的 `dora:`。

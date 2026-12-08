@@ -224,7 +224,8 @@ if [ "${DORA_DRYRUN:-}" != 1 ]; then
   for i in $(seq 1 20); do dora list >/dev/null 2>&1 && break; sleep 0.5; done
   if [ -n "$OVERLAY" ] && ! why=$(python3 "$SCRIPTS/daemon_overlay.py" "$OVERLAY" 2>&1); then
     echo "dora-nav: $why -- not starting: the robot profile's dora.zenoh_real_time_queue reaches the nodes only" \
-         "through the Dora daemon's environment (stop the daemon with dora destroy, then start again)" >&2
+         "through the Dora daemon's environment (stop that daemon's dataflows with dora stop and the daemon with" \
+         "dora destroy, then start again)" >&2
     exit 1
   fi
   DORA=(dora)

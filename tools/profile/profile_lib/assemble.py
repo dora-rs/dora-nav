@@ -47,7 +47,7 @@ from .render_dataflow import (ASSEMBLED, DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN
                               NODE_KEYS, POOL_KEY, ZENOH_OVERLAY_FILE, _check_graph, _driver, _emit_node, _fill,
                               _node_block, _placed, _scalar, _site_file, check_env_name, check_implemented,
                               check_names, load_drivers, nav_api_node, nav_log_dir, nav_log_env, nav_logger_path,
-                              nav_port_env, node_path, zenoh_overlay)
+                              nav_port_env, node_path, overlay_banner, zenoh_overlay)
 from .schema import NOT_MODULE_TUNINGS, PIPELINE_ROLES, ProfileError, is_module_description
 from .types import load_types
 from .wiring import check_safety, collect_ports, resolve_inputs
@@ -891,6 +891,8 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
                       if not listen else
                       "# The %s flow has no planner: the chassis only listens (no command, no arm); the car is driven "
                       "by the RC remote only." % flow)
+    if zenoh_overlay(robot) is not None:
+        banner += overlay_banner(nav)
     text = "\n".join(banner + ["nodes:"] + [e.text for e in entries]) + "\n"
 
     # checks: plain sources of the descriptions, today's graph check (owners: a module's node -> its description, a

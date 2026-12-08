@@ -157,19 +157,59 @@ def test_no_node_env_carries_the_overlay(tmp_path):
             assert "DORA_ZENOH_CONFIG_OVERLAY" not in (n.get("env") or {}), n["id"]
 
 
-@pytest.mark.parametrize("name", ["ZENOH_CONFIG", "DORA_ZENOH_CONFIG_OVERLAY"])
-def test_a_driver_env_with_zenoh_deployment_config_is_refused(name):
+# The overlay reaches the nodes only through the Dora daemon's environment: autostart.sh hands it over, and the banner
+# of every flow that has one says how to start the daemon by hand (dora up, then dora start, as the banner's "Run")
+HAND_UP = "DORA_ZENOH_CONFIG_OVERLAY=$PWD/gen/zenoh-overlay.json5 dora up"
+HAND_CHECK = "apps/common/daemon_overlay.py $PWD/gen/zenoh-overlay.json5"
+
+
+def banner(text):
+    return text[:text.index("\nnodes:\n")].splitlines()
+
+
+@pytest.mark.parametrize("flow", ["nav", "localization", "mapping"])
+def test_the_banner_says_how_the_daemon_gets_the_overlay(tmp_path, flow):
+    site, kw = (None, {"map_dir": "/nav-test/map"}) if flow == "mapping" else (SITE, {})
+    lines = banner(render_dataflow(robot_with(tmp_path, P4B), site, REPO, flow=flow, **kw))
+    note = lines[[i for i, line in enumerate(lines) if "zenoh overlay" in line][0]:]
+    assert all(line.startswith("# ") and len(line) <= 120 for line in note), note
+    note = "\n".join(note)
+    assert "#   " + HAND_UP + "\n" in note and HAND_CHECK in note and "dora stop, dora destroy" in note, note
+    assert ("autostart.sh" in note) == (flow == "nav"), note           # only the nav flow is autostart.sh's
+
+
+@pytest.mark.parametrize("block", ["", "dora:\n  shared_memory_pool_size: {rslidar: 64MiB}\n"])
+def test_without_an_overlay_the_banner_has_no_note(tmp_path, block):
+    lines = banner(render_dataflow(robot_with(tmp_path, block), SITE, REPO))
+    assert not any("zenoh" in line or "DORA_ZENOH" in line for line in lines), lines
+
+
+# Dora 1.1's spawner drops these from a node's env: (binaries/daemon/src/spawn/spawner.rs): the deployment's zenoh
+# settings reach a node only from the daemon's environment, the control-plane wiring the daemon sets itself
+DEPLOYMENT = ["ZENOH_CONFIG", "DORA_ZENOH_CONFIG_OVERLAY", "DORA_ZENOH_OPEN_TIMEOUT_MS"]
+CONTROL = ["DORA_NODE_CONFIG", "DORA_RUNTIME_CONFIG", "DORA_ZENOH_LISTEN", "DORA_ZENOH_LISTEN_EXTRA",
+           "DORA_ZENOH_CONNECT", "DORA_ZENOH_MULTICAST", "DORA_RUN_PARENT_PID"]
+
+
+def _refusal(name):
+    return ("Dora takes %s only from the daemon's environment" % name if name in DEPLOYMENT else
+            "Dora sets %s for each node itself" % name)
+
+
+@pytest.mark.parametrize("name", DEPLOYMENT + CONTROL)
+def test_a_driver_env_dora_would_drop_is_refused(name):
     with pytest.raises(ProfileError) as e:
         _node_block("lidar", {"node": {"path": "x", "env": {name: "/a.json5"}}}, "drv.yaml", "lidar", {})
-    assert "drv.yaml: node.env.%s: " % name in str(e.value) and "daemon" in str(e.value), str(e.value)
+    assert "drv.yaml: node.env.%s: %s" % (name, _refusal(name)) in str(e.value), str(e.value)
+    assert ("dora.zenoh_real_time_queue" in str(e.value)) == (name in DEPLOYMENT[:2]), str(e.value)
 
 
-@pytest.mark.parametrize("name", ["ZENOH_CONFIG", "DORA_ZENOH_CONFIG_OVERLAY"])
-def test_a_description_env_with_zenoh_deployment_config_is_refused(tmp_path, name):
+@pytest.mark.parametrize("name", DEPLOYMENT + CONTROL)
+def test_a_description_env_dora_would_drop_is_refused(tmp_path, name):
     with pytest.raises(ProfileError) as e:
         _expand(None, load_robot(ROBOT_YAML), {"_file": "mod.yaml"}, 0, {"id": "a", "env": {name: "/a.json5"}}, {},
                 "nav", {})
-    assert "mod.yaml: nodes[0].env.%s: " % name in str(e.value) and "daemon" in str(e.value), str(e.value)
+    assert "mod.yaml: nodes[0].env.%s: %s" % (name, _refusal(name)) in str(e.value), str(e.value)
 
 
 def _package(tmp_path, block):

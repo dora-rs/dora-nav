@@ -105,7 +105,12 @@ EMITTED_NODE_KEYS = NODE_KEYS + (POOL_KEY,)
 # autostart.sh hands it to the daemon; a description or driver env naming either variable is refused.
 ZENOH_OVERLAY_FILE = "zenoh-overlay.json5"
 ZENOH_WAIT_BEFORE_DROP_US = 1000      # P4B's overlay keeps zenoh's 1 ms wait before a drop
-DAEMON_ZENOH_ENV = ("ZENOH_CONFIG", "DORA_ZENOH_CONFIG_OVERLAY")
+# Dora 1.1's spawner drops these from a node's env: with only a warning (binaries/daemon/src/spawn/spawner.rs): the
+# deployment's zenoh settings (DEPLOYMENT_ZENOH_ENV) reach a node only from the daemon's own environment; the
+# control-plane wiring (CONTROL_PLANE_ENV) the daemon sets for each node itself
+DORA_DEPLOYMENT_ENV = ("ZENOH_CONFIG", "DORA_ZENOH_CONFIG_OVERLAY", "DORA_ZENOH_OPEN_TIMEOUT_MS")
+DORA_CONTROL_ENV = ("DORA_NODE_CONFIG", "DORA_RUNTIME_CONFIG", "DORA_ZENOH_LISTEN", "DORA_ZENOH_LISTEN_EXTRA",
+                    "DORA_ZENOH_CONNECT", "DORA_ZENOH_MULTICAST", "DORA_RUN_PARENT_PID")
 
 
 def unknown_node_key(key):
@@ -117,10 +122,30 @@ def unknown_node_key(key):
 
 def check_env_name(name, where):
     """A description's or a driver's node env variable that Dora would drop: ProfileError."""
-    if name in DAEMON_ZENOH_ENV:
+    if name in DORA_DEPLOYMENT_ENV:
+        hint = ("; the robot profile's dora.zenoh_real_time_queue gives the daemon the zenoh overlay "
+                "(docs/ROBOT_PROFILE.md \"dora\")" if name in DORA_DEPLOYMENT_ENV[:2] else "")
         raise ProfileError("%s: Dora takes %s only from the daemon's environment (its spawner drops it from a node's "
-                           "env); the robot profile's dora.zenoh_real_time_queue gives the daemon the zenoh overlay "
-                           "(docs/ROBOT_PROFILE.md \"dora\")" % (where, name))
+                           "env)%s" % (where, name, hint))
+    if name in DORA_CONTROL_ENV:
+        raise ProfileError("%s: Dora sets %s for each node itself (its spawner drops it from a node's env)"
+                           % (where, name))
+
+
+def overlay_banner(nav):
+    """The dataflow banner's lines on the zenoh overlay (only for a profile with dora.zenoh_real_time_queue): Dora
+    passes it to the nodes only from the daemon's environment, so a dataflow started by hand needs its daemon started
+    with it."""
+    return [
+        "# Dora's zenoh overlay (gen/%s, the robot profile's dora.zenoh_real_time_queue) reaches the nodes"
+        % ZENOH_OVERLAY_FILE,
+        "# only through the Dora daemon's environment." + (" autostart.sh starts the daemon with it and refuses one "
+                                                           "without it." if nav else ""),
+        "# By hand, stop any other daemon (dora stop, dora destroy), then, from this directory, before dora start:",
+        "#   DORA_ZENOH_CONFIG_OVERLAY=$PWD/gen/%s dora up" % ZENOH_OVERLAY_FILE,
+        "#   python3 <Dora Nav>/apps/common/daemon_overlay.py $PWD/gen/%s   (exit 0: the daemon has it)"
+        % ZENOH_OVERLAY_FILE,
+    ]
 
 
 def zenoh_overlay(robot):

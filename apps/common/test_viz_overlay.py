@@ -437,6 +437,23 @@ def test_a_render_with_a_zenoh_overlay_hands_it_to_the_daemon(app, tmp_path):
             "daemon_overlay.py's check of the running daemon\n" % d) in r.stdout, r.stdout
 
 
+def test_the_real_start_hands_the_overlay_to_the_daemon_before_dora_up():
+    """The real branch needs a real Dora daemon, which no test starts, so this pins its order: the overlay is exported
+    before `dora up` (a daemon it starts inherits it), then daemon_overlay.py checks the running daemon, and a failed
+    check ends autostart.sh (exit 1) before any dora start, saying how to replace the daemon."""
+    text = (HERE / "autostart.sh").read_text()
+    real = text[text.index('if [ "${DORA_DRYRUN:-}" != 1 ]; then\n  for u in ${CONFLICTING_USER_UNITS'):]
+    real = [line.strip() for line in real[:real.index("\nelse\n")].splitlines()]
+    at = {k: [i for i, line in enumerate(real) if line.startswith(k)] for k in
+          ('[ -n "$OVERLAY" ] && export DORA_ZENOH_CONFIG_OVERLAY=$OVERLAY', "dora up ",
+           'if [ -n "$OVERLAY" ] && ! why=$(python3 "$SCRIPTS/daemon_overlay.py" "$OVERLAY" 2>&1); then')}
+    assert all(len(v) == 1 for v in at.values()), at
+    export, up, check = (v[0] for v in at.values())
+    assert export < up < check, at
+    refusal = real[check + 1:real.index("fi", check)]
+    assert refusal[-1] == "exit 1" and "dora stop" in " ".join(refusal) and "dora destroy" in " ".join(refusal), refusal
+
+
 def test_without_a_zenoh_overlay_the_daemon_is_not_checked(app):
     d, _, _ = app
     r, _ = run_autostart(d)
