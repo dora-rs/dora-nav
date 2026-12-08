@@ -18,31 +18,48 @@ RppController::RppController(ControllerParams p) : p_(std::move(p)) {
 
 void RppController::end(const std::string& state, const std::string& reason) {
   state_ = state;
-  events_.push_back({id_, state, reason});
+  nlohmann::json result;
+  if(state=="SUCCEEDED") {
+    result={{"goal",{{"frame","map"},{"x",gx_},{"y",gy_},{"yaw",gyaw_?nlohmann::json(*gyaw_):nlohmann::json()}}},
+            {"final_pose",{{"frame","map"},{"x",last_pose_.x},{"y",last_pose_.y},{"yaw",last_pose_.yaw}}},
+            {"tolerance",{{"position_m",p_.xy_goal_tolerance},{"yaw_rad",p_.yaw_goal_tolerance}}},
+            {"basis","dora-nav/rpp-controller"}};
+  }
+  events_.push_back({id_, state, reason, execution_,result});
   path_.clear();
 }
 
-void RppController::setGoal(double, const std::string& id, double x, double y, std::optional<double> yaw) {
+RppController::Output RppController::rejectPose(double t,const std::string& reason) {
+  if(active())end("ABORTED",reason);
+  Output out;out.execution=execution_;out.why=reason;out.events.swap(events_);
+  replan_out_.reset();noteCommand(t,0);return out;
+}
+
+bool RppController::setGoal(double, const std::string& id, double x, double y, std::optional<double> yaw, const nlohmann::json& execution) {
+  if (!execution_goals_.admit(id,x,y,yaw,execution)) return false;
   if (state_ == "ACTIVE" && id != id_) end("CANCELED", "preempted");
+  execution_=execution;
   id_ = id; gx_ = x; gy_ = y; gyaw_ = yaw;
   state_ = "ACTIVE";
-  events_.push_back({id_, "ACTIVE", ""});
+  events_.push_back({id_, "ACTIVE", "", execution_});
   path_.clear(); nearest_ = 0; xy_latched_ = false; anchor_.reset();
   dirs_.clear(); segs_.clear(); seg_ = 0;
   cusp_latched_ = false; replan_.reset(); replan_out_.reset(); replan_poses_.clear(); fh_replans_ = 0;
   if (pending_path_ && pending_path_->id == id) {  // its path came first
     const PendingPath p = *pending_path_;
     pending_path_.reset();
-    setPath(p.t, p.id, p.poses, p.error, p.reason, p.dirs);
+    setPath(p.t, p.id, p.poses, p.error, p.reason, p.dirs, -1, p.execution);
   }
+  return true;
 }
 
 void RppController::setPath(double t, const std::string& goal_id, const std::vector<std::array<double, 2>>& poses,
-                            bool error, const std::string& reason, const std::vector<int>& dirs, int replan_seq) {
+                            bool error, const std::string& reason, const std::vector<int>& dirs, int replan_seq, const nlohmann::json& execution) {
   if (goal_id != id_) {  // not the current goal: keep it in case its goal is still on the way
-    if (replan_seq < 0) pending_path_ = PendingPath{goal_id, poses, error, reason, t, dirs};
+    if (replan_seq < 0) pending_path_ = PendingPath{goal_id, poses, error, reason, t, dirs, execution};
     return;
   }
+  if (execution!=execution_) return;
   if (state_ != "ACTIVE") return;
   // an answer to a replan request: the one awaited, or a late one (its request was given up) that is ignored
   const bool answer = replan_seq >= 0 && replan_ && replan_->seq == replan_seq;
@@ -166,7 +183,7 @@ const char* RppController::trackSegments(double t, const nav_costmap::Pose2D& po
       // stopped at a cusp within the goal tolerance (xy to the path's end, the goal's heading): the goal is reached,
       // even though the path would go on (a multi-point turn can pass through the goal pose)
       const auto& g = path_.back();
-      if (std::hypot(g[0] - pose.x, g[1] - pose.y) <= p_.xy_goal_tolerance &&
+      if (std::hypot(g[0] - pose.x, g[1] - pose.y) <= p_.xy_goal_tolerance && requestedGoalReached(pose) &&
           (!gyaw_ || std::fabs(wrap(*gyaw_ - pose.yaw)) <= p_.yaw_goal_tolerance))
         return "at_goal";
       if (wantReplan(pose)) { requestReplan(t, "cusp"); return "replan_wait"; }
@@ -174,6 +191,13 @@ const char* RppController::trackSegments(double t, const nav_costmap::Pose2D& po
     // stopped long enough at the cusp: the next segment, or past it at once if the robot already is at its end
     ++seg_; nearest_ = segs_[seg_].begin; cusp_latched_ = false;
   }
+}
+
+// The planner's path ends on its grid (or at a snapped goal), so its end can be centimetres from the requested goal.
+// Legacy goals succeed at the path end (Nav2 end_pose_); an SDK goal's reported final pose must also be within the
+// tolerance of the requested goal, because that is what the SDK verifies (P4B shakedown 3).
+bool RppController::requestedGoalReached(const nav_costmap::Pose2D& pose) const {
+  return execution_.empty() || std::hypot(gx_ - pose.x, gy_ - pose.y) <= p_.xy_goal_tolerance;
 }
 
 double RppController::lookahead(double v_meas) const {
@@ -198,8 +222,20 @@ void RppController::noteCommand(double t, double v) {
   else if (!zero_since_) zero_since_ = t;
 }
 
-void RppController::cancel(double, const std::string& reason) {
+void RppController::cancel(double, const std::string& reason, const std::string& goal_id, const nlohmann::json& execution) {
+  if (!execution.empty()) execution_goals_.retire(goal_id,execution);
+  if (!execution_.empty()) { if (!dora_nav::execution::scoped_cancel(id_,execution_,goal_id,execution)) return; }
+  else if (!execution.empty()) return;
+  if (!goal_id.empty() && !sameGoal(id_, goal_id)) return;  // a cancel of an earlier goal: not this one
   if (state_ == "ACTIVE") end("CANCELED", reason);
+}
+
+bool sameGoal(const std::string& id, const std::string& goal_id) {
+  if (id.empty() || goal_id.empty()) return false;
+  if (id == goal_id) return true;
+  const size_t n = goal_id.size();
+  if (id.size() <= n + 2 || id.compare(0, n, goal_id) != 0 || id.compare(n, 2, "-r") != 0) return false;
+  return std::all_of(id.begin() + static_cast<long>(n) + 2, id.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
 }
 
 void RppController::onScan(double t, const nav_costmap::LaserScan& scan) {
@@ -318,6 +354,7 @@ bool RppController::collisionAhead(double v, double w) const {
 
 RppController::Output RppController::update(double t, const nav_costmap::Pose2D& pose, double v_meas, std::optional<double> pose_t) {
   Output o;
+  o.execution=execution_;
   auto finish = [&](const char* why) {
     o.v = 0; o.w = 0; o.why = why; o.events.insert(o.events.end(), events_.begin(), events_.end()); events_.clear();
     noteCommand(t, 0.0); o.replan = replan_out_; replan_out_.reset(); return o;
@@ -358,7 +395,9 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
   // stateful goal checker (Nav2 SimpleGoalChecker); Ackermann: armed near the end of the last segment only
   const bool armed = !p_.allow_reversing || goalCheckArmed(v_meas);
   const double tx = path_.empty() ? gx_ : path_.back()[0], ty = path_.empty() ? gy_ : path_.back()[1];  // Nav2 end_pose_
-  if (armed && !xy_latched_ && std::hypot(tx - pose.x, ty - pose.y) <= p_.xy_goal_tolerance) xy_latched_ = true;
+  if (armed && !xy_latched_ && std::hypot(tx - pose.x, ty - pose.y) <= p_.xy_goal_tolerance && requestedGoalReached(pose))
+    xy_latched_ = true;
+  else if (xy_latched_ && !requestedGoalReached(pose)) xy_latched_ = false;  // an SDK goal never reports a pose outside
   if (xy_latched_) {
     if (!gyaw_) { end("SUCCEEDED", ""); return finish("succeeded"); }
     const double e = wrap(*gyaw_ - pose.yaw);

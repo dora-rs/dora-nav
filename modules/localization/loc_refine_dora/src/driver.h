@@ -15,6 +15,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <dora_nav/reset_ref.hpp>
 
 #include <Eigen/Geometry>
 
@@ -25,7 +26,10 @@
 
 namespace loc_refine_dora {
 
-struct Publish { double t, x, y, yaw; };   // initial pose to send (base_footprint in the map)
+// The basis generation of a source-mode odometry message; nullopt when it has no parsable basis (legacy odom).
+std::optional<uint64_t> odomGeneration(const std::string& odom_json);
+
+struct Publish { double t, x, y, yaw; std::optional<dora_nav::source::ResetRef> base_reset_ref; };   // initial pose to send (base_footprint in the map)
 
 class LocRefineDriver {
  public:
@@ -34,12 +38,14 @@ class LocRefineDriver {
   LocRefineDriver(DriverConfig cfg, SolveFn solve, bool async);
   void setSolveFn(SolveFn solve) { solve_ = std::move(solve); }
 
-  void onOdom(double t, const Eigen::Isometry3d& odom_base);
+  // generation: the odometry source's basis generation (source mode); a change is a Super-LIO restart, like a gap
+  void onOdom(double t, const Eigen::Isometry3d& odom_base, std::optional<uint64_t> generation = std::nullopt);
   void onCloudBody(double t, const std::vector<Eigen::Vector3f>& pts_in_base);   // dropped without odom at t
   void onTrust(double t, bool ok);
   void onMapPose(double t, double x, double y, double yaw);
   // t is ignored when odometry has been seen: the FSM runs on the data clock, whatever clock stamped the message
   void onManualInitialPose(double t);
+  void onExecutionReset(std::optional<dora_nav::source::ResetRef> ref);
   std::optional<Publish> tick(double t);   // the last publish of this tick, if any
 
   superlio_loc_refine::RelocState state() const { return fsm_.state(); }
@@ -71,6 +77,7 @@ class LocRefineDriver {
   std::optional<std::pair<double, std::array<double, 3>>> map_pose_;
   std::future<superlio_loc_refine::RelocResult> future_;
   std::optional<superlio_loc_refine::RelocResult> sync_result_;
+  std::optional<dora_nav::source::ResetRef> reset_ref_,solve_reset_ref_;
   bool solving_ = false;
   uint64_t solve_tag_ = 0;
   Eigen::Isometry3d scan_odom_ = Eigen::Isometry3d::Identity();
@@ -79,6 +86,7 @@ class LocRefineDriver {
   std::array<double, 3> raw_{0, 0, 0};
   std::vector<std::string> results_;
   size_t dropped_clouds_ = 0, restarts_ = 0;
+  std::optional<uint64_t> generation_;   // last odometry source generation seen (source mode)
   std::optional<double> last_t_;   // newest odometry stamp (the data clock)
   bool discard_result_ = false;    // a solve started before a restart: drop its result
 };

@@ -108,7 +108,7 @@ def _unsafe(node, name, v, rule, why):
           "%s -- safety rule %d (%s): %s" % (_src(v), rule, DOC, why))
 
 
-def check_safety(nodes, roles, chassis_id, ports):
+def check_safety(nodes, roles, chassis_id, ports, *, execution=None):
     """Rule numbers are those of docs/NAV_MODULES.md: 1 cmd_vel path (tracker -> cmd_gate -> chassis),
     2 arm / estop / release only from the spine. The protected sources are found by ROLE: the arm / estop / release
     outputs of the spine.navcmd node and the cmd_vel output of the spine.gate node."""
@@ -135,8 +135,29 @@ def check_safety(nodes, roles, chassis_id, ports):
         role = str(roles.get(n["id"]))
         for name, v in (n.get("inputs") or {}).items():
             s = _src(v)
+            if name == "execution_control" or s == "%s/execution_control" % nav:
+                if role != "spine.gate" or name != "execution_control" or s != "%s/execution_control" % nav:
+                    _unsafe(n, name, v, 2, "execution_control must go only from navcmd to the gate")
+            if name == "execution_reply" or s == "%s/execution_reply" % gate:
+                if role != "spine.navcmd" or name != "execution_reply" or s != "%s/execution_reply" % gate:
+                    _unsafe(n, name, v, 2, "execution_reply must go only from the gate to navcmd")
             rule = 1 if protected.get(s) == "cmd_vel" else 2
+            source_edge=False
+            if execution is not None:
+                expected=execution['manifest']['nodes']
+                backend=execution['bindings']['backend']
+                if name=='source_control':
+                    if n['id'] not in expected or n['id']==backend or s!=backend+'/source_control':_unsafe(n,name,v,2,'source control only from bound navcmd')
+                    source_edge=True
+                if s.endswith('/source_reply'):
+                    owner=s.split('/')[0]
+                    if owner not in expected or n['id']!=backend or name!=expected[owner]['reply_port']:_unsafe(n,name,v,2,'source reply only to declared navcmd input')
+                    source_edge=True
+                if n['id']==chassis_id and name=='feedback_imu':
+                    if s!=execution['bindings']['imu']+'/imu_execution':_unsafe(n,name,v,1,'feedback IMU must be the declared measured producer')
+                    source_edge=True
             if n["id"] == chassis_id:
+                if source_edge:continue
                 if name in allowed and s != allowed[name]:
                     _unsafe(n, name, v, 1 if name == "cmd_vel" else 2,
                             "the chassis %s comes only from %s" % (name, allowed[name]))
@@ -158,3 +179,78 @@ def check_safety(nodes, roles, chassis_id, ports):
         if tracker is None or _src(v) != tracker.source:
             _unsafe(g, "cmd_vel", v, 1, "cmd_gate takes cmd_vel only from the producer of tracker.cmd_vel (%s)"
                     % (tracker.source if tracker else "none in this pipeline"))
+
+
+def wire_execution_ports(nodes, roles, chassis_id, ports, *, execution=None):
+    """Opt-in SDK control overlay, checked before and after adding both edges.
+
+    Existing robot graphs remain byte-for-byte unchanged until the integration
+    package explicitly selects this overlay. No alternate path to the chassis
+    or arbitrary producer of execution control is admitted.
+    """
+    import copy
+    if execution is not None:
+        return _wire_v2(nodes,roles,chassis_id,ports,execution)
+    check_safety(nodes,roles,chassis_id,ports)
+    nav=[n for n in nodes if roles.get(n['id'])=='spine.navcmd']
+    gate=[n for n in nodes if roles.get(n['id'])=='spine.gate']
+    if len(nav)!=1 or len(gate)!=1:raise ProfileError('SDK execution requires exactly one navcmd and one gate')
+    out=copy.deepcopy(nodes);registered=dict(ports)
+    nav_id,gate_id=nav[0]['id'],gate[0]['id']
+    for node in out:
+        if node['id']==nav_id:
+            node.setdefault('inputs',{})['execution_reply']=gate_id+'/execution_reply'
+            outputs=node.setdefault('outputs',[])
+            if 'execution_control' not in outputs:outputs.append('execution_control')
+        elif node['id']==gate_id:
+            node.setdefault('inputs',{})['execution_control']=nav_id+'/execution_control'
+            outputs=node.setdefault('outputs',[])
+            if 'execution_reply' not in outputs:outputs.append('execution_reply')
+    registered['navcmd.execution_control']=Port(nav_id+'/execution_control','nav.execution_control/v1','navcmd')
+    registered['gate.execution_reply']=Port(gate_id+'/execution_reply','nav.execution_reply/v1','cmd_gate')
+    check_safety(out,roles,chassis_id,registered)
+    return out,registered
+
+
+def _wire_v2(nodes,roles,chassis_id,ports,execution):
+    import copy
+    if execution.get('protocol')!='nav-exec/2':raise ProfileError('explicit /2 overlay required')
+    check_safety(nodes,roles,chassis_id,ports)
+    out,registered=wire_execution_ports(nodes,roles,chassis_id,ports)
+    by={n['id']:n for n in out};b=execution['bindings'];manifest=execution['manifest']
+    if not set(manifest['nodes'])<=by.keys() or b['driver']!=chassis_id:raise ProfileError('overlay/source graph mismatch')
+    nav=by[b['backend']];gate=by[b['gate']];chassis=by[chassis_id]
+    for name,decl in manifest['nodes'].items():
+        node=by[name];node['restart_policy']='never'
+        node.pop('restart_delay',None);node.pop('max_restart_delay',None)
+        node.setdefault('env',{}).update(NAV_SOURCE_CONFIG='gen/source.'+name+'.json',NAV_SOURCE_BINDING='gen/binding.'+name+'.json')
+        node.setdefault('inputs',{})['tick']='dora/timer/millis/'+str(execution['tick_ns']//1000000)
+        if name==b['backend']:continue
+        node['inputs']['source_control']=b['backend']+'/source_control'
+        if 'source_reply' not in node['outputs']:node['outputs'].append('source_reply')
+        nav['inputs'][decl['reply_port']]=name+'/source_reply'
+    nav.setdefault('env',{})['NAV_EXECUTION_CONFIG']='gen/nav_execution.json'
+    if 'source_control' not in nav['outputs']:nav['outputs'].append('source_control')
+    chassis['inputs']['feedback_imu']=b['imu']+'/imu_execution'
+    for name,output in [(b['imu'],'imu_execution'),(b['lidar'],'pointcloud_execution'),('super_lio','cloud_body_execution')]:
+        if output not in by[name]['outputs']:by[name]['outputs'].append(output)
+    for node in ('super_lio','hdl'):
+        by[node]['inputs'].pop('pointcloud',None)
+        by[node]['inputs']['pointcloud_execution']=b['lidar']+'/pointcloud_execution'
+        by[node]['inputs']['imu']=b['imu']+'/imu'
+    by['loc_trust']['inputs'].pop('cloud',None)
+    by['loc_trust']['inputs']['cloud_execution']='super_lio/cloud_body_execution'
+    for node in ('hdl','loc_trust','loc_refine','pose_fuser',b['tracker']):
+        by[node]['inputs'].pop('manual_initialpose',None)
+        by[node]['inputs']['initialpose']=b['backend']+'/initialpose'
+    nav['inputs']['localization_reset_request']='loc_refine/initialpose'
+    gate['inputs'].pop('arm',None)  # Positive /2 prepare only through execution_control.
+    registered.update({'navcmd.execution_control':Port(b['backend']+'/execution_control','nav.execution_control/v2','execution'),
+        'gate.execution_reply':Port(b['gate']+'/execution_reply','nav.execution_reply/v2','execution'),
+        'gate.state':Port(b['gate']+'/state','gate.execution_state/v2','execution'),
+        'chassis.state':Port(chassis_id+'/state','chassis.execution_state/v2','execution'),
+        'gate.cmd_vel':Port(b['gate']+'/cmd_vel','chassis.execution_command/v2','execution'),
+        'navcmd.arm':Port(b['backend']+'/arm','chassis.execution_arm/v2','execution'),
+        'sensor.imu.execution':Port(b['imu']+'/imu_execution','sensor.execution_imu/v1','execution')})
+    check_safety(out,roles,chassis_id,registered,execution=execution)
+    return out,registered

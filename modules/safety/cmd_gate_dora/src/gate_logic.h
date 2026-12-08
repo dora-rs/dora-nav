@@ -34,7 +34,7 @@ class GateLogic {
   void on_cmd(double t, double vx, double vy, double wz);
   void on_status(double t, int code);
   void on_estop(bool on);
-  std::pair<Twist, std::string> output(double t) const;
+  std::pair<Twist, std::string> output(double t, bool apply_velocity_caps = true) const;
   bool take_loc_lost_edge(double t);
   // True exactly when the caller should send the goal cancel now (see gate.py for the episode rules R5 / R12).
   bool take_cancel_request(double t, bool service_ready);

@@ -67,4 +67,32 @@ std::string mapBaseToJson(double t, uint32_t seq, const Eigen::Isometry3d& T, co
   return j.dump();
 }
 
+dora_nav::source::Basis parseSourcePose(const dora_nav::source::Json& value,const std::string& frame) {
+  using namespace dora_nav::source;
+  auto basis=parse_basis(value.at("basis"));
+  if(value.at("header").at("frame_id")!=frame||value.at("frame")!=frame||!finite_pose(value)||
+     !value.at("header").at("timestamp").is_number()||!std::isfinite(value.at("header").at("timestamp").get<double>()))throw std::invalid_argument("pose frame/geometry");
+  if(value.at("source_id")!=basis.source_id||boolean(value.at("valid"))!=basis.valid||boolean(value.at("simulated"))!=basis.simulated||
+      value.at("source_timestamp")!=(basis.source_timestamp?encode_time(*basis.source_timestamp):Json(nullptr)))throw std::invalid_argument("pose basis mirrors");
+  const auto& position=value.at("pose").at("position");const auto& q=value.at("pose").at("orientation");
+  const double x=position.at("x"),y=position.at("y"),qx=q.at("x"),qy=q.at("y"),qz=q.at("z"),qw=q.at("w");
+  const double yaw=std::atan2(2*(qw*qz+qx*qy),1-2*(qy*qy+qz*qz));
+  for(const auto& item:std::vector<std::pair<std::string,double>>{{"x",x},{"y",y},{"yaw",yaw}}) {
+    if(value.contains(item.first)&&(!value.at(item.first).is_number()||!std::isfinite(value.at(item.first).get<double>())||std::abs(value.at(item.first).get<double>()-item.second)>1e-9))throw std::invalid_argument("flat/nested pose disagreement");
+  }
+  return basis;
+}
+dora_nav::source::Json mapBaseWithBasis(double t,uint32_t seq,const Eigen::Isometry3d& T,const Eigen::Vector3d& lin,
+    const Eigen::Vector3d& ang,dora_nav::source::Basis basis) {
+  auto value=nlohmann::json::parse(mapBaseToJson(t,seq,T,lin,ang));
+  value["frame"]="map";value["x"]=T.translation().x();value["y"]=T.translation().y();value["yaw"]=std::atan2(T(1,0),T(0,0));
+  if(!dora_nav::source::finite_pose(value)||!lin.allFinite()||!ang.allFinite()||!std::isfinite(t)){basis.valid=false;basis.reason="invalid_fused_pose";}
+  dora_nav::source::attach_basis(value,basis);return value;
+}
+dora_nav::source::Json mapOdomWithBasis(double t,uint32_t seq,const Eigen::Isometry3d& T,dora_nav::source::Basis basis) {
+  auto value=nlohmann::json::parse(mapOdomToJson(t,seq,T));value["frame"]="map";
+  if(!dora_nav::source::finite_pose(value)||!std::isfinite(t)){basis.valid=false;basis.reason="invalid_transform";}
+  dora_nav::source::attach_basis(value,basis);return value;
+}
+
 }  // namespace pose_fuser

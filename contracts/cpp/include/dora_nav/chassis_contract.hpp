@@ -22,10 +22,12 @@
 
 #include <nlohmann/json.hpp>
 
-// The chassis_contract version this header was written for (contracts/versions.yaml; checked by
-// tools/conformance/tests/test_package_template.py). A driver declares the major (chassis_contract_version: 1).
+// The chassis_contract version this header is current with (contracts/versions.yaml; checked by
+// tools/conformance/tests/test_new_kit_package.py). Its helpers cover 1.1 (cmd_vel, arm, estop, state with the optional
+// rc); 1.2 and 1.3 only added optional items it has no helpers for (measured feedback, source time, local readiness;
+// the execution /2 ports). A driver declares the major (chassis_contract_version: 1).
 #define DORA_NAV_CHASSIS_CONTRACT_MAJOR 1
-#define DORA_NAV_CHASSIS_CONTRACT_MINOR 1
+#define DORA_NAV_CHASSIS_CONTRACT_MINOR 3
 
 namespace dora_nav {
 namespace chassis {

@@ -146,7 +146,7 @@ types:
     clock: none
     frame: null
     doc: modules/interface/nav_command/nav_command.py
-    summary: "Goal progress reported by pure_pursuit."
+    summary: "Goal progress reported by pure_pursuit; optional execution context and goal-bound arrival result (nav_api 1.3)."
   - name: path/v1
     encoding: json
     clock: none
@@ -228,3 +228,78 @@ types:
     frame: null
     doc: modules/planner/global_planner/hybrid_astar_dora/src/hybrid_core.h
     summary: "A summary of each new plan, not of re-sends (Hybrid-A* plan_info, an Ackermann robot's path_source.plan_info): {timestamp, goal_id, ok, poses, cusps, length_m, reason?, replan_seq?}; timestamp is wall time (system_clock), added by hybrid_astar_dora_node."
+
+  - name: nav.execution_control/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: docs/NAV_API.md
+    summary: "Trusted navcmd-to-gate control RPC with opaque id, operation and parameters; boot-bound nanosecond deadlines. Cannot be issued by tracker."
+  - name: nav.execution_reply/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: docs/NAV_API.md
+    summary: "Gate acknowledgement and current execution state; a fence is not physical stop evidence."
+
+  - name: cloud.execution/v1
+    encoding: binary
+    clock: none
+    frame: declared by envelope
+    doc: contracts/source_basis.md
+    summary: "DNAVSRC1 envelope, boot-bound SourceTime via nav-source/1 validator; no legacy stamp reader."
+    layout:
+      - {name: magic0, type: u32}
+      - {name: magic1, type: u32}
+      - {name: meta_len, type: u32}
+  - name: sensor.execution_imu/v1
+    encoding: json
+    clock: none
+    frame: declared by sample
+    doc: contracts/source_basis.md
+    summary: "Measured IMU rad/s with boot-bound SourceTime and explicit validity; no legacy stamp reader."
+  - name: source.binding/v1
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Opt-in execution protocol; boot-monotonic u64 nanoseconds, explicitly bound instances. Not a hardware approval."
+  - name: chassis.execution_state/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Opt-in execution protocol; boot-monotonic u64 nanoseconds, explicitly bound instances. Not a hardware approval."
+  - name: chassis.execution_command/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Opt-in execution protocol; boot-monotonic u64 nanoseconds, explicitly bound instances. Not a hardware approval."
+  - name: chassis.execution_arm/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Opt-in execution protocol; boot-monotonic u64 nanoseconds, explicitly bound instances. Not a hardware approval."
+
+  - name: nav.execution_control/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Explicit instance-bound execution v2 control/status; not interchangeable with legacy v1."
+
+  - name: nav.execution_reply/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Explicit instance-bound execution v2 control/status; not interchangeable with legacy v1."
+
+  - name: gate.execution_state/v2
+    encoding: json
+    clock: none
+    frame: null
+    doc: contracts/execution_v2.md
+    summary: "Explicit instance-bound execution v2 control/status; not interchangeable with legacy v1."

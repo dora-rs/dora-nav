@@ -32,7 +32,7 @@
   "max_iterations": 200000,
   "max_on_approach_iterations": 1000,
   "max_planning_time_s": 2.0,
-  "minimum_turning_radius": 2.0379426653361965,
+  "minimum_turning_radius": 2.038023681252799,
   "non_straight_penalty": 1.2,
   "obstacle": {
     "obstacle_max_range": 3.5,

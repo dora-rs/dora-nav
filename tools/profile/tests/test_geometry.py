@@ -1,5 +1,6 @@
 import math
 import random
+import pytest
 
 from profile_lib.geometry import compose, inverse, quat, rot, rpy_from_rot
 
@@ -102,3 +103,12 @@ def test_quat_with_pitch_and_roll_literal():
     q = quat((0.3, -0.4, 0.5))
     for a, b in zip(q, (0.19050591, -0.15409708, 0.26851547, 0.93159059)):
         assert abs(a - b) < 1e-7
+
+
+def test_ackermann_inner_angle_is_the_drivers_centre_to_inner_formula():
+    # Hunter SE: L 0.55, T 0.52. 0.2636 (inner_to_center(0.30) rounded up) is over the 0.30 cap.
+    from profile_lib.geometry import ackermann_inner_angle
+    assert ackermann_inner_angle(0.2636, 0.55, 0.52) == pytest.approx(0.3000091802728695, abs=1e-15)
+    assert ackermann_inner_angle(0.26359, 0.55, 0.52) == pytest.approx(0.29999631586680436, abs=1e-15)
+    assert ackermann_inner_angle(-0.1, 0.55, 0.52) == -ackermann_inner_angle(0.1, 0.55, 0.52)
+    assert ackermann_inner_angle(0.0, 0.55, 0.52) == 0.0

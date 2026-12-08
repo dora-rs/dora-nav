@@ -5,8 +5,9 @@
 //            tools/profile, apps/<robot>/gen/goal_resume.json)
 //   inputs : goal {"id"?,"source"?:"user"|"bridge","x","y","yaw"?}, goal_status {"id","state",...} (controller),
 //            trust {"status":0|2,...} (loc_trust_dora), refine_state {"state",...} (loc_refine_dora; first word),
-//            gate_cancel {"timestamp","reason"} (cmd_gate cancel; Plan 7 M5b: a reason other than loc_lost -- disarm,
-//            estop, chassis:<r> -- forgets the goal, so re-arming does not resume it), tick (dora/timer/millis/100)
+//            gate_cancel {"timestamp","reason","goal_id"?} (cmd_gate cancel; Plan 7 M5b: a reason other than loc_lost --
+//            disarm, estop, chassis:<r>, user -- forgets the goal, so re-arming does not resume it; a user cancel
+//            naming another goal does not), tick (dora/timer/millis/100)
 //   output : goal {"id","source","x","y","yaw"?} -- forwarded goals and resends (source "resume", id "<id>-r<n>")
 #include <chrono>
 #include <cstring>
@@ -33,6 +34,8 @@ void send(void* ctx, const char* id, const std::string& s) {
 }
 std::string goalJson(const Goal& g) {
   json j = {{"id", g.id}, {"source", g.source}, {"x", g.x}, {"y", g.y}};
+  if (!g.frame.empty()) j["frame"]=g.frame;
+  if (!g.execution.empty()) j["execution"]=g.execution;
   if (g.has_yaw) j["yaw"] = g.yaw;
   return j.dump();
 }
@@ -84,6 +87,7 @@ int main(int argc, char** argv) {
           if (g.has_yaw) g.yaw = m["yaw"].get<double>();
           if (m.contains("id") && m["id"].is_string()) g.id = m["id"].get<std::string>();
           if (m.contains("source") && m["source"].is_string()) g.source = m["source"].get<std::string>();
+          g.frame=m.value("frame",std::string());g.execution=m.value("execution",json());
           const Goal fwd = core.on_goal_msg(t, g);
           send(ctx, "goal", goalJson(fwd));
           std::cout << "[goal_resume_dora] goal " << fwd.id << " from " << fwd.source << std::endl;
@@ -92,7 +96,8 @@ int main(int argc, char** argv) {
         } else if (id == "trust") {
           core.on_trust(t, m.at("status").get<int>());
         } else if (id == "gate_cancel") {
-          core.on_gate_cancel(t, m.value("reason", std::string()));
+          core.on_gate_cancel(t, m.value("reason", std::string()),
+                              m.contains("goal_id") && m["goal_id"].is_string() ? m["goal_id"].get<std::string>() : std::string());
         } else if (id == "refine_state") {
           std::istringstream ss(m.at("state").get<std::string>()); std::string w; ss >> w;
           core.on_refine_state(t, w);

@@ -1,9 +1,10 @@
 project(wit_imu_dora)
 # Hunter SE plan 1: WitMotion HWT9073-485 IMU over Modbus RTU (USB-RS485, termios). No ROS.
 find_package(nlohmann_json REQUIRED)
-add_library(wit_imu_lib STATIC src/modbus_rtu.cpp src/wit_hwt9073.cpp src/serial_port.cpp src/poller.cpp)
+add_library(wit_imu_lib STATIC src/modbus_rtu.cpp src/wit_hwt9073.cpp src/serial_port.cpp src/poller.cpp src/execution_source.cpp)
 set_target_properties(wit_imu_lib PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_include_directories(wit_imu_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(wit_imu_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../../contracts/cpp/include)
 target_link_libraries(wit_imu_lib PUBLIC nlohmann_json::nlohmann_json)
 
 add_executable(wit_imu_dora_node src/wit_imu_dora_node.cpp)

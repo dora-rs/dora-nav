@@ -244,3 +244,74 @@ def test_tracer_ctl_forwards_to_nav_ctl():
                         "--timeout", "0.3"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     assert p.returncode == 2 and p.stdout.startswith("NOT CONFIRMED"), (p.returncode, p.stdout, p.stderr)
     assert "nav_ctl.py" in p.stderr
+
+
+# --- review 2026-11-29 (Codex): goal ids ending in -r<n>; preemption results; a cancel's goal_id travels on -------------
+
+def test_cancel_a_user_goal_id_that_ends_in_r_digits():
+    # "dock-r2" is a valid user goal id: cancelling it by its own id works (it used to answer not_active)
+    outs, r = nc.handle(cmd(cmd="cancel", goal_id="dock-r2"), nc.APP, _cache(goal=("dock-r2", "ACTIVE")), 100.0)
+    assert r["ok"] and outs == [("cancel_request", {"reason": "user", "goal_id": "dock-r2"})]
+    for gid, active in (("dock", "dock-rover"), ("dock", "dock-r"), ("dock", "dock-r2x"), ("do", "dock-r2"),
+                        ("dock-r2", "dock")):
+        outs, r = nc.handle(cmd(cmd="cancel", goal_id=gid), nc.APP, _cache(goal=(active, "ACTIVE")), 100.0)
+        assert outs == [] and r["result"] == "not_active", (gid, active)
+
+
+def test_same_goal():
+    assert nc.same_goal("g1", "g1") and nc.same_goal("g1-r2", "g1") and nc.same_goal("dock-r2", "dock-r2")
+    assert nc.same_goal("dock-r2-r1", "dock-r2")
+    assert not any(nc.same_goal(a, g) for a, g in (("g1", "g1-r2"), ("g1-r", "g1"), ("g10", "g1"), ("g1-rx", "g1"),
+                                                   ("", "g1"), ("g1", "")))
+
+
+def test_status_keeps_the_recent_goals_newest_first():
+    # the controller ends A (preempted) and starts B in one go: a poll after both still finds A's end
+    c = _cache()
+    c.on_input("goal_status", {"id": "A", "state": "ACTIVE", "reason": ""}, 99.0)
+    c.on_input("goal_status", {"id": "A", "state": "CANCELED", "reason": "preempted"}, 99.5)
+    c.on_input("goal_status", {"id": "B", "state": "ACTIVE", "reason": ""}, 99.5)
+    s = c.snapshot(100.0)
+    assert s["goal"]["id"] == "B"
+    assert [(g["id"], g["state"], g["reason"]) for g in s["recent_goals"]] == [("B", "ACTIVE", ""),
+                                                                               ("A", "CANCELED", "preempted")]
+    assert s["recent_goals"][1]["age_s"] == 0.5
+    for i in range(20):
+        c.on_input("goal_status", {"id": "g%d" % i, "state": "SUCCEEDED", "reason": ""}, 99.9)
+    ids = [g["id"] for g in c.snapshot(100.0)["recent_goals"]]
+    assert len(ids) == nc.RECENT_GOALS and ids[0] == "g19" and "A" not in ids
+    assert nc.StatusCache().snapshot(1.0)["recent_goals"] == []
+
+
+def _client(name):
+    import importlib.util
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "tools", "nav_api", name + ".py")
+    spec = importlib.util.spec_from_file_location(name, p)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_wait_goal_finds_a_preempted_goal_and_follows_resends():
+    m = _client("nav_client")
+    c = _cache()
+    c.on_input("goal_status", {"id": "A", "state": "CANCELED", "reason": "preempted"}, 99.5)
+    c.on_input("goal_status", {"id": "B", "state": "ACTIVE", "reason": ""}, 99.5)
+
+    class Fake(m.NavClient):
+        def __init__(self, snap):
+            self.snap = snap
+
+        def status(self):
+            return self.snap
+    got = Fake(c.snapshot(100.0)).wait_goal("A", timeout=0.0, poll_s=0.0)
+    assert got and got["id"] == "A" and got["reason"] == "preempted"
+    assert Fake(c.snapshot(100.0)).wait_goal("B", timeout=0.0, poll_s=0.0) is None          # still ACTIVE
+    # lost localization: A cancelled (loc_lost), then resent as A-r1: the newest of A's family counts
+    c.on_input("goal_status", {"id": "A", "state": "CANCELED", "reason": "loc_lost"}, 99.8)
+    c.on_input("goal_status", {"id": "A-r1", "state": "ACTIVE", "reason": ""}, 99.9)
+    assert Fake(c.snapshot(100.0)).wait_goal("A", timeout=0.0, poll_s=0.0) is None
+    old = {"goal": {"id": "A", "state": "SUCCEEDED", "reason": ""}}                           # a status without recent_goals
+    assert Fake(old).wait_goal("A", timeout=0.0, poll_s=0.0)["state"] == "SUCCEEDED"
+    z = _client("nav_zenoh_client")
+    assert z.ZenohNavClient.wait_goal is not None and hasattr(z, "_newest_of")

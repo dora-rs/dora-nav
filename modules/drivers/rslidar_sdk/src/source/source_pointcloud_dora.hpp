@@ -31,6 +31,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 *********************************************************************************************************************/
 
 #pragma once
+#include "execution_outbox.hpp"
 
 #include "source/source.hpp"
 #include "point_cloud_format.hpp"
@@ -40,9 +41,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstring>
 #include <nlohmann/json.hpp>
 
-extern "C" {
-#include "node_api.h"
-}
+#include <dora_nav/dora_c_api.hpp>
 
 namespace robosense {
 namespace lidar {
@@ -61,6 +60,8 @@ public:
 
   virtual void init(const YAML::Node& config) override;
   virtual void sendPointCloud(const LidarPointCloudMsg& msg) override;
+  void sendCapturedPointCloud(const LidarPointCloudMsg&,const rslidar_dora::CaptureIdentity&,
+                             const rslidar_dora::ScanTimeRange&) override;
 #ifdef ENABLE_IMU_DATA_PARSE
   virtual void sendImuData(const std::shared_ptr<ImuData>& data) override;
 #endif
@@ -80,6 +81,7 @@ private:
   std::string pointcloud_output_;   // 点云输出名称
   std::string imu_output_;          // IMU输出名称
   std::string frame_id_;            // 坐标系ID
+  bool execution_mode_=false;
   rslidar_dora::PointCloudFormat point_cloud_format_ =
       rslidar_dora::PointCloudFormat::XYZI;
 };
@@ -89,6 +91,8 @@ inline DestinationPointCloudDora::DestinationPointCloudDora(void* dora_context)
 }
 
 inline void DestinationPointCloudDora::init(const YAML::Node& config) {
+  const char* source_path=std::getenv("NAV_SOURCE_CONFIG");
+  execution_mode_=source_path&&*source_path;
   // 固定输出topic名称，与Livox驱动保持一致
   pointcloud_output_ = "pointcloud";
   imu_output_ = "imu";
@@ -117,7 +121,8 @@ inline void DestinationPointCloudDora::sendPointCloud(const LidarPointCloudMsg& 
   // 序列化为二进制格式
   std::vector<char> buf = serializePointCloudToBinary(msg);
 
-  // 线程安全发送
+  if(execution_mode_) {rslidar_dora::execution_outbox().push(pointcloud_output_,std::move(buf));return;}
+  // Legacy path retained; execution context is owned exclusively by main.
   std::lock_guard<std::mutex> lock(send_mutex_);
   int result = dora_send_output(
       dora_context_,
@@ -130,6 +135,17 @@ inline void DestinationPointCloudDora::sendPointCloud(const LidarPointCloudMsg& 
   if (result != 0) {
     RS_ERROR << "Failed to send point cloud to Dora: " << pointcloud_output_ << RS_REND;
   }
+}
+
+inline void DestinationPointCloudDora::sendCapturedPointCloud(const LidarPointCloudMsg& msg,
+    const rslidar_dora::CaptureIdentity& capture,const rslidar_dora::ScanTimeRange& range) {
+  sendPointCloud(msg);
+  if(capture.config.source_id.empty()||!dora_context_)return;
+  const auto basis=rslidar_dora::makeCloudBasis(capture,range,capture.config);
+  const auto raw=serializePointCloudToBinary(msg);
+  auto packet=dora_nav::source::wrap_cloud(rslidar_dora::pointCloudFormatName(point_cloud_format_),
+      capture.config.frame,basis,{raw.data(),raw.size()});
+  rslidar_dora::execution_outbox().push("pointcloud_execution",std::move(packet));
 }
 
 #ifdef ENABLE_IMU_DATA_PARSE
@@ -146,6 +162,7 @@ inline void DestinationPointCloudDora::sendImuData(const std::shared_ptr<ImuData
   // 序列化为JSON
   nlohmann::json json_data = serializeImuToJson(*data);
   std::string json_string = json_data.dump();
+  if(execution_mode_) {rslidar_dora::execution_outbox().push(imu_output_,{json_string.begin(),json_string.end()});return;}
 
   // 线程安全发送
   std::lock_guard<std::mutex> lock(send_mutex_);

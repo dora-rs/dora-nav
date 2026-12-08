@@ -13,7 +13,13 @@
 
 #include <string>
 
+#include <deque>
+#include <memory>
+#include "execution_gate.h"
+#include "execution_v2.h"
+
 #include "gate_logic.h"
+#include "dora_nav/execution_contract.hpp"
 
 namespace cmd_gate_dora {
 
@@ -21,21 +27,46 @@ class GateNodeCore {
  public:
   explicit GateNodeCore(GateParams p = {}, double chassis_arm_grace_s = 0.5);
   void on_cmd(double t, double vx, double wz) { on_cmd(t, vx, 0.0, wz); }
-  void on_cmd(double t, double vx, double vy, double wz);   // vy capped by GateParams::max_vy (default 0: forced to 0)
+  void on_cmd(double t, double vx, double vy, double wz, const nlohmann::json& execution = {});   // vy capped by GateParams::max_vy (default 0: forced to 0)
   void on_status(double t, int code);
-  void on_estop(double t, bool on);
-  void on_arm(double t, bool arm);
+  void on_estop(double t, bool on,uint64_t now_ns=0);
+  void on_arm(double t, bool arm,uint64_t now_ns=0);
   void on_chassis(double t, bool armed, const std::string& reason);
-  void on_cancel_request(double t);
-  struct Tick { Twist cmd; std::string reason, cancel_reason; bool armed = false, estop = false, cancel = false; };
-  Tick tick(double t);
+  // A user's cancel (navigation interface): goal_id "" = whatever goal is active, else only that goal (or a resend
+  // of it): the consumers (controller, planners, goal_resume) check it. One per tick, in order; a disarm / e-stop
+  // cancels every goal and drops the queued ones; a loc_lost cancel in the same tick goes first.
+  void on_cancel_request(double t, const std::string& goal_id = "", const nlohmann::json& execution = {});
+  struct Tick { Twist cmd; std::string reason, cancel_reason, cancel_goal_id; bool armed = false, estop = false, cancel = false; nlohmann::json cancel_execution; };
+  Tick tick(double t, uint64_t now_ns = 0);
+  void observe_execution_clocks(uint64_t mono_before,uint64_t boottime,uint64_t mono_after);
+  void enable_execution(const nlohmann::json& config);
+  nlohmann::json on_execution(double t,uint64_t now,const nlohmann::json& request);
+  void on_execution_localization(const nlohmann::json& sample,uint64_t now);
+  void on_execution_feedback(const nlohmann::json& sample,uint64_t now);
+  nlohmann::json execution_state() const;
+  void enable_execution_v2(const nlohmann::json&,const std::string& own_instance);
+  bool execution_v2_enabled() const { return bool(execution_v2_); }
+  GateActions take_execution_actions();
+  void on_execution_raw(const std::string& port,const std::string& wire,double t,uint64_t now);
+  void stop_execution_v2(const std::string& reason,uint64_t now);
+
 
  private:
   void disarm(const std::string& why);
   GateLogic logic_;
+  std::unique_ptr<ExecutionGate> execution_;
+  std::unique_ptr<ExecutionGateV2> execution_v2_;
+  GateActions execution_actions_;
+  bool clocks_v2_seen_=false;
+  int64_t clocks_v2_low_=0,clocks_v2_high_=0;
+  nlohmann::json command_execution_;
+  uint64_t execution_now_=0;
   double chassis_arm_grace_s_, armed_since_ = 0;
   bool armed_ = false, estop_ = false;
   std::string pending_cancel_;  // reason of a disarm not yet announced; empty: none
+  struct UserCancel { std::string goal_id; nlohmann::json execution; };
+  std::deque<UserCancel> user_cancels_;  // user cancel requests not yet sent: their goal_id ("" = any)
+  static constexpr size_t max_user_cancels = 8;
   std::string repeat_reason_;   // the announced disarm's reason, repeated once at repeat_at_ while still disarmed
   double repeat_at_ = 0;
   static constexpr double cancel_repeat_s = 0.2;

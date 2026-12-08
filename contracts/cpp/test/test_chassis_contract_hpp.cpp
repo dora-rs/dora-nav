@@ -24,7 +24,7 @@ static bool estop(const char* s, bool* ok = nullptr) { return parseEstop(s, std:
 static bool near(double a, double b) { return std::fabs(a - b) < 1e-9; }
 
 int main() {
-  CHECK(kContractMajor == 1 && kContractMinor == 1);
+  CHECK(kContractMajor == 1 && kContractMinor == 3);   // contracts/versions.yaml chassis_contract
 
   auto c = cmd(R"({"linear":{"x":0.2,"y":0,"z":0},"angular":{"x":0,"y":0,"z":-0.5}})");
   CHECK(c && near(c->v, 0.2) && near(c->w, -0.5));

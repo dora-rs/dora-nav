@@ -131,6 +131,15 @@ std::string odomToJson(double stamp, uint32_t seq, const Eigen::Vector3d& p, con
   return j.dump();
 }
 
+dora_nav::source::Json odomWithBasis(double stamp,uint32_t seq,const Eigen::Vector3d& p,const Eigen::Quaterniond& q,
+    const Eigen::Vector3d& v,const Eigen::Vector3d& w,const char* frame,const char* child,dora_nav::source::Basis basis) {
+  auto value=dora_nav::source::parse_json_strict(odomToJson(stamp,seq,p,q,v,w,frame,child));
+  if(!std::isfinite(stamp)||!p.allFinite()||!q.coeffs().allFinite()||std::abs(q.norm()-1)>1e-6||!v.allFinite()||!w.allFinite()) {
+    basis.valid=false;basis.reason="nonfinite_odometry";
+  }
+  value["frame"]=frame;dora_nav::source::attach_basis(value,basis);return value;
+}
+
 std::vector<char> cloudToXyzi(double stamp, const BASIC::CloudPtr& pc) {
   const uint32_t n = pc ? static_cast<uint32_t>(pc->size()) : 0;
   std::vector<char> b(12 + static_cast<size_t>(n) * 16);

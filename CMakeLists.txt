@@ -53,6 +53,7 @@ option(BUILD_SIM2D              "Build the 2D kinematic simulator"  ON)
 # ── 子模块 ────────────────────────────────────────────────────
 # The chassis contract's C++ helper header (contracts/cpp: header-only, robot packages copy it) and its test.
 add_subdirectory(contracts/cpp)
+include_directories(${CMAKE_SOURCE_DIR}/contracts/cpp/include)
 
 if(BUILD_DRIVER)
     add_subdirectory(modules/drivers/livox_driver)
@@ -151,3 +152,11 @@ message(STATUS "safety          : ${BUILD_SAFETY}")
 message(STATUS "sim2d           : ${BUILD_SIM2D}")
 message(STATUS "=============================================================")
 message(STATUS "")
+
+option(BUILD_SDK_CONTRACT_PROBES "Build test-only SDK execution core-chain probe" OFF)
+if(BUILD_SDK_CONTRACT_PROBES)
+    if(NOT BUILD_SAFETY OR NOT BUILD_GLOBAL_PLANNER OR NOT BUILD_LOCAL_PLANNER)
+        message(FATAL_ERROR "SDK probes require safety, global planner and local planner")
+    endif()
+    add_subdirectory(tools/sdk)
+endif()

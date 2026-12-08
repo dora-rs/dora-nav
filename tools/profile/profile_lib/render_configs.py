@@ -23,6 +23,7 @@ import os
 
 import yaml
 
+from .geometry import ackermann_inner_angle
 from .schema import SIM2D_TUNING, SUPER_LIO_POINT_FORMATS, ProfileError, load_driver_file
 
 # base.stop_zone_margin (default 0.10 m): the collision stop zone is the footprint grown by this (Nav2
@@ -334,7 +335,22 @@ def _render_driver(kind, name, field, robot, site, repo):
         doc.pop("_comment", None)
     elif "_comment" in doc:
         doc["_comment"] = _comment(robot, site, rel)
+    _check_inner_steer(doc, robot, "%s: config" % dfile)
     return _DRIVERS[kind], doc
+
+
+def _check_inner_steer(params, robot, at):
+    """A driver config that caps the inner wheel angle (max_inner_steer, with track_width, wheelbase and the centre
+    max_steering_angle) must fit that cap: the planners and the controller saturate at the centre angle, and a driver
+    that refuses an over-cap command disarms (Orin P4A shakedown, 2026-12-04: 0.2636 was an inner 0.3000092 > 0.30)."""
+    names = ("max_steering_angle", "wheelbase", "track_width", "max_inner_steer")
+    if not isinstance(params, dict) or not all(type(params.get(n)) in (int, float) for n in names):
+        return
+    inner = ackermann_inner_angle(params["max_steering_angle"], params["wheelbase"], params["track_width"])
+    if inner > params["max_inner_steer"]:
+        raise ProfileError("%s: kinematics.max_steering_angle: centre angle %r is an inner wheel angle %.9f rad, over "
+                           "the driver's max_inner_steer %r (%s)" % (_robot_file(robot), params["max_steering_angle"],
+                                                                     inner, params["max_inner_steer"], at))
 
 
 def _render_cloud_to_scan(robot, site):
@@ -495,3 +511,46 @@ def write_configs(files, out_dir):
         with open(tmp, "w") as f:
             f.write(dumps_config(name, files[name]))
         os.replace(tmp, path)
+
+
+def render_execution_configs(profile, *, robot=None, drivers=None, modules=None):
+    """Opt-in execution overlay; no vehicle default thresholds are synthesized.
+
+    The package/harness applies these explicit configs to the ordinary spine
+    nodes and still runs check_safety on the final graph. This does not change
+    render_configs() for historical robot profiles.
+    """
+    if profile.get('protocol')=='nav-exec/2':
+        from .execution_v2 import render
+        return render(profile,robot=robot,drivers=drivers,modules=modules)
+    import math
+    import re
+    p=copy.deepcopy(profile)
+    def fail(message):raise ProfileError('SDK execution profile: '+message)
+    for key in ('robot_id','resource'):
+        if not isinstance(p.get(key),str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',p[key]):fail('invalid '+key)
+    gate=p.get('gate',{})
+    durations=('lease_ns','source_max_age_ns','stop_window_ns')
+    numbers=('stop_linear_m_s','stop_angular_rad_s','max_linear_m_s','max_angular_rad_s')
+    required=set(durations+numbers+('localization_source','feedback_source','max_goals'))
+    if set(gate)!=required:fail('explicit gate parameters required; unsupported fields rejected')
+    for key in durations:
+        value=gate[key]
+        if not isinstance(value,str) or not re.fullmatch(r'[1-9][0-9]{0,19}',value) or int(value)>=2**64:fail('invalid '+key)
+    for key in numbers:
+        value=gate[key]
+        if type(value) not in (int,float) or not math.isfinite(value) or value<0:fail('invalid '+key)
+    for key in ('localization_source','feedback_source'):
+        if not isinstance(gate[key],str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',gate[key]):fail('invalid '+key)
+    if type(gate['max_goals']) is not int or not 0<gate['max_goals']<=4096:fail('invalid max_goals')
+    resume=p.get('goal_resume')
+    if not isinstance(resume,dict) or type(resume.get('max_resumes')) is not int or resume['max_resumes']!=0:fail('SDK goal_resume.max_resumes must be explicitly zero')
+    nav=p.get('navcmd',{})
+    if set(nav)!={'port','token','relay_timeout_ns','max_pending'}:fail('explicit navcmd channel configuration required')
+    if type(nav['port']) is not int or not 0<=nav['port']<=65535:fail('invalid private UDP port')
+    if not isinstance(nav['token'],str) or not nav['token'] or len(nav['token'])>8192:fail('private credential required')
+    if type(nav['relay_timeout_ns']) is not int or nav['relay_timeout_ns']<=0:fail('relay timeout required')
+    if type(nav['max_pending']) is not int or not 0<nav['max_pending']<=64:fail('invalid max_pending')
+    gate.update(robot_id=p['robot_id'],resource=p['resource'])
+    nav.update(robot_id=p['robot_id'],resource=p['resource'],max_goals=gate['max_goals'])
+    return dict(cmd_gate=dict(execution=gate),navcmd=nav,goal_resume=resume)

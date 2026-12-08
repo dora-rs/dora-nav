@@ -252,7 +252,12 @@ def _params(test):
 def _refuses_as_before(robot, repo, key):
     got = _call(assemble_dataflow, copy.deepcopy(robot), golden.site(), str(repo))
     assert isinstance(got, ProfileError), got
-    assert str(got) == pre_switch.DATAFLOW_ERRORS[key]
+    # /2 adds one optional descriptor field; old validation still rejects the
+    # same input at the same field. Keep the pre-switch snapshot immutable.
+    expected = pre_switch.DATAFLOW_ERRORS[key].replace(
+        '(known: name, kind, implemented, config, node,',
+        '(known: execution, name, kind, implemented, config, node,')
+    assert str(got) == expected
 
 
 @pytest.mark.parametrize("name,path,value,field", _params(golden.test_bad_driver_node_block_names_file_and_field))

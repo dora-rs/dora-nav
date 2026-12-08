@@ -716,3 +716,44 @@ TEST(HybridConfig, TurningRadiusMarginDefaultsAndRejectsNegative) {
   EXPECT_FALSE(loadHybridConfig(writeConfig("hybrid_resend_neg.json", j), e, err));
   EXPECT_NE(err.find("resend_period_s"), std::string::npos) << err;
 }
+TEST(HybridCore, EarlierGoalCancelCannotStopNewGoal) {
+    HybridPlanner p(testCar(), box());
+    HybridCore c(p, 0.0, 1.0);
+    c.onPose(0.0, kStart);
+    c.onGoal(0.0, "g", kTurn90.x, kTurn90.y, kTurn90.yaw);
+    ASSERT_TRUE(c.tick(0.0));
+    EXPECT_FALSE(c.onCancel(0.5, "earlier"));
+    EXPECT_TRUE(c.tick(1.0));
+    EXPECT_TRUE(c.onCancel(1.5, "g"));
+    EXPECT_FALSE(c.tick(2.0));
+    EXPECT_FALSE(c.tick(4.0));
+  }
+
+namespace {
+nlohmann::json executionMeta(const std::string& id) {
+  return {{"robot_id","r1"},{"resource","base"},{"task_id","task-A"},{"backend_goal_id",id},
+          {"backend_instance","nav-instance"},{"control_epoch","2"},{"boot_id","boot-A"},
+          {"hard_deadline_ns","1000000000"},{"limits",{{"linear_speed_m_s",0.2},{"angular_speed_rad_s",0.3}}}};
+}
+}
+
+TEST(HybridCore, ExecutionReplayRetainsPlanAndContext) {
+  HybridPlanner p(testCar(), box()); HybridCore c(p,0.0,0.0);
+  auto execution=executionMeta("dock-r2");
+  c.onPose(0.0,kStart);
+  ASSERT_TRUE(c.onGoal(0.0,"dock-r2",kTurn90.x,kTurn90.y,kTurn90.yaw,execution));
+  auto path=c.tick(0.0); ASSERT_TRUE(path);
+  EXPECT_EQ(nlohmann::json::parse(*path).at("execution"),execution);
+  EXPECT_FALSE(c.onGoal(0.1,"dock-r2",kTurn90.x,kTurn90.y,kTurn90.yaw,execution));
+  EXPECT_FALSE(c.tick(0.1));
+  EXPECT_FALSE(c.onCancel(0.2,"dock",execution));
+  EXPECT_TRUE(c.onCancel(0.3,"dock-r2",execution));
+}
+
+TEST(HybridCore, ExecutionCancelBeforeGoalPreventsDelayedAdmission) {
+  HybridPlanner p(testCar(),box());HybridCore c(p,0.0,0.0);
+  auto a=executionMeta("A");auto b=executionMeta("B");
+  ASSERT_TRUE(c.onGoal(0,"B",kTurn90.x,kTurn90.y,kTurn90.yaw,b));
+  EXPECT_FALSE(c.onCancel(0.1,"A",a));
+  EXPECT_FALSE(c.onGoal(0.2,"A",kTurn90.x,kTurn90.y,kTurn90.yaw,a));
+}

@@ -26,3 +26,16 @@ nodes:
       gate: {port: gate.state, accepts: [gate.state/v1], flows: [nav]}
       chassis: {port: chassis.state, accepts: [chassis.state/v1], flows: [nav]}
     outputs: [arm, estop, goal, initialpose, cancel_request]
+
+# Optional /2 overlay declaration; legacy node block remains unchanged.
+execution:
+  protocol: nav-exec/2
+  nodes:
+  - navcmd
+  inputs:
+    source_reply: source.binding/v1
+    execution_reply: nav.execution_reply/v2
+  outputs:
+    source_control: source.binding/v1
+    arm: chassis.execution_arm/v2
+    execution_control: nav.execution_control/v2

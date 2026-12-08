@@ -1,10 +1,11 @@
+#include <dora_nav/source_dora.hpp>
 // pure_pursuit_dora_node: path-following controller (Regulated Pure Pursuit behaviour, rpp_controller.h) that also owns
 // the goal lifecycle (goal_status) like Nav2's controller_server.
 //   argv[1]: JSON parameters (default <module>/config/pure_pursuit_default.json, the original node's numbers; a
 //            robot's file is rendered over it by tools/profile, apps/<robot>/gen/pure_pursuit.json)
 //   inputs : goal {"id"?,"x","y","yaw"?}, path (astar_planner / hybrid_astar: poses {"x","y","dir"?}, dir -1 = reverse,
 //            used with allow_reversing), pose (pose_fuser map_base / hdl pose JSON; twist.linear.x
-//            when present is the measured speed), cancel {"reason"?} (cmd_gate), scan (LaserScan binary, base frame),
+//            when present is the measured speed), cancel {"reason"?,"goal_id"?} (cmd_gate; with goal_id: only that goal or its resends), scan (LaserScan binary, base frame),
 //            tick (timer, 50 ms); legacy: timer (= tick), Odometry (twist.linear.x)
 //   outputs: cmd_vel {"linear":{"x"},"angular":{"z"}} every tick (zeros when idle / stopped),
 //            goal_status {"timestamp","id","state":"ACTIVE"|"SUCCEEDED"|"ABORTED"|"CANCELED","reason"} on changes,
@@ -21,11 +22,10 @@
 
 #include <nlohmann/json.hpp>
 
-extern "C" {
-#include "node_api.h"
-}
+#include <dora_nav/dora_c_api.hpp>
 
 #include "rpp_controller.h"
+#include "execution_pose.h"
 
 using namespace pure_pursuit;
 using nlohmann::json;
@@ -49,14 +49,19 @@ int main(int argc, char** argv) {
   RppController ctl(p);
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[pure_pursuit] no dora context\n"; return 1; }
+  auto source_bootstrap=dora_nav::source::bootstrap_dora_from_env(ctx);
+  auto source_context=source_bootstrap?std::optional(source_bootstrap->take_context()):dora_nav::source::source_context_from_env();
+  std::optional<ExecutionPoseCache> source_pose;
+  if(source_context)source_pose.emplace(source_context->policy);
   const auto t0 = std::chrono::steady_clock::now();
   auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
   std::optional<nav_costmap::Pose2D> pose;
   double v_meas = 0, pose_t = 0;
+  json pose_source;
   unsigned long bad = 0, goals = 0;
   std::string last_why;
   while (true) {
-    void* ev = dora_next_event(ctx);
+    void* ev = dora_nav::source::next_source_event(ctx,source_bootstrap.get());
     if (!ev) break;
     const auto ty = read_dora_event_type(ev);
     if (ty == DoraEventType_Stop) { free_dora_event(ev); break; }
@@ -66,18 +71,37 @@ int main(int argc, char** argv) {
     char* data; size_t len; read_dora_input_data(ev, &data, &len);
     const double t = now();
     try {
+      if(source_pose&&len==0&&(id=="pose"||id=="initialpose"))source_pose->invalidate("empty_input");
       if (id == "tick" || id == "timer") {
         RppController::Output o;
-        if (pose) o = ctl.update(t, *pose, v_meas, pose_t);
-        send(ctx, "cmd_vel", json{{"linear", {{"x", o.v}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", o.w}}}}.dump());
+        if(source_pose&&!ctl.executionContext().empty())o=updateScoped(ctl,*source_pose,t,dora_nav::source::clock_ns(CLOCK_MONOTONIC));
+        else if (pose) o = ctl.update(t, *pose, v_meas, pose_t);
+        json velocity={{"linear", {{"x", o.v}, {"y", 0.0}, {"z", 0.0}}}, {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", o.w}}}};
+        if (!o.execution.empty()) velocity["execution"]=o.execution;
+        send(ctx,"cmd_vel",velocity.dump());
         if (o.replan) {
-          send(ctx, "replan", json{{"timestamp", wall()}, {"goal_id", o.replan->goal_id}, {"seq", o.replan->seq},
-                                   {"reason", o.replan->reason}}.dump());
+          json replan={{"timestamp", wall()}, {"goal_id", o.replan->goal_id}, {"seq", o.replan->seq}, {"reason", o.replan->reason}};
+          if(!o.execution.empty())replan["execution"]=o.execution;
+          send(ctx, "replan", replan.dump());
           std::cout << "[pure_pursuit] replan " << o.replan->seq << " (" << o.replan->reason << ") for goal "
                     << o.replan->goal_id << std::endl;
         }
         for (const auto& e : o.events) {
-          send(ctx, "goal_status", json{{"timestamp", wall()}, {"id", e.id}, {"state", e.state}, {"reason", e.reason}}.dump());
+          json status={{"timestamp", wall()}, {"id", e.id}, {"state", e.state}, {"reason", e.reason}};
+          if (!e.execution.empty()) status["execution"]=e.execution;
+          if(!e.arrival.is_null()){status["arrival"]=e.arrival;status["result"]=e.result;}
+          if(!source_pose && e.state=="SUCCEEDED" && !e.execution.empty() && !e.result.is_null() && !pose_source.is_null()) {
+            auto result=e.result;
+            result["final_pose"]["source_id"]=pose_source["source_id"];
+            result["final_pose"]["source_timestamp"]=pose_source["source_timestamp"];
+            timespec decision{};
+            if(clock_gettime(CLOCK_MONOTONIC,&decision)==0) {
+              result["completed_at"]={{"value_ns",std::to_string(uint64_t(decision.tv_sec)*1000000000ULL+uint64_t(decision.tv_nsec))},
+                {"clock_domain",e.execution["boot_id"]},{"uncertainty_ns","0"}};
+              status["result"]=result;
+            }
+          }
+          send(ctx,"goal_status",status.dump());
           std::cout << "[pure_pursuit] goal " << e.id << " " << e.state << (e.reason.empty() ? "" : " (" + e.reason + ")") << std::endl;
         }
         if (o.why != last_why && ctl.active()) {
@@ -90,13 +114,18 @@ int main(int argc, char** argv) {
         nav_costmap::LaserScan s;
         if (nav_costmap::parseScan(reinterpret_cast<const uint8_t*>(data), len, s)) ctl.onScan(t, s);
       } else if (len > 0) {
-        const json j = json::parse(data, data + len);
-        if (id == "pose") {
+        const json j = source_pose?dora_nav::source::parse_json_strict(std::string_view(data,len)):json::parse(data, data + len);
+        if(id=="initialpose"&&source_pose){source_pose->onExecutionReset(dora_nav::source::parse_reset_ref(j.at("reset_ref")));}
+        else if (id == "pose") {
+          if(source_pose)source_pose->observe(j,dora_nav::source::clock_ns(CLOCK_MONOTONIC));
           const auto& q = j.at("pose").at("orientation");
           const double qx = q.at("x"), qy = q.at("y"), qz = q.at("z"), qw = q.at("w");
           pose = nav_costmap::Pose2D{j["pose"]["position"].at("x").get<double>(), j["pose"]["position"].at("y").get<double>(),
                                      std::atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))};
           pose_t = t;
+          pose_source=json();
+          if(j.contains("source_id") && j.contains("source_timestamp") && j.value("frame",std::string())=="map")
+            pose_source={{"source_id",j["source_id"]},{"source_timestamp",j["source_timestamp"]}};
           if (j.contains("twist")) v_meas = j["twist"]["linear"].value("x", v_meas);
         } else if (id == "Odometry") {
           v_meas = j.at("twist").at("linear").at("x").get<double>();
@@ -104,7 +133,7 @@ int main(int argc, char** argv) {
           const std::string gid = j.contains("id") && j["id"].is_string() ? j["id"].get<std::string>() : "g" + std::to_string(++goals);
           std::optional<double> yaw;
           if (j.contains("yaw") && j["yaw"].is_number()) yaw = j["yaw"].get<double>();
-          ctl.setGoal(t, gid, j.at("x").get<double>(), j.at("y").get<double>(), yaw);
+          ctl.setGoal(t, gid, j.at("x").get<double>(), j.at("y").get<double>(), yaw, j.value("execution",json()));
         } else if (id == "path") {
           std::vector<std::array<double, 2>> poses;
           std::vector<int> dirs;  // optional per pose (hybrid_astar: -1 reverse); none = forward (astar_planner)
@@ -114,12 +143,15 @@ int main(int argc, char** argv) {
           }
           const std::string gid = j.contains("goal_id") ? j["goal_id"].get<std::string>() : ctl.goalId();
           const int rseq = j.contains("replan_seq") && j["replan_seq"].is_number_integer() ? j["replan_seq"].get<int>() : -1;
-          ctl.setPath(t, gid, poses, j.value("error", false), j.value("reason", std::string()), dirs, rseq);
+          const bool active_before=ctl.active();
+          ctl.setPath(t, gid, poses, j.value("error", false), j.value("reason", std::string()), dirs, rseq, j.value("execution",json()));
+          if(std::getenv("NAV_TEST_TRACE_PATH"))dora_nav::runtime_test::runtime_trace({{"kind","path_disposition"},{"wire",std::string(data,len)},{"goal_id",gid},{"execution",j.value("execution",json())},{"active_before",active_before},{"active_after",ctl.active()}},dora_nav::source::clock_ns(CLOCK_MONOTONIC));
         } else if (id == "cancel") {
-          ctl.cancel(t, j.value("reason", std::string("cancel")));
+          ctl.cancel(t, j.value("reason", std::string("cancel")), j.contains("goal_id") && j["goal_id"].is_string() ? j["goal_id"].get<std::string>() : std::string(), j.value("execution",json()));
         }
       }
     } catch (const std::exception& e) {
+      if(source_pose&&(id=="pose"||id=="initialpose"))source_pose->invalidate("malformed_input");
       if (bad++ % 100 == 0) std::cerr << "[pure_pursuit] bad '" << id << "' message: " << e.what() << "\n";
     }
     free_dora_event(ev);

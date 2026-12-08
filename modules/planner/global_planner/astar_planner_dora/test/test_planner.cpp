@@ -313,3 +313,59 @@ TEST(PlannerCore, costmap_timing_reports_once_per_window) {
   CostmapTiming quiet(60.0);
   for (int i = 0; i < 59; ++i) EXPECT_FALSE(quiet.add(i, 1.0, st));
 }
+TEST(PlannerCore, CancelNamingAnEarlierGoalKeepsPlanning) {   // review 2026-11-29 (Codex)
+  GlobalPlanner p(tracer(), corridor());
+  PlannerCore c(p, 1.0);
+  c.onPose(0.0, {0.5, 1.0, 0}); c.onGoal(0.0, "g2", 4.0, 1.0);
+  ASSERT_TRUE(c.tick(0.0));
+  EXPECT_FALSE(c.onCancel(0.5, "g1"));
+  EXPECT_TRUE(c.tick(1.0));
+  EXPECT_TRUE(c.onCancel(1.2, "g2"));
+  EXPECT_FALSE(c.tick(2.5));
+  c.onGoal(3.0, "g3-r1", 4.0, 1.0);
+  ASSERT_TRUE(c.tick(3.0));
+  EXPECT_TRUE(c.onCancel(3.2, "g3"));      // the goal's resend
+  EXPECT_FALSE(c.tick(4.5));
+}
+
+namespace {
+nlohmann::json executionMeta(const std::string& id) {
+  return {{"robot_id","r1"},{"resource","base"},{"task_id","task-A"},{"backend_goal_id",id},
+          {"backend_instance","nav-instance"},{"control_epoch","2"},{"boot_id","boot-A"},
+          {"hard_deadline_ns","1000000000"},{"limits",{{"linear_speed_m_s",0.2},{"angular_speed_rad_s",0.3}}}};
+}
+}
+
+TEST(PlannerCore, ExecutionReplayDoesNotReplanAndCancelUsesExactContext) {
+  GlobalPlanner p(tracer(), corridor()); PlannerCore c(p, 0.0);
+  const auto execution = executionMeta("dock-r2");
+  c.onPose(0.0, {0.5, 1.0, 0});
+  ASSERT_TRUE(c.onGoal(0.0, "dock-r2", 4.0, 1.0, execution));
+  auto path=c.tick(0.0); ASSERT_TRUE(path);
+  EXPECT_EQ(nlohmann::json::parse(*path).at("execution"), execution);
+  EXPECT_FALSE(c.onGoal(0.1, "dock-r2", 4.0, 1.0, execution));
+  EXPECT_FALSE(c.tick(0.1));
+  EXPECT_FALSE(c.onGoal(0.2, "dock-r2", 3.0, 1.0, execution));
+  auto wrong=execution; wrong["control_epoch"]="1";
+  EXPECT_FALSE(c.onCancel(0.3,"dock-r2",wrong));
+  EXPECT_FALSE(c.onCancel(0.3,"dock",execution));
+  EXPECT_TRUE(c.onCancel(0.4,"dock-r2",execution));
+  EXPECT_FALSE(c.onGoal(0.5,"dock-r2",4.0,1.0,execution));
+}
+
+TEST(PlannerCore, ExecutionCancelBeforeGoalPreventsDelayedAdmission) {
+  GlobalPlanner p(tracer(),corridor());PlannerCore c(p,0.0);
+  auto a=executionMeta("A");auto b=executionMeta("B");
+  ASSERT_TRUE(c.onGoal(0,"B",4,1,b));
+  EXPECT_FALSE(c.onCancel(0.1,"A",a));
+  EXPECT_FALSE(c.onGoal(0.2,"A",3,1,a));
+}
+
+TEST(PlannerCore, ExecutionIgnoresUnscopedTerminalStatus) {
+  GlobalPlanner p(tracer(),corridor());PlannerCore c(p,1.0);auto e=executionMeta("A");
+  c.onPose(0,{0.5,1.0,0});ASSERT_TRUE(c.onGoal(0,"A",4,1,e));ASSERT_TRUE(c.tick(0));
+  c.onGoalEnded(0.1,"A");
+  EXPECT_TRUE(c.tick(1.0));
+  c.onGoalEnded(1.1,"A",e);
+  EXPECT_FALSE(c.tick(2.0));
+}

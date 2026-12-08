@@ -54,3 +54,13 @@ config:
                  replan_timeout_s: 3.0, replan_min_move_m: 0.05, final_heading_replans: 3, publish_phase: true,
                  carrot_extend: true, feedback_tracking: true, feedback_k_heading: 3.0, feedback_k_lateral: 4.0,
                  feedback_preview_s: 0.4}
+
+# Optional /2 overlay declaration; legacy node block remains unchanged.
+execution:
+  protocol: nav-source/1
+  nodes:
+  - pure_pursuit
+  inputs:
+    source_control: source.binding/v1
+  outputs:
+    source_reply: source.binding/v1

@@ -187,3 +187,33 @@ TEST(ResumeNodeCore, LocLostGateCancelKeepsResume) {
   ASSERT_EQ(re.size(), 1u);
   EXPECT_EQ(re[0].id, g.id + "-r1");
 }
+
+// Review 2026-11-29 (Codex): a user's cancel names its goal; one naming an earlier goal leaves this one resumable.
+TEST(ResumeNodeCore, UserCancelOfAnEarlierGoalKeepsResume) {
+  Rig r; const Goal g = r.startAndLose(1.0, 1.5);
+  r.c.on_gate_cancel(4.1, "user", "earlier");
+  r.c.on_gate_cancel(4.2, "loc_lost");
+  r.c.on_goal_status(4.2, g.id, "CANCELED");
+  const auto re = r.recover(4.2, 12.0);
+  ASSERT_EQ(re.size(), 1u);
+  EXPECT_EQ(re[0].id, g.id + "-r1");
+}
+
+TEST(ResumeNodeCore, UserCancelOfThisGoalOrItsResendForgetsIt) {
+  for (const std::string which : {"goal", "resend", "any"}) {
+    Rig r; const Goal g = r.startAndLose(1.0, 1.5);
+    const std::string gid = which == "goal" ? g.id : which == "resend" ? g.id + "-r1" : std::string();
+    r.c.on_gate_cancel(4.2, "user", gid);
+    r.c.on_goal_status(4.25, g.id, "CANCELED");
+    EXPECT_TRUE(r.recover(4.25, 12.0).empty()) << which;
+  }
+}
+
+TEST(ResumeNodeCore, SdkMetadataSurvivesForwardWithResumeDisabled) {
+  ResumeParams p; p.max_resumes=0; ResumeNodeCore core(p);
+  Goal g;g.id="sdk-goal";g.source="sdk";g.x=1;g.y=2;g.frame="map";g.execution={{"backend_instance","instance"},{"control_epoch","2"}};
+  auto forwarded=core.on_goal_msg(0,g);
+  EXPECT_EQ(forwarded.execution,g.execution);EXPECT_EQ(forwarded.frame,"map");
+  core.on_trust(0,0);core.on_trust(1,2);core.on_gate_cancel(2,"loc_lost");core.on_refine_state(3,"RELOCALIZING");core.on_refine_state(4,"TRACKING");core.on_trust(4,0);
+  EXPECT_FALSE(core.tick(10).has_value());
+}

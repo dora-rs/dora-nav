@@ -9,6 +9,7 @@
 #include <pcl/point_cloud.h>
 #include <pcl/registration/registration.h>
 #include <Eigen/Geometry>
+#include <hdl_localization/filter_trace.hpp>
 
 namespace kkl {
   namespace alg {
@@ -79,6 +80,9 @@ public:
   double last_correction_time() const;
   double last_fitness() const { return last_fitness_; }
   CorrectionStatus last_status() const { return last_status_; }
+  // Env-gated test trace only (filter_trace.hpp): record the covariance around each correction; no filter change.
+  void enable_diagnostics(bool on) { diagnostics_ = on; }
+  const CorrectionDiagnostics& last_diagnostics() const { return last_diag_; }
 
   Eigen::Vector3f pos() const;
   Eigen::Vector3f vel() const;
@@ -103,6 +107,8 @@ private:
   double max_fitness_score;      // reject NDT correction if fitness score exceeds this
   double last_fitness_ = 0.0;                                  // fitness score of the last correction attempt
   CorrectionStatus last_status_ = CorrectionStatus::None;      // outcome of the last correction attempt
+  bool diagnostics_ = false;                // test trace only
+  CorrectionDiagnostics diag_, last_diag_;  // the cycle being recorded, and the last finished one
 
   // Gravity alignment: collect IMU samples during cool_time, align once at end
   std::vector<Eigen::Vector3f> gravity_calib_samples_;

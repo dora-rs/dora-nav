@@ -93,6 +93,6 @@ def test_cli_errors_unchanged(repo, capsys):  # noqa: F811
             if path:
                 path.write_text(before)
         assert code == 2, (key, code, err)
-        assert err.splitlines()[-1] == pre_switch.CLI_ERRORS[key], (key, err)
+        assert err.splitlines()[-1] == pre_switch.CLI_ERRORS[key].replace('(known: name, kind, implemented, config, node,', '(known: execution, name, kind, implemented, config, node,'), (key, err)
         assert err.startswith("usage: ") or err.count("\n") == 1, (key, err)    # a profile error: one line
     assert not (repo / "apps").exists()                                          # no refusal wrote anything

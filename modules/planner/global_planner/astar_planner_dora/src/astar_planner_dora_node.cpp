@@ -3,7 +3,7 @@
 //            file is rendered over it by tools/profile, apps/<robot>/gen/astar_planner.json); env PLANNER_MAP
 //            overrides map_yaml
 //   inputs : pose (pose_fuser map_base / hdl pose JSON: pose.position, pose.orientation), goal {"id"?,"x","y",...},
-//            cancel (cmd_gate), goal_status {"id","state"} (controller; a terminal state stops replanning),
+//            cancel {"reason","goal_id"?} (cmd_gate), goal_status {"id","state"} (controller; a terminal state stops replanning),
 //            scan (LaserScan binary, base_footprint: obstacle layer), tick (optional timer: replanning)
 //   outputs: costmap (nav_costmap/costmap_wire.h: 32-byte header + Nav2 cost bytes; on change <= 1 Hz, resent every 5 s)
 //            path {"header":{"timestamp","seq","frame_id":"map"},"goal_id","poses":[{"x","y"}],"error",("reason")}
@@ -72,14 +72,15 @@ int main(int argc, char** argv) {
           core.onPose(t, *pose);
         } else if (id == "goal") {
           const std::string gid = j.contains("id") && j["id"].is_string() ? j["id"].get<std::string>() : "g" + std::to_string(++goals);
-          core.onGoal(t, gid, j.at("x").get<double>(), j.at("y").get<double>());
+          core.onGoal(t, gid, j.at("x").get<double>(), j.at("y").get<double>(), j.value("execution",json()));
           std::cout << "[astar_planner] goal " << gid << " (" << j["x"] << ", " << j["y"] << ")" << std::endl;
         } else if (id == "cancel") {
-          core.onCancel(t);
-          std::cout << "[astar_planner] cancelled" << std::endl;
+          const std::string gid = j.contains("goal_id") && j["goal_id"].is_string() ? j["goal_id"].get<std::string>() : std::string();
+          if (core.onCancel(t, gid, j.value("execution",json()))) std::cout << "[astar_planner] cancelled" << std::endl;
+          else std::cout << "[astar_planner] cancel of " << gid << " ignored: not the goal being planned" << std::endl;
         } else if (id == "goal_status") {
           const std::string st = j.value("state", "");
-          if (st == "SUCCEEDED" || st == "ABORTED" || st == "CANCELED") core.onGoalEnded(t, j.value("id", ""));
+          if (st == "SUCCEEDED" || st == "ABORTED" || st == "CANCELED") core.onGoalEnded(t, j.value("id", ""), j.value("execution",json()));
         }
       }
       if (auto path = core.tick(t)) {

@@ -16,3 +16,10 @@ apps/*/*.viz.yml
 apps/*/.started_name
 # configs-only render for the sims (apps/nav_sim2d.yml, apps/super_lio.yml)
 apps/sim_gen/
+
+/build-sdk-contract/
+
+/build-sdk-dora/
+/build-source-provenance/
+
+/build-execution-v2/

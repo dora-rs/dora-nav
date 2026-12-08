@@ -2,6 +2,54 @@
 
 规则见 `contracts/README.md`。每次升版本在最上面加一节：日期、接口和新版本、改了什么、属于小版本还是大版本、对车型包的影响。
 
+## module_description 1.2（2026-12-08，合并 `feature/hunter-se` 和 SDK 执行 P1–P4B）
+
+- `module_description` 1.2（小）：两条分支各自发布过一个内容不同的 1.1：
+  - 导航模块 P2（`feature/hunter-se`）：`sim:`、`replay:` 的键和保留的 `sim.*` 端口（下面"module_description 1.1（2026-12-02，导航模块 P2，终审修正）"一节）；
+  - SDK 执行 /2 的 execution overlay（下面"2026-12-04 execution overlay"一节）：可选的顶层 `execution`。
+  - 1.2 是第一个两样都有的核心。字段表正好是两个 1.1 的并集，没有删改任何字段、也没有把任何键改成必填，所以是小版本。
+- **对车型包的影响：**
+  - 写 `>=1.0,<2` 或 `>=1.1,<2` 的包，1.2 的核心照样按版本接受。
+  - 只在 SDK 执行这条线的 1.1（`2811c6e1` 及以前）上检查过的包，1.2 会多拒绝这些（都来自导航模块 P2，`feature/hunter-se` 的 1.1 已经这样拒绝）：`sim:`、`replay:` 里的未知键或类型不对；`replay:` 没有 `dataset`；`sim.slots` 写了 `lidar2d` 以外的种类（渲染时报错）；模块 `provides` 了 `sim.*` 端口；档案的 `pipeline` 选了对 `sim.*` 有必需输入的模块。
+  - 只在 `feature/hunter-se` 的 1.1 上检查过的包：1.2 多认识一个可选的 `execution`，不多拒绝什么。
+  - **模块写了 `sim:` 或 `replay:` 的包必须写 `module_description: ">=1.2,<2"`。** `>=1.1,<2` 也放行 SDK 执行线上的 1.1 核心：它只检查 `sim:` 是不是映射，L2 会悄悄用 `sim_truth` 顶替在环的定位模块，正是 P2 升 1.1 要防的事。写了 `execution` 的包也写 `>=1.2,<2`：`feature/hunter-se` 的 1.1 会按"未知字段"拒绝它，写 `>=1.2` 让它改按版本拒绝，消息更清楚。
+- **不变：** 其余接口的版本和指纹；`nav-exec/2` 的 schema、测试向量和 `source_basis` 向量逐字节不变（open-robot-stack `SYNC.md` 钉的 `3fb5d54e`、`2811c6e1`）。
+
+## 2026-12-06 capabilities — `nav_api` 1.5
+
+Adds the read-only `capabilities` command on both nav_command ports (and the operator port in execution mode), a
+`NavClient.capabilities()` helper and `nav_client.py capabilities`, and an optional `api_capabilities` block in the
+nav-exec/2 `describe`. The object follows the shape agreed with arm_api 1.0: api, version, robot, a per-start
+version-4 `instance_id`, `config_sha256`, resources `["base"]`, commands with their ports and params, limits
+(`max_linear`, `max_angular`, `max_reverse`, `reverse`), frames, units, ports and the observed chassis `rc` flag.
+Minor version: an added command and an added optional field; the replies keep `"v": 1` and no existing field changes
+meaning. Limits come from the optional `NAV_CAPABILITIES_CONFIG` file and are `null` without it. The profile
+generator does not write it yet, so generated dataflows and the P4A/P4B manifests are byte-for-byte unchanged. The
+Zenoh gateway does not forward `capabilities` yet (`bad_request`). Vehicle packages need no change.
+
+## 2026-12-04 execution overlay — `driver_description` 1.2, `module_description` 1.1, `port_types` 1.4
+
+Optional `execution` declarations specify exact private capabilities, measured feedback roles, implemented nodes and typed inputs/outputs. Added distinct /2 relay and gate state port types. Rendered /2 graphs require immutable source startup, explicit simulation and deadlines; legacy node blocks and default graphs stay unchanged. Hardware execution remains unadmitted.
+
+
+## 2026-12-03 opt-in execution /2 — `chassis_contract` 1.3, `nav_api` 1.4, `port_types` 1.3
+
+Adds optional private execution /2 wire schemas, source startup binding and explicit chassis execution port types. Existing /1 fields and default ports retain their meaning. This commits codec contracts first; runtime capability advertisement is withheld until the provider/driver integration is complete. Driver-description fields remain at 1.1 until their renderer implementation.
+
+## 2026-12-02 SDK arrival evidence — `nav_api` 1.3
+
+Adds optional goal-bound arrival `result` to execution snapshots and RPP goal status.
+Legacy profiles retain their existing behavior; SDK success requires independently
+validated source-stamped arrival evidence. Minor version adds fields without changing
+legacy field meanings. Also detects local suspend clock discontinuities at the gate.
+
+## SDK provider integration — `nav_api` 1.2
+
+Optional `_backend_instance` routing guard fences delayed reads/resets after a
+Nav process restart. The SDK provider always supplies it. No goal/frame/clock
+semantics change; legacy local diagnostics remain available.
+
+
 ## robot_profile 1.4（2026-12-02，导航模块 P4：场地写自己的回放数据集）
 
 - `robot_profile` 1.4（小）：`site.yaml` 多一个可选表 `replay: {<模块名>: <数据集文件>}`，值是绝对路径或相对场地目录（和 `map` 一样，加载时换成绝对路径）。L1-loc 先看场地有没有给选中的定位模块写数据集：写了就只用它（文件不在是环境错误，消息写明场地文件和 `replay.<模块>`），没写照旧找模块描述的 `replay.dataset`。L0 多一项 `static.site_replay`，只在场地有 `replay:` 时出现：写了选中的定位模块、而它的描述没有 `replay:` 时 FAIL。
@@ -124,3 +172,19 @@
 ### 车型包清单（→ `package_manifest` 1.0）
 
 `aefa432` 的清单只有 `package`、`dora_nav: {repo, branch, commit}`、`chassis_contract_version`、`provides`，核心只检查文件在不在。R1 的 1.0 格式见 `docs/INTEGRATION.md` 第 9 节；老格式照读（警告）。
+
+
+## 2026-12-02 — local SDK execution extension
+
+- `nav_api` 1.1: optional authenticated nav-exec/1 ingress, stable goal identities,
+  bounded reconciliation, gate renewal/retirement/revoke/reset and source evidence.
+- `chassis_contract` 1.2: optional measured feedback, source time and local readiness;
+  required only when enabling SDK execution.
+- `port_types` 1.1: nav.execution_control/v1 and nav.execution_reply/v1 with protected
+  directions. No AIEP interoperability or physical-stop acceptance claim.
+
+## 2026-12-03 source provenance
+
+- `port_types` 1.2: cloud.execution/v1 and sensor.execution_imu/v1; optional basis/source_id/source_timestamp/valid/simulated on existing JSON outputs, no JSON port rename.
+- `sensor_formats` 1.1: SOURCE_CLOUD 1.0 envelope; raw format enumeration unchanged.
+- nav-source/1 is an opt-in internal observation contract; no change to chassis or execution authorization.

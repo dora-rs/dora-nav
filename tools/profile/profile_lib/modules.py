@@ -54,7 +54,7 @@ CONTRACTS = {"localization": (1,), "chassis": (1,), "sensor": (1,)}   # contract
 ROLE_CONTRACT = {"localization": "localization", "mapper": "localization", "obstacle": "sensor",
                  "chassis": "chassis", "sensor": "sensor"}
 FLOWS = ("nav", "mapping", "localization")
-TOP_KEYS = ("module", "role", "also", "contract", "flows", "kind", "requires", "provides", "observe", "nodes",
+TOP_KEYS = ("execution", "module", "role", "also", "contract", "flows", "kind", "requires", "provides", "observe", "nodes",
             "config", "writes_maps", "bundles", "double", "replay", "sim", "fixed")
 CONFIG_KEYS = ("node", "gen", "default", "build", "derive", "from_profile", "required_params", "extra_defaults")
 INPUT_PORT_KEYS = ("port", "accepts", "queue_size", "optional", "flows", "when")
@@ -229,6 +229,11 @@ def check_module(m, mfile, types):
     for k in m:
         if k not in TOP_KEYS and not str(k).startswith("_"):
             _fail(mfile, k, "unknown field (known: %s)" % ", ".join(TOP_KEYS))
+    if "execution" in m:
+        from .execution_v2 import declaration
+        declaration(m["execution"])
+        for direction in ("inputs","outputs"):
+            if any(t not in types for t in m["execution"][direction].values()):_fail(mfile,"execution", "unknown port type")
     _required(mfile, "", m, TOP_REQUIRED)
     name = _str(mfile, "module", m.get("module"))
     if not ID_RE.fullmatch(name):

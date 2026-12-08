@@ -5,7 +5,7 @@ package: loc-noisy-test
 requires:
   robot_profile: ">=1.1,<2"        # sensors table, pipeline
   driver_description: ">=1.1,<2"   # robots/_drivers/test_lidar2d.yaml is a module description
-  module_description: ">=1.1,<2"   # sim: and replay: (module_description 1.1)
+  module_description: ">=1.2,<2"   # sim: and replay: (checked from 1.1 on feature/hunter-se, on every line from 1.2)
   port_types: ">=1.0,<2"           # scan.sensor/v1, pose.map_base/v1, loc.*
 provides:
   robots: [twod_noisy]

@@ -22,7 +22,7 @@
     ]
   ],
   "kinematics": {
-    "max_steering_angle": 0.2636,
+    "max_steering_angle": 0.26359,
     "type": "ackermann",
     "wheelbase": 0.55
   },

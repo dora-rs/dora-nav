@@ -72,3 +72,15 @@ super_lio 和 hdl 读的 IMU JSON。
 ## 回放
 
 录制节点存下原来的 CLOCK_MONOTONIC 时间戳；回放时所有端口统一平移同一个偏移量（`现在 − 第一条的时间`），保住相对时序，且只平移注册表里时钟是 `mono` 的类型。仿真节点（sim2d）用本机 CLOCK_MONOTONIC 打时间戳。
+
+
+## SDK local execution source-time extension
+
+For SDK execution, localization trust adds `source_id`, boolean `valid`, and
+`source_timestamp: {value_ns, clock_domain, uncertainty_ns}`. Nanosecond integers
+are canonical uint64 strings. The local milestone accepts the current host boot
+ID as clock domain; mapped external timestamps require a separately validated
+adapter and uncertainty bound. `status: 0` without a valid original source time
+cannot authorize motion. Receipt time is retained only as receipt time. This
+optional extension leaves legacy consumers intact; missing producer support is
+reported as unavailable rather than filled with the current time.

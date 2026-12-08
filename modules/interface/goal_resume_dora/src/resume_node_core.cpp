@@ -36,8 +36,8 @@ void ResumeNodeCore::on_trust(double t, int status) {
 
 void ResumeNodeCore::on_refine_state(double t, const std::string& first_word) { logic_.on_refine_state(t, first_word); }
 
-void ResumeNodeCore::on_gate_cancel(double t, const std::string& reason) {
-  if (!reason.empty() && reason != "loc_lost") logic_.on_operator_cancel(t, reason);
+void ResumeNodeCore::on_gate_cancel(double t, const std::string& reason, const std::string& goal_id) {
+  if (!reason.empty() && reason != "loc_lost") logic_.on_operator_cancel(t, reason, goal_id);
 }
 
 std::optional<Goal> ResumeNodeCore::tick(double t) {

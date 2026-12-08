@@ -7,7 +7,7 @@ find_package(Threads REQUIRED)
 
 add_library(pose_fuser_lib STATIC src/pose_fuser.cpp src/pose_json.cpp)
 set_target_properties(pose_fuser_lib PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-target_include_directories(pose_fuser_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(pose_fuser_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../../../contracts/cpp/include)
 target_link_libraries(pose_fuser_lib PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json)
 
 add_executable(pose_fuser_node src/pose_fuser_node.cpp)

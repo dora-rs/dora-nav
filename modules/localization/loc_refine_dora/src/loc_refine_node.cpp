@@ -1,3 +1,4 @@
+#include <dora_nav/source_dora.hpp>
 // loc_refine_dora_node (Plan 7 M3): automatic global relocalization as a dora node around LocRefineDriver.
 //   argv[1]: ROS-format parameter file (default <module>/config/loc_refine_default.yaml, which has no map_pcd; the
 //            robot's file is rendered by tools/profile, apps/<robot>/gen/loc_refine.yaml);
@@ -26,12 +27,11 @@
 #include <pcl/io/pcd_io.h>
 #include <pcl/point_types.h>
 
-extern "C" {
-#include "node_api.h"
-}
+#include <dora_nav/dora_c_api.hpp>
 
 #include "driver.h"
 #include "driver_config.h"
+#include <dora_nav/source_derive.hpp>
 
 using loc_refine_dora::LocRefineDriver;
 using superlio_loc_refine::RelocSolver;
@@ -119,6 +119,10 @@ int main(int argc, char** argv) {
 
   void* ctx = init_dora_context_from_env();
   if (ctx == nullptr) { std::cerr << "[loc_refine_dora] failed to init dora context\n"; return 1; }
+  auto source_bootstrap=dora_nav::source::bootstrap_dora_from_env(ctx);
+  const auto source=source_bootstrap?std::optional(source_bootstrap->take_context()):dora_nav::source::source_context_from_env();
+  std::optional<dora_nav::source::ResetRef> current_reset;
+  uint64_t request_seq=0;
   LocRefineDriver driver(cfg, nullptr, true);
   bool solver_set = false;
   double last_state_t = -1e18;
@@ -127,7 +131,7 @@ int main(int argc, char** argv) {
   std::vector<Eigen::Vector3f> pts;
   int rc = 0;
   while (true) {
-    void* event = dora_next_event(ctx);
+    void* event = dora_nav::source::next_source_event(ctx,source_bootstrap.get());
     if (event == nullptr) break;
     const auto type = read_dora_event_type(event);
     if (type == DoraEventType_Stop) { free_dora_event(event); break; }
@@ -152,9 +156,15 @@ int main(int argc, char** argv) {
         else if (bad++ % 100 == 0) std::cerr << "[loc_refine_dora] bad cloud_body (" << len << " bytes)\n";
       } else if (id == "odom") {
         if (parsePose(std::string(data, len), t, T)) {
-          driver.onOdom(t, T);
+          driver.onOdom(t, T, source ? loc_refine_dora::odomGeneration(std::string(data, len)) : std::nullopt);
           if (const auto p = driver.tick(t)) {
-            send(ctx, "initialpose", initialPoseJson(*p));
+            auto proposal=dora_nav::source::parse_json_strict(initialPoseJson(*p));
+            if(source) {
+              if(!p->base_reset_ref||request_seq==UINT64_MAX) {free_dora_event(event);continue;}
+              proposal["request_ref"]=dora_nav::source::encode_reset_ref({source->output.source_id,source->output.source_instance,++request_seq});
+              proposal["base_reset_ref"]=dora_nav::source::encode_reset_ref(*p->base_reset_ref);
+            }
+            send(ctx, "initialpose", proposal.dump());
             std::cout << "[loc_refine_dora] initial pose (" << p->x << ", " << p->y << ", " << p->yaw * 180 / M_PI
                       << " deg)" << std::endl;
           }
@@ -178,8 +188,20 @@ int main(int argc, char** argv) {
         }
       } else if (id == "map_pose") {
         if (parsePose(std::string(data, len), t, T, true)) driver.onMapPose(t, T.translation().x(), T.translation().y(), yawOf(T));
-      } else if (id == "manual_initialpose") {
-        if (parsePose(std::string(data, len), t, T)) {
+      } else if (id == "manual_initialpose"||id=="initialpose") {
+        bool accepted=true;
+        if(source) {
+          try {
+            auto value=dora_nav::source::parse_json_strict(std::string_view(data,len));
+            if(!dora_nav::source::finite_pose(value)||value.at("header").at("frame_id")!="map")throw std::invalid_argument("reset pose");
+            auto ref=dora_nav::source::parse_reset_ref(value.at("reset_ref"));
+            auto binding=source->policy.bindings.find(ref.source_id);
+            if(binding==source->policy.bindings.end()||binding->second!=ref.source_instance)throw std::invalid_argument("reset binding");
+            if(current_reset&&(ref.source_id!=current_reset->source_id||ref.source_instance!=current_reset->source_instance||ref.seq<=current_reset->seq))accepted=false;
+            if(accepted){current_reset=ref;driver.onExecutionReset(ref);}
+          }catch(const std::exception&){accepted=false;driver.onExecutionReset({});}
+        }
+        if (accepted&&parsePose(std::string(data, len), t, T)) {
           std::cout << "[loc_refine_dora] manual initial pose -- it wins, any automatic solve is discarded" << std::endl;
           driver.onManualInitialPose(t);
         }

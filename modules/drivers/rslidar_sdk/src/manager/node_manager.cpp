@@ -65,7 +65,7 @@ void NodeManager::init(const YAML::Node& config)
         RS_INFO << "Difop Port: " << lidar_config[i]["driver"]["difop_port"].as<uint16_t>() << RS_REND;
         RS_INFO << "------------------------------------------------------" << RS_REND;
 
-        source = std::make_shared<SourceDriver>(SourceType::MSG_FROM_LIDAR);
+        source = std::make_shared<SourceDriver>(SourceType::MSG_FROM_LIDAR,source_config_);
         source->init(lidar_config[i]);
         break;
 
@@ -77,7 +77,7 @@ void NodeManager::init(const YAML::Node& config)
         RS_INFO << "Difop Port: " << lidar_config[i]["driver"]["difop_port"].as<uint16_t>() << RS_REND;
         RS_INFO << "------------------------------------------------------" << RS_REND;
 
-        source = std::make_shared<SourceDriver>(SourceType::MSG_FROM_PCAP);
+        source = std::make_shared<SourceDriver>(SourceType::MSG_FROM_PCAP,source_config_);
         source->init(lidar_config[i]);
         break;
 

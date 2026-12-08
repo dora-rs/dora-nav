@@ -15,3 +15,12 @@ node:                             # the dataflow node block; its id is @IMU@ in 
   inputs:
     tick: {source: dora/timer/millis/5, queue_size: 1}   # one Modbus read per tick: up to 200 Hz
   outputs: [imu]
+
+# Optional /2 overlay declaration; legacy node block remains unchanged.
+execution:
+  protocol: nav-source/1
+  inputs:
+    source_control: source.binding/v1
+  outputs:
+    source_reply: source.binding/v1
+    imu_execution: sensor.execution_imu/v1

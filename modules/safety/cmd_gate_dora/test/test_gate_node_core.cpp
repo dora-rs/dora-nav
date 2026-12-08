@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include "gate_node_core.h"
 
@@ -250,4 +251,50 @@ TEST(GateNodeCore, VyCappedByMaxVy) {
   GateParams p = tracer(); p.max_vy = 0.2;
   GateNodeCore d(p); d.on_arm(0.0, true); d.on_status(0.0, 0); d.on_cmd(0.0, 0.1, 0.3, 0.1);
   EXPECT_DOUBLE_EQ(d.tick(0.05).cmd.vy, 0.2);
+}
+
+// Review 2026-11-29 (Codex): a user's cancel names its goal; the gate passes the goal_id on (the controller, the
+// planners and goal_resume check it), one request per tick in order, so cancel(A) cannot end a goal B sent meanwhile.
+TEST(GateNodeCore, UserCancelCarriesItsGoalId) {
+  GateNodeCore c(tracer()); armedUntil1s(c);
+  c.on_cancel_request(1.02, "A");
+  auto k = c.tick(1.05);
+  EXPECT_TRUE(k.cancel); EXPECT_EQ(k.cancel_reason, "user"); EXPECT_EQ(k.cancel_goal_id, "A"); EXPECT_TRUE(k.armed);
+  c.on_cancel_request(1.06);             // no goal_id: whatever goal is active
+  k = c.tick(1.1);
+  EXPECT_TRUE(k.cancel); EXPECT_EQ(k.cancel_reason, "user"); EXPECT_EQ(k.cancel_goal_id, "");
+  k = c.tick(1.15);
+  EXPECT_FALSE(k.cancel);
+}
+
+TEST(GateNodeCore, TwoUserCancelsInOneTickGoOutOneByOne) {
+  GateNodeCore c(tracer()); armedUntil1s(c);
+  c.on_cancel_request(1.02, "A"); c.on_cancel_request(1.03, "B");
+  auto k = c.tick(1.05);
+  EXPECT_TRUE(k.cancel); EXPECT_EQ(k.cancel_goal_id, "A");
+  k = c.tick(1.1);
+  EXPECT_TRUE(k.cancel); EXPECT_EQ(k.cancel_reason, "user"); EXPECT_EQ(k.cancel_goal_id, "B");
+  EXPECT_FALSE(c.tick(1.15).cancel);
+  for (int i = 0; i < 20; ++i) c.on_cancel_request(1.2, "g" + std::to_string(i));   // bounded
+  int n = 0;
+  for (int i = 0; i < 30; ++i) n += c.tick(r6(1.25 + i * 0.05)).cancel ? 1 : 0;
+  EXPECT_EQ(n, 8);
+}
+
+TEST(GateNodeCore, DisarmDropsQueuedUserCancels) {
+  GateNodeCore c(tracer()); armedUntil1s(c);
+  c.on_cancel_request(1.02, "A"); c.on_cancel_request(1.02, "B"); c.on_arm(1.03, false);
+  auto k = c.tick(1.05);
+  EXPECT_TRUE(k.cancel); EXPECT_EQ(k.cancel_reason, "disarm"); EXPECT_EQ(k.cancel_goal_id, "");
+  EXPECT_FALSE(c.tick(1.1).cancel); EXPECT_FALSE(c.tick(1.15).cancel);
+}
+
+TEST(GateNodeCore, ExecutionCancelPreservesFullContext) {
+  GateNodeCore c(tracer()); armedUntil1s(c);
+  nlohmann::json e={{"robot_id","r1"},{"resource","base"},{"task_id","task-A"},{"backend_goal_id","A"},
+    {"backend_instance","nav-instance"},{"control_epoch","2"},{"boot_id","boot-A"},{"hard_deadline_ns","1000000000"},
+    {"limits",{{"linear_speed_m_s",0.2},{"angular_speed_rad_s",0.3}}}};
+  c.on_cancel_request(1.02,"A",e);
+  auto k=c.tick(1.05); ASSERT_TRUE(k.cancel);
+  EXPECT_EQ(k.cancel_goal_id,"A"); EXPECT_EQ(k.cancel_execution,e);
 }

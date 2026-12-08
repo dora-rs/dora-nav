@@ -1,3 +1,4 @@
+#include <dora_nav/source_dora.hpp>
 /*********************************************************************************************************************
 Copyright (c) 2020 RoboSense
 All rights reserved
@@ -38,10 +39,9 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstdlib>
 #include "point_cloud_format.hpp"
 #include "config_path.h"
+#include "execution_outbox.hpp"
 
-extern "C" {
-#include "node_api.h"
-}
+#include <dora_nav/dora_c_api.hpp>
 
 using namespace robosense::lidar;
 
@@ -103,7 +103,9 @@ int main(int argc, char** argv) {
   // ──────────────────────────────────────────────────────────────────────────
   // 初始化并启动节点管理器
   // ──────────────────────────────────────────────────────────────────────────
-  std::shared_ptr<NodeManager> manager_ptr = std::make_shared<NodeManager>(dora_context);
+  auto source_bootstrap=dora_nav::source::bootstrap_dora_from_env(dora_context);
+  auto source_config=source_bootstrap?std::optional(source_bootstrap->take_leaf_config()):dora_nav::source::source_config_from_env();
+  std::shared_ptr<NodeManager> manager_ptr = std::make_shared<NodeManager>(dora_context,source_config);
   manager_ptr->init(config);
   manager_ptr->start();
 
@@ -117,7 +119,7 @@ int main(int argc, char** argv) {
   RS_INFO << "Entering Dora event loop (waiting for Stop event)..." << RS_REND;
 
   while (g_running) {
-    void* event = dora_next_event(dora_context);
+    void* event = dora_nav::source::next_source_event(dora_context,source_bootstrap.get());
     if (event == nullptr) {
       RS_ERROR << "Unexpected end of Dora event" << RS_REND;
       break;
@@ -132,12 +134,18 @@ int main(int argc, char** argv) {
     }
 
     free_dora_event(event);
-    // 其他事件类型被忽略（此节点没有输入）
+    // Opt-in execution graph must provide timer ticks; no worker accesses this context.
+    if(const char* source_path=std::getenv("NAV_SOURCE_CONFIG");source_path&&*source_path)
+      rslidar_dora::execution_outbox().flush([&](const rslidar_dora::OwnedOutput& out) {
+        if(dora_send_output(dora_context,out.port.data(),out.port.size(),out.data.data(),out.data.size())!=0)
+          RS_ERROR << "Execution output send failed" << RS_REND;
+      });
   }
 
   // ──────────────────────────────────────────────────────────────────────────
   // 清理资源
   // ──────────────────────────────────────────────────────────────────────────
+  rslidar_dora::execution_outbox().stop();
   manager_ptr->stop();
   manager_ptr.reset();
 

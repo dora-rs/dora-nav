@@ -13,8 +13,10 @@ base:
 kinematics:
   type: ackermann
   wheelbase: 0.55                 # m (user)
-  max_steering_angle: 0.2636      # rad CENTRE angle: R 2.04 m. The base steers by the INNER wheel angle; the driver
-                                  # caps that at 0.30 (full lock 0.312 = R 1.96 m, spec 1.9). Track 0.52 m (user)
+  max_steering_angle: 0.26359     # rad CENTRE angle: R 2.04 m. The base steers by the INNER wheel angle; the driver
+                                  # caps that at 0.30 (full lock 0.312 = R 1.96 m, spec 1.9). Track 0.52 m (user).
+                                  # inner_to_center(0.30) = 0.2635929, rounded DOWN: 0.2636 was inner 0.3000092 > the
+                                  # cap (P4A shakedown 2026-12-04; the profile now refuses a centre over the cap)
   max_linear: 0.3
   max_reverse: 0.2
 

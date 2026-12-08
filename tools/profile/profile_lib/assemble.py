@@ -39,7 +39,7 @@ from .layout import as_layout
 from .modules import (SENSOR_KINDS, expand_self, load_driver_module, load_module, module_from_driver, resolve_when,
                       sim_required_inputs, when_holds, when_text)
 from .derive import BUILDS, run_derive
-from .render_configs import (_PLANNERS, _apply, _comment, _merge, _parse_cfg_path, _read,
+from .render_configs import (_PLANNERS, _apply, _check_inner_steer, _comment, _merge, _parse_cfg_path, _read,
                              _render_driver, _render_sim2d, _robot_file, _ros_params,
                              check_abs_dir, check_imu_source, check_point_format, planner_for)
 from .bundles import LEGACY_KEYS, pin_site, placeholder, resolve_site, site_needs
@@ -947,6 +947,7 @@ def _entry_config(m, key, e, ctx, robot, site, where):
                                    % (_robot_file(robot), key, k, when_text(b["when"])))
     _merge(params, tuning, owned, robot, "modules." + key, rel)
     _apply(params, [(path, v, f) for path, v, f, _ in derived])
+    _check_inner_steer(params, robot, "%s: config.%s" % (m["_file"], key))
     if "_comment" in doc:
         doc["_comment"] = _comment(robot, site, rel)
     return e["gen"], doc
