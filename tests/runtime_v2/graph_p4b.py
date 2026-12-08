@@ -12,10 +12,10 @@ import shlex
 from pathlib import Path
 import yaml
 from .isolation import canonical_sha,sha256,validate_ports
-from .graph import ROOT,BINARIES,PreparedGraph,queue_for
+from .graph import ROOT,BINARIES,PreparedGraph,hunter_robot,queue_for
 from .site_map import load_fixture,prepare_site
 from profile_lib.layout import Layout
-from profile_lib.schema import load_robot,load_site
+from profile_lib.schema import load_site
 from profile_lib.assemble import assemble_dataflow,plan as catalog_plan
 from profile_lib.render_configs import render_configs,render_execution_configs,dumps_config
 from profile_lib.wiring import wire_execution_ports,check_safety
@@ -115,7 +115,7 @@ def prepare_graph_p4b(directory,paths,scenario):
     if scenario.get('case') not in ROUTES:raise ValueError('unknown route')
     frozen=load_fixture('p4b-v1');n=Path(paths['nav_root']);h=Path(paths['hunter_root']);scenario['hunter_root']=str(h)
     site_files=prepare_site(gen,frozen)
-    layout=Layout(n,h,directory);robot=load_robot(h/'robots/agilex_hunter_se/robot.yaml');robot['chassis']['node_id']='chassis';robot['robot_id']=ROBOT_ID;robot['nav_api'].update(operator_port=scenario['ports']['operator'],app_port=scenario['ports']['execution'])
+    layout=Layout(n,h,directory);robot=hunter_robot(h);robot['chassis']['node_id']='chassis';robot['robot_id']=ROBOT_ID;robot['nav_api'].update(operator_port=scenario['ports']['operator'],app_port=scenario['ports']['execution'])
     if abs(robot['kinematics']['min_turning_radius']-frozen['geometry']['wheelbase']/math.tan(frozen['geometry']['max_steering_angle']))>1e-12:raise ValueError('frozen Hunter geometry changed')
     # The Hunter lab site, with its map paths pointed at this run's verified copies (cleaned cloud, pinned grid).
     site_doc=yaml.safe_load((h/SITE).read_text());site_doc['map']=dict(pcd=str(site_files.clean_pcd),grid_yaml=str(site_files.yaml))

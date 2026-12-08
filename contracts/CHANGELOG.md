@@ -2,6 +2,16 @@
 
 规则见 `contracts/README.md`。每次升版本在最上面加一节：日期、接口和新版本、改了什么、属于小版本还是大版本、对车型包的影响。
 
+## robot_profile 1.5（2026-12-08，P4B 的 Dora 修复 A、B 进生产渲染）
+
+- `robot_profile` 1.5（小）：机器人档案多一个可选的 `dora:` 块，是 P4B 验收时用户定下的两项 Dora 投递设置（2026-12-06），以前只在 `tests/runtime_v2/graph_p4b.py` 里：
+  - `dora.shared_memory_pool_size: {<节点 id>: <N>MiB}`（修复 A）：渲染器给每个流程里这些节点写 Dora 的 `shared_memory_pool_size`（字节）。整数 MiB，8 到 256；流程里没有这个节点就报错。模块描述和驱动描述不能自己写这个键。
+  - `dora.zenoh_real_time_queue: <2 到 16>`（修复 B）：渲染器写 `gen/zenoh-overlay.json5`（`real_time` 是这个值，`wait_before_drop` 保持 1000 µs），在 `bringup.env` 里加 `ZENOH_OVERLAY=gen/zenoh-overlay.json5`。范围由渲染器自己检查：overlay 的叶子绕过 zenoh 对队列长度的检查，17 也会被收下。
+  - **overlay 只能交给 Dora 的 daemon。** Dora 1.1 的 daemon 从节点的 `env:` 里丢掉 `DORA_ZENOH_CONFIG_OVERLAY` 和 `ZENOH_CONFIG`（只打一条警告），只认它自己环境里的、并传给它启动的每个节点（`binaries/daemon/src/spawn/spawner.rs` 的 `DEPLOYMENT_ZENOH_ENV`）。所以渲染器不往节点 env 里写它；描述或驱动的 env 写了这两个变量就报错。`autostart.sh` 在 `dora up` 之前导出它，并在启动数据流之前检查正在运行的 daemon 带着同一个文件，不带就不启动（见 `docs/ROBOT_PROFILE.md`"开机"）。
+- 不写 `dora:` 的档案生成结果逐字节不变；Tracer、仿真车和树里的档案都没写。
+- **对车型包的影响：** 写了 `dora:` 的包要写 `robot_profile: ">=1.5,<2"`（1.4 的核心按"未知字段"拒绝它）。其余包不用改。
+- **不变：** 其余接口的版本和指纹；P4A 的图保持 Dora 的默认值，P4B 的图保持它验收时的做法（`dora run` 的启动环境），两者都不读档案的 `dora:`。
+
 ## module_description 1.2（2026-12-08，合并 `feature/hunter-se` 和 SDK 执行 P1–P4B）
 
 - `module_description` 1.2（小）：两条分支各自发布过一个内容不同的 1.1：

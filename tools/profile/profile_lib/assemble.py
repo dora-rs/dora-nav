@@ -44,9 +44,10 @@ from .render_configs import (_PLANNERS, _apply, _check_inner_steer, _comment, _m
                              check_abs_dir, check_imu_source, check_point_format, planner_for)
 from .bundles import LEGACY_KEYS, pin_site, placeholder, resolve_site, site_needs
 from .render_dataflow import (ASSEMBLED, DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN_DIR, ID_RE, NAV_LOGGER_PATH,
-                              NODE_KEYS, _check_graph, _driver, _emit_node, _fill, _node_block, _placed, _scalar,
-                              _site_file, check_implemented, check_names, load_drivers, nav_api_node, nav_log_dir,
-                              nav_log_env, nav_logger_path, nav_port_env, node_path)
+                              NODE_KEYS, POOL_KEY, ZENOH_OVERLAY_FILE, _check_graph, _driver, _emit_node, _fill,
+                              _node_block, _placed, _scalar, _site_file, check_env_name, check_implemented,
+                              check_names, load_drivers, nav_api_node, nav_log_dir, nav_log_env, nav_logger_path,
+                              nav_port_env, node_path, zenoh_overlay)
 from .schema import NOT_MODULE_TUNINGS, PIPELINE_ROLES, ProfileError, is_module_description
 from .types import load_types
 from .wiring import check_safety, collect_ports, resolve_inputs
@@ -652,6 +653,7 @@ def _expand(layout, robot, m, i, node, ports, flow, subst):
             for k, x in v.items():
                 if not isinstance(k, str) or not ENV_KEY_RE.fullmatch(k):
                     raise ProfileError("%s: not a variable name" % at("env.%s" % k))
+                check_env_name(k, at("env.%s" % k))
                 if isinstance(x, str):
                     x = _fill(x, subst, at("env.%s" % k))
                 elif isinstance(x, bool) or not isinstance(x, (int, float)):
@@ -719,6 +721,25 @@ def _check_sources(entries, flow):
             if node != "dora" and out not in outputs.get(node, ()):
                 raise ProfileError("%s: nodes[%d].inputs.%s: %s is not an output of any node of the %s dataflow"
                                    % (m["_file"], i, name, src, flow))
+
+
+def apply_pools(robot, entries, flow):
+    """The entries with the profile's dora.shared_memory_pool_size (robot_profile 1.5, P4B fix A) on their nodes, each
+    such node's text written again as it was written (a description's by emit_node, the others by _emit_node). A named
+    node the flow does not have is refused: every flow of the profile must have it."""
+    sizes = (robot.get("dora") or {}).get(POOL_KEY) or {}
+    ids = [e.node["id"] for e in entries]
+    for name in sizes:
+        if name not in ids:
+            raise ProfileError("%s: dora.%s.%s: not a node of the %s dataflow (its nodes: %s)"
+                               % (_robot_file(robot), POOL_KEY, name, flow, ", ".join(ids)))
+    out = []
+    for e in entries:
+        if e.node["id"] in sizes:
+            node = dict(e.node, **{POOL_KEY: sizes[e.node["id"]]})
+            e = e._replace(node=node, text=emit_node(node) if e.described is not None else _emit_node(node))
+        out.append(e)
+    return out
 
 
 # --- the dataflow ---
@@ -845,6 +866,8 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
                 if i < len(raw_ids) and "@SELF@" in str(raw_ids[i]):
                     owner = (rfile, "sensors.%s" % m["_instance"])      # the id is the profile's instance name
                 entries.append(_Entry(n, emit_node(n), role, owner[0], owner[1], None, (m, i, raw)))
+
+    entries = apply_pools(robot, entries, flow)
 
     # the banner: the sources (profiles, drivers, module descriptions), how to run it, what it can move
     name = robot["dataflow_name"] if nav else "%s-%s" % (robot["dataflow_name"], flow)
@@ -1027,6 +1050,9 @@ def assemble_configs(robot, site, env, repo, flow="nav", map_dir=None, pipeline=
         sim = _render_sim2d(robot, site, files.get("chassis.json"), layout, _sim_bindings(bindings, chosen),
                             res["grid_yaml"], loc=loc)
         add("sim2d.json", sim, "sim2d")
+    overlay = zenoh_overlay(robot)           # every flow: the daemon that runs it takes the file (bringup.env)
+    if overlay is not None:
+        add(ZENOH_OVERLAY_FILE, overlay, "%s: dora.zenoh_real_time_queue" % _robot_file(robot))
     return files
 
 

@@ -21,7 +21,7 @@ RUN = os.path.join(REPO, "tools", "conformance", "run.py")
 sys.path.insert(0, HERE)
 from test_layout import MANIFEST, make_package  # noqa: E402
 
-NEWER = ("hunter-se-dora-node requires robot_profile >=1.5,<2; this Dora Nav provides robot_profile 1.4 "
+NEWER = ("hunter-se-dora-node requires robot_profile >=1.6,<2; this Dora Nav provides robot_profile 1.5 "
          "(contracts/versions.yaml). Use a newer Dora Nav or an older package.")
 
 
@@ -44,12 +44,12 @@ def manifest(**over):
 
 
 def future_package(tmp_path):
-    """A package from a later Dora Nav: needs robot_profile 1.5 and its robot uses a field 1.4 does not have."""
+    """A package from a later Dora Nav: needs robot_profile 1.6 and its robot uses a field 1.5 does not have."""
     pkg = make_package(tmp_path)
-    write_manifest(pkg, manifest(requires={"robot_profile": ">=1.5,<2", "driver_description": ">=1.0,<2"}))
+    write_manifest(pkg, manifest(requires={"robot_profile": ">=1.6,<2", "driver_description": ">=1.0,<2"}))
     rpath = os.path.join(pkg, "robots", "pkgbot", "robot.yaml")
     r = yaml.safe_load(open(rpath))
-    r["obstacles"]["future_field"] = 0.3                         # unknown to robot_profile 1.4
+    r["obstacles"]["future_field"] = 0.3                         # unknown to robot_profile 1.5
     yaml.safe_dump(r, open(rpath, "w"))
     return pkg
 
@@ -77,7 +77,7 @@ def test_the_version_check_comes_before_the_profile_is_parsed(tmp_path, monkeypa
     import profile_lib.schema as schema
     opened = []
     monkeypatch.setattr(schema, "_load", lambda *a, **k: opened.append(a[0]))
-    with pytest.raises(ProfileError, match="requires robot_profile >=1.5,<2"):
+    with pytest.raises(ProfileError, match="requires robot_profile >=1.6,<2"):
         Layout(REPO, pkg, str(tmp_path / "ws"))
     assert opened == []
 
@@ -110,10 +110,10 @@ def test_without_the_check_the_same_package_fails_on_the_field(tmp_path):
 
 
 @pytest.mark.parametrize("requires,words", [
-    ({"robot_profile": ">=0.1,<1"}, ["requires robot_profile >=0.1,<1", "provides robot_profile 1.4",
+    ({"robot_profile": ">=0.1,<1"}, ["requires robot_profile >=0.1,<1", "provides robot_profile 1.5",
                                      "Use an older Dora Nav or a newer package."]),
     ({"chassis_contract": ">=1.4,<2"}, ["requires chassis_contract >=1.4,<2", "provides chassis_contract 1.3"]),
-    ({"robot_profile": ">=2.0,<3"}, ["provides robot_profile 1.4", "Use a newer Dora Nav"]),
+    ({"robot_profile": ">=2.0,<3"}, ["provides robot_profile 1.5", "Use a newer Dora Nav"]),
     ({"module_description": ">=1.3,<2"}, ["requires module_description >=1.3,<2",
                                           "provides module_description 1.2"]),
     ({"robot_profile": ">=1.0,<2", "sensor_formats": ["XYZITRR", "AIRY2"]},
@@ -324,7 +324,7 @@ def test_report_records_versions_and_requires(tmp_path):
                        universal_newlines=True)
     assert p.returncode == 0, p.stdout + p.stderr
     meta = json.load(open(os.path.join(ws, "conformance", "pkgbot", "report.json")))["meta"]
-    assert meta["provenance"]["interfaces"]["robot_profile"] == "1.4"
+    assert meta["provenance"]["interfaces"]["robot_profile"] == "1.5"
     assert meta["provenance"]["interfaces"]["module_description"] == "1.2"
     assert meta["provenance"]["interfaces"]["chassis_contract"] == "1.3"
     assert meta["provenance"]["interfaces"]["sensor_formats.XYZITRR"] == "1.0"

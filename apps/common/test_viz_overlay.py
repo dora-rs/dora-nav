@@ -31,7 +31,7 @@ import viz_overlay  # noqa: E402
 
 ROBOT, SITE = "tracer_mini", "garage_20261121"
 FILES = ["autostart.sh", "autostop.sh", "install_autostart.sh", "dora-nav.service.in", "wait_clock.sh", "viz_overlay.py",
-         "viz_bridge.yml.in"]                             # apps/common/
+         "viz_bridge.yml.in", "daemon_overlay.py"]        # apps/common/
 WRAPPERS = ["autostart.sh", "autostop.sh", "install_autostart.sh"]   # apps/tracer/
 TRACER_APP = REPO / "apps" / "tracer"
 INPUTS = {
@@ -415,6 +415,44 @@ def test_names_waits_and_units_come_from_bringup_env(app, tmp_path):
     r, calls = run_autostop(d)
     assert r.returncode == 0, r.stderr
     assert calls == ["dora stop --name other-nav --grace-duration 10s", DESTROY]
+
+
+def with_overlay(value="gen/zenoh-overlay.json5", write=True):
+    """custom_render's edit: a render of a profile with dora.zenoh_real_time_queue (bringup.env ZENOH_OVERLAY and the
+    overlay file; robot_profile 1.5)."""
+    def edit(src):
+        replace_once(src / "gen" / "bringup.env", "\nRENDER_ID=", "\nZENOH_OVERLAY=%s\nRENDER_ID=" % value)
+        if write:
+            (src / "gen" / "zenoh-overlay.json5").write_text('{"transport": {}}\n')
+    return edit
+
+
+def test_a_render_with_a_zenoh_overlay_hands_it_to_the_daemon(app, tmp_path):
+    """The dry run says what the real run does with the overlay: export it for dora up, then check the daemon."""
+    d, _, _ = app
+    r, calls = run_autostart(d, {"STUB_RENDER_FROM": str(custom_render(tmp_path, with_overlay()))})
+    assert r.returncode == 0, r.stderr
+    assert calls == [render_call(d), PLAIN]
+    assert ("link up: can_usb; dora up with DORA_ZENOH_CONFIG_OVERLAY=%s/gen/zenoh-overlay.json5, then "
+            "daemon_overlay.py's check of the running daemon\n" % d) in r.stdout, r.stdout
+
+
+def test_without_a_zenoh_overlay_the_daemon_is_not_checked(app):
+    d, _, _ = app
+    r, _ = run_autostart(d)
+    assert r.returncode == 0, r.stderr
+    assert "link up: can_usb; dora up\n" in r.stdout and "DORA_ZENOH_CONFIG_OVERLAY" not in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("value,write,words", [
+    ("gen/other.json5", True, "ZENOH_OVERLAY='gen/other.json5' is not gen/zenoh-overlay.json5"),
+    ("gen/zenoh-overlay.json5", False, "no gen/zenoh-overlay.json5"),
+])
+def test_a_bad_zenoh_overlay_is_no_usable_render(app, tmp_path, value, write, words):
+    d, _, _ = app
+    r, calls = run_autostart(d, {"STUB_RENDER_FROM": str(custom_render(tmp_path, with_overlay(value, write)))})
+    assert r.returncode == 1 and no_dora_call(calls), r.stderr
+    assert words in r.stderr and "not starting" in r.stderr, r.stderr
 
 
 def test_chassis_placeholder_filled(app):

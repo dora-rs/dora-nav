@@ -238,6 +238,8 @@ def field_tables():
     rp.append("site.map type: " + schema.MAP_TYPE_RE.pattern)
     rp.append("sensors name: " + schema.SENSOR_NAME_RE.pattern)
     rp.append("site.replay module: " + schema.MODULE_KEY_RE.pattern)
+    rp.append("dora: shared_memory_pool_size MiB %d-%d, zenoh_real_time_queue %d-%d"
+              % (schema.DORA_POOL_MIB + schema.DORA_QUEUE))
     tables["robot_profile"] = rp
     dd = _spec_lines(schema.DRIVER_SPEC, "driver", [])
     dd.append("keys: " + ",".join(render_dataflow.DRIVER_KEYS))

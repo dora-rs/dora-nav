@@ -1,6 +1,6 @@
 # apps/common — 所有车共用的开机脚本和导航数据流附件
 
-这里是所有车共用的：`autostart.sh` / `autostop.sh`（开机启动和停止）、`wait_clock.sh`、`install_autostart.sh` 和 `dora-nav.service.in`（按生成结果写 systemd 用户单元）、`viz_overlay.py` / `viz_bridge.yml.in`（可选的 Studio 桥）、`nav_logger.py`（黑匣子）、`test_viz_overlay.py`（它们的测试）。每台车的生成结果在 `apps/<apps_dir>/`（`apps/tracer/`、`apps/hunter/` …）。
+这里是所有车共用的：`autostart.sh` / `autostop.sh`（开机启动和停止）、`wait_clock.sh`、`install_autostart.sh` 和 `dora-nav.service.in`（按生成结果写 systemd 用户单元）、`viz_overlay.py` / `viz_bridge.yml.in`（可选的 Studio 桥）、`daemon_overlay.py`（档案写了 `dora.zenoh_real_time_queue` 时，`autostart.sh` 用它检查运行中的 Dora daemon 带着生成的 zenoh overlay，见 `docs/ROBOT_PROFILE.md`"开机"；测试 `test_daemon_overlay.py`）、`nav_logger.py`（黑匣子）、`test_viz_overlay.py`（它们的测试）。每台车的生成结果在 `apps/<apps_dir>/`（`apps/tracer/`、`apps/hunter/` …）。
 
 - 环境：`ROBOT`、`SITE`、`NAV_APPS_DIR`（档案的 `apps_dir`）必须给，`NAV_ENV_SH` 可选（默认 `$HOME/dora-lab/env.sh`）。单元由 `install_autostart.sh <apps_dir>` 写好 `NAV_APPS_DIR`；`ROBOT`、`SITE` 写在 `~/.config/dora-nav/env`。
 - `apps/tracer/autostart.sh`、`autostop.sh`、`install_autostart.sh` 是 Tracer 的包装（默认 `tracer_mini` + `garage_20261121`），Orin 上已装的单元用这两个路径。

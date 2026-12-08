@@ -22,11 +22,31 @@
     ]
   ],
   "kinematics": {
-    "max_steering_angle": 0.2636,
+    "max_steering_angle": 0.26359,
     "type": "ackermann",
     "wheelbase": 0.55
   },
   "map_yaml": "/home/demo/dora_nav_x/maps/area_3p2x4p6_20261127/site/map.yaml",
+  "scan": {
+    "self_filter": [
+      [
+        0.72,
+        0.37
+      ],
+      [
+        0.72,
+        -0.37
+      ],
+      [
+        -0.2,
+        -0.37
+      ],
+      [
+        -0.2,
+        0.37
+      ]
+    ]
+  },
   "sensor_xy": [
     0.51,
     0.0

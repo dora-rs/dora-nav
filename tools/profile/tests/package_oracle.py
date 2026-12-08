@@ -6,7 +6,14 @@ itself (as the tree's baseline, matrix.py), plus the gen/ports.json of each nav 
 tests/render_baseline/<BASELINE>-packages.json records the commit of each package they were rendered from. The
 packages live outside the tree (NAV_TEST_PACKAGES_DIR), so a case is compared with its oracle only when that package
 is at the recorded commit with no uncommitted change; otherwise the test is skipped with the reason (skip_reason),
-never silently left out."""
+never silently left out.
+
+The Hunter package's cases were rendered again on 2026-12-08 at its commit recorded beside them, by this tree's
+assembler (render_matrix.py snapshot): the package gained a dora: block (robot_profile 1.5), which <BASELINE>'s template
+renderer cannot read, and its old commit no longer passed the inner-steer check. The new snapshot differs from the
+template renderer's only by the package's own changes since (steering 0.26359 and what derives from it, the lidar
+mount, the self filter, hybrid_astar's change_penalty) and the dora: additions (the two nodes' shared_memory_pool_size,
+gen/zenoh-overlay.json5, bringup.env's ZENOH_OVERLAY); the dataflows' comments are the assembler's (not compared)."""
 import json
 import os
 import subprocess

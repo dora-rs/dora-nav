@@ -3,7 +3,7 @@
   "allow_reverse": true,
   "analytic_expansion_ratio": 3.5,
   "angle_bins": 72,
-  "change_penalty": 1.0,
+  "change_penalty": 3.0,
   "cost_penalty": 2.0,
   "cost_scaling": 3.0,
   "final_approach_m": 0.8,
@@ -32,7 +32,7 @@
   "max_iterations": 200000,
   "max_on_approach_iterations": 1000,
   "max_planning_time_s": 2.0,
-  "minimum_turning_radius": 2.0379426653361965,
+  "minimum_turning_radius": 2.038023681252799,
   "non_straight_penalty": 1.2,
   "obstacle": {
     "obstacle_max_range": 3.5,
