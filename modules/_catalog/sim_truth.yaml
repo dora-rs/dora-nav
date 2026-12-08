@@ -1,0 +1,18 @@
+# The simulator's pose as the localization, in L2 only (nav modules P2, spec 11.3): stands in for a localization
+# module without sim: (e.g. lio3d_hdl). Its pose input is on sim.truth, which only the simulator or a replay provides:
+# a profile's pipeline cannot choose it (profile_lib/modules.sim_only); profile_lib/assemble_sim.py puts it in.
+module: sim_truth
+role: localization
+contract: {localization: 1}
+flows: [nav]
+provides:
+  localization.pose: {from: sim_truth/pose, type: pose.map_base/v1}
+  localization.trust: {from: sim_truth/trust, type: loc.trust/v1}
+  localization.state: {from: sim_truth/state, type: loc.state/v1}
+nodes:
+  - id: sim_truth
+    path: ../../modules/simulation/sim_truth/sim_truth.py
+    inputs:
+      pose: {port: sim.truth, accepts: [pose.map_base/v1]}
+      tick: dora/timer/millis/50
+    outputs: [pose, trust, state]

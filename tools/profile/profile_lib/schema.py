@@ -101,6 +101,25 @@ def single_key_list(v):
     return list(v)
 
 
+MODULE_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")      # a module name (modules.py checks module: with this rule)
+
+
+def replay_table(v):
+    """site.replay (nav modules P4): {<module name>: <dataset file>}, the L1-loc dataset this site gives a localization
+    module, used before the module's own replay.dataset. load_site makes each path absolute, like map:."""
+    if v is None:                     # replay: with every entry commented out, like an empty map:
+        return {}
+    if not isinstance(v, dict):
+        raise _Fail("expected a mapping of dataset files by module name, got %r" % (v,))
+    for name, path in v.items():
+        if not isinstance(name, str) or not MODULE_KEY_RE.fullmatch(name):
+            raise _Fail("not a module name (a letter or _, then letters, digits, _ or -; a module description's "
+                        "module:)", ".%s" % (name,))
+        if not isinstance(path, str) or not path:
+            raise _Fail("expected a dataset file (a path), got %r" % (path,), ".%s" % name)
+    return dict(v)
+
+
 def goal_list(v):
     if not isinstance(v, list):
         raise _Fail("expected a list of {id, x, y, yaw_deg}, got %r" % (v,))
@@ -357,6 +376,12 @@ def _seed(v):
     return v
 
 
+def _positive_int(v):
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise _Fail("expected an integer >= 1, got %r" % (v,))
+    return v
+
+
 SIM2D_TUNING = "sim2d"      # modules.sim2d: the simulator's realism (SIM2D_SPEC), read by render_configs._render_sim2d
 
 # modules.sim2d (optional): realism of the 2D simulator used by L2 (sim2d_dora, SimConfig in sim2d.h). Both groups
@@ -387,6 +412,22 @@ SIM2D_SPEC = {
         "points": Field(_point_list, required=True),
         "dropout": Field(_probability, default=_MISSING),
     }),
+    # nav modules P2: the simulated 2D lidar and wheel odometry of a localization module that runs in the sim (its
+    # description's sim: {slots: [lidar2d], odom: true}); the mount comes from the profile's lidar2d sensor
+    "scan_sensor": _Optional({
+        "n": Field(_positive_int, default=_MISSING),
+        "range_min": Field(_nonneg, default=_MISSING),
+        "range_max": Field(_positive, default=_MISSING),
+        "noise_sigma": Field(_nonneg, default=_MISSING),     # m, Gaussian range noise
+        "dropout": Field(_probability, default=_MISSING),    # P3 (robot_profile 1.3): a hit reads no return
+        "period_ticks": Field(_positive_int, default=_MISSING),   # one scan every N ticks of 50 ms
+    }),
+    "odom": _Optional({
+        "w_gain": Field(_positive, default=_MISSING),         # reported / true turning rate (a tracked base > 1)
+        "sigma_v": Field(_nonneg, default=_MISSING),         # m/s
+        "sigma_w": Field(_nonneg, default=_MISSING),         # rad/s
+        "seed": Field(_seed, default=_MISSING),
+    }),
 }
 
 
@@ -395,6 +436,9 @@ def validate_sim2d(value, fail):
     the field relative to modules.sim2d."""
     if not isinstance(value, dict):
         fail("", "expected a mapping, got %r" % (value,))
+    if isinstance(value.get("scan_sensor"), dict) and "mount" in value["scan_sensor"]:
+        fail("scan_sensor.mount", "is derived from the profile; set the lidar2d sensor's mount (sensors.<name>.mount) "
+                                  "instead")
     out = _validate(SIM2D_SPEC, value, "", fail)
     return {k: v for k, v in out.items() if v is not None}
 
@@ -425,6 +469,7 @@ SITE_SPEC = {
         "yaw_deg": Field(_num, default=0.0),
     },
     "test_goals": Field(goal_list, default=[]),    # conformance sim goals: [{id, x, y, yaw_deg}] in the map frame
+    "replay": Field(replay_table, default={}),     # L1-loc datasets by module name (nav modules P4; robot_profile 1.4)
 }
 
 DRIVER_SPEC = {
@@ -673,16 +718,20 @@ def load_robot(path):
 
 
 def load_site(path):
-    """The site. map.<resource> (pcd, grid_yaml, a bundle's <dir>/current): absolute, or relative to the site's own directory (sites/<site>/); a relative
-    one is made absolute here, so every consumer (renderer, conformance, Studio bridge) gets an absolute path (the
-    nodes run in apps/<apps_dir>/, where a relative path would resolve to the wrong place)."""
+    """The site. map.<resource> (pcd, grid_yaml, a bundle's <dir>/current) and replay.<module> (an L1-loc dataset, nav
+    modules P4): absolute, or relative to the site's own directory (sites/<site>/); a relative one is made absolute
+    here, so every consumer (renderer, conformance, Studio bridge) gets an absolute path (the nodes run in
+    apps/<apps_dir>/, where a relative path would resolve to the wrong place)."""
     s, fail = _load(path, SITE_SPEC)
     here = os.path.dirname(os.path.abspath(str(path)))
-    for key, v in list(s["map"].items()):
-        if not os.path.isabs(v):
-            if v.startswith("~") or "\n" in v:
-                fail("map." + key, "expected an absolute path or one relative to the site directory, got %r" % v)
-            s["map"][key] = os.path.normpath(os.path.join(here, v))
+    s["replay"] = dict(s["replay"])        # never the shared default
+    for table in ("map", "replay"):
+        for key, v in list(s[table].items()):
+            if not os.path.isabs(v):
+                if v.startswith("~") or "\n" in v:
+                    fail("%s.%s" % (table, key), "expected an absolute path or one relative to the site directory, "
+                                                 "got %r" % v)
+                s[table][key] = os.path.normpath(os.path.join(here, v))
     return s
 
 

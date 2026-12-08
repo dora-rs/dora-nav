@@ -2,7 +2,7 @@
 
 DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写一处，一个场地的地图只写一处，生成器 `tools/profile/render.py` 由它们生成数据流、每个节点的配置、可视化桥的配置和开机参数。节点照旧读自己的配置文件；共用的导航模块、开机脚本和 Studio 都不按车改。
 
-**接口版本：`robot_profile` 1.1（档案和场地）、`driver_description` 1.2（驱动描述）、`bridge_json` 1.0（生成的 `bridge.json`）**（`contracts/versions.yaml`；什么时候升小版本、大版本，见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。车型包在清单里声明它需要的范围（`docs/INTEGRATION.md` 第 9 节）。
+**接口版本：`robot_profile` 1.4（档案和场地）、`driver_description` 1.2（驱动描述）、`bridge_json` 1.0（生成的 `bridge.json`）**（`contracts/versions.yaml`；什么时候升小版本、大版本，见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。车型包在清单里声明它需要的范围（`docs/INTEGRATION.md` 第 9 节）。
 
 接入一台新车的完整步骤和两个真车例子：`docs/INTEGRATION.md`。底盘节点要守的接口：`docs/CHASSIS_CONTRACT.md`。（设计过程的记录在 `docs/superpowers/specs/2026-11-24-robot-profile-design.md`，字段和行为以本文为准。）
 
@@ -88,6 +88,10 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 - **物理量不许写在这里。** 下面"派生值"里的键由档案的物理字段决定，写了就报错，并告诉你该改哪个字段，比如 `modules.pure_pursuit.max_angular_vel: is derived from the profile; set kinematics.max_angular instead`。这样同一个量不会有两处来源。
 - 阿克曼车的控制器 `modules.pure_pursuit` 照常写（安全项、前视距离等）。**目标容差要放宽**：Hybrid-A* 的路径终点是一段按转弯半径走的动作，差速车的 0.05 m / 0.1396 rad 太紧，会让掉头类目标以 `ABORTED` 结束；`robots/ref_ackermann/robot.yaml` 用 `xy_goal_tolerance: 0.10`、`yaw_goal_tolerance: 0.20`，在它的仿真里直行、横移、90° 转、掉头四种都能到，新的阿克曼车从这两个值起步再按实车调。**只有阿克曼车有的控制器键**（不在模块默认文件里，差速车的生成结果不变，差速车在 `modules.pure_pursuit` 里写了报错；阿克曼车生成时先补上这些值，再合并档案，所以能调；值写在 `modules/_catalog/pure_pursuit.yaml` 的 `extra_defaults` 里）：`cusp_dwell_s`（换向点停多久，0.5 s）、`cusp_tolerance`（离换向点多近算到，0.03 m），以及掉头那一组（`docs/superpowers/plans/2026-11-29-uturn.md`，含义见 `modules/planner/local_planner/pure_pursuit_dora/README.md`）：`cusp_latch`（true）、`cusp_standstill_vel`（0.03 m/s，按实测静止算停顿）、`standstill_timeout_s`（2.0 s）、`progress_heading_rad`（0.17 rad，朝向的进展也算进度）、`replan_at_cusp`（true，每个换向点从实际位姿重规划）、`replan_timeout_s`（3.0 s）、`replan_min_move_m`（0.05 m）、`final_heading_replans`（3，朝向差修不过来时最多重规划几次再中止）、`publish_phase`（true，控制阶段给 nav_logger）、`carrot_extend`（true，段尾在前视距离以内时前视点沿段尾方向延伸到前视圆上，不停在换向点 / 终点上；2026-11-30 离目标 0.2–0.5 m 的短动作，`docs/superpowers/plans/2026-11-29-uturn.md` 的"近目标短动作"）、`feedback_tracking`（true，每个方向段用后轮反馈跟踪：路径曲率前馈 + 朝向差 + 横向偏差，增益 `feedback_k_heading` 3.0、`feedback_k_lateral` 4.0、前馈提前 `feedback_preview_s` 0.4 s；2026-12-01 的"近目标短动作二"）。规划器 `modules.hybrid_astar` 的 `final_approach_m`（0.8 m，0 = 关）：离目标 0.8 m 以内、路径最后一段太短时经"进场位姿"直线进场。阿克曼车的数据流另外把控制器的 `replan` 接到规划器，nav_logger 多记 `replan`、`controller_phase`（控制器的 `phase`）和 `plan_info`（规划器每次规划的长度、换向点数）。
 - **`modules.sim2d`（可选）不是调参，是仿真的逼真度**：只影响 L2 / 场景用的 `sim2d`，车上什么也不变。两组都可不写（= 理想仿真：位姿是真值、执行器瞬时响应，所有车原来都这样）。`actuator`：`latency_s`（指令到底盘的延迟）、`start_delay_s`（静止起步、包括每次换向后要多久才动）、`accel` / `decel`（加速 / 减速上限 m/s²，0 = 瞬时）、`steer_rate`（阿克曼转向速率 rad/s，0 = 瞬时）、`steer_zero_at_stop`（v = 0 时转向回正）、`v_gain`（实际 / 指令速度）。`pose_error`：发布的 `map_base` = 真值 + AR(1) 漂移（`drift_xy` m / `drift_yaw` rad 的稳态标准差，时间常数 `tau_s`，只在车动时推进）+ 白噪声（`white_xy` / `white_yaw`），`seed` 是随机种子；`sim_state` 和碰撞仍用真值。`self_points`：车身自己的点（`points`：`base_footprint` 下的 `[x, y]` 列表，至少 1 个；`dropout`：每个点每帧缺席的概率，0 ≤ p < 1，默认 0），加进每帧仿真激光，模拟雷达看到的车身；`obstacles.self_filter_margin` 把它们滤掉。键写错、负数、`v_gain` / `tau_s` 不大于 0 都报错（`profile_lib/schema.py` 的 `SIM2D_SPEC`）。Hunter 的标定值（包括车尾的自身点）不写在它的档案里（标准 L2 保持理想仿真），在场景 `tools/conformance/scenarios/hunter_uturn.yaml`、`hunter_c_from_b.yaml` 里。
+- **`modules.sim2d` 的另外两组**（`robot_profile` 1.2，导航模块 P2）只在选中的定位模块能在仿真里在环跑时才能写，也就是它的描述里有 `sim:`：
+  - `scan_sensor`：`n`（默认 720）、`range_min`（0.15）、`range_max`（12.0）、`noise_sigma`（0）、`dropout`（0，`robot_profile` 1.3：有回波的射线读成没有回波的概率，`0 <= dropout < 1`）、`period_ticks`（2，即 10 Hz）。仿真的 2D 雷达，要描述里有 `sim.slots: [lidar2d]`。安装位置不能调：它来自绑给这个模块的 2D 雷达的 `sensors.<名字>.mount`（`gen/sim2d.json` 的 `scan_sensor.mount` = `[x, y, yaw_deg]`）。
+  - `odom`：`w_gain`（报告的转角速度 / 真值，默认 1.0）、`sigma_v`、`sigma_w`（白噪声，默认 0）、`seed`（1）。仿真的轮速里程计（`odom.wheel/v2`），要描述里有 `sim.odom: true`。
+  - 模块不在环里却写了这两组，渲染报错。
 - Tracer 的 `modules` 只有 `pure_pursuit` 和 `astar_planner` 的调参。规划器的 `clearance_radius`（0.35 m）属于调参：停车区伸到车侧 0.30 m（半宽 0.20 + 外扩 0.10），再加一个栅格 0.05 m。改了轮廓要按这个规则重算。
 
 ### 派生值（生成器算，不许手写第二份）
@@ -131,6 +135,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `map.<资源类型>` | 版本化地图包：`<地图目录>/current`（绝对路径或相对场地目录；`current` 必须是指向 `versions/<名>` 的相对符号链接）。资源类型由模块描述的 `bundles` 声明，名字用小写字母、数字、`_`、`.`、`-`。渲染时只解析一次 `current`、按 `manifest.yaml` 核对每个文件的 sha256 和大小，把版本目录的绝对路径写进所有配置（占位符 `@MAP_<类型大写，. 和 - 换成 _>@`、规划器、Studio 的 `map_yaml`）。清单不对、文件缺失或 sha256 不符就报错，写明是哪个文件。`map.pcd` 只在选中的模块 `requires.site` 里要求时才必须有；没有时 `bridge.json` 的 `map_pcd` 是 `null` |
 | `start_pose` | 车体冷启动位姿 `{x, y, yaw_deg}`（角度单位是度）。hdl 的初始位姿由它和雷达安装复合得到 |
 | `test_goals` | 可不写，默认 `[]`。一致性仿真用的目标点列表 `[{id, x, y, yaw_deg}]`（地图坐标系，`id` 不重复，`yaw_deg` 默认 0，单位度） |
+| `replay` | 可不写，默认 `{}`（`robot_profile` 1.4，导航模块 P4）。L1-loc 用的回放数据集，按定位模块的名字：`{<模块描述的 module>: <数据集文件>}`，**绝对路径，或相对场地目录（加载时换成绝对路径；不认 `~`）**。选中的定位模块在表里：L1-loc 只用这个文件（不在就是环境错误，不再去找模块自己的 `replay.dataset`）；不在表里：照旧用模块的 `replay.dataset`。数据集和地图一样属于一个场地，用 `tools/conformance/make_dataset.py --robot <车> --site <场地>` 录（见 `docs/LOCALIZATION_CONTRACT.md`）。写了选中的定位模块、而它的描述没有 `replay:` 时，L0 `static.site_replay` FAIL |
 
 ## 做一个新场地（不用 ROS）
 

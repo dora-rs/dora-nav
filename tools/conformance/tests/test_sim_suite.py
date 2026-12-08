@@ -24,6 +24,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 GARAGE = [{"id": "P", "x": 0.0, "y": 1.0, "yaw_deg": 0.0}, {"id": "P5", "x": 0.0, "y": 0.0, "yaw_deg": 0.0}]
 NODES = {"sim2d", "sim_mission", "nav_command", "goal_resume", "astar_planner", "pure_pursuit", "cmd_gate",
          "viz_bridge"}
+L2_NODES = NODES - {"nav_command"} | {"navcmd", "sim_truth"}
 REAL_PORTS = re.compile(r"\b(7450|7451|9998|19998)\b")
 UUID = "01a2aaaa-0000-7000-8000-000000000001"
 
@@ -392,6 +393,10 @@ class FakeStack:
         self.gateway_up = True
         self.gateway_open = False        # a gateway that takes status without the token (it must not)
         self.gateway_no_limit = False    # a gateway without the goal rate limit
+        # nav modules P3: a localization module in the loop, as nav_ctl status shows it
+        self.loc_trust = 0               # the localization part's trust status (0: trusted)
+        self.loc_after_initialpose = [2, 2]   # the next status polls after an initialpose: the module reacts
+        self._loc_queue = []
 
     def sleep(self, s):
         self.clock += s
@@ -479,6 +484,12 @@ class FakeStack:
                 self.armed = False
             elif cmd == "release":
                 self.estop = False
+            elif cmd == "initialpose":
+                self._loc_queue = list(self.loc_after_initialpose)
+            elif cmd == "status":
+                trust = self._loc_queue.pop(0) if self._loc_queue else self.loc_trust
+                st = {"localization": {"status": trust, "reason": "r", "age_s": 0.1}, "stale": []}
+                return {"rc": 0, "stdout": json.dumps(st, indent=1) + "\n", "stderr": ""}
             return {"rc": 0, "stdout": "ok\n", "stderr": ""}
         assert argv[0] == os.path.join(self.studio, "examples", "dviz_cmd")
         a = self.args(argv)
@@ -719,7 +730,8 @@ def test_run_sim_writes_configs_and_raw_logs(faked):
     assert exp["max_total_bytes_per_s"] == want["max_total_bytes_per_s"]
     with open(os.path.join(w, "conf_sim.yml")) as f:
         d = yaml.safe_load(f)
-    assert {n["id"] for n in d["nodes"]} == NODES | {"nav_api_zenoh"}      # N2's gateway (eclipse-zenoh here)
+    # nav modules P2: the L2 flow is assembled from the descriptions (navcmd, sim_truth for the Tracer's lio3d)
+    assert {n["id"] for n in d["nodes"]} == L2_NODES | {"nav_api_zenoh"}   # N2's gateway (eclipse-zenoh here)
     with open(os.path.join(w, "sim_cmds.log")) as f:
         recs = [json.loads(line) for line in f]
     tools = [r for r in recs if "argv" in r]                  # dviz_cmd / nav_ctl calls
@@ -1139,3 +1151,216 @@ def test_n2_skips_without_zenoh(faked, monkeypatch):
     flow = yaml.safe_load(open(os.path.join(faked.work, "conf_sim.yml")))
     assert "nav_api_zenoh" not in {n["id"] for n in flow["nodes"]}
     assert ("n2",) not in faked.calls
+
+
+# --- nav modules P2: the L2 dataflow assembled from the descriptions (l2_dataflow) ---
+
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+
+
+def _l2(robot, site, layout=None, **kw):
+    from profile_lib.layout import Layout
+    from render import load_profiles
+    layout = layout or Layout(REPO)
+    r, s = load_profiles(layout, robot, site)
+    flow = ss.l2_dataflow("/p2core", "/p2core", "/p2gen", "/p2work", "/p2bridge", ss.NAV_PORT, robot=r, site=s,
+                          layout=layout, **kw)
+    text = json.dumps(flow)        # placeholders, as in the ca3c953 snapshots (a placeholder cannot be a directory)
+    for a, b in (("/p2core", "@CORE@"), ("/p2gen", "@GEN@"), ("/p2work", "@WORK@"), ("/p2bridge", "@BRIDGE@")):
+        text = text.replace(a, b)
+    return json.loads(text)
+
+
+def _as_today(flow):
+    """The new flow with today's names: navcmd -> nav_command, sim_truth's sources -> sim_mission / sim2d, no sim_truth
+    node, sim_mission's trust / refine_state outputs back, its scenario a placeholder."""
+    ren = {"navcmd/": "nav_command/", "sim_truth/trust": "sim_mission/trust", "sim_truth/state": "sim_mission/refine_state",
+           "sim_truth/pose": "sim2d/map_base"}
+
+    def fix(v):
+        if isinstance(v, dict):
+            return {k: fix(x) for k, x in v.items()}
+        if isinstance(v, str):
+            for a, b in ren.items():
+                v = v.replace(a, b)
+        return v
+    out = {}
+    for n in flow["nodes"]:
+        if n["id"] == "sim_truth":
+            continue
+        n = fix(dict(n, id="nav_command" if n["id"] == "navcmd" else n["id"]))
+        if n["id"] == "sim_mission":
+            n["outputs"] = ["goal", "trust", "refine_state", "arm", "estop"]
+            n["env"] = dict(n["env"], SCENARIO="@SCENARIO@")
+        out[n["id"]] = n
+    return out
+
+
+@pytest.mark.parametrize("robot,site", [("tracer_mini", "garage_20261121"), ("ref_ackermann", "sim_box_3p2x4p6")])
+def test_l2_dataflow_matches_today_except_sim_truth(robot, site):
+    today = {n["id"]: n for n in json.load(open(os.path.join(DATA, "sim_dataflow_ca3c953_%s.json" % robot)))["nodes"]}
+    new = _as_today(_l2(robot, site))
+    assert set(new) == set(today)
+    # the one difference beyond the names: navcmd runs with its description's restart policy, as on the robot
+    today["nav_command"] = dict(today["nav_command"], restart_policy="on-failure", restart_delay=0.5,
+                                max_restart_delay=5.0)
+    for nid in today:
+        assert new[nid] == today[nid], nid
+    flow = _l2(robot, site)
+    assert [n["id"] for n in flow["nodes"]][:3] == ["sim2d", "sim_mission", "sim_truth"]
+    assert not any(n["id"] == "locrec" for n in flow["nodes"])          # nothing in the loop
+
+
+def test_l2_dataflow_uses_the_l2_mission():
+    n = {x["id"]: x for x in _l2("tracer_mini", "garage_20261121")["nodes"]}
+    assert n["sim_mission"]["env"]["SCENARIO"] == ss.MISSION_L2 and n["sim_mission"]["outputs"] == ["goal", "arm", "estop"]
+    assert json.load(open(ss.MISSION_L2))["stand_in_loc"] is False
+
+
+def _in_loop_layout(tmp_path):
+    sys.path.insert(0, os.path.join(REPO, "tools", "profile", "tests"))
+    import copy as _copy
+    from test_sensors_pipeline import FRONT, TEST_LOC, make_pkg
+    doc = _copy.deepcopy(TEST_LOC)
+    doc["sim"] = {"slots": ["lidar2d"]}
+    return make_pkg(tmp_path, {"lidar2d": FRONT}, {"localization": "test_loc"}, modules=[("test_loc", doc)])
+
+
+def test_l2_dataflow_in_the_loop_records_the_localization(tmp_path):
+    layout = _in_loop_layout(tmp_path)
+    flow = _l2("twod_bot", "garage_20261121", layout=layout)
+    n = {x["id"]: x for x in flow["nodes"]}
+    bridge = {k: v["source"] for k, v in n[ss.BRIDGE_NODE]["inputs"].items()}
+    assert (bridge["pose"], bridge["trust"], bridge["refine_state"], bridge["scan"]) == \
+        ("test_loc/pose", "test_loc/trust", "test_loc/state", "sim2d/scan")
+    rec = n["locrec"]
+    assert rec["inputs"] == {"pose": "test_loc/pose", "trust": "test_loc/trust", "truth": "sim2d/sim_state"}
+    assert rec["env"]["NAVREC_OUT"] == "@WORK@/loc_rec.navrec"
+    assert n["test_loc"]["inputs"]["scan"] == {"source": "sim2d/scan_sensor", "queue_size": 4}
+
+
+def test_judge_l2_loc_survives_a_malformed_pose(tmp_path):     # final review fix 5
+    from navrec import Record, write_records
+    good = json.dumps({"header": {"timestamp": 1.0}, "pose": {"position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                                                              "orientation": {"x": 0, "y": 0, "z": 0, "w": 1}}}).encode()
+    recs = [Record(1.0, "truth", json.dumps({"x": 0.0, "y": 0.0, "yaw": 0.0}).encode()),
+            Record(1.05, "pose", good), Record(1.1, "pose", json.dumps({"header": {"timestamp": 1.1}}).encode()),
+            Record(1.15, "trust", json.dumps({"timestamp": 1.15, "status": 0, "reason": "ok"}).encode()),
+            Record(2.0, "truth", json.dumps({"x": 0.0, "y": 0.0, "yaw": 0.0}).encode())]
+    path = str(tmp_path / "loc_rec.navrec")
+    write_records(path, {"ports": {}}, recs)
+    goals = [ss.CheckResult("S2.goal.P", 2, "c", "PASS", "e")]
+    r = {x.id: x for x in ss.judge_l2_loc(goals, path)}
+    assert r["S.loc_accuracy"].result == "FAIL" and "malformed" in r["S.loc_accuracy"].evidence
+    assert r["S.loc_in_loop"].result == "PASS"
+
+
+# --- nav modules P3: a localization module in the loop gets the start pose before arm, and L2 waits for its trust ---
+
+def _in_loop(monkeypatch):
+    """tracer_mini's L2 as if its localization module ran in the loop (the sim assembly's in_loop flag)."""
+    import profile_lib.assemble_sim as asm
+    orig = asm.assemble_sim
+    monkeypatch.setattr(asm, "assemble_sim", lambda *a, **k: orig(*a, **k)._replace(in_loop=True))
+
+
+def _marks(st):
+    with open(os.path.join(st.work, "sim_marks.json")) as f:
+        return json.load(f)
+
+
+def test_in_loop_l2_sends_the_start_pose_before_arm(faked, monkeypatch):
+    _in_loop(monkeypatch)
+    go(faked)
+    ctl = [c[1] for c in faked.calls if c[0] == "ctl"]
+    assert ctl[0] == "initialpose" and ctl.index("status") < ctl.index("arm"), ctl
+    argv = next(a for a in faked.argvs if a[0] == sys.executable and a[2] == "initialpose")
+    assert argv[3:6] == ["-0.06", "0.015", "4.4"], argv          # garage_20261121's start_pose
+    ready = _marks(faked)["loc_ready_s"]
+    assert ready is not None and 0 < ready <= 3.0, ready
+
+
+def _status_ctl(clock, statuses):
+    """nav_ctl stand-in: each call takes 0.2 s; status answers the next of statuses (fresh), then the last again."""
+    calls = []
+
+    def ctl(args):
+        calls.append(list(args))
+        clock[0] += 0.2
+        if args[0] == "status":
+            s = statuses.pop(0) if len(statuses) > 1 else statuses[0]
+            return {"rc": 0, "stdout": json.dumps({"localization": {"status": s, "reason": "r", "age_s": 0.1},
+                                                   "stale": []})}
+        return {"rc": 0, "stdout": "ok\n"}
+    return ctl, calls
+
+
+def test_a_trust_0_from_before_the_start_pose_does_not_count():
+    # final review I1: the first poll can still show the trust 0 the module had before it took the start pose
+    clock = [0.0]
+    ctl, _ = _status_ctl(clock, [0, 2, 2, 0])
+    site = {"start_pose": {"x": 0, "y": 0, "yaw_deg": 0}}
+    ready = ss.ready_localization(ctl, site, clock=lambda: clock[0], sleep=lambda t: clock.__setitem__(0, clock[0] + t))
+    assert ready == 2.5, ready     # the 0 after the 2s (polls at 0.4, 1.1, 1.8, 2.5), not the first one
+
+
+def test_a_module_that_never_drops_its_trust_is_ready_after_the_reaction_window():
+    clock = [0.0]
+    ctl, _ = _status_ctl(clock, [0])
+    site = {"start_pose": {"x": 0, "y": 0, "yaw_deg": 0}}
+    ready = ss.ready_localization(ctl, site, clock=lambda: clock[0], sleep=lambda t: clock.__setitem__(0, clock[0] + t))
+    assert ss.LOC_REACT_S == 5.0 and ss.LOC_REACT_S <= ready < ss.LOC_REACT_S + 1.0, ready
+
+
+def test_loc_ready_wait_is_bounded():
+    clock, calls = [0.0], []
+
+    def ctl(args):
+        calls.append(list(args))
+        clock[0] += 0.2
+        if args[0] == "status":
+            return {"rc": 0, "stdout": json.dumps({"localization": {"status": 2, "reason": "r", "age_s": 0.1},
+                                                   "stale": []})}
+        return {"rc": 0, "stdout": "ok\n"}
+
+    def sleep(t):
+        clock[0] += t
+    site = {"start_pose": {"x": 1.0, "y": -2.0, "yaw_deg": 90.0}}
+    assert ss.ready_localization(ctl, site, clock=lambda: clock[0], sleep=sleep) is None
+    assert calls[0] == ["initialpose", "1", "-2", "90"] and clock[0] >= ss.LOC_READY_S
+    assert clock[0] < ss.LOC_READY_S + 2 and sum(c == ["status"] for c in calls) >= 30
+
+
+def test_a_stale_trust_0_is_not_ready():
+    clock = [0.0]
+
+    def ctl(args):
+        clock[0] += 0.2
+        return {"rc": 0, "stdout": json.dumps({"localization": {"status": 0, "reason": "r", "age_s": 9.0},
+                                               "stale": ["localization"]})}
+    site = {"start_pose": {"x": 0, "y": 0, "yaw_deg": 0}}
+    assert ss.ready_localization(ctl, site, clock=lambda: clock[0], sleep=lambda t: clock.__setitem__(0, clock[0] + t)) \
+        is None
+
+
+def test_sim_truth_l2_sends_no_initial_pose(faked):
+    go(faked)
+    assert not [c for c in faked.calls if c[:2] in (("ctl", "initialpose"), ("ctl", "status"))]
+    assert "loc_ready_s" not in _marks(faked)
+
+
+def test_loc_in_loop_reports_a_missing_pose_first():
+    from conflib.loc_checks import judge_loc_in_loop
+    r = judge_loc_in_loop({"S2.goal.P": "FAIL"}, [], pose_count=0, ready_s=None)
+    assert r.result == "FAIL" and r.evidence == "no localization.pose recorded (the module did not run or did not publish)"
+
+
+def test_loc_in_loop_reports_no_trust_after_the_start_pose():
+    from conflib.loc_checks import judge_loc_in_loop
+    r = judge_loc_in_loop({"S2.goal.P": "FAIL"}, [2, 2], pose_count=50, ready_s=None)
+    assert r.result == "FAIL" and "goals not reached" not in r.evidence
+    assert r.evidence == "the module's trust did not reach 0 within 30 s of the start pose (nav_ctl initialpose)"
+    ok = judge_loc_in_loop({"S2.goal.P": "PASS"}, [2, 0, 0], pose_count=50, ready_s=1.25)
+    assert ok.result == "PASS" and "trust 0 1.25 s after the start pose" in ok.evidence, ok.evidence
+    old = judge_loc_in_loop({"S2.goal.P": "FAIL"}, [0])              # sim_truth's call: no pose count, no ready
+    assert old.result == "FAIL" and old.evidence == "goals not reached: S2.goal.P"

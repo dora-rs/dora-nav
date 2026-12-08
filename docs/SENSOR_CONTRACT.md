@@ -35,6 +35,12 @@
   - `scan_time` 用 SDK 报的转速算，没有就用相邻两圈的间隔；
   - 误差上限写进驱动的 README。
 - 需要"一圈的结束时刻、每个点相对时间为负"这种表示的消费者（如 `TimedPointCloudData`），在自己的节点里转换，消息里不存。
+- **sim2d 的 `scan_sensor`（导航模块 P2）：** 给在环的定位模块用。
+  - 按档案里 2D 雷达的安装位置做射线投射：`angle_min = -π`，`angle_increment = 2π/n`，逆时针；
+  - 默认 720 条、0.15–12 m、10 Hz；
+  - 一圈的射线都按同一个位姿、在同一个时刻算，所以 `stamp` = 投射时的 CLOCK_MONOTONIC，`time_increment = 0`。按每条射线的时间去畸变的消费者（比如 carto2d）就什么都不用补，仿真的扫描不会被扭曲；
+  - `scan_time` 是 0（导航模块 P3 起）：这一圈不占时间，按 `stamp + scan_time` 算一圈结束时刻的消费者得到的就是投射时刻。P2 填的是周期（0.1 s），等于把一圈的结束说晚了一个周期：carto2d 把每圈的时间记在 `stamp + 0.1`，下一圈只要早到一点（定时器抖动），它的点就都早于上一圈的结束，被 carto2d 整圈丢掉，10 Hz 的扫描只出 5 Hz 的位姿；
+  - 可以加高斯量程噪声（`noise_sigma`）和丢点（`dropout`：有回波的射线以这个概率读成 +inf，导航模块 P3）。
 
 ### `scan.base/v1`
 
@@ -51,6 +57,10 @@ super_lio 和 hdl 读的 IMU JSON。
 ### `odom.wheel/v1`、`odom.wheel/v2`
 
 底盘的轮速里程计，来自底盘契约的 `odom`。`odom.wheel/v1` 的时钟是 `proc`；`odom.wheel/v2` 加了 `header.stamp_mono`，时钟是 `mono`。
+
+- **sim2d 的 `odom`（导航模块 P2）：** `odom.wheel/v2`，每拍（20 Hz）一条。
+  - 报告的 v = 真值 + 白噪声；报告的 w = `w_gain` × 真值 + 白噪声，`w_gain > 1` 模拟履带转弯打滑时多报的转角；
+  - 位姿用报告值积分。
 
 ## 障碍物扫描
 

@@ -43,6 +43,11 @@ from .schema import KINEMATICS_TYPES, MAP_TYPE_RE, ProfileError, reserved_map_ty
 ROLES = ("chassis", "sensor", "localization", "mapper", "obstacle", "world_model", "path_source", "tracker")
 SPINE_ROLES = ("spine.navcmd", "spine.resume", "spine.gate", "spine.logger")
 SENSOR_KINDS = ("lidar3d", "lidar2d", "imu", "camera")
+# nav modules P2 (module_description 1.1): sim: the sensor slots the simulator feeds and whether wheel odometry too
+# (L2 runs the module in the loop); replay: the L1-loc dataset
+SIM_KEYS = ("slots", "odom")
+REPLAY_KEYS = ("dataset",)
+REPLAY_REQUIRED = ("dataset",)
 CONTRACTS = {"localization": (1,), "chassis": (1,), "sensor": (1,)}   # contract versions the core supports
 # role -> the contract it implements (the mapper's is the localization contract's mapping section, the obstacle's the
 # sensor contract's obstacle-scan section); path_source, tracker, world_model have none yet
@@ -139,6 +144,22 @@ def _load_file(layout, path, root, name, types, rel):
         _fail(shown, reserved[0], "reserved field: names starting with _ are the loader's markers, not for a file")
     m["_file"], m["_root"], m["_core"] = shown, root, root == layout.core
     return check_module(m, shown, types)
+
+
+def sim_required_inputs(m):
+    """[(node id, input, port)] of m's inputs on a sim.* port that are not optional: such a module needs the simulator
+    or a replay to feed it (nav modules P2), so a profile's pipeline cannot choose it."""
+    out = []
+    for node in m.get("nodes") or []:
+        for name, v in (node.get("inputs") or {}).items():
+            if isinstance(v, dict) and str(v.get("port", "")).split(".")[0] == "sim" and not v.get("optional"):
+                out.append((node.get("id"), name, v["port"]))
+    return out
+
+
+def sim_only(m):
+    """True when m has a required sim.* input (sim_required_inputs): it runs only in L2 / L1-loc."""
+    return bool(sim_required_inputs(m))
 
 
 def load_module(layout, name, types):
@@ -278,11 +299,38 @@ def check_module(m, mfile, types):
         _str_list(mfile, "writes_maps", m["writes_maps"])
     if "bundles" in m:
         _check_bundles(m["bundles"], mfile)
-    for k in ("double", "replay", "sim"):
-        if k in m and not isinstance(m[k], dict):
-            _fail(mfile, k, "expected a mapping, got %r" % (m[k],))
+    if "double" in m and not isinstance(m["double"], dict):
+        _fail(mfile, "double", "expected a mapping, got %r" % (m["double"],))
+    if "sim" in m:
+        _check_sim(m["sim"], mfile)
+    if "replay" in m:
+        _check_replay(m["replay"], mfile)
     m.setdefault("_file", mfile)
     return m
+
+
+def _check_sim(v, mfile):
+    """sim: {slots: [<sensor kind>...], odom: true|false} (nav modules P2)."""
+    if not isinstance(v, dict):
+        _fail(mfile, "sim", "expected a mapping {slots, odom}, got %r" % (v,))
+    for k in v:
+        if k not in SIM_KEYS:
+            _fail(mfile, "sim.%s" % k, "unknown key (known: %s)" % ", ".join(SIM_KEYS))
+    if "slots" in v:
+        _str_list(mfile, "sim.slots", v["slots"], SENSOR_KINDS)
+    if "odom" in v and not isinstance(v["odom"], bool):
+        _fail(mfile, "sim.odom", "expected true or false, got %r" % (v["odom"],))
+
+
+def _check_replay(v, mfile):
+    """replay: {dataset: <file>} (nav modules P2, L1-loc)."""
+    if not isinstance(v, dict):
+        _fail(mfile, "replay", "expected a mapping {dataset}, got %r" % (v,))
+    for k in v:
+        if k not in REPLAY_KEYS:
+            _fail(mfile, "replay.%s" % k, "unknown key (known: %s)" % ", ".join(REPLAY_KEYS))
+    if not isinstance(v.get("dataset"), str) or not v["dataset"]:
+        _fail(mfile, "replay.dataset", "expected the dataset file (relative to the package), got %r" % (v.get("dataset"),))
 
 
 def _check_bundles(b, mfile):

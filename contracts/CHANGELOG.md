@@ -1,5 +1,16 @@
 # 接口版本变更记录
 
+规则见 `contracts/README.md`。每次升版本在最上面加一节：日期、接口和新版本、改了什么、属于小版本还是大版本、对车型包的影响。
+
+## module_description 1.2（2026-12-08，合并 `feature/hunter-se` 和 SDK 执行 P1–P4B）
+
+- `module_description` 1.2（小）：两条分支各自发布过一个内容不同的 1.1：
+  - 导航模块 P2（`feature/hunter-se`）：`sim:`、`replay:` 的键和保留的 `sim.*` 端口（下面"module_description 1.1（2026-12-02，导航模块 P2，终审修正）"一节）；
+  - SDK 执行 /2 的 execution overlay（下面"2026-12-04 execution overlay"一节）：可选的顶层 `execution`。
+  - 1.2 是第一个两样都有的核心。字段表正好是两个 1.1 的并集，没有删改任何字段、也没有把任何键改成必填，所以是小版本。
+- **对车型包的影响：** 现有的包不改照样能用（写 `>=1.0,<2` 或 `>=1.1,<2` 的包，1.2 的核心照样接受）。只有一半的 1.1 核心也满足 `>=1.1,<2`，所以包里的模块写了 `sim:`、`replay:` 或 `execution`、又要被这样的核心按版本拒绝时，写 `module_description: ">=1.2,<2"`。
+- **不变：** 其余接口的版本和指纹；`nav-exec/2` 的 schema、测试向量和 `source_basis` 向量逐字节不变（open-robot-stack `SYNC.md` 钉的 `3fb5d54e`、`2811c6e1`）。
+
 ## 2026-12-06 capabilities — `nav_api` 1.5
 
 Adds the read-only `capabilities` command on both nav_command ports (and the operator port in execution mode), a
@@ -35,7 +46,37 @@ Nav process restart. The SDK provider always supplies it. No goal/frame/clock
 semantics change; legacy local diagnostics remain available.
 
 
-规则见 `contracts/README.md`。每次升版本在最上面加一节：日期、接口和新版本、改了什么、属于小版本还是大版本、对车型包的影响。
+## robot_profile 1.4（2026-12-02，导航模块 P4：场地写自己的回放数据集）
+
+- `robot_profile` 1.4（小）：`site.yaml` 多一个可选表 `replay: {<模块名>: <数据集文件>}`，值是绝对路径或相对场地目录（和 `map` 一样，加载时换成绝对路径）。L1-loc 先看场地有没有给选中的定位模块写数据集：写了就只用它（文件不在是环境错误，消息写明场地文件和 `replay.<模块>`），没写照旧找模块描述的 `replay.dataset`。L0 多一项 `static.site_replay`，只在场地有 `replay:` 时出现：写了选中的定位模块、而它的描述没有 `replay:` 时 FAIL。
+- **兼容：** 不写 `replay` 的场地什么都不变（L1-loc 照旧，L0 不多一项）。用了 `replay` 的车型包要在 `requires` 写 `robot_profile: ">=1.4,<2"`。
+- **不变：** 其余接口；`make_dataset.py` 不变（数据集的 meta 照旧记 `robot`、`site`，L1-loc 照旧在场地或车对不上时 SKIP）。
+
+## robot_profile 1.3（2026-12-02，导航模块 P3：定位模块在仿真里建图和回放）
+
+- `robot_profile` 1.3（小）：`modules.sim2d.scan_sensor` 多一个可选键 `dropout`：仿真 2D 雷达的每条射线有回波时，以这个概率读成没有回波（+inf），`0 <= dropout < 1`。规格第 15 节的风险"仿真扫描太理想"：距离噪声（`noise_sigma`）以外再加丢点。只调 L2 的仿真器。
+- **兼容：** 不写 `dropout` 的档案渲染结果不变（`gen/sim2d.json` 里没有这个键，sim2d 按 0 算，扫描逐位相同）。用了 `dropout` 的车型包要在 `requires` 写 `robot_profile: ">=1.3,<2"`：1.2 的 Dora Nav 不认识这个键，会按版本拒绝，而不是在渲染时报"未知键"。
+- **不变：** 其余接口。
+- **sim2d 的行为（接口不变）：** `scan_sensor` 的 `scan_time` 从周期（0.1 s）改为 0。射线本来就都在 `stamp` 这一刻投射（`time_increment = 0`），`scan_time` 是一圈的时长，所以是 0；按 `stamp + scan_time` 算一圈结束的消费者以前会晚一个周期（见 `docs/SENSOR_CONTRACT.md`）。用旧版本录的数据集里还是 0.1，要用 `make_dataset` 重录。
+
+## module_description 1.1（2026-12-02，导航模块 P2，终审修正）
+
+- `module_description` 1.1（小）：两个早就能写、但以前没有意义的字段有了意义；另外 `sim.*` 端口成了保留名。
+  - `sim: {slots: [<传感器种类>...], odom: true|false}`：定位模块能在 L2 的仿真里在环跑。现在只有 `lidar2d` 能仿真，写别的槽位在渲染时报错。
+  - `replay: {dataset: <文件>}`：L1-loc 的回放数据集。
+  - 两者的键都要检查：未知键、类型不对都报错。以前这两个字段只检查是不是映射。
+  - `sim.*` 端口只有仿真器和回放能提供，模块不能 `provides`；对 `sim.*` 的输入不可选的模块只能在仿真里跑，档案的 `pipeline` 不能选它。
+- **对车型包的影响：** 包里的模块写了 `sim:` 或 `replay:`，就在 `requires` 写 `module_description: ">=1.1,<2"`。1.0 的 Dora Nav 会按版本拒绝它，而不是在 L2 里悄悄用假的定位。现有的包不改照样能用（写 `>=1.0,<2` 的包，1.1 的核心照样接受）。
+
+## robot_profile 1.2（2026-12-02，导航模块 P2：仿真里的定位）
+
+- `robot_profile` 1.2（小）：`modules.sim2d` 多两组可选的调参，都只调 L2 的仿真器，不调车上的任何东西。
+  - `scan_sensor`：`n`、`range_min`、`range_max`、`noise_sigma`、`period_ticks`。仿真出的 2D 雷达，给在环的定位模块用。
+    - 安装位置不能调，它来自档案里的 2D 雷达（`sensors.<名字>.mount`）；
+    - 选中的定位模块描述里没有 `sim.slots: [lidar2d]` 时，写这一组是错误。
+  - `odom`：`w_gain`、`sigma_v`、`sigma_w`、`seed`。仿真出的轮速里程计（`odom.wheel/v2`）；模块描述里没有 `sim.odom: true` 时，写这一组是错误。
+- **兼容：** 现有档案不改照样能用，渲染结果和 `90c80de` 逐字相同（`tests/render_baseline/90c80de`、`-packages`）。只有用了这两组的车型包，才要在 `requires` 写 `robot_profile: ">=1.2,<2"`。
+- **不变：** 其余接口。
 
 ## 1.1（2026-12-01，导航模块 nav-modules C4）
 

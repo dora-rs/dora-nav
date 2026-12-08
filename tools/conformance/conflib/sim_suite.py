@@ -57,6 +57,7 @@ import yaml
 from conflib import dora_util, stop_signals
 import importlib.util
 from conflib.report import CheckResult, EnvError
+from conflib.loc_checks import LIMITS as LOC_LIMITS, LOC_READY_S
 from conflib.sim_checks import SIM_WIRED, allow_event_publishes, derive_expect, sim_bridge_config
 from conflib.static_checks import check_work_dir
 
@@ -64,6 +65,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONF_DIR = os.path.dirname(HERE)
 TOOL_REPO = os.path.dirname(os.path.dirname(CONF_DIR))
 MISSION_IDLE = os.path.join(CONF_DIR, "templates", "mission_idle.json")
+# L2 since nav modules P2: sim_mission sends no trust / refine_state (sim_truth or the module in the loop does)
+MISSION_L2 = os.path.join(CONF_DIR, "templates", "mission_l2.json")
+RECORDER = os.path.join(CONF_DIR, "nodes", "recorder.py")
+LOC_REC = "loc_rec.navrec"      # <work>/: the in-loop module's pose and trust and sim2d's truth (S.loc_*)
 NAV_CTL = os.path.join(TOOL_REPO, "tools", "nav_ctl.py")
 
 BRIDGE_PORT = 7452
@@ -119,6 +124,8 @@ PROBE_GRACE_S = 30.0            # dviz_probe: Zenoh open, summary, exit
 DC_SLACK_S = 15.0               # dviz_cmd beyond its own wait: Zenoh open, the 3 s query, exit
 LISTEN_MARGIN_S = 5.0           # S3.robot_id is judged only if the bridge listened this long before the window's end
 CTL_TIMEOUT_S = 10.0            # nav_ctl waits 1 s for nav_command
+LOC_POLL_S = 0.5                # in the loop: nav_ctl status this often until the module's trust is 0 (LOC_READY_S)
+LOC_REACT_S = LOC_LIMITS["initialpose_s"]   # a module reacts to an initial pose within this (contract)
 API_TIMEOUT_S = 1.0             # N1: a reply within 0.5 s (docs/NAV_API.md), 0.5 s slack
 N1_ACTIVE_WITHIN_S = 3.0        # N1.cancel: the accepted goal shows ACTIVE in the status
 N1_CANCEL_WITHIN_S = 1.0        # N1.cancel: CANCELED (user) in the status (docs/NAV_API.md 时限)
@@ -142,7 +149,7 @@ N2_IDS = ("N2.status_needs_token", "N2.arm_refused", "N2.goal_forwarded", "N2.ba
           "N2.estop_no_token")
 S2_IDS = ("S2.not_armed", "S2.goal", "S2.estop_cancels", "S2.arm_refused", "S2.release_refused", "S2.bad_token",
           "S2.estop_no_token")
-STALE = ("cmd_token", "nav_api_token", "conf_sim.yml", "bridge_conf.json", "expect.json", "sim_cmds.log", "sim_marks.json",
+STALE = ("cmd_token", "nav_api_token", LOC_REC, "conf_sim.yml", "bridge_conf.json", "expect.json", "sim_cmds.log", "sim_marks.json",
          "sim_probe.log", "sim_probe_stderr.log", "sim_estop_goal.log", "sim_estop_goal_stderr.log")
 
 # monkeypatched by the unit tests
@@ -217,6 +224,86 @@ def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSIO
     ] + ([zenoh_node(src, (robot or {}).get("robot_id") or "sim", api_port, zenoh)] if zenoh else [])}
 
 
+def bridge_sources(ports):
+    """BRIDGE_SOURCES with the localization's three ports and the obstacle scan taken from the assembled port table
+    (profile_lib/assemble_sim.py): sim_truth's, or the module's in the loop."""
+    return dict(BRIDGE_SOURCES, pose=ports["localization.pose"].source, trust=ports["localization.trust"].source,
+                refine_state=ports["localization.state"].source, scan=ports["obstacle.scan"].source)
+
+
+def l2_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, robot, site, layout, api_port=NAV_API_PORT,
+                zenoh=None, assembly=None):
+    """{"nodes": [...]}: the L2 dataflow assembled from the descriptions (nav modules P2, spec 11.3): assemble_sim's
+    nodes (sim2d, sim_truth or the localization module in the loop, navcmd on nav_port / api_port, goal_resume, the
+    path source, the tracker, cmd_gate), the idle sim_mission (MISSION_L2: goals, arm, estop only), the bridge, the
+    optional gateway, and with a module in the loop the recorder locrec (<work>/loc_rec.navrec). assembly: a
+    SimAssembly already made for these arguments. The scenario suite keeps the hand-written sim_dataflow."""
+    if assembly is None:
+        from profile_lib.assemble_sim import assemble_sim
+        assembly = assemble_sim(robot, site, layout, dora_nav, gen)
+    robot_id = robot.get("robot_id") or "sim"
+    nodes = []
+    for n in assembly.nodes:
+        n = dict(n)
+        if n["id"] == "navcmd":
+            n["env"] = {"NAV_COMMAND_PORT": str(nav_port), "NAV_API_PORT": str(api_port), "NAV_ROBOT_ID": robot_id}
+        nodes.append(n)
+    t50 = "dora/timer/millis/50"
+    nodes.insert(1, {"id": "sim_mission", "path": os.path.join(src, SCRIPTS["sim_mission"]), "env": {"SCENARIO": MISSION_L2},
+                     "inputs": {"tick": t50, "goal_status": "pure_pursuit/goal_status", "sim_state": "sim2d/sim_state",
+                                "gate_cmd": "cmd_gate/cmd_vel", "gate_state": "cmd_gate/state", "cancel": "cmd_gate/cancel",
+                                "fwd_goal": "goal_resume/goal"},
+                     "outputs": ["goal", "arm", "estop"]})
+    nodes.append({"id": BRIDGE_NODE, "path": bridge_bin, "args": os.path.join(work, "bridge_conf.json"),
+                  "inputs": {k: {"source": v, "queue_size": 2} for k, v in bridge_sources(assembly.ports).items()}})
+    if zenoh:
+        nodes.append(zenoh_node(src, robot_id, api_port, zenoh))
+    if assembly.in_loop:
+        p = assembly.ports
+        nodes.append({"id": "locrec", "path": os.path.join(src, os.path.relpath(RECORDER, TOOL_REPO)),
+                      "env": {"NAVREC_OUT": os.path.join(work, LOC_REC),
+                              "NAVREC_TYPES": json.dumps({"pose": "pose.map_base/v1", "trust": "loc.trust/v1",
+                                                          "truth": None})},
+                      "inputs": {"pose": p["localization.pose"].source, "trust": p["localization.trust"].source,
+                                 "truth": "sim2d/sim_state"}})
+    return {"nodes": nodes}
+
+
+def judge_l2_loc(results, rec_path, **ready):
+    """[S.loc_in_loop, S.loc_accuracy] of a run with the localization module in the loop: the S2 goal results and the
+    recording <work>/loc_rec.navrec (the module's pose and trust, sim2d's sim_state as the truth). ready: ready_s=
+    the run's loc_ready_s mark when S2 sent the start pose (judge_loc_in_loop)."""
+    from navrec import read_records
+    from conflib.loc_checks import _num as is_num, format_error, judge_loc_accuracy, judge_loc_in_loop, pose_errors
+    goals = {r.id: r.result for r in results if r.id.startswith("S2.goal.")}
+    poses, truth, trust, bad = [], [], [], []
+    try:
+        _, recs = read_records(rec_path)
+    except (OSError, ValueError):
+        recs = []
+    for r in recs:
+        try:
+            m = json.loads(bytes(r.data).decode())
+        except (ValueError, UnicodeDecodeError):
+            m = None
+        if r.name in ("pose", "trust"):
+            why = format_error(r.name, m) if m is not None else "not JSON"
+            if why:
+                bad.append("%s at %.2f s: %s" % (r.name, r.t, why))
+            elif r.name == "pose":
+                q = m["pose"]["orientation"]
+                poses.append((r.t, m["pose"]["position"]["x"], m["pose"]["position"]["y"], 2 * math.atan2(q["z"], q["w"])))
+            else:
+                trust.append(m["status"])
+        elif r.name == "truth" and isinstance(m, dict) and all(is_num(m.get(k)) for k in ("x", "y", "yaw")):
+            truth.append((r.t, m["x"], m["y"], m["yaw"]))
+    acc = judge_loc_accuracy(pose_errors(poses, truth), check_id="S.loc_accuracy", level=2)
+    if bad:                     # the module in the loop sent messages its contract does not allow: no accuracy PASS
+        acc = CheckResult(acc.id, acc.level, acc.clause, "FAIL", "%d malformed localization message(s), first: %s; %s"
+                          % (len(bad), bad[0], acc.evidence))
+    return [judge_loc_in_loop(goals, trust, pose_count=sum(r.name == "pose" for r in recs), **ready), acc]
+
+
 def zenoh_node(src, robot_id, api_port, z):
     """N2: the nav_api_zenoh gateway (as profile nav_api.zenoh renders it), on ZENOH_LISTEN, forwarding to the sim's
     application port. z: {"token_file", "pythonpath"} (the eclipse-zenoh this tool imports, for the node's python)."""
@@ -255,16 +342,20 @@ def goal_wait_s(robot):
     return GOAL_WAIT_ACKERMANN_S if ((robot or {}).get("kinematics") or {}).get("type") == "ackermann" else GOAL_WAIT_S
 
 
-def s2_steps(goals, goal_wait=GOAL_WAIT_S):
+def s2_steps(goals, goal_wait=GOAL_WAIT_S, start_pose=None):
     """check_cmds.sh's command-safety sequence for the site's test_goals (R8); [] without goals (S2 is SKIP).
     A step: {"check", "cmd", "goal"?, "token", "want", "wait"?: (state, s), "retry_on"?, "retry_for_s"?,
-    "background"?, "then"?}, {"ctl", "settle_s"}, or {"check", "fail"} (judged FAIL without sending)."""
+    "background"?, "then"?}, {"ctl", "settle_s"}, {"check", "fail"} (judged FAIL without sending), or
+    {"loc_ready": start_pose} right before arm when start_pose is given (a localization module in the loop: nav
+    modules P3, ready_localization)."""
     if not goals:
         return []
     first = goals[0]
     steps = [{"check": "S2.not_armed", "cmd": "goal", "goal": first, "token": True, "want": "not_armed",
-              "retry_on": "gate_unknown", "retry_for_s": GATE_UNKNOWN_FOR_S},
-             {"ctl": "arm", "settle_s": ARM_SETTLE_S}]
+              "retry_on": "gate_unknown", "retry_for_s": GATE_UNKNOWN_FOR_S}]
+    if start_pose is not None:
+        steps.append({"loc_ready": dict(start_pose)})
+    steps.append({"ctl": "arm", "settle_s": ARM_SETTLE_S})
     for g in goals:
         steps.append({"check": "S2.goal.%s" % g["id"], "cmd": "goal", "goal": g, "token": True, "want": "ok",
                       "wait": ("SUCCEEDED", goal_wait)})
@@ -607,7 +698,15 @@ class Session:
         return {"result": parse_result(r["stdout"]), "rc": r["rc"], "elapsed_s": r["elapsed_s"]}
 
     def ctl(self, cmd):
-        return self.run("ctl " + cmd, [sys.executable, NAV_CTL, cmd, "--port", str(NAV_PORT)], CTL_TIMEOUT_S)["rc"]
+        return self.ctl_run([cmd])["rc"]
+
+    def ctl_run(self, args, record=True):
+        """nav_ctl args... on the sim's nav_command port: {"rc", "stdout", ...}; recorded in sim_cmds.log unless
+        record is False (status polls)."""
+        argv = [sys.executable, NAV_CTL] + list(args) + ["--port", str(NAV_PORT)]
+        if not record:
+            return _run_cmd(argv, CTL_TIMEOUT_S)
+        return self.run("ctl " + args[0], argv, CTL_TIMEOUT_S)
 
     def api(self, step, cmd, record=True, **fields):
         """One navigation-interface request on the sim's application port (tools/nav_api/nav_client.py): the reply,
@@ -689,10 +788,51 @@ def _estop_cancels(s, st, i):
             "estop": dict(e, want=st["then"]["want"])}
 
 
+def _num_arg(v):
+    return "%.10g" % v
+
+
+def _loc_status(stdout):
+    """nav_ctl status's output: the localization part's trust status when it is fresh, else None."""
+    try:
+        st = json.loads(stdout)
+        return None if "localization" in (st.get("stale") or []) else st["localization"]["status"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def ready_localization(ctl, site, clock=None, sleep=None):
+    """A localization module in the loop gets the site's start pose (nav_ctl initialpose X Y YAW_DEG), then nav_ctl
+    status every LOC_POLL_S until the module's trust is 0 (fresh) AFTER it took the start pose: the seconds from the
+    send, or None after LOC_READY_S. The first polls can still show the trust 0 from before the send (final review
+    I1), so a trust 0 counts once the module reacted (a fresh trust other than 0 since the send), or once LOC_REACT_S
+    (the contract's initialpose_s) passed without a reaction (a module already at that pose need not drop). ctl(args)
+    runs nav_ctl with args and returns {"rc", "stdout"}. Only sends and measures; the judgement is S.loc_in_loop's
+    (judge_l2_loc)."""
+    clock, sleep = clock or _now, sleep or _sleep
+    sp = site["start_pose"]
+    t0 = clock()
+    ctl(["initialpose", _num_arg(sp["x"]), _num_arg(sp["y"]), _num_arg(sp["yaw_deg"])])
+    reacted = False
+    while True:
+        r = ctl(["status"])
+        status = _loc_status(r.get("stdout") or "") if r.get("rc") == 0 else None
+        if status is not None and status != 0:
+            reacted = True
+        elif status == 0 and (reacted or clock() - t0 >= LOC_REACT_S):
+            return round(clock() - t0, 2)
+        if clock() - t0 >= LOC_READY_S:
+            return None
+        sleep(LOC_POLL_S)
+
+
 def _run_s2(s, steps):
     recs = []
     for i, st in enumerate(steps, 1):
-        if "ctl" in st:
+        if "loc_ready" in st:
+            recs.append({"loc_ready": st["loc_ready"], "ready_s": ready_localization(
+                lambda args: s.ctl_run(args, record=args[0] != "status"), {"start_pose": st["loc_ready"]})})
+        elif "ctl" in st:
             recs.append({"ctl": st["ctl"], "rc": s.ctl(st["ctl"])})
             _sleep(st.get("settle_s", 0))
         elif "fail" in st:
@@ -871,6 +1011,9 @@ def _session(s, yml, name, steps, goals=(), zenoh_token=None):
         if marks["robot_id"]["result"] is not None:
             _sleep(GATE_SETTLE_S)
             marks["s2"] = _run_s2(s, steps)
+            ready = [rec for rec in marks["s2"] if "loc_ready" in rec]
+            if ready:
+                marks["loc_ready_s"] = ready[0]["ready_s"]
             marks["n1"] = _run_n1(s, list(goals), max([st["wait"][1] for st in steps
                                                        if st.get("check", "").startswith("S2.goal.")] or [GOAL_WAIT_S]))
             if zenoh_token:
@@ -1149,6 +1292,10 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
     os.makedirs(work, exist_ok=True)
     try:
         robot_d, goals, gen_cfg = _profile(repo, robot, site, work)
+        from profile_lib.assemble_sim import assemble_sim
+        from render import load_profiles
+        site_d = load_profiles(repo, robot, site)[1]
+        assembly = assemble_sim(robot_d, site_d, repo, dora_nav, os.path.join(work, "gen"))
     except (ProfileError, ValueError) as e:
         return [_r("sim.case", "L2 setup", "FAIL", "%s: %s" % (type(e).__name__, e))]
     except OSError as e:
@@ -1173,7 +1320,7 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
             cfg = mutate_bridge(cfg)
         guard_bridge(cfg)
         _write_json(os.path.join(work, "bridge_conf.json"), cfg)
-        steps = s2_steps(goals, goal_wait_s(robot_d))
+        steps = s2_steps(goals, goal_wait_s(robot_d), site_d["start_pose"] if assembly.in_loop else None)
         # R25: the suite's own goals each add two nav/goal publishes to the 0.5 Hz resend (worker.rs on_goal /
         # on_goal_status); the replay golden had a single goal
         expect = allow_event_publishes(derive_expect(gen_cfg, SIM_WIRED), "nav/goal",
@@ -1182,8 +1329,8 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
         yml = os.path.join(work, "conf_sim.yml")
         with open(yml, "w") as f:
             f.write("# conformance L2 (tools/conformance/conflib/sim_suite.py); generated, do not edit\n")
-            yaml.safe_dump(sim_dataflow(dora_nav, repo, os.path.join(work, "gen"), work, bins["bridge"], NAV_PORT,
-                                       robot=robot_d, zenoh=zenoh_cfg),
+            yaml.safe_dump(l2_dataflow(dora_nav, repo, os.path.join(work, "gen"), work, bins["bridge"], NAV_PORT,
+                                       robot_d, site_d, repo, zenoh=zenoh_cfg, assembly=assembly),
                            f, sort_keys=False, default_flow_style=False)
         marks = _session(Session(bins, robot_id, token_file, work), yml, flow_name(robot_id), steps, goals,
                          zenoh_token)
@@ -1194,4 +1341,8 @@ def run_sim(repo, robot, site, work, studio_dir=None, mutate_bridge=None):
             if zenoh_cfg:
                 _remove_token(zenoh_cfg["token_file"])
     log_path = os.path.join(dora_util.log_dir(work, marks["uuid"]), "log_%s.jsonl" % BRIDGE_NODE)
-    return judge(marks, read_node_log(log_path), _model(gen_cfg), log_path)
+    results = judge(marks, read_node_log(log_path), _model(gen_cfg), log_path)
+    if assembly.in_loop:        # nav modules P2: the localization module ran in the loop
+        results += judge_l2_loc(results, os.path.join(work, LOC_REC),
+                                **({"ready_s": marks["loc_ready_s"]} if "loc_ready_s" in marks else {}))
+    return results

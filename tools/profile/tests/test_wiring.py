@@ -213,3 +213,12 @@ def test_execution_reply_only_from_gate():
     nodes[2]['inputs']['execution_reply']='pure_pursuit/reply'
     with pytest.raises(ProfileError,match='execution_reply'):
         check_safety(nodes,ROLES,'drv',SAFE_PORTS)
+
+
+# --- nav modules P2: sim.* ports come only from the simulator or a replay ---
+
+def test_a_module_cannot_provide_sim_ports():
+    m = mod("fake_truth", "localization", {"sim.truth": prov("fake/truth", "pose.map_base/v1")})
+    with pytest.raises(ProfileError) as e:
+        collect_ports([m], {}, {})
+    assert "provides.sim.truth" in str(e.value) and "sim.* ports" in str(e.value), str(e.value)

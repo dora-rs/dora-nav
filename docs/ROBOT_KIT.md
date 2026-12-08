@@ -268,6 +268,7 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 | `static.types` | 用装配器的接线函数再检查一遍三个流程里每个模块的端口输入：有生产者、类型被接受；证据写"检查了 N 个端口输入" |
 | `static.safety_wiring` | 三个流程都渲染一遍，装配器的安全规则（cmd_vel 只走 tracker -> cmd_gate -> 底盘，arm / estop 只来自 navcmd）都过；localization 和 mapping 流程里底盘（有的话，只听）的输入只有定时器，没有 `cmd_vel`、`arm`、`estop` 的来源 |
 | `static.map_bundle` | 场地里选中模块声明的每个地图包：`current` 指向一个版本，清单和文件的 sha256 / 大小都对（`resolve_bundle`）；没有地图包时 PASS，证据"没有地图包" |
+| `static.site_replay` | 只在场地有 `replay:` 时出现（导航模块 P4）：给选中的定位模块写了数据集、而模块的描述没有 `replay:` 时 FAIL；证据写模块和文件，或"no entry for <模块>" |
 | `static.configs` | `--configs-only` 生成的节点配置写到 `<work>/gen` |
 | `static.drivers_implemented` | 档案用的两个驱动都是 `implemented: true` |
 | `static.kit` | `kit.yaml` 合法，`robot` 等于目录名 |
@@ -308,12 +309,25 @@ python3 tools/conformance/run.py selftest --site <场地>                       
 
 每条停车检查都先要求触发前车确实在动：从不动的驱动过不了停车检查。FAIL 带 `precondition: false` 的，说明是"该动的没动"这类缺失，常见原因是节点根本没起来：先看 `<work>/l1/out/<uuid>/` 下节点日志。
 
+**L1-loc**（档案选的定位模块的描述有 `replay:` 时才有，也算 level 1；数据集、限度和怎么做数据集见 `LOCALIZATION_CONTRACT.md`"一致性检查"。数据集找不到是退出码 2，在底盘套件之前就报）：
+
+| 编号 | 证明什么 |
+|---|---|
+| `loc.pose_rate`、`loc.trust_rate`、`loc.state_rate` | 回放期间 pose、trust ≥ 5 Hz 且间隔 ≤ 0.3 s，state ≥ 1 Hz 且间隔 ≤ 1.0 s |
+| `loc.formats` | 每条输出按注册表的类型解析得了 |
+| `loc.converges` | 第一次初始位姿后 10 s 内 trust 0 且 TRACKING |
+| `loc.accuracy` | TRACKING 期间误差 p95 ≤ 0.10 m、3°；数据集没有真值时 SKIP |
+| `loc.initialpose` | 后两次初始位姿（故意偏离真值）各自 5 s 内进入 RELOCALIZING 或 CONVERGING |
+| `loc.reconverges` | 后两次初始位姿各自 10 s 内回到真值（TRACKING、trust 0、误差在 0.10 m 和 3° 内）；没有真值时 SKIP |
+| `loc.lost` | 最后一条扫描 1 s 以后不再给 trust 0 |
+
 **L2**（仿真整链）：
 
 | 编号 | 证明什么 |
 |---|---|
 | `S1.streams` | Studio 看到的各路数据都按档案里的值出现（`dviz_probe --expect`） |
 | `S2.not_armed`、`S2.goal`（每个目标 `S2.goal.<id>`）、`S2.estop_cancels`、`S2.arm_refused`、`S2.release_refused`、`S2.bad_token`、`S2.estop_no_token` | 命令安全：没武装时目标被拒；武装后每个 `test_goals` 点到达（每个目标等 60 s，阿克曼车 180 s：多点掉头、每个换向点重规划）；急停取消目标；Studio 不能 `arm` / `release`；没有令牌的目标被拒、没有令牌的急停仍然有效 |
+| `S.loc_in_loop`、`S.loc_accuracy` | 只在定位模块的描述有 `sim:`、真的在环里跑时才有：S2 上电前先用 `nav_ctl initialpose` 给场地的 `start_pose`，等 trust 变 0（最多 30 s）；`S.loc_in_loop` 要每个目标都到、trust 到过 0（不过时只报第一个原因：没录到位姿、30 s 内 trust 没变 0、目标没到、trust 从没 0），`S.loc_accuracy` 拿全程位姿对照 sim2d 的真值，p95 ≤ 0.10 m、3°。`sim_truth` 顶替时没有这两项 |
 | `S3.robot_id` | 桥用档案的 `robot_id` 应答 |
 | `S3.model` | 桥提供的模型 sha256 等于档案里模型文件的 |
 | `N1.status` | 导航接口（`docs/NAV_API.md`）的状态里有位姿、定位和安全门，都不陈旧，`robot_id` 对 |

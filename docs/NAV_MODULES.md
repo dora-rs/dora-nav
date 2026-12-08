@@ -2,7 +2,7 @@
 
 本文是 Dora Nav 模块机制的总览，版本 **v1**，日期 2026-11-29。设计依据：`docs/superpowers/specs/2026-11-29-nav-modules-design.md`。
 
-**接口版本：`module_description` 1.1（模块描述，"模块描述"一节）、`port_types` 1.4（端口类型注册表 `types/types.yaml`，"端口命名"一节）**（`contracts/versions.yaml`；规则见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。每个端口类型自己的版本写在名字里（`/vN`）；`port_types` 的版本管注册表本身：条目格式和核心有哪些类型。包里有模块描述、或者用了核心的端口类型时，在清单的 `requires` 里写 `module_description: ">=1.0,<2"`、`port_types: ">=1.0,<2"`（`docs/INTEGRATION.md` 第 9 节）。
+**接口版本：`module_description` 1.2（模块描述，"模块描述"一节）、`port_types` 1.4（端口类型注册表 `types/types.yaml`，"端口命名"一节）**（`contracts/versions.yaml`；规则见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。每个端口类型自己的版本写在名字里（`/vN`）；`port_types` 的版本管注册表本身：条目格式和核心有哪些类型。包里有模块描述、或者用了核心的端口类型时，在清单的 `requires` 里写 `module_description: ">=1.0,<2"`、`port_types: ">=1.0,<2"`（`docs/INTEGRATION.md` 第 9 节）。
 
 核心是一个装配导航模块的运行时：核心管导航任务、模块之间的接线、控制权和安全；定位、障碍物、路径来源、跟踪器、传感器都是模块。每类模块实现一份契约，由机器人档案选择，由渲染器按描述接线。加一个新模块，是写一份描述、在档案里选它：数据流和每个节点的配置都由渲染器按描述装配，没有核心模板可改。模块可以放在核心里，也可以放在树外的包里，和底盘包一样（可以同时用几个包，见 `docs/INTEGRATION.md` 第 9 节）。
 
@@ -140,7 +140,7 @@
 | `double` / `replay` | 按角色 | 一致性测试用的替身或回放数据 |
 | `execution` | 否 | 可选执行协议能力、节点与具名端口声明；只在显式 execution overlay 中使用，见文末说明 |
 | `fixed` | 否 | `true` / `false`；只有核心的骨干模块（`spine.*`）写 `fixed: true`，包里的模块不能写 |
-| `sim` | 否 | 在 L2 里能不能跑：`{slots: [lidar2d], odom: true}`；没有这一项就用 `sim_truth` |
+| `sim` | 否 | 在 L2 里能不能跑：`{slots: [lidar2d], odom: true}`（槽位只支持 `lidar2d`）；没有这一项就用 `sim_truth`（"仿真和回放"一节） |
 
 **占位符：** 见下面"占位符"一节。
 
@@ -368,10 +368,52 @@ L0 对模块的新增检查（编号用于报告）：
 - `static.modules`：每个选中的模块描述合乎格式，`contract` 版本核心支持，需要的槽位都绑了，场地给了 `requires.site` 要的资源（三个流程都查）。
 - `static.types`：三个流程里每个端口输入都接得上、输出的类型在输入的 `accepts` 里。
 - `static.safety_wiring`：上面的安全规则，三个流程都渲染一遍；localization 和 mapping 流程里的底盘（有的话）只听（"只听的底盘"一节）。
+- `static.site_replay`（只在场地有 `replay:` 时出现，P4）：场地给选中的定位模块写了数据集，而这个模块的描述没有 `replay:`（L1-loc 不会回放它）时 FAIL；只写了别的模块时 PASS。
 - `static.map_bundle`：场地给了某个选中模块声明的资源类型的地图包时，`current` 能解析到一个版本，清单和每个文件的 sha256、大小都对得上；没有地图包就通过，写"没有地图包"。
 - `static.no_ros`：渲染出来的每个节点二进制的 `ldd` 结果和 RPATH / RUNPATH 里没有 `/opt/ros`；Python 节点不 import `rclpy` 或 `rospy`；节点环境里没有 `ROS_*` / `AMENT_*` 变量；包的编译缓存（`CMakeCache.txt`）不引用 `/opt/ros`。
 
 定位模块的回放检查见 `LOCALIZATION_CONTRACT.md`。
+
+## 仿真和回放（导航模块 P2）
+
+- **L2 的数据流按描述装配**（`tools/profile/profile_lib/assemble_sim.py`）：
+  - 用 nav 流程选出的模块：骨干、路径来源、跟踪器；
+  - sim2d 顶替传感器、底盘和障碍物扫描；
+  - 定位模块的描述有 `sim:` 就在环里真的跑，没有就由核心的 `sim_truth` 顶替。`sim_truth` 原样转发 sim2d 的位姿，trust 恒为 0，state 恒为 TRACKING，和 P2 以前空闲的 `sim_mission` 一样。
+- **sim2d 的端口：**
+  - `obstacle.scan` = `sim2d/scan`；
+  - `sim.truth` = `sim2d/map_base`；
+  - 模块要 `lidar2d` 时，`sensor.lidar2d.scan` = `sim2d/scan_sensor`；
+  - 模块要 odom 时，`chassis.odom` = `sim2d/odom`。
+  - 渲染器按同样的规则给 `gen/sim2d.json` 写 `scan_sensor`、`odom` 两组（`ROBOT_PROFILE.md` 的 `modules.sim2d`）。
+- **仿真里没有的端口：** 只有 `chassis.state` 可以不接（今天的 L2 也没有底盘），`cmd_gate`、`navcmd` 的这个输入在仿真里不写。别的输入缺来源照样报错。
+- **`sim.*` 端口：** 只有仿真器（L2）和回放（L1-loc）提供，任何模块都不能 `provides`。
+  - 模块对 `sim.*` 的输入是可选的，正常渲染里就不接线。例：测试模块的 `truth`。
+  - 不是可选的（例：`sim_truth` 的 `pose`），这个模块就只能在仿真里跑：档案的 `pipeline` 选它是渲染错误，`kit.yaml` 的 `stack` 也不能写它。
+- **L1-loc 也用这一套：** 被测模块的节点由 `assemble_sim.expand_module` 按回放的端口表展开（`LOCALIZATION_CONTRACT.md`）。
+- **在环的定位模块先拿起点位姿（导航模块 P3）：** L2 在上电之前用 `nav_ctl initialpose` 发场地的 `start_pose`，等模块
+  trust 变 0，最多 30 s（`LOCALIZATION_CONTRACT.md`"一致性检查"）。`sim_truth` 不用，L2 也不发。
+- **在仿真里建图（导航模块 P3）：** `tools/conformance/make_sim_map.py --robot <车> --site <场地> [--package <包>]...
+  --out <地图目录> [--waypoints "x,y;..."] [--final-yaw-deg D]`。
+  - 场地是"世界"：sim2d 按它的 `map.grid_yaml` 合成扫描，从它的 `start_pose` 出发；场地的地图包不读（要建的那张图可以还不存在，
+    `assemble.sim2d_config`）。
+  - 建图模块是档案 mapping 流程选的那个（`assemble_sim.assemble_sim_mapping`），它的描述必须有 `sim:`，否则报
+    `… has no sim: -- it cannot map in the simulator`。输入接 sim2d 的端口，规则同上；`@MAP_OUT@` 是 `--out`，
+    `@MAP_ORIGIN@` 是场地的 `start_pose`，所以新地图的坐标系 T 把它放进场地坐标系。
+  - `sim_tour` 开路点（默认场地的 `test_goals` 再回起点），最后原地转到 `--final-yaw-deg`（默认起点朝向），地图的最后一个
+    节点就在起点，定位模块不给初始位姿时也从这里开始。撞过墙是环境错误。
+  - `sim_tour` 先停在起点（发零速度），等建图模块就绪再走：建图模块有 `localization.state` 输出时，等它第一次说 `TRACKING`，
+    再多停 1 s（`READY_HOLD_S`）；没有这个输出时，从第一个 `sim_state` 起停 5 s（`BLIND_HOLD_S`）。这样地图的第一个节点
+    也在起点：P3 里 carto2d 比 sim2d 晚 0.6 s 才开始建图，`sim_tour` 已经开始转向，地图整体转了约 11 度，而 T 仍是起点。
+    日志里有 `sim_tour: start after <秒> s (...)`。
+  - 然后停数据流，给建图模块 `--save-timeout`（默认 180 s）存图（它收到 Stop 才存）。只有 `<地图目录>/current` 换成了一个
+    新版本、并且这个版本过得了地图包的核对（manifest、sha256），才算成功；没写新版本、写了不完整的版本，都是退出码 2。
+  - 失败了（撞墙、没走完、版本不完整）而建图模块照样存了一版：这一版留在 `versions/` 里供查看，`current` 改回原来指的版本
+    （原来没有就删掉），用这张图的场地读到的还是上一张好图。
+  - 例：Tracer 包的 `sim_garage_carto`（`tools/sim_garage_carto.sh` 先建图、再录 L1-loc 的数据集）。
+- **场地的回放数据**（导航模块 P4，`robot_profile` 1.4）：数据集录的是一个场地的世界，和地图一样属于场地。场地用
+  `replay: {<模块>: <文件>}` 写它给某个定位模块的数据集；L1-loc 先用它，没写才用模块描述的 `replay.dataset`
+  （`docs/LOCALIZATION_CONTRACT.md`）。例：Tracer 包的实车场地 `tracer_garage_carto` 和仿真场地 `sim_garage_carto` 各写各的。
 
 ## Opt-in execution /2
 

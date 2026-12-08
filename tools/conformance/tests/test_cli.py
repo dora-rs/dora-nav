@@ -535,3 +535,15 @@ def test_selftest_site_option(tmp_path, monkeypatch):
     assert _selftest(tmp_path, "--site", "garage_20261121_opt5") == 0
     assert seen == ["garage_20261121_opt5"]
     assert json.load(open(str(tmp_path / "w" / "selftest_report.json")))["meta"]["site"] == "garage_20261121_opt5"
+
+
+def test_level1_checks_the_dataset_before_the_chassis_suite(tmp_path, monkeypatch):   # P2 minor 13 (nav modules P3)
+    from profile_lib.layout import Layout
+    fix = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "loc_noisy_pkg")
+    monkeypatch.delenv("NAV_DATASETS", raising=False)
+    called = []
+    monkeypatch.setattr(runmod, "run_chassis", lambda *a: called.append(a) or [])
+    with pytest.raises(EnvError) as e:
+        runmod.run_level1(Layout(runmod.REPO, [fix], str(tmp_path / "ws")), "twod_noisy", "garage_20261121",
+                          str(tmp_path / "w"))
+    assert "is not there" in str(e.value) and "garage_tour.navrec" in str(e.value) and called == [], str(e.value)

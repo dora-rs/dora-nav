@@ -224,7 +224,7 @@ def field_tables():
     bundle type's pattern, the derivations (with their parameters) and the builds a description may name (not the
     placeholders: docs/NAV_MODULES.md is their contract). Port types: the registry's entry format and the core's types
     (name, encoding, clock, frame, layout, stamp; a type's own version is the /vN of its name)."""
-    from . import bundles, derive, layout, modules, render_configs, render_dataflow, schema, types
+    from . import bundles, derive, layout, modules, render_configs, render_dataflow, schema, types, wiring
     tables = {}
     rp = _spec_lines(schema.ROBOT_SPEC, "robot", [])
     rp += _spec_lines(schema.STUDIO_MODEL_SPEC, "robot.studio.model", [])
@@ -237,6 +237,7 @@ def field_tables():
     rp.append("site.map reserved: " + ",".join(schema.RESERVED_MAP_TYPES))
     rp.append("site.map type: " + schema.MAP_TYPE_RE.pattern)
     rp.append("sensors name: " + schema.SENSOR_NAME_RE.pattern)
+    rp.append("site.replay module: " + schema.MODULE_KEY_RE.pattern)
     tables["robot_profile"] = rp
     dd = _spec_lines(schema.DRIVER_SPEC, "driver", [])
     dd.append("keys: " + ",".join(render_dataflow.DRIVER_KEYS))
@@ -284,6 +285,9 @@ def field_tables():
           "config: " + ",".join(modules.CONFIG_KEYS) + req(modules.CONFIG_REQUIRED),
           "extra_defaults: " + ",".join(modules.EXTRA_DEFAULTS_KEYS) + req(modules.EXTRA_DEFAULTS_KEYS),
           "when: " + ",".join(modules.WHEN_KEYS) + req(modules.WHEN_REQUIRED),
+          "sim: " + ",".join(modules.SIM_KEYS) + "; slots of kind",            # nav modules P2 (1.1)
+          "replay: " + ",".join(modules.REPLAY_KEYS) + req(modules.REPLAY_REQUIRED),
+          "reserved port namespace: " + wiring.SIM_NAMESPACE + " (simulator / replay only)",
           "bundles: " + ",".join(bundles.SPEC_KEYS) + req(bundles.SPEC_REQUIRED) + "; provides: "
           + ",".join(bundles.PROVIDES) + "; type: " + schema.MAP_TYPE_RE.pattern + " not "
           + ",".join(bundles.LEGACY_KEYS + schema.RESERVED_MAP_TYPES),
