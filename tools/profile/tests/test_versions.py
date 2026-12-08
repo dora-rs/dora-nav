@@ -49,6 +49,13 @@ def test_documents_state_the_same_versions(v):
         assert _doc_versions(e["doc"]).get(name) == str(e["version"]), (name, e["doc"])
 
 
+def test_contracts_readme_table_states_the_same_versions(v):
+    """contracts/README.md "接口和负责方": one row per interface, its version column is versions.yaml's."""
+    text = open(os.path.join(REPO, "contracts", "README.md")).read()
+    rows = dict(re.findall(r"^\| `(\w+)` [^|]*\|[^|]*\| (\d+\.\d+) \|", text, re.M))
+    assert rows == {k: str(e["version"]) for k, e in v["interfaces"].items()}
+
+
 def test_sensor_formats_document_and_code_agree(v):
     formats = v["interfaces"]["sensor_formats"]["formats"]
     assert set(formats) == set(schema.POINT_FORMATS) | {"IMU_JSON", "SOURCE_CLOUD"}
