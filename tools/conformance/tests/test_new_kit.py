@@ -204,15 +204,18 @@ def test_scaffold_with_every_field_filled_greps_clean(tmp_path):
         assert "TODO" not in open(path).read(), rel
 
 
-def _fill(path, src, chassis_src=None):
+def _fill(path, src, chassis_src=None, kinematics_src=None):
     """Replace robots/<x>/robot.yaml's placeholders with the values of the profile at `src` (comments are lost);
-    the chassis block from `chassis_src` when given."""
+    the chassis block from `chassis_src` when given, and then the kinematics from that same profile: the steering
+    limits belong to the base whose driver caps them (P4A: a centre angle over the driver's max_inner_steer is refused).
+    `kinematics_src` overrides where the kinematics come from."""
     d = yaml.safe_load(open(path))
     ref = yaml.safe_load(open(src))
+    kin = yaml.safe_load(open(kinematics_src or chassis_src or src))["kinematics"]
     d["base"] = ref["base"]
     for k, v in d["kinematics"].items():
         if v == "TODO":
-            d["kinematics"][k] = ref["kinematics"][k]
+            d["kinematics"][k] = kin[k]
     d["chassis"] = dict(yaml.safe_load(open(chassis_src))["chassis"] if chassis_src else ref["chassis"])
     for k in ("lidar", "imu"):
         if k in d["sensors"]:
@@ -277,6 +280,19 @@ def test_filled_scaffold_renders(tmp_path, kin, lidar, ref):
     rs = {r.id: r for r in run_static(repo, "car", "garage_20261121", str(tmp_path / "w"))}
     for k in ("static.profile", "static.render", "static.chassis_contract"):
         assert rs[k].result == "PASS", (k, rs[k].evidence)
+
+
+def test_filled_scaffold_over_the_drivers_inner_steer_cap_is_refused(tmp_path):
+    """ref_ackermann's centre angle (0.30628 rad, wheelbase 0.6) on the hunter_v2 driver: an inner wheel angle over the
+    driver's max_inner_steer, so static.render fails and names the cap (P4A fail-closed check, bcd58a8e)."""
+    repo = make_repo(tmp_path)
+    assert run_new_kit(repo, "car", "--kinematics", "ackermann", "--lidar", "livox_mid360").returncode == 0
+    _fill(os.path.join(repo, "robots", "car", "robot.yaml"), os.path.join(REPO, "robots", "ref_ackermann", "robot.yaml"),
+          os.path.join(REPO, "robots", "hunter_se", "robot.yaml"),
+          kinematics_src=os.path.join(REPO, "robots", "ref_ackermann", "robot.yaml"))
+    rs = {r.id: r for r in run_static(repo, "car", "garage_20261121", str(tmp_path / "w"))}
+    assert rs["static.render"].result == "FAIL", rs["static.render"].evidence
+    assert "max_inner_steer" in rs["static.render"].evidence and "0.30628" in rs["static.render"].evidence
 
 
 def test_unknown_lidar_or_kinematics_exit_2_and_write_nothing(tmp_path):
