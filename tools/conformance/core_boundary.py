@@ -62,6 +62,10 @@ ALLOWED = [
      "upstream lightning-lm's sensor-type enum and its config strings, kept as upstream"),
     ("modules/odometry/super_lio_dora/CMakeLists.txt", r"livox_ros_driver2",
      "the no-ROS guard: a pattern of forbidden #includes, not a dependency"),
+    ("contracts/cpp/include/dora_nav/source_packet.hpp", r'format=="MID360"',
+     "MID360 is a wire-format name of the sensor format contract (sensor_formats MID360 1.0): the nav-source/1 cloud "
+     "envelope checks the length of the raw format it wraps (contracts/source_basis.md); renaming it is a breaking "
+     "change of a public interface"),
 ]
 
 # links: substrings (lower case) of a library / header / include path / cache value that mean a vendor SDK or a
