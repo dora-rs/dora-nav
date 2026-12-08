@@ -52,8 +52,9 @@ def test_documents_state_the_same_versions(v):
 def test_contracts_readme_table_states_the_same_versions(v):
     """contracts/README.md "接口和负责方": one row per interface, its version column is versions.yaml's."""
     text = open(os.path.join(REPO, "contracts", "README.md")).read()
-    rows = dict(re.findall(r"^\| `(\w+)` [^|]*\|[^|]*\| (\d+\.\d+) \|", text, re.M))
-    assert rows == {k: str(e["version"]) for k, e in v["interfaces"].items()}
+    rows = re.findall(r"^\| `(\w+)` [^|]*\|[^|]*\| (\d+\.\d+) \|", text, re.M)
+    assert len(rows) == len({name for name, _ in rows}), rows      # one row each (a merge can leave two)
+    assert dict(rows) == {k: str(e["version"]) for k, e in v["interfaces"].items()}
 
 
 def test_sensor_formats_document_and_code_agree(v):

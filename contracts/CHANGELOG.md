@@ -8,7 +8,11 @@
   - 导航模块 P2（`feature/hunter-se`）：`sim:`、`replay:` 的键和保留的 `sim.*` 端口（下面"module_description 1.1（2026-12-02，导航模块 P2，终审修正）"一节）；
   - SDK 执行 /2 的 execution overlay（下面"2026-12-04 execution overlay"一节）：可选的顶层 `execution`。
   - 1.2 是第一个两样都有的核心。字段表正好是两个 1.1 的并集，没有删改任何字段、也没有把任何键改成必填，所以是小版本。
-- **对车型包的影响：** 现有的包不改照样能用（写 `>=1.0,<2` 或 `>=1.1,<2` 的包，1.2 的核心照样接受）。只有一半的 1.1 核心也满足 `>=1.1,<2`，所以包里的模块写了 `sim:`、`replay:` 或 `execution`、又要被这样的核心按版本拒绝时，写 `module_description: ">=1.2,<2"`。
+- **对车型包的影响：**
+  - 写 `>=1.0,<2` 或 `>=1.1,<2` 的包，1.2 的核心照样按版本接受。
+  - 只在 SDK 执行这条线的 1.1（`2811c6e1` 及以前）上检查过的包，1.2 会多拒绝这些（都来自导航模块 P2，`feature/hunter-se` 的 1.1 已经这样拒绝）：`sim:`、`replay:` 里的未知键或类型不对；`replay:` 没有 `dataset`；`sim.slots` 写了 `lidar2d` 以外的种类（渲染时报错）；模块 `provides` 了 `sim.*` 端口；档案的 `pipeline` 选了对 `sim.*` 有必需输入的模块。
+  - 只在 `feature/hunter-se` 的 1.1 上检查过的包：1.2 多认识一个可选的 `execution`，不多拒绝什么。
+  - **模块写了 `sim:` 或 `replay:` 的包必须写 `module_description: ">=1.2,<2"`。** `>=1.1,<2` 也放行 SDK 执行线上的 1.1 核心：它只检查 `sim:` 是不是映射，L2 会悄悄用 `sim_truth` 顶替在环的定位模块，正是 P2 升 1.1 要防的事。写了 `execution` 的包也写 `>=1.2,<2`：`feature/hunter-se` 的 1.1 会按"未知字段"拒绝它，写 `>=1.2` 让它改按版本拒绝，消息更清楚。
 - **不变：** 其余接口的版本和指纹；`nav-exec/2` 的 schema、测试向量和 `source_basis` 向量逐字节不变（open-robot-stack `SYNC.md` 钉的 `3fb5d54e`、`2811c6e1`）。
 
 ## 2026-12-06 capabilities — `nav_api` 1.5
