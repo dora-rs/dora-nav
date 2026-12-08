@@ -14,7 +14,10 @@ N=Path(__file__).resolve().parents[2];S=Path('/home/nvidia/.codex/worktrees/123c
 PATHS=dict(nav_root=N,sdk_root=S,hunter_root=H,node_python=S/'.venv/nav311/bin/python',sdk_python=S/'.venv/sdk311/bin/python',hunter_python=Path('/home/nvidia/nvme/dora-lab/tmp/hunter-p1-test-venv/bin/python'),dora_cli=N/'build-sdk-dora/debug/dora')
 SCENARIO=dict(run_id='offline-p4b',case='final_heading',ports=dict(execution=22111,operator=22112,websocket=22113),token='private-fixture-only')
 FIX=load_fixture('p4b-v1')
-P4A_FINAL_HEADING_DIGEST='b2b74bd3190c4a267dd581cf7895eae0e01b817ce8705e100dda3afd9b8e7e67'  # recorded before Task 7
+# Recorded before Task 7 as b2b74bd3190c4a267dd581cf7895eae0e01b817ce8705e100dda3afd9b8e7e67 with only the graph dir
+# normalised, so it held only in the DORA_NAV-sdk-local checkout. Re-recorded (merge prep, 2026-12-08) with the Nav root
+# normalised too: the same graph, whose old-normalisation digest at that root is still b2b74bd3...
+P4A_FINAL_HEADING_DIGEST='88aec9afa781106336e433f1fc579dabf341af06812d271a5501ccb41ad9d03c'
 
 
 @pytest.fixture(scope='module')
@@ -128,8 +131,8 @@ def test_p4a_prepare_graph_unchanged():
     with tempfile.TemporaryDirectory() as tmp:
         g=prepare_graph(Path(tmp)/'graph',dict(nav_root=N,sdk_root=S,hunter_root=H,node_python=S/'.venv/nav311/bin/python'),
                         dict(run_id='offline-test',case='final_heading',ports=dict(execution=22101,operator=22102,websocket=22103),token='private-fixture-only'))
-        d=str(g.yaml.parent).encode();h=hashlib.sha256()
-        for path in [g.yaml]+sorted((g.yaml.parent/'gen').iterdir()):h.update(path.name.encode()+b'\0'+path.read_bytes().replace(d,b'<DIR>')+b'\0')
+        d=str(g.yaml.parent).encode();n=str(N).encode();h=hashlib.sha256()   # graph dir, then the Nav checkout's root
+        for path in [g.yaml]+sorted((g.yaml.parent/'gen').iterdir()):h.update(path.name.encode()+b'\0'+path.read_bytes().replace(d,b'<DIR>').replace(n,b'<NAV>')+b'\0')
         assert h.hexdigest()==P4A_FINAL_HEADING_DIGEST
 
 
