@@ -72,3 +72,15 @@ dora start modules/drivers/livox_driver/dataflow.yml
 
 如需切换格式，修改 `dataflow.yml` 中的 `POINT_CLOUD_FORMAT`，可选值为
 `"XYZI"`、`"XYZITRR"` 或 `"MID360"`。
+
+## /2 源模式（`nav-source/1`）
+
+设置了 `NAV_SOURCE_CONFIG` 时（/2 接线同时设置 `NAV_SOURCE_BINDING` 和 tick 输入），驱动是 /2 的叶子源：
+
+- **一个节点、两个源。** 清单里本节点的第一个 source ID 是雷达（`pointcloud`、`pointcloud_execution`），第二个是雷达内置的 IMU（带 basis 的 `imu`、`imu_execution`）。档案把这个节点同时绑成 `bindings.lidar` 和 `bindings.imu`，`yaw_motion` 写 IMU 的 source ID（见 `robots/_drivers/livox_mid360.yaml` 和 `contracts/source_basis.md`）。没有 `NAV_SOURCE_BINDING` 就拒绝启动。
+- **先绑定，后采集。** 绑定（challenge、install、activate）完成后才启动 Livox SDK。激活之前收到的数据、以及没法确定是在激活之后收到的点云帧，都丢掉，不占序号。
+- **时间。** 在 SDK 回调里、排队之前，取主机 `CLOCK_MONOTONIC` 作为接收时刻。一帧点云的区间覆盖它所有数据包的接收时刻，再按 `sample_delay_bound_ns` 和映射的 `uncertainty_ns` 放宽。映射必须是已验证的 `input_domain: mono`、`offset_ns: "0"`。雷达自己的时间（PTP/GPS）和墙钟都不进 basis。延迟上界或映射未知、数值不是有限数时，观测无效，序号照样前进。
+- **单位。** `imu` 的 JSON 和旧输出一样：加速度是 g（档案的 `sensors.lidar.imu_accel_unit` 默认就是 g），角速度是 rad/s。`imu_execution` 的字段和 WIT 的相同。
+- **发送。** 轮询线程只把输出放进队列（容量 64，满了丢最旧的），主线程在 Dora 事件（tick）上发送。Dora 的上下文不能被多个线程同时使用。旧模式（没有 `NAV_SOURCE_CONFIG`）不变。
+- **只绑一台雷达**（index 0）。在源模式下，其他雷达的数据都丢掉，报一次错。
+- **离线测试：** `tests/runtime_v2/test_livox_source.cpp`，在 `build-execution-v2` 里构建，CTest 名是 `livox_source`。它不需要 Livox SDK、雷达或网络。

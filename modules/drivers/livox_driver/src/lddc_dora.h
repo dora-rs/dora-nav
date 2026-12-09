@@ -29,6 +29,7 @@
 #include "dora_node.h"
 #include "lds.h"
 #include "point_cloud_format.hpp"
+#include "execution_source.hpp"
 #include <atomic>
 #include <future>
 #include <memory>
@@ -85,6 +86,14 @@ class LddcDora final {
   uint8_t IsMultiTopic(void)      { return use_multi_topic_; }
   void    SetPublishFrq(uint32_t frq) { publish_frq_ = frq; }
 
+  // /2 source mode: every output of the one bound lidar (index 0) goes through streams into outbox, which only the
+  // Dora context owner (main) sends; nothing is sent from the poll threads. Call before StartPollThreads; both must
+  // outlive this object.
+  void SetExecutionOutputs(livox_dora::SourceStreams* streams, livox_dora::ExecutionOutbox* outbox) {
+    streams_ = streams;
+    outbox_ = outbox;
+  }
+
  public:
   Lds *lds_;
 
@@ -106,6 +115,8 @@ class LddcDora final {
 
   // IMU: JSON is fine — payload is tiny (~200 bytes/frame)
   nlohmann::json SerializeImuToJson(const ImuData& imu_data);
+  static livox_dora::ImuReading ToImuReading(const ImuData& imu_data);
+  bool ExecutionLidar(uint8_t index);
   void PublishImuJson(const nlohmann::json& json_data, const uint8_t index);
 
   std::string GetPointCloudTopicName(uint8_t index);
@@ -124,6 +135,9 @@ class LddcDora final {
   std::atomic<uint32_t> point_cloud_sequence_{0};
 
   DoraNode* dora_node_;
+  livox_dora::SourceStreams* streams_ = nullptr;
+  livox_dora::ExecutionOutbox* outbox_ = nullptr;
+  std::atomic<bool> warned_other_lidar_{false};
 
   // ── background threads (same lifecycle pattern as official driver) ────────
   std::shared_ptr<std::thread> pcd_thread_;

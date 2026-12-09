@@ -48,7 +48,8 @@ class LidarPubHandler {
 
   void PointCloudProcess(RawPacket& pkt);
   void SetLidarsExtParam(LidarExtParameter param);
-  void GetLidarPointClouds(std::vector<PointXyzlt>& points_clouds);
+  // Takes the points and the receipt span of their packets, and starts a new frame.
+  void GetLidarPointClouds(std::vector<PointXyzlt>& points_clouds, livox_dora::ReceiptSpan& receipt);
 
   uint64_t GetRecentTimeStamp();
   uint32_t GetLidarPointCloudsSize();
@@ -60,6 +61,7 @@ class LidarPubHandler {
   void ProcessCartesianLowPoint(RawPacket & pkt);
   void ProcessSphericalPoint(RawPacket & pkt);
   std::vector<PointXyzlt> points_clouds_;
+  livox_dora::ReceiptSpan receipt_;  // of the packets behind points_clouds_ (guarded by mutex_)
   ExtParameterDetailed extrinsic_ = {
     {0, 0, 0},
     {

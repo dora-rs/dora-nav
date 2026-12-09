@@ -237,6 +237,7 @@ in the tests. The pinned SDK vector copy must match Nav byte-for-byte.
 | --- | --- |
 | WIT `imu` / `imu/v1`; `imu_execution` / `sensor.execution_imu/v1` | Same acquisition and identity; unknown sample delay, wall-clock step, nonfinite sensor values invalidate both. |
 | RoboSense `pointcloud_execution` / `cloud.execution/v1` | Owned scan range and capture identity; unknown domain/mapping/range invalidates. PCAP remains simulated. |
+| Livox Mid-360 `pointcloud_execution` / `cloud.execution/v1`; `imu` / `imu/v1`; `imu_execution` / `sensor.execution_imu/v1` | Two sources of one bound node (see below). Host CLOCK_MONOTONIC packet-receipt span, widened by the sample delay bound and mapping uncertainty; only a verified `mono` identity mapping is admitted. Unknown delay/mapping or nonfinite values invalidate; data received before activation is dropped. |
 | LIO `odom`, `odom_imu` / `odom.lio/v1`; `cloud_body_execution` / `cloud.execution/v1` | Actual selected scan, consumed IMU and prior integration boundary; prediction retains the last update and subsequent consumed IMU. Missing/private-unproven boundary or gaps invalidate. Prediction has a separate source ID. |
 | HDL `pose` / `pose.map_base/v1` | That work item's raw scan and consumed IMU, canonical reset and generation; non-CORRECTED, old reset, missing IMU, unproven offset or unavailable tick invalidates/drops. |
 | Fuser `map_base` / `pose.map_base/v1`; `map_odom` / `pose.map_odom/v1` | Current `odom.*`, stored `correction.*` and matched `alignment.*` endpoints. Transform uses the latter two and a `.transform` source ID. Correction age is never refreshed by new odometry. |
@@ -282,3 +283,12 @@ Gap summaries with multiple observations must cover the conservative span
 `last.upper - first.lower`: use an overflow-safe ceiling divided by the number
 of adjacent steps, also bounded below by either endpoint's uncertainty width.
 The shared C++/Python vectors include both impossible and boundary-valid cases.
+
+### A lidar with a built-in IMU
+
+One node may produce both the cloud and the IMU (the Livox Mid-360): an execution profile then binds it as both
+`bindings.lidar` and `bindings.imu`. Its driver declares `pointcloud_execution` and `imu_execution` and is given once
+(`drivers.imu` absent or the same description). Its single source template lists exactly two source IDs, the lidar's
+(primary, the config's `source_id`) and then the IMU's. The driver stamps each stream with its own ID, sequence and
+coverage, under the node's one process instance. `yaw_motion` names the IMU's ID, never the lidar's. Two separate nodes
+(RoboSense plus WIT) are unchanged. `SourceBootstrap::source_ids()` gives a node its manifest entry, in order.

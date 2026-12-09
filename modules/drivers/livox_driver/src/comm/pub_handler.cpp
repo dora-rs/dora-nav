@@ -97,6 +97,8 @@ void PubHandler::SetPointCloudsCallback(PointCloudsCallback cb, void* client_dat
 
 void PubHandler::OnLivoxLidarPointCloudCallback(uint32_t handle, const uint8_t dev_type,
                                                 LivoxLidarEthernetPacket *data, void *client_data) {
+  // /2 source mode: the host receipt time, before any queueing (livox_dora::SourceStreams; 0 = unknown, dropped).
+  const uint64_t receipt_mono_ns = livox_dora::receipt_now_ns();
   PubHandler* self = (PubHandler*)client_data;
   if (!self) {
     return;
@@ -122,6 +124,7 @@ void PubHandler::OnLivoxLidarPointCloudCallback(uint32_t handle, const uint8_t d
       imu_data.acc_x = imu->acc_x;
       imu_data.acc_y = imu->acc_y;
       imu_data.acc_z = imu->acc_z;
+      imu_data.receipt_mono_ns = receipt_mono_ns;
       self->imu_callback_(&imu_data, self->imu_client_data_);
     }
     return;
@@ -142,6 +145,7 @@ void PubHandler::OnLivoxLidarPointCloudCallback(uint32_t handle, const uint8_t d
   packet.point_interval = data->time_interval * 100 / data->dot_num;  //ns
   packet.time_stamp = GetEthPacketTimestamp(data->time_type,
                                             data->timestamp, sizeof(data->timestamp));
+  packet.receipt_mono_ns = receipt_mono_ns;
   uint32_t length = data->length - sizeof(LivoxLidarEthernetPacket) + 1;
   packet.raw_data.insert(packet.raw_data.end(), data->data, data->data + length);
   {
@@ -177,7 +181,9 @@ void PubHandler::CheckTimer(uint32_t id) {
 
     frame_.base_time[frame_.lidar_num] = process_handler->GetLidarBaseTime();
     points_[id].clear();
-    process_handler->GetLidarPointClouds(points_[id]);
+    livox_dora::ReceiptSpan receipt;
+    process_handler->GetLidarPointClouds(points_[id], receipt);
+    frame_.receipt[frame_.lidar_num] = receipt;
     if (points_[id].empty()) {
       return;
     }
@@ -209,7 +215,9 @@ void PubHandler::CheckTimer(uint32_t id) {
       frame_.base_time[frame_.lidar_num] = process_handler.second->GetLidarBaseTime();
       uint32_t handle = process_handler.first;
       points_[handle].clear();
-      process_handler.second->GetLidarPointClouds(points_[handle]);
+      livox_dora::ReceiptSpan receipt;
+      process_handler.second->GetLidarPointClouds(points_[handle], receipt);
+      frame_.receipt[frame_.lidar_num] = receipt;
       if (points_[handle].empty()) {
         continue;
       }
@@ -285,9 +293,11 @@ uint64_t LidarPubHandler::GetLidarBaseTime() {
   return points_clouds_.at(0).offset_time;
 }
 
-void LidarPubHandler::GetLidarPointClouds(std::vector<PointXyzlt>& points_clouds) {
+void LidarPubHandler::GetLidarPointClouds(std::vector<PointXyzlt>& points_clouds, livox_dora::ReceiptSpan& receipt) {
   std::lock_guard<std::mutex> lock(mutex_);
   points_clouds.swap(points_clouds_);
+  receipt = receipt_;
+  receipt_ = livox_dora::ReceiptSpan{};
 }
 
 uint64_t LidarPubHandler::GetRecentTimeStamp() {
@@ -306,6 +316,8 @@ uint32_t LidarPubHandler::GetLidarPointCloudsSize() {
 void LidarPubHandler::PointCloudProcess(RawPacket & pkt) {
   if (pkt.lidar_type == LidarProtoType::kLivoxLidarType) {
     LivoxLidarPointCloudProcess(pkt);
+    std::lock_guard<std::mutex> lock(mutex_);  // the frame that takes these points takes this receipt too
+    receipt_.add(pkt.receipt_mono_ns);
   } else {
     static bool flag = false;
     if (!flag) {
