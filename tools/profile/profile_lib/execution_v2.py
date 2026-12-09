@@ -112,7 +112,8 @@ def _render(p,robot,drivers,modules):
         if 'policy' in cfg and not set(cfg['policy']['bindings'])<=aliases:fail('undeclared source dependency')
     # The estimators and the chassis driver read their sensor inputs in a configured frame: it must be the one their
     # producer stamps. A profile that names no input frame for a port (the P4A graph) is left to the node's startup.
-    if 'imu' in p['driver'] and p['driver']['imu'].get('frame')!=configs[binding['imu']]['frame']:fail('driver IMU frame is not its producer frame')
+    imu=p['driver'].get('imu')    # the chassis driver's measured IMU input (feedback_imu, required above)
+    if not isinstance(imu,dict) or imu.get('frame')!=configs[binding['imu']]['frame']:fail('driver IMU frame is not its producer frame')
     for cfg in (configs['super_lio'],configs['hdl']):
         for port,producer in (('imu','imu'),('pointcloud_execution','lidar')):
             if port in cfg.get('input_frames',{}) and cfg['input_frames'][port]!=configs[binding[producer]]['frame']:

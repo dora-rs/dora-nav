@@ -307,13 +307,17 @@ realtime without PTP, or the lidar's PTP/GPS clock: never a basis time, but LIO 
 driver therefore tracks, per stream, how far that clock stands from receipt. With PTP the algorithm time is the sample
 time, received up to `sample_delay_bound_ns` (D) later, so the allowed spread is D plus `clock_step_bound_ns` (S),
 within one observation and against the stream's last steady one (slow drift is followed). An observation beyond it is
-invalid with reason `algorithm_clock_step`. One alone (a late delivery, a preemption between the callback's two clock
-reads) invalidates only itself, and so does a burst after a receive stall, whose late samples each stand about a
-sample period from the one before. A second in a row at the same offset (within D + S of the first) is a step (an NTP
-step, a switch into or out of PTP), and every later observation of that stream is invalid until a graph restart. So a
-stall still latches the 200 Hz IMU when D + S reaches its 5 ms sample period: D bounds the delivery delay, and is
-sized for the worst stall. The window is symmetric because the driver does not know which clock a packet carries, so a
-step is always caught above 2D + S after a sound reference; a smaller one may pass, within about twice the delay
-uncertainty the basis already carries. A stream's first observation is its reference: if that one was off, the stream
-latches at start. The window does not grow with time: a PTP lidar whose clock drifts from the host's across a long
-silence (a reconnect) needs a graph restart.
+invalid with reason `algorithm_clock_step`; so is the first observation back on the reference after one (it may be a
+stepped sample whose lateness cancels the step). One alone (a late delivery, a preemption between the callback's two
+clock reads) invalidates only itself and the next. A second in a row at the same offset (within D + S of the first) is
+a step (an NTP step, a switch into or out of PTP), and every later observation of that stream is invalid until a
+graph restart. A burst after a receive stall is late by about a sample period less per sample, so its samples do not
+agree and the stream recovers, but only while D + S stays below the sample period (5 ms for the 200 Hz IMU) and the
+backlog drains faster than that margin per sample. D bounds the normal delivery delay: samples later than it are
+invalid, and a stall that the margin cannot tell from a step latches. The window is symmetric because the driver
+does not know which clock a packet carries; after a sound reference, and while delivery stays within D, a step above
+2D + S is always caught, and a smaller one may pass (about twice the delay uncertainty the basis already carries). A
+stream's first observation is its reference and is published valid; if it was itself off, the stream latches at
+start. The reference follows slow change, so it does not grow with time across a long silence (a PTP lidar drifting
+from the host across a reconnect latches), and a delivery delay that grows by less than D + S per observation is not
+seen as late.

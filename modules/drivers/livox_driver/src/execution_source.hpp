@@ -120,13 +120,15 @@ class SourceStreams {
     return {{"imu",bytes(legacy.dump())},{"imu_execution",bytes(execution.dump())}};
   }
  private:
-  struct Stream {const char* name;uint64_t seq=0;std::optional<int64_t> offset_ns,off_ns;bool stepped=false;};
+  struct Stream {const char* name;uint64_t seq=0;std::optional<int64_t> offset_ns,off_ns;bool after_off=false,stepped=false;};
   // Admits data received after activation and numbers it. steady: its algorithm clock held against receipt across the
   // observation and against the stream's last steady one (which follows slow drift), within the sample delay bound
   // (with PTP the algorithm time is the sample time, received up to that much later) plus clock_step_bound_ns. One
   // observation off is unsteady by itself (a late delivery, a preemption between the two clock reads); so is a burst
   // after a receive stall, whose late samples each stand a sample period from the one before. A second in a row at
   // the same offset is a step, and the stream stays unsteady: an estimator would otherwise integrate across the jump.
+  // The first observation back on the reference after an off one is not steady either: it may be a stepped sample
+  // whose lateness happens to cancel the step.
   // The stream's first observation sets its reference; if that one was itself off, the stream latches at start.
   bool admit(const ReceiptSpan& receipt,Stream& stream,uint64_t& seq,bool& steady) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -138,8 +140,9 @@ class SourceStreams {
     const auto at=[&](int64_t ref) {return near(receipt.offset_lo_ns,ref)&&near(receipt.offset_hi_ns,ref);};
     const bool sound=!receipt.offset_overflow&&near(receipt.offset_hi_ns,receipt.offset_lo_ns);
     const bool on=sound&&(!stream.offset_ns||at(*stream.offset_ns));
-    steady=on&&!stream.stepped;
+    steady=on&&!stream.stepped&&!stream.after_off;
     if(stream.stepped)return true;
+    stream.after_off=!on;
     if(on) {stream.offset_ns=receipt.offset_hi_ns;stream.off_ns.reset();}
     else if(sound&&stream.off_ns&&at(*stream.off_ns)) {
       stream.stepped=true;

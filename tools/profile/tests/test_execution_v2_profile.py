@@ -349,6 +349,15 @@ def test_driver_imu_frame_is_its_producer_frame():
     with pytest.raises(ProfileError,match='driver IMU frame'):shared(change)()
 
 
+@pytest.mark.parametrize('imu',['other_frame','missing','not_a_dict'])
+def test_driver_imu_is_required_in_its_producer_frame(imu):
+    p,r,d,m=fixture(HUNTER)        # a separate IMU node (WIT), frame map
+    if imu=='other_frame':p['driver']['imu']['frame']='imu_link'
+    elif imu=='missing':p['driver'].pop('imu')
+    else:p['driver']['imu']='map'
+    with pytest.raises(ProfileError,match='driver IMU frame'):render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
 @pytest.mark.parametrize('consumer',['super_lio','hdl'])
 @pytest.mark.parametrize('port',['imu','pointcloud_execution'])
 def test_consumer_input_frames_match_their_producers(consumer,port):

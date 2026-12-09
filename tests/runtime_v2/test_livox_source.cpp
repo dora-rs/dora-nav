@@ -158,16 +158,19 @@ TEST(LivoxSource,AnAlgorithmClockStepInvalidatesTheStreamUntilRestart) {
 }
 
 // One sample off its clock (delivered later than its delay bound, or stamped after a preemption) is itself invalid,
-// but the clock has not moved: the stream goes on. A second in a row at the same offset is a step.
+// but the clock has not moved: the stream goes on, from the second sample back on its clock (the first could be a
+// stepped sample that happens to land there). A second in a row at the same offset is a step.
 TEST(LivoxSource,ALoneExcursionInvalidatesOnlyItself) {
   SourceStreams s(leaf(),kIds);s.activate(0);
   const auto imu=[&](uint64_t t,int64_t step) {return json(port(s.imu(reading(t,step),t),"imu"))["valid"].get<bool>();};
-  EXPECT_TRUE(imu(5000,0));EXPECT_FALSE(imu(6000,3000));EXPECT_TRUE(imu(7000,0));EXPECT_TRUE(imu(8000,0));
+  EXPECT_TRUE(imu(5000,0));EXPECT_FALSE(imu(6000,3000));EXPECT_FALSE(imu(7000,0));EXPECT_TRUE(imu(8000,0));
   EXPECT_TRUE(cloud_basis(s.cloud(span(5000,6000),"MID360",mid360())).valid);
   EXPECT_FALSE(cloud_basis(s.cloud(span(6100,6200,-5000),"MID360",mid360())).valid);
-  EXPECT_TRUE(cloud_basis(s.cloud(span(6300,6400),"MID360",mid360())).valid);
-  EXPECT_FALSE(imu(8500,3000));EXPECT_TRUE(imu(8600,0));                   // a later lone one is lone too
-  EXPECT_FALSE(imu(9000,3000));EXPECT_FALSE(imu(10000,-3000));EXPECT_TRUE(imu(11000,0));    // off, but disagreeing
+  EXPECT_FALSE(cloud_basis(s.cloud(span(6300,6400),"MID360",mid360())).valid);
+  EXPECT_TRUE(cloud_basis(s.cloud(span(6500,6600),"MID360",mid360())).valid);
+  EXPECT_FALSE(imu(8500,3000));EXPECT_FALSE(imu(8600,0));EXPECT_TRUE(imu(8700,0));   // a later lone one is lone too
+  EXPECT_FALSE(imu(9000,3000));EXPECT_FALSE(imu(10000,-3000));EXPECT_FALSE(imu(11000,0));    // off, but disagreeing
+  EXPECT_TRUE(imu(11500,0));
   EXPECT_FALSE(imu(12000,3000));EXPECT_FALSE(imu(13000,4000));EXPECT_FALSE(imu(14000,0));    // two agreeing: latched
 }
 
@@ -180,7 +183,19 @@ TEST(LivoxSource,ADeliveryStallDoesNotLatch) {
   };
   EXPECT_TRUE(imu(5000,0));
   EXPECT_FALSE(imu(25000,15000));EXPECT_FALSE(imu(25000,10000));EXPECT_FALSE(imu(25000,5000));
-  EXPECT_TRUE(imu(30000,0));EXPECT_TRUE(imu(35000,0));
+  EXPECT_FALSE(imu(30000,0));EXPECT_TRUE(imu(35000,0));EXPECT_TRUE(imu(40000,0));
+}
+
+// The clock steps +20 us while the receive thread stalls: one late sample of the burst lands back on the old offset.
+// It is not valid (it follows an off one), and the stream latches once the burst has drained.
+TEST(LivoxSource,AStepHiddenInAStallIsNotValid) {
+  SourceStreams s(leaf(),kIds);s.activate(0);
+  const auto imu=[&](uint64_t receipt,int64_t offset) {
+    return json(port(s.imu(reading(receipt,offset),receipt),"imu"))["valid"].get<bool>();
+  };
+  EXPECT_TRUE(imu(5000,0));
+  for(int64_t late:{30000,25000,20000,15000,10000,5000})EXPECT_FALSE(imu(40000,20000-late)) << late;
+  EXPECT_FALSE(imu(45000,20000));EXPECT_FALSE(imu(50000,20000));EXPECT_FALSE(imu(55000,0));   // latched
 }
 
 TEST(LivoxSource,AStepInsideTheFirstFrameIsCaught) {
