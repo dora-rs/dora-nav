@@ -1,10 +1,12 @@
 """make_sim_map.py (nav modules P3): the profile's mapper builds a map bundle in the simulator. These run dora (a
 coordinator must be up, as for test_loc_suite_dora.py) with the fixture package's mapper stand-in, which writes a
-test_map2d bundle when it is stopped (or nothing, TEST_MAPPER_SAVE "0")."""
+test_map2d bundle when it is stopped (or nothing, TEST_MAPPER_SAVE "0"). Without a reachable coordinator they skip,
+as test_loc_suite_dora.py does: dora_util.running() only asks `dora list`, it never starts one."""
 import os
 import shutil
 import sys
 
+import pytest
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -15,7 +17,16 @@ sys.path.insert(0, os.path.join(REPO, "tools", "profile"))
 FIX = os.path.join(HERE, "fixtures", "loc_noisy_pkg")
 
 import make_sim_map  # noqa: E402
+from conflib import dora_util  # noqa: E402
+from conflib.report import EnvError  # noqa: E402
 from profile_lib.bundles import resolve_bundle  # noqa: E402
+
+
+def _coordinator():
+    try:
+        dora_util.running()
+    except EnvError as e:
+        pytest.skip("no dora coordinator: %s" % e)
 
 
 def _run(pkg, ws, out):
@@ -34,6 +45,7 @@ def _not_saving(tmp_path):
 
 
 def test_make_sim_map_writes_a_new_bundle_version(tmp_path):
+    _coordinator()
     out = str(tmp_path / "maps" / "sim_test")
     assert _run(FIX, str(tmp_path / "ws"), out) == 0
     assert os.readlink(os.path.join(out, "current")).startswith("versions/")
@@ -43,12 +55,14 @@ def test_make_sim_map_writes_a_new_bundle_version(tmp_path):
 
 
 def test_a_mapper_that_saves_nothing_is_an_env_error(tmp_path, capsys):   # Review Focus 1
+    _coordinator()
     out = str(tmp_path / "maps" / "sim_test")
     assert _run(_not_saving(tmp_path), str(tmp_path / "ws"), out) == 2
     assert "wrote no new version" in capsys.readouterr().err
 
 
 def test_an_old_current_is_not_taken_for_a_new_map(tmp_path, capsys):   # Review Focus 1
+    _coordinator()
     out = str(tmp_path / "maps" / "sim_test")
     assert _run(FIX, str(tmp_path / "ws"), out) == 0
     capsys.readouterr()
@@ -65,6 +79,7 @@ def test_the_map_tour_waits_for_a_mapper_that_reports_its_state():   # P3 Task 7
 
 
 def test_make_sim_map_holds_the_tour_for_a_mapper_without_state(tmp_path):
+    _coordinator()
     # the fixture's mapper is role mapper only: no localization.state (safety rule 1), so the tour holds BLIND_HOLD_S;
     # the ready path (carto2d, role localization also mapper) is map_tour's unit test above and the real sim map run
     out = str(tmp_path / "maps" / "sim_test")
@@ -80,6 +95,7 @@ def _run_short(pkg, ws, out):     # stops before the tour can start (BLIND_HOLD_
 
 
 def test_a_failed_map_run_leaves_current_as_it_was(tmp_path):     # final review I2
+    _coordinator()
     out, ws = str(tmp_path / "maps" / "sim_test"), str(tmp_path / "ws")
     assert _run(FIX, ws, out) == 0
     before = os.readlink(os.path.join(out, "current"))

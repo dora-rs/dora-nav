@@ -32,3 +32,6 @@ Two tests measure the p99 of a LiDAR tick against the design's 30 ms. A slower h
 budget, for example `NAV_TEST_P99_BUDGET_MS=35`, for a diagnostic run only. The run warns when the budget is not
 30 ms, and its summary names every budget used, `-q` included: `LiDAR tick p99 budget used: 35 ms (...)`. The P4
 runtime harness itself needs pidfd, so it runs only on Orin.
+
+`tools/conformance/tests/test_make_sim_map.py` runs `dora`. It skips when `dora list` reaches no coordinator, and
+never starts one.
