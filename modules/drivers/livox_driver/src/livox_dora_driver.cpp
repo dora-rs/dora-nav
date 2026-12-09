@@ -162,8 +162,10 @@ int main(int argc, char **argv) {
     void *event = execution_mode ? dora_nav::source::next_source_event(dora_context, source_bootstrap.get())
                                  : dora_next_event(dora_context);
     if (event == nullptr) {
-      if (execution_mode) {  // the source helper ends the stream on Dora's stop as on a closed input or binding end
-        std::cout << "/2 source event stream ended (stop, closed input or binding end) — shutting down." << std::endl;
+      if (execution_mode && source_bootstrap->reason() == "source_input_closed_or_stopped") {  // Dora's stop, or a closed input
+        std::cout << "/2 source event stream ended (stop or closed input) — shutting down." << std::endl;
+      } else if (execution_mode) {
+        std::cerr << "ERROR: /2 source binding ended: " << source_bootstrap->reason() << std::endl;
       } else {
         std::cerr << "ERROR: unexpected end of event" << std::endl;
       }

@@ -43,3 +43,9 @@ TEST(Binding, NodeSourceIdsInManifestOrder){
  SourceBootstrap b(manifest(),"lio","instance","boot",config());
  EXPECT_EQ(b.source_ids(),Json::array({"lio","lio.prediction"}));
 }
+TEST(Binding, ReasonNamesWhyTheBindingEnded){
+ SourceBootstrap b(manifest(),"lio","instance","boot",config());
+ EXPECT_EQ(b.reason(),"");
+ b.abort("source_input_closed_or_stopped");
+ EXPECT_TRUE(b.failed());EXPECT_EQ(b.reason(),"source_input_closed_or_stopped");
+}

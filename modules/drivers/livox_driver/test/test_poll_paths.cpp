@@ -63,6 +63,10 @@ struct Frames {
     std::unique_lock<std::mutex> lock(m);
     return cv.wait_for(lock, timeout, [&] { return !receipts.empty(); });
   }
+  livox_dora::ReceiptSpan first() {  // the frame thread may still be adding frames
+    std::lock_guard<std::mutex> lock(m);
+    return receipts.front();
+  }
 };
 
 int64_t realtime_minus_monotonic() {
@@ -110,7 +114,7 @@ TEST(LivoxFrameTimer, ASynchronizedFrameTakesTheReceiptsOfItsPackets) {
   deliver(handler, eth_packet(kTimestampTypeGptpOrPtp, 10100000000ULL));  // 100 ms later: the frame is complete
   ASSERT_TRUE(frames.wait(2s));
   const uint64_t after = livox_dora::receipt_now_ns();
-  const auto r = frames.receipts.front();
+  const auto r = frames.first();
   ASSERT_TRUE(r.known);
   EXPECT_LE(before, r.first_ns);
   EXPECT_LE(r.first_ns, r.last_ns);
@@ -127,12 +131,13 @@ TEST(LivoxFrameTimer, AnUnsynchronizedFrameTakesTheReceiptsOfItsPackets) {
   handler.SetPointCloudConfig(10.0);
   const uint64_t before = livox_dora::receipt_now_ns();
   const int64_t offset = realtime_minus_monotonic();
-  for (int i = 0; i < 50 && frames.receipts.empty(); ++i) {  // paced by the host clock: every 100 ms
+  bool framed = false;
+  for (int i = 0; i < 50 && !framed; ++i) {  // paced by the host clock: every 100 ms
     deliver(handler, eth_packet(kTimestampTypeNoSync, 0));
-    frames.wait(20ms);
+    framed = frames.wait(20ms);
   }
-  ASSERT_FALSE(frames.receipts.empty());
-  const auto r = frames.receipts.front();
+  ASSERT_TRUE(framed);
+  const auto r = frames.first();
   ASSERT_TRUE(r.known);
   EXPECT_LE(before, r.first_ns);
   EXPECT_LE(r.first_ns, r.last_ns);

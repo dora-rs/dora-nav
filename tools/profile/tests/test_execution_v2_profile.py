@@ -220,7 +220,22 @@ def test_differential_requires_the_driver_limits(key):
         render_execution_configs(p,robot=r,drivers=d,modules=m)
 
 
-@pytest.mark.parametrize('key',LIMIT_KEYS)
+def test_differential_accepts_zero_reverse():
+    # A differential base that never reverses (Tracer Mini: no kinematics.max_reverse, normalised to 0): the driver
+    # and gate may only tighten it, so both are 0. A reverse command then scales to a stop at the gate.
+    p,r,d,m=differential_fixture()
+    r['kinematics']['max_reverse']=0.;p['driver']['authority']['max_reverse']=0.;p['gate']['max_reverse']=0.
+    out=render_execution_configs(p,robot=r,drivers=d,modules=m)
+    assert out['driver']['execution']['authority']['max_reverse']==0.
+
+
+def test_ackermann_reverse_limit_stays_positive():
+    p,r,d,m=fixture(HUNTER);p['driver']['authority']['max_reverse']=0.;p['gate']['max_reverse']=0.
+    with pytest.raises(ProfileError,match='positive driver geometry/limit'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+@pytest.mark.parametrize('key',[k for k in LIMIT_KEYS if k!='max_reverse'])
 def test_differential_driver_limits_are_positive(key):
     p,r,d,m=differential_fixture();p['driver']['authority'][key]=0.
     with pytest.raises(ProfileError,match='positive driver geometry/limit'):
@@ -308,12 +323,31 @@ def livox_beside_a_separate_imu(source_ids):
     return lambda:render_execution_configs(p,robot=r,drivers=d,modules=m)
 
 
-def test_a_lidar_driver_with_a_built_in_imu_lists_both_sources_beside_a_separate_imu():
-    # livox_driver stamps its IMU with the node's second source ID whether or not that IMU is used
-    with pytest.raises(ProfileError,match='lists its lidar source, then its IMU source'):livox_beside_a_separate_imu(['rslidar'])()
-    out=livox_beside_a_separate_imu(['rslidar','rslidar_imu'])()
-    nodes=out['manifest']['nodes']
-    assert nodes['rslidar']['source_ids']==['rslidar','rslidar_imu'] and nodes['imu']['source_ids']==['imu','yaw_motion']
+@pytest.mark.parametrize('source_ids',[['rslidar'],['rslidar','rslidar_imu']])
+def test_a_lidar_with_a_built_in_imu_is_not_bound_beside_a_separate_imu(source_ids):
+    # livox_driver always sends its IMU (as the node's second source); nothing would consume it
+    with pytest.raises(ProfileError,match='bound as both the lidar and the IMU'):livox_beside_a_separate_imu(source_ids)()
+
+
+def test_a_lidar_with_a_built_in_imu_is_not_bound_as_the_imu_alone():
+    import yaml
+    p,r,d,m=fixture(HUNTER)        # it would stamp its cloud with the IMU node's first source ID
+    d['imu']=yaml.safe_load((ROOT/'robots/_drivers/livox_mid360.yaml').read_text())
+    with pytest.raises(ProfileError,match='bound as both the lidar and the IMU'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+def test_shared_node_keeps_the_driver_frame():
+    p,r,d,m=shared_lidar_imu_fixture(HUNTER)
+    out=render_execution_configs(p,robot=r,drivers=d,modules=m)
+    assert out['manifest']['nodes']['livox']['frame']=='livox_frame'      # livox_driver refuses any other
+
+
+@pytest.mark.parametrize('consumer',['super_lio','hdl'])
+@pytest.mark.parametrize('port',['imu','pointcloud_execution'])
+def test_consumer_input_frames_match_their_producers(consumer,port):
+    def change(p,d):p['source_templates'][consumer]['config']['input_frames'][port]='map'
+    with pytest.raises(ProfileError,match='input frame'):shared(change)()
 
 
 def test_shared_node_without_imu_execution_is_refused():

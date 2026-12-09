@@ -64,7 +64,9 @@ TEST(LivoxReceiptPlumbing, ThePacketQueueKeepsAFramesReceipt) {
   DeInitQueue(&queue);
 }
 
-// The SDK's point thread pushes while a poll thread pops: a popped frame must be whole, its receipt included.
+// The SDK's point thread pushes while a poll thread pops: a popped frame must be whole, its receipt included. On this
+// Orin a racy queue (volatile indices) still passed this test; ThreadSanitizer, on this test or ldq.cpp alone, is
+// what catches that (it reported the races before the indices became atomic).
 TEST(LivoxReceiptPlumbing, ThePacketQueueHandsWholeFramesAcrossThreads) {
   LidarDataQueue queue{};
   ASSERT_TRUE(InitQueue(&queue, 8));

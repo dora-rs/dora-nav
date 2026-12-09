@@ -22,7 +22,9 @@ static ImuReading reading(uint64_t receipt=5000,int64_t step=0) {
 }
 struct Point {float x,y,z,intensity;uint8_t tag,line;uint64_t offset_time;};
 static std::vector<char> mid360() {std::vector<Point> p{{1,2,3,4,0,1,100},{5,6,7,8,0,2,200}};return livox_dora::serializeMid360(1,100,0,p);}
-static ReceiptSpan span(uint64_t a,uint64_t b,int64_t step_b=0) {ReceiptSpan r;r.add(b,kOffset+b+step_b);r.add(a,kOffset+a);return r;}
+static ReceiptSpan span(uint64_t a,uint64_t b,int64_t step_b=0,int64_t step_a=0) {
+  ReceiptSpan r;r.add(b,kOffset+b+step_b);r.add(a,kOffset+a+step_a);return r;
+}
 static const Output& port(const std::vector<Output>& out,const std::string& name) {
   for(const auto& o:out)if(o.port==name)return o;
   throw std::out_of_range(name);
@@ -40,7 +42,9 @@ TEST(LivoxSource,TwoSourcesOfOneBoundNode) {
 }
 
 TEST(LivoxSource,SourceFilesAreCheckedBeforeTheHandshake) {
-  const Json config={{"source_id","livox"},{"frame","livox_frame"}};
+  const Json config=Json::parse(R"({"source_id":"livox","config_revision":"test","frame":"livox_frame","simulated":true,
+    "sample_delay_bound_ns":"1000","clock_step_bound_ns":"1000","mapping":{"input_domain":"mono","offset_ns":"0",
+    "uncertainty_ns":"0","valid_lower_ns":"0","valid_upper_ns":"18446744073709551615","verified":true}})");
   const auto binding=[](Json ids) {return Json{{"node_id","livox"},{"manifest",{{"nodes",{{"livox",{{"source_ids",ids}}}}}}}};};
   EXPECT_NO_THROW(livox_dora::check_source_files(binding({"livox","livox_imu"}),config,"livox_frame"));
   for(const auto& ids:{Json::array({"livox"}),Json::array({"livox","livox_imu","x"}),Json::array({"other","livox_imu"}),Json::array({"livox","livox"})})
@@ -48,6 +52,9 @@ TEST(LivoxSource,SourceFilesAreCheckedBeforeTheHandshake) {
   auto other=config;other["frame"]="base_link";     // the driver's data is in its own frame, whatever a template says
   EXPECT_THROW(livox_dora::check_source_files(binding({"livox","livox_imu"}),other,"livox_frame"),std::invalid_argument);
   EXPECT_THROW(livox_dora::check_source_files(Json{{"node_id","gone"},{"manifest",{{"nodes",Json::object()}}}},config,"livox_frame"),std::exception);
+  auto bad_offset=config;bad_offset["mapping"]["offset_ns"]="x";auto no_step=config;no_step.erase("clock_step_bound_ns");
+  for(const auto& c:{bad_offset,no_step})                                  // parsed now, not after "activated"
+    EXPECT_THROW(livox_dora::check_source_files(binding({"livox","livox_imu"}),c,"livox_frame"),std::exception);
 }
 
 TEST(LivoxSource,NothingBeforeActivation) {
@@ -137,14 +144,29 @@ TEST(LivoxSource,MappingUncertaintyWidensBothEnds) {
 TEST(LivoxSource,AnAlgorithmClockStepInvalidatesTheStreamUntilRestart) {
   SourceStreams s(leaf(),kIds);s.activate(0);
   EXPECT_TRUE(json(port(s.imu(reading(5000),5000),"imu"))["valid"]);
-  EXPECT_TRUE(json(port(s.imu(reading(6000,1000),6000),"imu"))["valid"]);  // drift within clock_step_bound_ns
+  EXPECT_TRUE(json(port(s.imu(reading(6000,1000),6000),"imu"))["valid"]);  // drift within the bounds
   const auto stepped=json(port(s.imu(reading(7000,2000000000),7000),"imu_execution"));      // e.g. NTP steps 2 s
   EXPECT_EQ(stepped["valid"],false);EXPECT_EQ(stepped["seq"],"3");
-  const auto after=json(port(s.imu(reading(8000,2000000000),8000),"imu"));   // steady again, on the new clock
+  const auto after=json(port(s.imu(reading(8000,2000000000),8000),"imu"));   // the step persists: latched
   EXPECT_EQ(after["valid"],false);EXPECT_EQ(after["basis"]["reason"],"algorithm_clock_step");
+  EXPECT_FALSE(json(port(s.imu(reading(9000,1000),9000),"imu"))["valid"]); // even back on the old clock
   EXPECT_TRUE(cloud_basis(s.cloud(span(8000,9000),"MID360",mid360())).valid);   // the lidar stream checks its own packets
   EXPECT_FALSE(cloud_basis(s.cloud(span(9000,9500,-5000),"MID360",mid360())).valid);   // a step inside one frame
-  EXPECT_FALSE(cloud_basis(s.cloud(span(9600,9700),"MID360",mid360())).valid);
+  EXPECT_FALSE(cloud_basis(s.cloud(span(9600,9700,-5000,-5000),"MID360",mid360())).valid);   // that persists
+  EXPECT_FALSE(cloud_basis(s.cloud(span(9800,9900),"MID360",mid360())).valid);
+}
+
+// One sample off its clock (delivered later than its delay bound, or stamped after a preemption) is itself invalid,
+// but the clock has not moved: the stream goes on. A second in a row is a step.
+TEST(LivoxSource,ALoneExcursionInvalidatesOnlyItself) {
+  SourceStreams s(leaf(),kIds);s.activate(0);
+  const auto imu=[&](uint64_t t,int64_t step) {return json(port(s.imu(reading(t,step),t),"imu"))["valid"].get<bool>();};
+  EXPECT_TRUE(imu(5000,0));EXPECT_FALSE(imu(6000,3000));EXPECT_TRUE(imu(7000,0));EXPECT_TRUE(imu(8000,0));
+  EXPECT_TRUE(cloud_basis(s.cloud(span(5000,6000),"MID360",mid360())).valid);
+  EXPECT_FALSE(cloud_basis(s.cloud(span(6100,6200,-5000),"MID360",mid360())).valid);
+  EXPECT_TRUE(cloud_basis(s.cloud(span(6300,6400),"MID360",mid360())).valid);
+  EXPECT_FALSE(imu(8500,3000));EXPECT_TRUE(imu(8600,0));                   // a later lone one is lone too
+  EXPECT_FALSE(imu(9000,3000));EXPECT_FALSE(imu(10000,-3000));EXPECT_FALSE(imu(11000,0));   // two in a row: latched
 }
 
 TEST(LivoxSource,AStepInsideTheFirstFrameIsCaught) {

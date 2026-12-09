@@ -293,15 +293,22 @@ One node may produce both the cloud and the IMU (the Livox Mid-360): an executio
 coverage, under the node's one process instance. `yaw_motion` names the IMU's ID, never the lidar's. Two separate nodes
 (RoboSense plus WIT) are unchanged. `SourceBootstrap::source_ids()` gives a node its manifest entry, in order.
 
-A lidar driver that declares `imu_execution` always lists the two IDs, even when a separate IMU is bound (its own IMU
-is then unused). Both streams use the node's one source config: its `sample_delay_bound_ns` must cover the lidar's
-packets and the IMU's samples, and its `frame` must be the driver's own (`livox_frame`). The driver checks the IDs and
-the frame before the binding handshake, so it never reports itself activated with a binding it cannot serve.
+A lidar driver that declares both `pointcloud_execution` and `imu_execution` always sends both streams, so it is bound
+as both the lidar and the IMU: never beside a separate IMU (its IMU unconsumed) or as the IMU alone (its cloud would
+carry the IMU node's first ID). Both streams use the node's one source config: its `sample_delay_bound_ns` must cover
+the lidar's packets and the IMU's samples, and its `frame` must be the driver's own (`livox_frame`). The driver checks
+the IDs, the frame and that the config parses before the binding handshake, so it never reports itself activated with
+a binding it cannot serve. At render, the `input_frames` of `super_lio` and `hdl` for `imu` and
+`pointcloud_execution` must equal the frames of the bound IMU and lidar nodes.
 
 The legacy timestamps the estimators compute with (`imu` `header.timestamp`, the cloud's point times) are host
 realtime without PTP, or the lidar's PTP/GPS clock: never a basis time, but LIO and HDL integrate across them. The
 driver therefore tracks, per stream, how far that clock stands from receipt. With PTP the algorithm time is the sample
-time, received up to `sample_delay_bound_ns` later, so the allowed spread is that bound plus `clock_step_bound_ns`,
-within one observation and against the stream's previous one (slow drift is followed). Beyond it (an NTP step, a
-switch into or out of PTP, a time that does not fit) the observation is invalid with reason `algorithm_clock_step`,
-and so is every later one of that stream until a graph restart.
+time, received up to `sample_delay_bound_ns` (D) later, so the allowed spread is D plus `clock_step_bound_ns` (S),
+within one observation and against the stream's last steady one (slow drift is followed). An observation beyond it is
+invalid with reason `algorithm_clock_step`. One alone (a late delivery, a preemption between the callback's two clock
+reads) invalidates only itself; a second in a row is a step (an NTP step, a switch into or out of PTP, a time that
+does not fit), and every later observation of that stream is invalid until a graph restart. The window is symmetric
+because the driver does not know which clock a packet carries, so a step is always caught above 2D + S; a smaller one
+may pass, within about twice the delay uncertainty the basis already carries. The window does not grow with time: a
+PTP lidar whose clock drifts from the host's across a long silence (a reconnect) needs a graph restart.

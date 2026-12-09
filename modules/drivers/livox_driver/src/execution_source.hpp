@@ -3,8 +3,8 @@
 // manifest's first source ID (pointcloud + pointcloud_execution), its built-in IMU the second (imu with basis +
 // imu_execution). Times are the host CLOCK_MONOTONIC at packet receipt, widened by the declared sample delay bound;
 // the lidar's own or a wall-clock stamp is never a basis time. The legacy timestamps the estimators compute with keep
-// that clock, so a step in it (against receipt, beyond the delay and clock-step bounds) invalidates the stream until
-// a graph restart. Nothing received before activation is published. SDK-independent, so it is tested offline:
+// that clock, so a step in it (against receipt, beyond the delay and clock-step bounds, confirmed by the next
+// observation) invalidates the stream until a graph restart. Nothing received before activation is published. SDK-independent, so it is tested offline:
 // tests/runtime_v2/test_livox_source.cpp.
 #include <dora_nav/source_config.hpp>
 #include <dora_nav/source_packet.hpp>
@@ -12,8 +12,10 @@
 #include <array>
 #include <cmath>
 #include <deque>
+#include <iostream>
 #include <mutex>
 #include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 namespace livox_dora {
@@ -70,10 +72,11 @@ class ExecutionOutbox {
   size_t capacity_;std::mutex mutex_;std::deque<Output> queue_;bool stopped_=false;
 };
 
-// Before the binding handshake (nothing is replied yet): the bound node is exactly this lidar and its IMU, and its
-// config labels data with the driver's own frame. binding: NAV_SOURCE_BINDING ({manifest, node_id}); config:
-// NAV_SOURCE_CONFIG. Throws std::exception.
+// Before the binding handshake (nothing is replied yet): the bound node is exactly this lidar and its IMU, its config
+// parses as a leaf config (as it will after activation) and labels data with the driver's own frame.
+// binding: NAV_SOURCE_BINDING ({manifest, node_id}); config: NAV_SOURCE_CONFIG. Throws std::exception.
 inline void check_source_files(const Json& binding,const Json& config,const std::string& driver_frame) {
+  dora_nav::source::source_config_from_json(config,"preflight","preflight");
   const auto& ids=binding.at("manifest").at("nodes").at(binding.at("node_id").get<std::string>()).at("source_ids");
   if(!ids.is_array()||ids.size()!=2||ids[0]!=config.at("source_id")||ids[1]==ids[0])
     throw std::invalid_argument("a lidar with a built-in IMU is bound as its lidar source, then its IMU source");
@@ -118,11 +121,12 @@ class SourceStreams {
     return {{"imu",bytes(legacy.dump())},{"imu_execution",bytes(execution.dump())}};
   }
  private:
-  struct Stream {uint64_t seq=0;std::optional<int64_t> offset_ns;bool stepped=false;};
+  struct Stream {const char* name;uint64_t seq=0;std::optional<int64_t> offset_ns;bool off=false,stepped=false;};
   // Admits data received after activation and numbers it. steady: its algorithm clock held against receipt across the
-  // observation and since the stream's previous one (which follows slow drift), within the sample delay bound (with
-  // PTP the algorithm time is the sample time, received up to that much later) plus clock_step_bound_ns. After a step
-  // the stream stays unsteady: an estimator would otherwise integrate across the jump.
+  // observation and against the stream's last steady one (which follows slow drift), within the sample delay bound
+  // (with PTP the algorithm time is the sample time, received up to that much later) plus clock_step_bound_ns. One
+  // observation off is unsteady by itself (a late delivery, a preemption between the two clock reads); a second in a
+  // row is a step, and the stream stays unsteady: an estimator would otherwise integrate across the jump.
   bool admit(const ReceiptSpan& receipt,Stream& stream,uint64_t& seq,bool& steady) {
     std::lock_guard<std::mutex> lock(mutex_);
     if(!active_||!receipt.known||receipt.first_ns<activation_ns_)return false;
@@ -130,12 +134,18 @@ class SourceStreams {
     seq=++stream.seq;
     const __int128 bound=static_cast<__int128>(lidar_.sample_delay_bound_ns.value_or(0))+lidar_.clock_step_bound_ns;
     const auto near=[&](int64_t a,int64_t b) {const __int128 d=static_cast<__int128>(a)-b;return -bound<=d&&d<=bound;};
-    steady=!stream.stepped&&!receipt.offset_overflow&&near(receipt.offset_hi_ns,receipt.offset_lo_ns)&&
+    const bool on=!receipt.offset_overflow&&near(receipt.offset_hi_ns,receipt.offset_lo_ns)&&
       (!stream.offset_ns||(near(receipt.offset_lo_ns,*stream.offset_ns)&&near(receipt.offset_hi_ns,*stream.offset_ns)));
-    if(steady)stream.offset_ns=receipt.offset_hi_ns;else stream.stepped=true;
+    steady=on&&!stream.stepped;
+    if(steady) {stream.offset_ns=receipt.offset_hi_ns;stream.off=false;}
+    else if(!stream.stepped&&!on&&std::exchange(stream.off,true)) {
+      stream.stepped=true;
+      std::cerr<<"livox /2: the "<<stream.name<<" stream's algorithm clock stepped against host receipt; its "
+                 "observations stay invalid until a graph restart"<<std::endl;
+    }
     return true;
   }
   static std::vector<char> bytes(const std::string& s) {return {s.begin(),s.end()};}
-  SourceConfig lidar_,imu_;std::mutex mutex_;bool active_=false;uint64_t activation_ns_=0;Stream cloud_,imu_stream_;
+  SourceConfig lidar_,imu_;std::mutex mutex_;bool active_=false;uint64_t activation_ns_=0;Stream cloud_{"cloud"},imu_stream_{"imu"};
 };
 }

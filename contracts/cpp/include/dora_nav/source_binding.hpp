@@ -70,6 +70,8 @@ class SourceBootstrap {
  const Json& roster()const{return roster_;}
  // This node's source IDs in manifest order; the first is its config's source_id (a lidar with a built-in IMU: the IMU second).
  const Json& source_ids()const{return manifest_.at("nodes").at(node_).at("source_ids");}
+ // Why the binding ended (abort reason), empty while it has not.
+ const std::string& reason()const{return reason_;}
  private:
  void take(){if(!ready()||taken_)throw std::invalid_argument("source context unavailable/already taken");taken_=true;}
  Json reply(const std::string&kind)const{auto r=base_;r["kind"]=kind;r["node_id"]=node_;r["source_instance"]=instance_;if(kind!="hello")r["roster_sha256"]=sha256(roster_.dump());return r;}

@@ -47,7 +47,8 @@ def shared_lidar_imu_fixture(hunter_root,driver=None):
     if driver is None:driver=yaml.safe_load((ROOT/'robots/_drivers/livox_mid360.yaml').read_text())
     drivers['imu']=drivers['lidar']=driver
     templates.pop('imu');lidar=templates.pop('rslidar')
-    lidar['config']['source_id']='livox'
+    lidar['config'].update(source_id='livox',frame='livox_frame')        # the driver's own frame; it refuses others
+    for consumer in ('super_lio','hdl'):templates[consumer]['config']['input_frames'].update(imu='livox_frame',pointcloud_execution='livox_frame')
     templates['livox']=dict(source_ids=['livox','livox_imu'],config=lidar['config'])
     for entry in templates.values():     # policies (shared with the gate and gateway) name every source
         bindings=entry['config'].get('policy',{}).get('bindings')

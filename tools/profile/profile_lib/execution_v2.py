@@ -73,6 +73,11 @@ def _render(p,robot,drivers,modules):
     if chassis['inputs'].get('feedback_imu')!='sensor.execution_imu/v1':fail('measured IMU input required')
     if declaration(drivers['imu'].get('execution'))['outputs'].get('imu_execution')!='sensor.execution_imu/v1':fail('IMU producer')
     if declaration(drivers['lidar'].get('execution'))['outputs'].get('pointcloud_execution')!='cloud.execution/v1':fail('atomic cloud producer')
+    # A lidar with a built-in IMU (livox_driver) always sends both streams, the IMU as its node's second source: it is
+    # bound as both, never beside a separate IMU (its IMU unconsumed) or as the IMU alone (its cloud misnamed).
+    both={'pointcloud_execution','imu_execution'}
+    if not shared and any(both<=set(drivers[slot]['execution']['outputs']) for slot in ('imu','lidar')):
+        fail('a lidar with a built-in IMU is bound as both the lidar and the IMU')
     supported=set(binding[k] for k in ('driver','imu','lidar'))
     for module in modules:
         declaration(module.get('execution'))
@@ -86,10 +91,8 @@ def _render(p,robot,drivers,modules):
     for node,entry in templates.items():
         exact(entry,'source_ids config');cfg=entry['config']
         if not entry['source_ids'] or entry['source_ids'][0]!=cfg['source_id']:fail('source aliases')
-        # A lidar driver with a built-in IMU (livox_driver) stamps its cloud with the node's first source ID and its IMU
-        # with the second, even when a separate IMU is bound.
-        if node==binding['lidar'] and 'imu_execution' in declaration(drivers['lidar'].get('execution'))['outputs'] and len(entry['source_ids'])!=2:
-            fail('a lidar with a built-in IMU lists its lidar source, then its IMU source')
+        # The shared node stamps its cloud with the first source ID and its IMU with the second (livox_driver).
+        if shared and node==binding['lidar'] and len(entry['source_ids'])!=2:fail('a lidar with a built-in IMU lists its lidar source, then its IMU source')
         for source in entry['source_ids']:
             ident(source)
             if source in aliases:fail('duplicate source alias')
@@ -107,6 +110,11 @@ def _render(p,robot,drivers,modules):
         configs[node]=cfg
     for cfg in configs.values():
         if 'policy' in cfg and not set(cfg['policy']['bindings'])<=aliases:fail('undeclared source dependency')
+    # The estimators parse their sensor inputs in a configured frame: it must be the one their producer stamps.
+    for cfg in (configs['super_lio'],configs['hdl']):
+        for port,producer in (('imu','imu'),('pointcloud_execution','lidar')):
+            if port in cfg.get('input_frames',{}) and cfg['input_frames'][port]!=configs[binding[producer]]['frame']:
+                fail('input frame of '+port+' is not its producer frame')
     gate=p['gate'];nav=p['navcmd'];driver=p['driver'];authority=driver['authority'];kin=robot['kinematics']
     required_kin={'type','max_linear','max_reverse','max_angular','min_turning_radius'}
     if not required_kin<=set(kin):fail('normalized robot kinematics required (use schema.load_robot)')
@@ -136,7 +144,8 @@ def _render(p,robot,drivers,modules):
     if kin['type']=='differential' and any(key in authority for key in ACKERMANN_KEYS):fail('Ackermann geometry on a differential robot')
     for key in DRIVER_LIMIT_KEYS+geometry:
         if key not in authority:fail(('Ackermann geometry required: ' if key in geometry else 'driver limit required: ')+key)
-        if number(authority[key])<=0:fail('positive driver geometry/limit')
+        # A differential base may never reverse (max_reverse 0, as nav_command and the gate read it).
+        if number(authority[key])<=0 and not (key=='max_reverse' and kin['type']=='differential'):fail('positive driver geometry/limit')
     exact(gate['window'],'simulated feedback_source window_ns history_capacity stop_linear stop_angular sources')
     duration(gate['window']['window_ns']);number(gate['window']['stop_linear']);number(gate['window']['stop_angular'])
     if type(gate['window']['history_capacity']) is not int or not 2<=gate['window']['history_capacity']<=65536:fail('bounded observation history')
