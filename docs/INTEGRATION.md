@@ -193,7 +193,7 @@ requires:                           # 兼容范围：Dora Nav 在读包里任何
   chassis_contract: ">=1.1,<2"      # 用了可选的 rc（约定 1.1）
   sensor_formats: [XYZITRR]         # 用到的传感器格式（contracts/sensor_formats.md），Dora Nav 必须有
 verified:                           # 验收记录：可复现，不参与兼容判断
-  - core: {repo: https://github.com/bobdingAI/DORA_NAV-private, commit: 1df5cae50b7a96ff1eff299d63ac835d3f7bc96d}
+  - core: {repo: https://github.com/dora-rs/dora-nav, commit: 1df5cae50b7a96ff1eff299d63ac835d3f7bc96d}
     package_commit: 404b86a…
     date: 2026-11-30
     levels: "L0-L2 (sim), L4 real car partial"

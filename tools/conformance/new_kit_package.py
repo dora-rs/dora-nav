@@ -118,7 +118,7 @@ provides:
 README = """\
 # {package}
 
-{robot} for [Dora Nav](https://github.com/bobdingAI/DORA_NAV-private): a robot package that plugs into Dora Nav from
+{robot} for [Dora Nav](https://github.com/dora-rs/dora-nav): a robot package that plugs into Dora Nav from
 outside its source tree, scaffolded by Dora Nav `tools/conformance/new_kit.py --package` ({lang}). Dora Nav provides
 planning, localization, control and the safety gate; this package provides what is specific to this robot.
 

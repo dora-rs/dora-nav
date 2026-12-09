@@ -77,7 +77,7 @@ DORA_NAV 的导航模块不认识具体的底盘。底盘由一个**底盘节点
 3. **两者在厂商包里共用一把控制权锁**，比如 D1 的 `controller_guard.py`。谁先拿到谁用，用完要显式释放：适配器在撤防后释放，直控入口在 release_control 后释放。
 4. **可选：在 `state` 里加 `control` 字段**，值是 `"nav"` 或 `"vendor"`，表示现在谁持有控制权。导航接口的状态（`docs/NAV_API.md`）会原样带出底盘的 `state`。
 
-**判定**：只有一个入口的包（比如 `agilex-hunter-dora-node`）不受这一节约束。现在还没有自动检查：一致性工具 C10 的 `not_ready` 只认 `no_feedback` 和 `low_battery`。第一个有两个入口的包接入时，给 C10 加一个 `vendor_control` 状态，替身要能模拟"直控入口持有控制权"。
+**判定**：只有一个入口的包（比如 `hunter-se-dora-node`）不受这一节约束。现在还没有自动检查：一致性工具 C10 的 `not_ready` 只认 `no_feedback` 和 `low_battery`。第一个有两个入口的包接入时，给 C10 加一个 `vendor_control` 状态，替身要能模拟"直控入口持有控制权"。
 
 ## 和档案的关系
 
