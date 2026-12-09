@@ -418,3 +418,35 @@ def test_hunter_two_node_render_is_unchanged():
     assert out['manifest_sha256']=='2c374cf6f4295fd96222d2e61a4170be6ceb97fbc5986e6ad36f2cc4221f1a5c'
     assert hashlib.sha256(json.dumps(out,sort_keys=True,separators=(',',':')).encode()).hexdigest()==\
         '4675cf8c00791800cb37723a2763e574261d6996897cbbbcf5fc1147de1fcbbf'
+
+
+# --- the gate's stop window reads the driver's feedback roles (EPYC #117 follow-up (a), O8) ---------------------------
+# A profile states each role's freshness twice: for the driver (driver.feedback.sources) and for the gate's post-stop
+# window (gate.window.sources). A /2 profile that changes one and forgets the other (5 Hz system feedback needs a
+# max_gap over 200 ms) must be refused, not render a gate that never sees a stop or trusts stale evidence.
+ROLE_KEYS=('max_age_ns','max_gap_ns','error_bound')
+
+@pytest.mark.parametrize('role',['system','linear_motion','yaw_motion'])
+@pytest.mark.parametrize('key',ROLE_KEYS)
+@pytest.mark.parametrize('side',['gate','driver'])
+def test_gate_window_thresholds_are_the_driver_feedback_thresholds(role,key,side):
+    p,r,d,m=fixture(HUNTER)
+    rules=p['gate']['window']['sources'][role] if side=='gate' else p['driver']['feedback']['sources'][role]
+    rules[key]=(str(int(rules[key])+1) if isinstance(rules[key],str) else rules[key]+1) if key!='error_bound' else .001
+    with pytest.raises(ProfileError,match='gate window '+role+' '+key+' is not the driver feedback '+key):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+def test_gate_window_and_driver_feedback_change_together():
+    p,r,d,m=fixture(HUNTER)
+    p['gate']['window']['sources']['system'].update(max_age_ns='500000000',max_gap_ns='300000000')   # 5 Hz system
+    p['driver']['feedback']['sources']['system'].update(max_age_ns=500000000,max_gap_ns=300000000)
+    out=render_execution_configs(p,robot=r,drivers=d,modules=m)
+    assert out['gateway']['execution']['window']['sources']['system']['max_gap_ns']==300000000
+
+
+def test_driver_feedback_names_every_role():
+    p,r,d,m=fixture(HUNTER)
+    p['driver']['feedback']['sources'].pop('yaw_motion')
+    with pytest.raises(ProfileError,match='all measured roles required'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)

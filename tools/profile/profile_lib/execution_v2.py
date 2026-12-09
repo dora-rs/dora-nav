@@ -154,7 +154,7 @@ def _render(p,robot,drivers,modules):
     if type(gate['window']['history_capacity']) is not int or not 2<=gate['window']['history_capacity']<=65536:fail('bounded observation history')
     if gate['window']['feedback_source']!=configs[binding['driver']]['source_id']:fail('feedback source')
     if gate['localization_source']!=configs['loc_trust']['source_id'] or gate['localization_frame']!='map':fail('localization identity/frame')
-    if set(gate['window']['sources'])!=ROLES or set(authority['sources'])!=ROLES:fail('all measured roles required')
+    if set(gate['window']['sources'])!=ROLES or set(authority['sources'])!=ROLES or set(driver['feedback']['sources'])!=ROLES:fail('all measured roles required')
     if gate['binding']!=dict(robot_id=p['robot_id'],resource=p['resource']):fail('runtime gate instances must not be configured')
     if gate['simulated'] is not True or gate['window']['simulated'] is not True or authority['simulated'] is not True:fail('execution mode mismatch')
     for key in ('max_linear','max_reverse','max_angular'):
@@ -179,6 +179,13 @@ def _render(p,robot,drivers,modules):
         producers=templates[expected_node]['source_ids'][1:] if shared and role=='yaw_motion' else templates[expected_node]['source_ids']
         if source['source_id'] not in producers:fail('wrong measured feedback producer')
         duration(source['max_age_ns']);duration(source['max_gap_ns']);number(source['error_bound'])
+        # The gate's stop window judges the driver's feedback roles by the driver's own limits (O8: 5 Hz system feedback
+        # needs both over 200 ms): one stated twice must not drift apart (EPYC #117 follow-up (a)).
+        feedback=driver['feedback']['sources'][role]
+        for key in ('max_age_ns','max_gap_ns','error_bound'):
+            value=number(feedback[key]) if key=='error_bound' else feedback[key]
+            if key!='error_bound' and (type(value) is not int or not 0<value<2**64):fail('driver feedback bounds')
+            if (number(source[key]) if key=='error_bound' else int(source[key]))!=value:fail('gate window '+role+' '+key+' is not the driver feedback '+key)
     if gate['source_policy']!=configs[binding['gate']]['policy']:fail('gate source policy mismatch')
     budgets=p['rearm_budgets_ns'];exact(budgets,'driver gate relay provider')
     ds=[budgets[k] for k in ('driver','gate','relay','provider')]
