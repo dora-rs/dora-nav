@@ -100,6 +100,6 @@
   "use_regulated_linear_velocity_scaling": true,
   "use_rotate_to_heading": false,
   "use_velocity_scaled_lookahead_dist": true,
-  "xy_goal_tolerance": 0.1,
+  "xy_goal_tolerance": 0.06,
   "yaw_goal_tolerance": 0.2
 }
