@@ -41,7 +41,7 @@ class GraphRobot:
     fixture: tests/runtime_v2/fixtures/<fixture>.json (budgets, periods, geometry, routes; a robot whose max_reverse is
     0 has no reverse or cusp route). sensors: the sensor double nodes, the lidar first; one node is the lidar and its
     IMU (source ids <node> and <node>_imu). kinematics picks the planner: ackermann the hybrid A* with its runtime test
-    hooks, differential the production grid A*."""
+    hooks, differential the production grid A*. profile: the runtime runner's matrix profile (cases.py)."""
     robot:str
     package_key:str
     robot_id:str
@@ -50,11 +50,14 @@ class GraphRobot:
     sensors:tuple
     wrapper:str
     trace_cap:str
+    profile:str
 
     @property
     def shared_imu(self):return len(self.sensors)==1
     @property
     def scan_node(self):return self.sensors[0]
+    @property
+    def truth_node(self):return self.sensors[-1]     # the IMU double: its plant_truth input is the evidence's truth stream
     @property
     def doubles(self):return set(self.sensors)|{'super_lio','hdl','loc_refine'}
     @property
@@ -63,8 +66,8 @@ class GraphRobot:
         return BINARIES if self.kinematics=='ackermann' else dict(BINARIES,astar_planner='astar/astar_planner_dora_node')
 
 
-HUNTER_SE=GraphRobot('agilex_hunter_se','hunter_root','p4a-hunter','p4a-v1','ackermann',('rslidar','imu'),'hunter','hunter')
-TRACER_MINI=GraphRobot('agilex_tracer_mini','tracer_root','tracer-mini','tracer-mini-v1','differential',('livox',),'chassis','chassis')
+HUNTER_SE=GraphRobot('agilex_hunter_se','hunter_root','p4a-hunter','p4a-v1','ackermann',('rslidar','imu'),'hunter','hunter','p4a')
+TRACER_MINI=GraphRobot('agilex_tracer_mini','tracer_root','tracer-mini','tracer-mini-v1','differential',('livox',),'chassis','chassis','tracer')
 
 
 def package_robot(package,name):
@@ -220,7 +223,7 @@ def prepare_graph(directory,paths,scenario,robot=None):
     (gen/'map.yaml').write_text(yaml.safe_dump(map_meta) + 'origin: ' + json.dumps([*m['origin'],0.]) + '\n')
     files[spec.planner_config]['map_yaml']=str(gen/'map.yaml')
     qmap={};manifest=dict(schema='test.p4a.graph/v1',run_id=scenario['run_id'],fixture_sha256=sha256(fixture_path),source_manifest_sha256=overlay['manifest_sha256'],doubles=sorted(doubles|{'chassis.transport'}),instrumented=['loc_trust'],runtime_qualified=False)
-    if spec is not HUNTER_SE:manifest['robot']=spec.robot      # the P4A graph is the unnamed default
+    if spec is not HUNTER_SE:manifest.update(robot=spec.robot,profile=spec.profile)      # the P4A graph is the unnamed default
     lidar_frame=overlay['source_templates'][spec.scan_node]['frame']
     for node in nodes:
         key=node['id'];(directory/'trace'/key).mkdir(parents=True,exist_ok=True);node['restart_policy']='never';node.pop('restart_delay',None);node.pop('max_restart_delay',None)

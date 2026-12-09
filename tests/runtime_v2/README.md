@@ -14,8 +14,10 @@ acceptance suites with `-rs` so that skips are listed.
 | `DORA_HUNTER_ROOT` | hunter-se-dora-node checkout | `/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1` |
 | `DORA_HUNTER_PYTHON` | the Hunter package's test Python | `/home/nvidia/nvme/dora-lab/tmp/hunter-p1-test-venv/bin/python` |
 | `DORA_P4B_SITE_MAP` | a copy of the P4B site map (`map.pcd`, `map.pgm`, `map.yaml`) | `map.source_dir` in `fixtures/p4b-v1.json` |
+| `DORA_TRACER_ROOT` | a Tracer Mini package checkout (tracer-mini-dora-node) | the in-tree stand-in `tests/execution_v2/packages/tracer_mini_standin` |
 
-The first five are the names that the P4 runtime runner `tools/sdk/test_runtime_v2.py` requires explicitly.
+The first five are the names that the P4 runtime runner `tools/sdk/test_runtime_v2.py` requires explicitly; its
+`tracer` profile also requires `DORA_TRACER_ROOT` (the stand-in has no chassis node, so it cannot run).
 `tools/sdk/build_source_tests.sh` also follows `DORA_HUNTER_ROOT` and `DORA_HUNTER_PYTHON`, unless
 `DORA_HUNTER_P1_ROOT` or `DORA_HUNTER_P1_PYTHON` is set. The interpreters do not follow `DORA_SDK_ROOT`, because a
 checkout need not hold its own `.venv`. The tests' defaults live only in `env_paths.py`. `DORA_P4B_SITE_MAP` changes
@@ -147,11 +149,23 @@ when the first revoke or retire `cmd_vel` arrives after the file appears. The fi
 arms the action for its `operation_id`. `drop_fence` drops that retire once. `drop_ack` drops, once, the `state` feedback whose
 `authorization.last_fence` acknowledges that operation.
 
-**Not yet robot-neutral.** The runtime runner (`run.py`, `matrix.py`, `cases.py`, `evidence.py`,
-`tools/sdk/test_runtime_v2.py`) knows only the p4a and p4b profiles. A Tracer E2E batch still needs:
-- a matrix profile with the Tracer's routes, its fixture and `prepare_graph(..., robot=TRACER_MINI)`;
-- `source_hashes` roots for the Tracer package;
-- the truth stream taken from `livox` instead of `imu` (`evidence.normalized_event`);
-- per-route checks for a differential base. `curve` now requires steering, and `final_heading` requires a controller
-  replan; a differential base turns in place instead.
-- leaving out `reset_with_cached_planner`, whose path hold is a hybrid A* test hook.
+### The runtime runner's `tracer` profile
+
+`tools/sdk/test_runtime_v2.py --profile tracer` runs the Tracer graph in real Dora, as `p4a` runs the Hunter's. It
+needs `DORA_TRACER_ROOT`, a Tracer package with the node above, as well as the other `DORA_*` paths. The other
+profiles don't read it.
+- **Matrix** (`cases.py`, 75 attempts): the forward routes `straight`, `curve` and `final_heading`, 10 times each.
+  Then the P4A faults 3 times each, except `reset_with_cached_planner`: its path hold is a hybrid A* test hook.
+  `matrix.prepare_for('tracer')` is `prepare_graph(..., robot=TRACER_MINI)`; graph recovery after a node fault
+  prepares the same robot. The Tracer manifest carries `profile: tracer` and `robot`; the P4A manifest names neither.
+- **Freeze** (`matrix.source_hashes`): the P4A roots, which include the Hunter's (the source doubles run its
+  participant), plus the package's `robots`, `tracer_mini_node` and `tests/runtime_v2`.
+- **Truth** (`evidence.normalized_event`, `truth_node`): `plant_truth` as received by the robot's IMU double,
+  `GraphRobot.truth_node`: `livox` on the Tracer, `imu` on the Hunter.
+- **Routes** (`cases.differential_route_errors`): a differential base never steers or replans. On `curve`, the task
+  must turn while it drives: one actuator send with v > 0 and a nonzero yaw rate. On `final_heading`, it must turn
+  in place (v 0, a nonzero yaw rate) at or after the plant's disturbance. `motion_send` carries the yaw rate from the
+  0x111 angular field.
+- **O8** (`cases.O8_STOP_EVIDENCE_NS`): every verified stop window of an attempt must be confirmed (`confirmed_at`,
+  upper bound) within 500 ms of its barrier, the later of the fence ack and its receipt. The Tracer's report lists these
+  latencies as `stop_evidence_ns`. The Hunter's evaluation and report are unchanged.
