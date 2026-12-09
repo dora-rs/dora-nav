@@ -8,7 +8,7 @@ from profile_lib.schema import ProfileError
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tests/execution_v2'))
 sys.path.insert(0,str(ROOT/'tests'))
-from profile_fixture import fixture
+from profile_fixture import fixture,shared_lidar_imu_fixture
 from runtime_v2.env_paths import require
 HUNTER=str(require('DORA_HUNTER_ROOT',module=True))
 
@@ -244,3 +244,108 @@ def test_an_unknown_kinematics_type_is_refused():
     p,r,d,m=differential_fixture();r['kinematics']['type']='omni'
     with pytest.raises(ProfileError,match='^execution /2: kinematics type$'):
         render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+# --- T2 (Tracer Mini plan): one Livox Mid-360 node is both the lidar and the IMU source; Hunter's two nodes unchanged ---
+
+LIVOX_EXECUTION=dict(protocol='nav-source/1',inputs=dict(source_control='source.binding/v1'),
+    outputs=dict(source_reply='source.binding/v1',pointcloud_execution='cloud.execution/v1',imu_execution='sensor.execution_imu/v1'))
+
+
+def test_livox_mid360_declares_both_execution_outputs():
+    import yaml
+    from profile_lib.execution_v2 import declaration
+    driver=yaml.safe_load((ROOT/'robots/_drivers/livox_mid360.yaml').read_text())
+    assert declaration(driver['execution'])==LIVOX_EXECUTION
+    assert driver['node']['outputs']==['pointcloud','imu']      # the legacy node block is unchanged
+
+
+def wire(out):
+    from profile_lib.wiring import wire_execution_ports,Port
+    nodes=[dict(id=n,inputs={},outputs=[]) for n in out['manifest']['nodes']]
+    by={n['id']:n for n in nodes};by['cmd_gate']['inputs']['cmd_vel']='pure_pursuit/cmd_vel'
+    by['chassis']['inputs']=dict(cmd_vel='cmd_gate/cmd_vel',arm='navcmd/arm',estop='navcmd/estop')
+    roles={n:'localization' for n in by};roles.update(navcmd='spine.navcmd',cmd_gate='spine.gate',chassis='chassis',pure_pursuit='tracker',livox='sensor')
+    ports={'tracker.cmd_vel':Port('pure_pursuit/cmd_vel','cmd_vel/v1','pure_pursuit')}
+    enabled,_=wire_execution_ports(nodes,roles,'chassis',ports,execution=out)
+    return {n['id']:n for n in enabled}
+
+
+def test_shared_lidar_imu_node_renders_once():
+    p,r,d,m=shared_lidar_imu_fixture(HUNTER)
+    out=render_execution_configs(p,robot=r,drivers=d,modules=m)
+    nodes=out['manifest']['nodes']
+    assert 'imu' not in nodes and 'rslidar' not in nodes
+    assert nodes['livox']['source_ids']==['livox','livox_imu']
+    assert [e['target'] for e in out['manifest']['edges']].count('livox/source_control')==1
+    assert [e['source'] for e in out['manifest']['edges']].count('livox/source_reply')==1
+    assert out['files']['source.livox.json']['source_id']=='livox'
+    assert out['cmd_gate']['execution']['window']['sources']['yaw_motion']['source_id']=='livox_imu'
+    actual=wire(out)
+    assert {'pointcloud_execution','imu_execution','source_reply'}<=set(actual['livox']['outputs'])
+    assert actual['livox']['inputs']['source_control']=='navcmd/source_control'
+    assert actual['chassis']['inputs']['feedback_imu']=='livox/imu_execution'
+    for node in ('super_lio','hdl'):
+        assert actual[node]['inputs']['pointcloud_execution']=='livox/pointcloud_execution'
+        assert actual[node]['inputs']['imu']=='livox/imu'
+
+
+def shared(change):
+    p,r,d,m=shared_lidar_imu_fixture(HUNTER)
+    change(p,d)
+    return lambda:render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+def test_shared_node_without_imu_execution_is_refused():
+    def change(p,d):
+        lidar=copy.deepcopy(d['lidar']);lidar['execution']['outputs'].pop('imu_execution')
+        d['imu']=d['lidar']=lidar
+    with pytest.raises(ProfileError,match='IMU producer'):shared(change)()
+
+
+def test_shared_node_without_cloud_execution_is_refused():
+    def change(p,d):
+        lidar=copy.deepcopy(d['lidar']);lidar['execution']['outputs'].pop('pointcloud_execution')
+        d['imu']=d['lidar']=lidar
+    with pytest.raises(ProfileError,match='atomic cloud producer'):shared(change)()
+
+
+def test_shared_node_has_one_driver():
+    def change(p,d):d['imu']=copy.deepcopy(d['lidar']);d['imu']['name']='another'
+    with pytest.raises(ProfileError,match='^execution /2: one driver produces both the lidar and the IMU$'):shared(change)()
+
+
+def test_shared_node_driver_may_be_given_once():
+    p,r,d,m=shared_lidar_imu_fixture(HUNTER);d.pop('imu')
+    assert render_execution_configs(p,robot=r,drivers=d,modules=m)['manifest']['nodes']['livox']['source_ids']==['livox','livox_imu']
+
+
+def test_separate_imu_driver_is_still_required():
+    p,r,d,m=fixture(HUNTER);d.pop('imu')
+    with pytest.raises(ProfileError,match='selected driver declarations required'):render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+@pytest.mark.parametrize('ids',[['livox'],['livox','livox_imu','livox_extra']])
+def test_shared_node_lists_exactly_its_lidar_then_its_imu(ids):
+    def change(p,d):
+        p['source_templates']['livox']['source_ids']=ids
+        for extra in set(ids)-{'livox','livox_imu'}:
+            for entry in p['source_templates'].values():
+                if 'policy' in entry['config']:entry['config']['policy']['bindings'][extra]=None
+    with pytest.raises(ProfileError,match='^execution /2: a lidar with a built-in IMU lists its lidar source, then its IMU source$'):shared(change)()
+
+
+def test_shared_node_yaw_motion_is_its_imu_not_its_lidar():
+    def change(p,d):
+        p['gate']['window']['sources']['yaw_motion']['source_id']='livox'
+        p['driver']['authority']['sources']['yaw_motion']['source_id']='livox'
+    with pytest.raises(ProfileError,match='wrong measured feedback producer'):shared(change)()
+
+
+def test_hunter_two_node_render_is_unchanged():
+    # digests of the 4e7e875b render: T2 leaves the separate rslidar + wit nodes byte for byte as they were
+    import hashlib
+    out=render()
+    assert out['manifest_sha256']=='2c374cf6f4295fd96222d2e61a4170be6ceb97fbc5986e6ad36f2cc4221f1a5c'
+    assert hashlib.sha256(json.dumps(out,sort_keys=True,separators=(',',':')).encode()).hexdigest()==\
+        '4675cf8c00791800cb37723a2763e574261d6996897cbbbcf5fc1147de1fcbbf'

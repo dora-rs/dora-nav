@@ -34,3 +34,27 @@ def fixture(hunter_root):
     gateway=dict(robot_id='r',resource='base',simulation=True,definition_version='offline-v2',endpoint=dict(host='127.0.0.1',port=12001,timeout_s=.2,token_env='SDK_NAV_TEST_TOKEN'),versions=dict(schema='robot-exec/1',nav_api='nav-exec/2',nav='offline',core='offline',package='offline'),frames=['map'],limits=dict(linear_speed_m_s=.4,angular_speed_rad_s=.16),sources=dict(pose='pose_fuser',localization='loc_trust',chassis='chassis',clock='local_boot_monotonic'),max_state_age_ns=100000000,source_validation=dict(protocol='nav-source/1',policy=dict(pose=templates['pose_fuser']['config']['policy'],localization=templates['loc_trust']['config']['policy'])))
     profile=dict(protocol='nav-exec/2',robot_id='r',resource='base',simulation=True,goal_resume=dict(max_resumes=0),gate=gate,navcmd=navcmd,driver=driver,gateway=gateway,source_templates=templates,startup_timeout_ns='500000000',tick_ns=10000000,rearm_budgets_ns=dict(driver=50000000,gate=70000000,relay=90000000,provider=110000000),bindings=dict(backend='navcmd',gate='cmd_gate',driver='chassis',imu='imu',lidar='rslidar',tracker='pure_pursuit'))
     return profile,robot,drivers,modules
+
+
+def shared_lidar_imu_fixture(hunter_root,driver=None):
+    """fixture() with one node producing both the cloud and the IMU (a Livox Mid-360: IMU built into the lidar).
+
+    Node 'livox' replaces 'imu' and 'rslidar'; its sources are the lidar 'livox' (primary) and its IMU 'livox_imu',
+    which carries the yaw_motion role. driver: the lidar driver description (default robots/_drivers/livox_mid360.yaml),
+    used for both the lidar and the imu slot."""
+    profile,robot,drivers,modules=fixture(hunter_root)
+    templates=profile['source_templates']
+    if driver is None:driver=yaml.safe_load((ROOT/'robots/_drivers/livox_mid360.yaml').read_text())
+    drivers['imu']=drivers['lidar']=driver
+    templates.pop('imu');lidar=templates.pop('rslidar')
+    lidar['config']['source_id']='livox'
+    templates['livox']=dict(source_ids=['livox','livox_imu'],config=lidar['config'])
+    for entry in templates.values():     # policies (shared with the gate and gateway) name every source
+        bindings=entry['config'].get('policy',{}).get('bindings')
+        if bindings is None:continue
+        for gone in ('imu','yaw_motion','rslidar'):bindings.pop(gone)
+        bindings.update(livox=None,livox_imu=None)
+    profile['gate']['window']['sources']['yaw_motion']['source_id']='livox_imu'
+    profile['driver']['authority']['sources']['yaw_motion']['source_id']='livox_imu'
+    profile['bindings'].update(imu='livox',lidar='livox')
+    return profile,robot,drivers,modules

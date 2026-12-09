@@ -62,6 +62,11 @@ def _render(p,robot,drivers,modules):
     binding=p['bindings'];exact(binding,'backend gate driver imu lidar tracker')
     if binding['backend']!='navcmd' or binding['gate']!='cmd_gate' or binding['driver']!=robot['chassis']['node_id']:fail('spine/driver identities')
     for v in binding.values():ident(v)
+    # One node may be both the lidar and the IMU (a lidar with a built-in IMU, such as the Livox Mid-360): its one
+    # driver declares both outputs and is given as drivers['lidar'] (drivers['imu'] absent or the same description).
+    shared=binding['imu']==binding['lidar']
+    if shared and 'imu' in drivers and drivers['imu']!=drivers.get('lidar'):fail('one driver produces both the lidar and the IMU')
+    if shared and set(drivers)=={'chassis','lidar'}:drivers={**drivers,'imu':drivers['lidar']}
     if set(drivers)!= {'chassis','imu','lidar'}:fail('selected driver declarations required')
     chassis=declaration(drivers['chassis'].get('execution'),chassis=True)
     if drivers['chassis'].get('chassis_contract_version')!=1:fail('chassis contract major')
@@ -81,6 +86,8 @@ def _render(p,robot,drivers,modules):
     for node,entry in templates.items():
         exact(entry,'source_ids config');cfg=entry['config']
         if not entry['source_ids'] or entry['source_ids'][0]!=cfg['source_id']:fail('source aliases')
+        # The shared node stamps its cloud with the first source ID and its IMU with the second (livox_driver).
+        if shared and node==binding['lidar'] and len(entry['source_ids'])!=2:fail('a lidar with a built-in IMU lists its lidar source, then its IMU source')
         for source in entry['source_ids']:
             ident(source)
             if source in aliases:fail('duplicate source alias')
@@ -155,7 +162,8 @@ def _render(p,robot,drivers,modules):
         if source['source_instance'] is not None or source['source_id'] not in aliases:fail('window role binding')
         if authority['sources'][role]!=dict(source_id=source['source_id'],source_instance=None):fail('driver source role mismatch')
         expected_node=binding['imu'] if role=='yaw_motion' else binding['driver']
-        if source['source_id'] not in templates[expected_node]['source_ids']:fail('wrong measured feedback producer')
+        producers=templates[expected_node]['source_ids'][1:] if shared and role=='yaw_motion' else templates[expected_node]['source_ids']
+        if source['source_id'] not in producers:fail('wrong measured feedback producer')
         duration(source['max_age_ns']);duration(source['max_gap_ns']);number(source['error_bound'])
     if gate['source_policy']!=configs[binding['gate']]['policy']:fail('gate source policy mismatch')
     budgets=p['rearm_budgets_ns'];exact(budgets,'driver gate relay provider')
