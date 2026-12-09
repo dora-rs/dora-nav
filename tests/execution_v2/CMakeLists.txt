@@ -2,16 +2,11 @@ cmake_minimum_required(VERSION 3.16)
 project(nav_execution_v2 LANGUAGES C CXX)
 enable_testing()
 set(NAV_EXEC_STAGE 1 CACHE STRING "P3 task stage")
-# Host paths: -D<NAME>, else the environment's <NAME> (empty is unset), else the Orin path P4A/P4B were accepted
-# with. The first configure of a build directory caches the value; a later one keeps it unless -D changes it.
-if(NOT "$ENV{DORA_ROOT}" STREQUAL "" AND NOT DEFINED CACHE{DORA_ROOT})
-  set(DORA_ROOT "$ENV{DORA_ROOT}" CACHE PATH "Verified Dora C prefix (include/node_api.h, lib/libdora_node_api_c.a)")
-endif()
-set(DORA_ROOT "/home/nvidia/nvme/dora-lab/deps/install/dora" CACHE PATH "Verified Dora C prefix (include/node_api.h, lib/libdora_node_api_c.a)")
-if(NOT "$ENV{NAV_TEST_PYTHON}" STREQUAL "" AND NOT DEFINED CACHE{NAV_TEST_PYTHON})
-  set(NAV_TEST_PYTHON "$ENV{NAV_TEST_PYTHON}" CACHE FILEPATH "Python 3.11 with dora-rs for tests/runtime_v2 (runtime_v2_routes)")
-endif()
-set(NAV_TEST_PYTHON "/home/nvidia/.codex/worktrees/123c/open-robot-stack/.venv/nav311/bin/python" CACHE FILEPATH "Python 3.11 with dora-rs for tests/runtime_v2 (runtime_v2_routes)")
+# Host paths: -D<NAME>, else the environment, else the Orin path P4A/P4B were accepted with (nav_host_path.cmake).
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/nav_host_path.cmake")
+nav_host_path(DORA_ROOT PATH "/home/nvidia/nvme/dora-lab/deps/install/dora" "Verified Dora C prefix (include/node_api.h, lib/libdora_node_api_c.a)")
+# the runtime_v2_routes CTest's interpreter; the runtime runner's DORA_NODE_PYTHON names the same one
+nav_host_path(NAV_TEST_PYTHON FILEPATH "/home/nvidia/.codex/worktrees/123c/open-robot-stack/.venv/nav311/bin/python" "Python 3.11 with dora-rs for tests/runtime_v2 (runtime_v2_routes)" NAV_TEST_PYTHON DORA_NODE_PYTHON)
 find_package(nlohmann_json REQUIRED)
 find_package(GTest REQUIRED)
 get_filename_component(NAV_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)

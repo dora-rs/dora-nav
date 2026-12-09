@@ -24,7 +24,10 @@ def load_fixture(name):
     """A frozen runtime fixture by revision name ('p4a-v1' / 'p4b-v1'). DORA_P4B_SITE_MAP replaces only where the P4B
     map is read from: the fixture file and the hashes prepare_site checks stay as they are."""
     fixture=json.loads((FIXTURES/f'{name}.json').read_text())
-    if 'source_dir' in fixture.get('map',{}) and os.environ.get('DORA_P4B_SITE_MAP'):fixture['map']['source_dir']=os.environ['DORA_P4B_SITE_MAP']
+    override=os.environ.get('DORA_P4B_SITE_MAP')
+    if 'source_dir' in fixture.get('map',{}) and override:
+        if not os.path.isabs(override):raise ValueError(f'DORA_P4B_SITE_MAP={override}: an absolute path is required')
+        fixture['map']['source_dir']=override
     return fixture
 
 

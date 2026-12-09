@@ -46,7 +46,7 @@ def test_the_environment_overrides_each_path(no_env, name):
 
 
 def test_the_interpreters_do_not_follow_the_sdk_root(no_env):
-    # build_execution_v2_tests.sh exports DORA_SDK_ROOT for its SDK pipeline; the nodes' interpreter stays the same
+    # build_execution_v2_tests.sh requires DORA_SDK_ROOT for its SDK pipeline; the nodes' interpreter stays the same
     no_env.setenv('DORA_SDK_ROOT', '/elsewhere/sdk')
     assert str(env_paths.path('DORA_NODE_PYTHON')) == ORIN['DORA_NODE_PYTHON']
     assert str(env_paths.path('DORA_SDK_PYTHON')) == ORIN['DORA_SDK_PYTHON']
@@ -93,6 +93,9 @@ def test_the_p4b_site_map_can_come_from_the_environment(no_env, tmp_path):
     no_env.setenv('DORA_P4B_SITE_MAP', str(tmp_path))
     fix = load_fixture('p4b-v1')
     assert fix['map']['source_dir'] == str(tmp_path)          # prepare_site still checks every file's hash
+    no_env.setenv('DORA_P4B_SITE_MAP', 'maps/site')
+    with pytest.raises(ValueError, match='DORA_P4B_SITE_MAP=maps/site: an absolute path is required'):
+        load_fixture('p4b-v1')
     assert load_fixture('p4a-v1') == __import__('json').loads((N / 'tests/runtime_v2/fixtures/p4a-v1.json').read_text())
 
 
@@ -119,7 +122,7 @@ def _allowed(path, line):
     if path.name == 'env_paths.py':
         return True                                             # the defaults live here
     if path.name == 'CMakeLists.txt':
-        return bool(re.search(r'\bCACHE (PATH|FILEPATH|STRING)\b', line))   # a cache default: -D overrides it
+        return line.startswith('nav_host_path(') or line.startswith('  nav_host_path(')   # its Orin default
     return any(s in line for s in DATA.get(path.name, ()))
 
 
@@ -135,31 +138,41 @@ def test_the_graph_modules_keep_the_names_other_modules_import():
     assert (p4b.N, p4b.H) == (p4b.PATHS['nav_root'], p4b.PATHS['hunter_root'])
 
 
-def test_the_source_tests_script_follows_the_hunter_variables():
-    text = (N / 'tools/sdk/build_source_tests.sh').read_text()
-    assert '"${DORA_HUNTER_P1_ROOT:-${DORA_HUNTER_ROOT:-/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1}}"' in text
-    assert '"${DORA_HUNTER_P1_PYTHON:-${DORA_HUNTER_PYTHON:-/home/nvidia/nvme/dora-lab/tmp/hunter-p1-test-venv/bin/python}}"' in text
+@pytest.mark.parametrize('given,expected', [
+    ({}, ('/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1', ORIN['DORA_HUNTER_PYTHON'])),
+    ({'DORA_HUNTER_ROOT': '/h', 'DORA_HUNTER_PYTHON': '/h/py'}, ('/h', '/h/py')),
+    ({'DORA_HUNTER_P1_ROOT': '/p1', 'DORA_HUNTER_P1_PYTHON': '/p1/py'}, ('/p1', '/p1/py')),
+])
+def test_the_source_tests_script_hands_one_hunter_checkout_to_all_its_checks(given, expected):
+    # build_source_tests.sh's P1 IMU check and the pytest runs after it (test_execution_v2_profile.py reads
+    # DORA_HUNTER_ROOT) take the same checkout, whichever of its names the caller set
+    lines = (N / 'tools/sdk/build_source_tests.sh').read_text().splitlines()
+    exports = [line.strip() for line in lines if line.strip().startswith('export DORA_HUNTER')]
+    script = '\n'.join(exports + ['echo "$DORA_HUNTER_ROOT $DORA_HUNTER_PYTHON $DORA_HUNTER_P1_ROOT $DORA_HUNTER_P1_PYTHON"'])
+    env = {k: v for k, v in os.environ.items() if not k.startswith('DORA_HUNTER')} | given
+    out = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True, check=True).stdout.split()
+    assert out == list(expected) * 2
 
 
 def test_the_builds_take_dora_and_python_from_cache_variables():
     ev2 = (N / 'tests/execution_v2/CMakeLists.txt').read_text()
-    assert re.search(r'set\(NAV_TEST_PYTHON "[^"]+" CACHE FILEPATH ', ev2)
+    assert re.search(r'nav_host_path\(NAV_TEST_PYTHON FILEPATH "[^"]+" "[^"]+" NAV_TEST_PYTHON DORA_NODE_PYTHON\)', ev2)
     assert 'add_test(NAME runtime_v2_routes COMMAND "${NAV_TEST_PYTHON}" "${NAV_ROOT}/tests/runtime_v2/check_routes.py")' in ev2
     assert 'target_include_directories(test_source_bootstrap PRIVATE "${NAV_ROOT}/contracts/cpp/include" ' \
            '"${DORA_ROOT}/include")' in ev2
     # DORA_ROOT is a cache variable before its first use (source_provenance sets the same default)
     first_use = ev2.index('${DORA_ROOT}')
-    assert re.search(r'set\(DORA_ROOT "[^"]+" CACHE PATH ', ev2[:first_use])
+    assert re.search(r'nav_host_path\(DORA_ROOT PATH ', ev2[:first_use])
     sp = (N / 'tests/source_provenance/CMakeLists.txt').read_text()
     for var in ('NAV_DEPENDENCY_PREFIX', 'DORA_ROOT'):
-        assert re.search(r'set\(%s "[^"]+" CACHE PATH ' % var, sp)
+        assert re.search(r'nav_host_path\(%s PATH ' % var, sp)
 
 
 # --- the CMake builds: -D, else the environment, else the Orin default (configure only, nothing is built) ---
 
 CMAKE = shutil.which('cmake')
 needs_cmake = pytest.mark.skipif(CMAKE is None, reason='cmake not on PATH')
-HOST_VARS = ('DORA_ROOT', 'NAV_TEST_PYTHON', 'NAV_DEPENDENCY_PREFIX')
+HOST_VARS = ('DORA_ROOT', 'NAV_TEST_PYTHON', 'DORA_NODE_PYTHON', 'NAV_DEPENDENCY_PREFIX')
 
 
 def configure(src, build, env, *defs):
@@ -188,6 +201,27 @@ def test_execution_v2_takes_dora_root_and_python_from_the_environment_unless_giv
     assert r.returncode == 0, r.stderr[-2000:]
     assert (cached(tmp_path / 'orin', 'DORA_ROOT'), cached(tmp_path / 'orin', 'NAV_TEST_PYTHON')) == (
         '/home/nvidia/nvme/dora-lab/deps/install/dora', ORIN['DORA_NODE_PYTHON'])
+
+
+@needs_cmake
+def test_execution_v2_takes_the_runtime_runner_s_interpreter_when_nav_test_python_is_unset(tmp_path):
+    r = configure('tests/execution_v2', tmp_path / 'b', dict(DORA_NODE_PYTHON='/node/python'), '-DNAV_EXEC_STAGE=1')
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert cached(tmp_path / 'b', 'NAV_TEST_PYTHON') == '/node/python'
+    r = configure('tests/execution_v2', tmp_path / 'c', dict(DORA_NODE_PYTHON='/node/python', NAV_TEST_PYTHON='/test/python'),
+                  '-DNAV_EXEC_STAGE=1')
+    assert cached(tmp_path / 'c', 'NAV_TEST_PYTHON') == '/test/python'
+
+
+@needs_cmake
+def test_a_build_directory_warns_when_the_environment_no_longer_matches_its_cache(tmp_path):
+    r = configure('tests/execution_v2', tmp_path / 'b', dict(DORA_ROOT='/first/dora'), '-DNAV_EXEC_STAGE=1')
+    assert r.returncode == 0 and 'differs from' not in r.stderr
+    r = configure('tests/execution_v2', tmp_path / 'b', dict(DORA_ROOT='/second/dora'), '-DNAV_EXEC_STAGE=1')
+    message = ' '.join(r.stderr.split())
+    assert r.returncode == 0 and cached(tmp_path / 'b', 'DORA_ROOT') == '/first/dora'
+    assert ('DORA_ROOT=/second/dora in the environment differs from this build directory\'s DORA_ROOT /first/dora, '
+            'which it keeps: pass -DDORA_ROOT=<value> or remove its CMakeCache.txt') in message, message
 
 
 @needs_cmake

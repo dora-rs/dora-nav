@@ -22,15 +22,16 @@ checkout need not hold its own `.venv`. The tests' defaults live only in `env_pa
 where the map is read from, not the fixture: `prepare_site` still checks every file against the hashes frozen in
 `p4b-v1.json`.
 
-The CMake builds take `-D<NAME>`, else the environment's `<NAME>`, else the Orin default. In `tests/execution_v2`
-those are `DORA_ROOT` (the Dora C prefix) and `NAV_TEST_PYTHON` (the interpreter that runs the `runtime_v2_routes`
-CTest script). In `tests/source_provenance` they are `NAV_DEPENDENCY_PREFIX` and `DORA_ROOT`. The first configure
-of a build directory caches each value, and a later configure keeps it. To change a value, pass `-D<NAME>=...` or
-remove the directory's `CMakeCache.txt`.
+The CMake builds take `-D<NAME>`, else the environment's `<NAME>`, else the Orin default
+(`tests/cmake/nav_host_path.cmake`). In `tests/execution_v2` those are `DORA_ROOT` (the Dora C prefix) and
+`NAV_TEST_PYTHON` (the interpreter that runs the `runtime_v2_routes` CTest script; when it is unset,
+`DORA_NODE_PYTHON` is used). In `tests/source_provenance` they are `NAV_DEPENDENCY_PREFIX` and `DORA_ROOT`. The
+first configure of a build directory caches each value. A later configure keeps it, and warns when the environment
+now names another value. To change a value, pass `-D<NAME>=...` or remove the directory's `CMakeCache.txt`.
 
 Two tests measure the p99 of a LiDAR tick against the design's 30 ms. A slower host can run them with an explicit
-budget, for example `NAV_TEST_P99_BUDGET_MS=35`, for a diagnostic run only. The run warns when the budget is not
-30 ms, and its summary names every budget used, `-q` included: `LiDAR tick p99 budget used: 35 ms (...)`. The P4
+budget, for example `NAV_TEST_P99_BUDGET_MS=35`, for a diagnostic run only. Unlike the paths, an empty value is an
+error, not unset. The run warns when the budget is not 30 ms, and its summary names every budget used, `-q` included: `LiDAR tick p99 budget used: 35 ms (...)`. The P4
 runtime harness itself needs pidfd, so it runs only on Orin.
 
 `tools/conformance/tests/test_make_sim_map.py` runs `dora`. It skips when `dora list` reaches no coordinator, and
