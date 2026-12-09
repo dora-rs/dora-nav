@@ -509,10 +509,17 @@ def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
                     if any(m.get('nonzero') and start+int(interval.get('command_max_age_ns',0))<=int(m['at_ns'])<cutoff for m in motion):errors.append('movement before new reset pose')
     stop_evidence=[]
     if profile in DIFFERENTIAL:
-        for w in select('stop_window'):   # every verified stop of the attempt, not only the post-fault ones
+        # Every verified fence of the attempt (not only the post-fault ones), once: when its evidence first existed at
+        # the gate (evidence.fence_availability), not when the gateway read it.
+        available=select('stop_available')
+        if {(w.get('fence_seq'),w.get('operation_id')) for w in select('stop_window')}-{(a.get('fence_seq'),a.get('operation_id')) for a in available}:
+            errors.append('stop evidence availability unproven')
+        for a in available:
             try:
-                late=int(w['confirmed_upper_ns'])-max(int(w['ack_ns']),int(w['receipt_ns']));stop_evidence.append(late)
+                if a['available_ns'] is None:errors.append('stop evidence availability unproven');continue
+                late=int(a['available_ns'])-int(a['barrier_ns']);stop_evidence.append(late)
                 if late>O8_STOP_EVIDENCE_NS:errors.append('stop evidence later than O8 (500 ms after the barrier)')
+                if int(a['available_ns'])>int(a['first_read_ns']):errors.append('stop evidence read before it was available')
             except (KeyError,ValueError,TypeError):errors.append('stop evidence time incomplete')
     lateness.sort()
     def percentile(p):return lateness[max(0,math.ceil(len(lateness)*p)-1)] if lateness else None

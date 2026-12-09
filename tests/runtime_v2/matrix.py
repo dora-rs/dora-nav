@@ -24,6 +24,9 @@ def source_hashes(paths,profile='p4a'):
         t=Path(paths['tracer_root']);roots.extend((t/'robots',t/'tracer_mini_node',t/'tests/runtime_v2'))
     suffixes={'.py','.json','.yaml','.yml','.so','.pgm','.png'}
     out={str(p):iso.sha256(p) for root in roots for p in sorted(root.rglob('*')) if p.is_file() and p.suffix in suffixes}
+    if profile=='tracer':
+        # node.py runs as tests.runtime_v2.node (its package's tests/__init__.py); the Layout reads the package's requires.
+        out.update({str(p):iso.sha256(p) for p in (t/'tests/__init__.py',t/'dora_nav_package.yaml') if p.is_file()})
     if profile=='p4b':
         # Test-only C++ (ray caster, route probe); their built binaries are in the graph fingerprint.
         out.update({str(p):iso.sha256(p) for p in sorted((n/'tests/runtime_v2').glob('*.cpp'))})

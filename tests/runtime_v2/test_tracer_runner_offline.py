@@ -1,10 +1,12 @@
 """The runtime runner's `tracer` matrix profile (README "Package robots"): fabricated evidence and offline graph
 preparation only; nothing here launches Dora or counts as runtime evidence."""
 from collections import Counter
+from pathlib import Path
+import json
 import struct
 import pytest
 from .cases import FAULTS,ROUTES,evaluate_case,faults_for,matrix_cases,routes_for,summarize_batch,O8_STOP_EVIDENCE_NS
-from .evidence import normalized_event
+from .evidence import collect_evidence,normalized_event
 from .test_report_offline import clean_trace
 
 MS=1_000_000
@@ -47,11 +49,14 @@ def test_a_motion_send_carries_its_encoded_yaw_rate():
     assert motion(0,300)['nonzero']                             # a turn in place is motion
 
 
+def available(barrier=2,at=2+300*MS,read=None,fence_seq=None,operation_id=None):
+    """A fence's O8 availability (evidence.stop_availability); clean_trace's one stop window has no fence identity."""
+    return dict(kind='stop_available',fence_seq=fence_seq,operation_id=operation_id,barrier_ns=barrier,available_ns=at,first_read_ns=at if read is None else read)
+
+
 def route_trace(route,*sends):
     trace=clean_trace();trace[4].update(route=route,task_id='task',backend_goal_id='goal');del trace[5]
-    for event in trace:
-        if event['kind']=='stop_window':event['confirmed_upper_ns']=9      # O8: 7 ns after its barrier
-    return trace+list(sends)
+    return trace+[available()]+list(sends)
 
 
 def test_a_differential_curve_needs_turning_while_driving():
@@ -76,30 +81,65 @@ def test_a_differential_final_heading_turns_in_place_after_the_disturbance_witho
     assert not evaluate_case(route_trace('final_heading',motion(100,0),disturbed,turn),{},None,route='final_heading')['passed']
 
 
-def window(ack,receipt,confirmed_upper):
-    return dict(kind='stop_window',ack_ns=ack,receipt_ns=receipt,first_lower_ns=receipt+1,first_upper_ns=receipt+1,last_lower_ns=receipt+1+190*MS,
-                confirmed_upper_ns=confirmed_upper,max_gap_ns=1,gap_limit_ns=2,required_window_ns=190*MS,contiguous=True)
-
-
-def test_every_tracer_stop_window_meets_o8():
+def test_o8_judges_each_fence_once_from_when_its_evidence_first_existed():
     assert O8_STOP_EVIDENCE_NS==500*MS
-    trace=clean_trace();trace[6]=window(10,20,20+O8_STOP_EVIDENCE_NS)
-    report=evaluate_case(trace,{},None,profile='tracer');assert report['passed'] and report['stop_evidence_ns']==[O8_STOP_EVIDENCE_NS]
-    trace[6]=window(10,20,21+O8_STOP_EVIDENCE_NS)
-    report=evaluate_case(trace,{},None,profile='tracer');assert not report['passed'] and 'stop evidence later than O8' in ' '.join(report['errors'])
-    trace[6]=dict(window(10,20,0),confirmed_upper_ns=None);assert not evaluate_case(trace,{},None,profile='tracer')['passed']
+    def report(*extra,profile='tracer'):return evaluate_case(clean_trace()+list(extra),{},None,profile=profile)
+    # The gateway reads a latched fence again and again; a late read (here 2.4 s) is not when the evidence existed.
+    on_time=report(available(20,20+O8_STOP_EVIDENCE_NS,read=20+2400*MS))
+    assert on_time['passed'] and on_time['stop_evidence_ns']==[O8_STOP_EVIDENCE_NS]
+    late=report(available(20,21+O8_STOP_EVIDENCE_NS));assert not late['passed'] and 'stop evidence later than O8' in ' '.join(late['errors'])
+    for broken in (available(20,None),available(20,30,read=29)):  # never available; available only after it was read
+        assert not report(broken)['passed']
+    assert not report()['passed']                                   # a verified fence without its availability
+    roles=[dict(clean_trace()[6],role=r) for r in ('system','linear_motion','yaw_motion')]
+    assert report(*roles,available())['stop_evidence_ns']==[300*MS]  # one per fence, not one per role
+    other=dict(clean_trace()[6],fence_seq='3',operation_id='op');assert not report(other,available())['passed']
     # The Hunter's evaluation and report are unchanged (no O8 check: its 50 Hz system state is not the Tracer's 5 Hz).
-    trace[6]=window(10,20,21+O8_STOP_EVIDENCE_NS);report=evaluate_case(trace,{},None)
-    assert report['passed'] and 'stop_evidence_ns' not in report
+    for extra in ((),(available(20,21+O8_STOP_EVIDENCE_NS),)):
+        hunter=report(*extra,profile='p4a');assert hunter['passed'] and 'stop_evidence_ns' not in hunter
 
 
-def test_the_stop_window_states_when_the_gate_confirmed_it():
-    def stamp(value,uncertainty):return dict(value_ns=str(value),uncertainty_ns=str(uncertainty))
-    roles={r:dict(first_timestamp=stamp(30,0),first_seq='1',last_seq='3',max_gap_ns='5') for r in ('system',)}
-    event=dict(kind='verified_stop',window=dict(fence=dict(ack=dict(ack_at_ns='10',fence_seq='2',request=dict(operation_id='op')),receipt_ns='20'),
-        evidence=dict(sampled_at=stamp(31,1),confirmed_at=stamp(400,7)),roles=roles))
-    fixture=dict(feedback=dict(system=dict(max_gap_ns=6)),budgets_ns=dict(stop_window=190*MS))
-    (out,)=normalized_event(event,fixture);assert out['confirmed_upper_ns']==407 and out['last_lower_ns']==393
+FIXTURE=Path(__file__).resolve().parent/'fixtures/tracer-mini-v1.json'
+
+
+def stamp(ns,uncertainty=0):return dict(clock_domain='boot',value_ns=str(ns),uncertainty_ns=str(uncertainty))
+
+
+def publication(ms,binding,system,motion,valid=True,yaw_valid=True):
+    """A chassis DriverFeedback publication at ms: system and motion are (seq, ms) of each role's newest sample."""
+    sources={r:dict(source_id=r,seq=str(seq),source_timestamp=stamp(t*MS),valid=r!='yaw_motion' or yaw_valid) for r,(seq,t) in (('system',system),('linear_motion',motion),('yaw_motion',motion))}
+    wire=json.dumps(dict(v=2,kind='feedback',binding=binding,valid=valid,sample_seq=str(ms),sources=sources)).encode()
+    return dict(kind='output',at_ns=ms*MS,port='state',wire_hex=wire.hex())
+
+
+def verified_stop(at_ms,binding,fence,barrier_ms,first):
+    """The gateway audit's verified_stop for one read of a fence; first: role -> (first_seq, ms) of the gate's run."""
+    roles={r:dict(source_id=r,first_seq=str(seq),last_seq=str(seq+1),first_timestamp=stamp(t*MS),last_timestamp=stamp(at_ms*MS),max_gap_ns='1') for r,(seq,t) in first.items()}
+    lo,hi=min(t for _,t in first.values()),max(t for _,t in first.values())
+    return dict(kind='verified_stop',at_ns=at_ms*MS,window=dict(v=2,binding=binding,fence=dict(ack=dict(ack_at_ns=str((barrier_ms-100)*MS),fence_seq=fence,request=dict(operation_id='op'+fence)),receipt_ns=str(barrier_ms*MS)),
+        roles=roles,evidence=dict(sampled_at=stamp((lo+hi)//2*MS,(hi-lo)//2*MS),confirmed_at=stamp(at_ms*MS))))
+
+
+def test_a_fence_is_available_when_a_feedback_publication_first_satisfies_the_gates_window(tmp_path):
+    fixture=json.loads(FIXTURE.read_text());assert fixture['budgets_ns']['stop_window']==190*MS
+    graph,old=dict(graph_id='g',driver_instance='d'),dict(graph_id='old',driver_instance='d0')
+    # System (5 Hz) samples at 900 (before the 1000 ms barrier), 1100, 1300 and 1500 ms; motion every 20 ms.
+    def system(ms):return [s for s in ((4,900),(5,1100),(6,1300),(7,1500)) if s[1]<=ms][-1]
+    chassis=[publication(ms,graph,system(ms),(ms//20,ms)) for ms in range(1000,1601,20)]
+    chassis.append(publication(1290,old,(6,1290),(64,1290)))     # another graph's driver: would satisfy the window first
+    chassis+=[publication(1292,graph,(6,1292),(64,1292),valid=False),publication(1294,graph,(6,1294),(64,1294),yaw_valid=False)]   # invalid
+    run=dict(system=(5,1100),linear_motion=(51,1020),yaw_motion=(51,1020))
+    audit=[verified_stop(2600,graph,'2',1000,run),verified_stop(1350,graph,'2',1000,run),verified_stop(1800,graph,'2',1000,run),
+           verified_stop(1720,graph,'3',1550,dict(system=(8,1700),linear_motion=(78,1560),yaw_motion=(78,1560)))]
+    for path,events in ((tmp_path/'trace/chassis/events.jsonl',chassis),(tmp_path/'processes/gateway-audit/events.jsonl',audit)):
+        path.parent.mkdir(parents=True);path.write_text(''.join(json.dumps(e)+'\n' for e in events))
+    got=[e for e in collect_evidence(tmp_path,fixture,'livox',stop_availability=True) if e['kind']=='stop_available']
+    # Fence 2: low(end) - high(start) = 1300 - 1100 >= 190 ms first at the 1300 ms publication, read first at 1350 ms.
+    # Fence 3: its run's second system sample (1900 ms) was never published here: unavailable.
+    assert sorted(got,key=lambda e:e['fence_seq'])==[
+        dict(kind='stop_available',fence_seq='2',operation_id='op2',barrier_ns=1000*MS,available_ns=1300*MS,first_read_ns=1350*MS),
+        dict(kind='stop_available',fence_seq='3',operation_id='op3',barrier_ns=1550*MS,available_ns=None,first_read_ns=1720*MS)]
+    assert not [e for e in collect_evidence(tmp_path,fixture,'livox') if e['kind']=='stop_available']   # P4A/P4B: off
 
 
 def test_the_runner_takes_the_tracer_package_from_its_own_variable(tmp_path,monkeypatch):
@@ -122,7 +162,8 @@ def test_the_runner_takes_the_tracer_package_from_its_own_variable(tmp_path,monk
 def test_the_tracer_freeze_includes_its_package(tmp_path):
     from .matrix import source_hashes
     paths={k:tmp_path/k for k in ('nav_root','sdk_root','hunter_root','tracer_root')}
-    files=[paths['tracer_root']/rel for rel in ('robots/agilex_tracer_mini/robot.yaml','tracer_mini_node/execution/runtime.py','tests/runtime_v2/node.py','tests/runtime_v2/plant.py')]
+    files=[paths['tracer_root']/rel for rel in ('robots/agilex_tracer_mini/robot.yaml','tracer_mini_node/execution/runtime.py','tests/runtime_v2/node.py','tests/runtime_v2/plant.py',
+                                                 'tests/__init__.py','dora_nav_package.yaml')]          # node.py runs as tests.runtime_v2.node; Layout reads requires
     for path in (*files,paths['hunter_root']/'agilex_hunter_node/source.py',paths['nav_root']/'tests/runtime_v2/fixtures/tracer-mini-v1.json'):
         path.parent.mkdir(parents=True,exist_ok=True);path.write_text('original')
     frozen=source_hashes(paths,'tracer')
@@ -170,3 +211,16 @@ def test_a_case_is_evaluated_on_the_truth_of_its_robots_imu_double(tmp_path,monk
         prepared=SimpleNamespace(yaml=tmp_path/directory/'dataflow.yaml',manifest=manifest,config={},robot=robot)
         RuntimeCase().run('straight',prepared,SimpleNamespace(config=dict(graph_seconds=1)))
     assert [(kw['profile'],kw['truth_node']) for kw in seen]==[('tracer','livox'),('p4a','imu')]
+
+
+def test_only_a_differential_case_derives_stop_availability(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from . import cases,evidence
+    from .run import CaseResult,RuntimeCase
+    seen=[]
+    monkeypatch.setattr(evidence,'collect_evidence',lambda root,fixture,truth_node,**kw:seen.append((truth_node,kw)) or [])
+    monkeypatch.setattr(cases,'evaluate_case',lambda *a,**k:dict(passed=True,errors=[]))
+    writer=SimpleNamespace(record=lambda event:True,finalize=lambda result:None)
+    for profile,truth in (('tracer','livox'),('p4a','imu'),('p4b','imu')):
+        RuntimeCase.finish(SimpleNamespace(terminate=lambda:True),writer,CaseResult('straight'),evidence_root=tmp_path,fixture={},profile=profile,truth_node=truth)
+    assert seen==[('livox',dict(stop_availability=True)),('imu',dict(stop_availability=False)),('imu',dict(stop_availability=False))]

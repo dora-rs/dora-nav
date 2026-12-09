@@ -159,13 +159,21 @@ profiles don't read it.
   `matrix.prepare_for('tracer')` is `prepare_graph(..., robot=TRACER_MINI)`; graph recovery after a node fault
   prepares the same robot. The Tracer manifest carries `profile: tracer` and `robot`; the P4A manifest names neither.
 - **Freeze** (`matrix.source_hashes`): the P4A roots, which include the Hunter's (the source doubles run its
-  participant), plus the package's `robots`, `tracer_mini_node` and `tests/runtime_v2`.
+  participant), plus the package's `robots`, `tracer_mini_node` and `tests/runtime_v2`, its `tests/__init__.py` (the
+  node runs as `tests.runtime_v2.node`) and `dora_nav_package.yaml` (the Layout reads its `requires`).
 - **Truth** (`evidence.normalized_event`, `truth_node`): `plant_truth` as received by the robot's IMU double,
   `GraphRobot.truth_node`: `livox` on the Tracer, `imu` on the Hunter.
 - **Routes** (`cases.differential_route_errors`): a differential base never steers or replans. On `curve`, the task
   must turn while it drives: one actuator send with v > 0 and a nonzero yaw rate. On `final_heading`, it must turn
   in place (v 0, a nonzero yaw rate) at or after the plant's disturbance. `motion_send` carries the yaw rate from the
   0x111 angular field.
-- **O8** (`cases.O8_STOP_EVIDENCE_NS`): every verified stop window of an attempt must be confirmed (`confirmed_at`,
-  upper bound) within 500 ms of its barrier, the later of the fence ack and its receipt. The Tracer's report lists these
-  latencies as `stop_evidence_ns`. The Hunter's evaluation and report are unchanged.
+- **O8** (`cases.O8_STOP_EVIDENCE_NS`, `evidence.fence_availability`): the stop evidence of every verified fence of
+  an attempt must exist at the gate within 500 ms of its barrier, the later of the fence ack and its receipt. The
+  gateway reads a latched fence again and again (reconcile, every rearm and gateway restart), so a read's
+  `confirmed_at` is when it was read, seconds later on a latched fence. Availability is instead the first chassis
+  feedback publication of the fence's binding (graph, gate and driver instance) in which every role has a newer valid
+  sample of the run the gate reported at its first read, and `low(end) - high(start) >= window_ns`, which is
+  `StopWindow::evidence`'s condition and `test_stop_window`'s `first_evidence_ns`. It includes the plant's stopping
+  time (none on the Tracer: its plant has no `accel_limits`). A fence without its availability, or available only
+  after its first read, fails. The Tracer's report lists one latency per fence as `stop_evidence_ns`. The Hunter's
+  evaluation and report are unchanged (`collect_evidence(stop_availability=False)`).

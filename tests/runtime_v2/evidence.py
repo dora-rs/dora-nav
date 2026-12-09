@@ -65,7 +65,7 @@ def normalized_event(event,fixture,truth_node='imu'):
         roles=w['roles']
         for role,r in roles.items():
             policy=fixture['feedback'][role]
-            yield dict(kind='stop_window',role=role,fence_seq=f['ack'].get('fence_seq'),operation_id=f['ack'].get('request',{}).get('operation_id'),ack_ns=f['ack']['ack_at_ns'],receipt_ns=f['receipt_ns'],first_lower_ns=lo(r['first_timestamp']),first_upper_ns=hi(e['sampled_at']),last_lower_ns=lo(e['confirmed_at']),confirmed_upper_ns=hi(e['confirmed_at']),max_gap_ns=r['max_gap_ns'],gap_limit_ns=policy['max_gap_ns'],required_window_ns=fixture['budgets_ns']['stop_window'],contiguous=int(r['last_seq'])>int(r['first_seq']))
+            yield dict(kind='stop_window',role=role,fence_seq=f['ack'].get('fence_seq'),operation_id=f['ack'].get('request',{}).get('operation_id'),ack_ns=f['ack']['ack_at_ns'],receipt_ns=f['receipt_ns'],first_lower_ns=lo(r['first_timestamp']),first_upper_ns=hi(e['sampled_at']),last_lower_ns=lo(e['confirmed_at']),max_gap_ns=r['max_gap_ns'],gap_limit_ns=policy['max_gap_ns'],required_window_ns=fixture['budgets_ns']['stop_window'],contiguous=int(r['last_seq'])>int(r['first_seq']))
     elif event.get('kind') in ('runtime_started','host_load','lifecycle_verified','fault','trace_incomplete','cleanup','fault_interval','intentional_scan_drop','plant_disturbance','derived_cloud_burst','consumer_pause','watchdog_observed','session_expired','retired_target_rejected','delayed_path_held','delayed_path_sent','controller_decision','path_disposition','process_fault','process_resumed',
                                'manual_reset','recovery_rearm','recovery_arrival','graph_exit_observed','graph_recovery_lookup','localization_recovered',
                                'standin_truth_gap','recovery_stop'):yield event
@@ -87,9 +87,50 @@ def prior_latency(received,identity,last_seq,published):
     return max(latencies) if latencies else None
 
 
-def collect_evidence(root,fixture,truth_node='imu'):
-    summary=TraceSummary();out=[];published={};received={}
+def low_ns(t):return int(t['value_ns'])-int(t['uncertainty_ns'])
+def high_ns(t):return int(t['value_ns'])+int(t['uncertainty_ns'])
+
+
+def fence_availability(reads,feedback,window_ns):
+    """O8 (Tracer): when each verified fence's stop evidence first existed at the gate (test_stop_window.cpp's
+    first_evidence_ns). The gateway reads a latched fence again and again (reconcile), so a read's confirmed_at is when
+    it was read. The fence's first read gives the gate's run (each role's first sample after the barrier); the fence is
+    available at the first driver feedback publication of the same binding (graph, gate and driver instance) in which
+    every role has a newer valid sample of that run and low(end) - high(start) >= window_ns, as StopWindow::evidence
+    requires. None: never published; the run, contiguous and under the stop speeds by its read, holds before it."""
+    first={}
+    for e in reads:
+        w=e['window'];a=w['fence']['ack'];key=(json.dumps(w['binding'],sort_keys=True),json.dumps([a.get('fence_seq'),a.get('request',{}).get('operation_id')]))
+        if key not in first or int(e['at_ns'])<int(first[key]['at_ns']):first[key]=e
+    published=sorted(((at,json.dumps(m.get('binding'),sort_keys=True),m) for at,m in feedback),key=lambda x:x[0])
+    out=[]
+    for (binding,_),e in first.items():
+        w=e['window'];f=w['fence'];barrier=max(int(f['ack']['ack_at_ns']),int(f['receipt_ns']))
+        run={r:int(x['first_seq']) for r,x in w['roles'].items()};start=high_ns(w['evidence']['sampled_at']);available=None
+        for at,other,m in published:
+            if other!=binding or m.get('valid') is not True:continue
+            try:
+                s=m['sources']
+                if any(s[r].get('valid') is not True or int(s[r]['seq'])<=seq for r,seq in run.items()):continue
+                lo=min(low_ns(s[r]['source_timestamp']) for r in run);hi=max(high_ns(s[r]['source_timestamp']) for r in run)
+            except (KeyError,TypeError,ValueError,AttributeError):continue
+            mid=lo+(hi-lo)//2;end=mid-max(mid-lo,hi-mid)         # low() of the gate's cover() of the run's last samples
+            if end>=start and end-start>=window_ns:available=at;break
+        out.append(dict(kind='stop_available',fence_seq=f['ack'].get('fence_seq'),operation_id=f['ack'].get('request',{}).get('operation_id'),
+                        barrier_ns=barrier,available_ns=available,first_read_ns=int(e['at_ns'])))
+    return out
+
+
+def collect_evidence(root,fixture,truth_node='imu',stop_availability=False):
+    """stop_availability: derive each verified fence's O8 availability (the Tracer profile; P4A/P4B: off)."""
+    summary=TraceSummary();out=[];published={};received={};reads=[];feedback=[]
     for event in events_at(root):
+        if stop_availability and event.get('kind')=='verified_stop':reads.append(event)
+        elif stop_availability and event.get('kind')=='output' and event.get('port')=='state' and 'wire_hex' in event:
+            try:
+                message=json.loads(bytes.fromhex(event['wire_hex']))
+                if isinstance(message,dict) and message.get('kind')=='feedback':feedback.append((int(event['at_ns']),message))
+            except (ValueError,TypeError,KeyError):pass   # not driver feedback: it cannot make a fence available
         # Only actual receive boundaries count. Sender side observation is not delivery.
         if event.get('kind') in ('receive','source_receive','trace_incomplete'):
             summary.receive(event)
@@ -128,6 +169,9 @@ def collect_evidence(root,fixture,truth_node='imu'):
         identity=tuple(str(x) for x in reorder['stream'][2:])
         reorder['published_ns']=sorted(published.get((*identity,reorder['current']),[]))
         reorder['newest_received_send_ns']=[before(reorder['stream'],t) for t in reorder['published_ns']]
+    if stop_availability:
+        try:out.extend(fence_availability(reads,feedback,int(fixture['budgets_ns']['stop_window'])))
+        except (ValueError,KeyError,TypeError):out.append(dict(kind='trace_incomplete',reason='malformed stop availability evidence'))
     out.append(dict(kind='consumer_summary',**report));return out
 
 

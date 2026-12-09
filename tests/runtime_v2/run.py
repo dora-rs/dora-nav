@@ -136,8 +136,9 @@ class RuntimeCase:
         writer.record(dict(kind='cleanup',complete=result.cleanup_complete))
         if evidence_root is not None:
             from .evidence import collect_evidence
-            from .cases import evaluate_case
-            report=evaluate_case(collect_evidence(evidence_root,fixture,truth_node),fixture,expected_fault,route=result.name if expected_fault is None else None,profile=profile)
+            from .cases import DIFFERENTIAL,evaluate_case
+            evidence=collect_evidence(evidence_root,fixture,truth_node,stop_availability=profile in DIFFERENTIAL)
+            report=evaluate_case(evidence,fixture,expected_fault,route=result.name if expected_fault is None else None,profile=profile)
             result.passed=result.passed and report['passed'];result.errors.extend(report['errors'])
             writer.record(dict(kind='evaluation',report=report))
         writer.finalize(asdict(result));return result
