@@ -86,8 +86,10 @@ def _render(p,robot,drivers,modules):
     for node,entry in templates.items():
         exact(entry,'source_ids config');cfg=entry['config']
         if not entry['source_ids'] or entry['source_ids'][0]!=cfg['source_id']:fail('source aliases')
-        # The shared node stamps its cloud with the first source ID and its IMU with the second (livox_driver).
-        if shared and node==binding['lidar'] and len(entry['source_ids'])!=2:fail('a lidar with a built-in IMU lists its lidar source, then its IMU source')
+        # A lidar driver with a built-in IMU (livox_driver) stamps its cloud with the node's first source ID and its IMU
+        # with the second, even when a separate IMU is bound.
+        if node==binding['lidar'] and 'imu_execution' in declaration(drivers['lidar'].get('execution'))['outputs'] and len(entry['source_ids'])!=2:
+            fail('a lidar with a built-in IMU lists its lidar source, then its IMU source')
         for source in entry['source_ids']:
             ident(source)
             if source in aliases:fail('duplicate source alias')

@@ -92,6 +92,9 @@ class PubHandler {
   void AddLidarsExtParam(LidarExtParameter& extrinsic_params);
   void ClearAllLidarsExtrinsicParams();
   void SetImuDataCallback(ImuDataCallback cb, void* client_data);
+  // The SDK's packet callback; public so the offline test can deliver synthetic packets (test/test_poll_paths.cpp).
+  static void OnLivoxLidarPointCloudCallback(uint32_t handle, const uint8_t dev_type,
+                                             LivoxLidarEthernetPacket *data, void *client_data);
 
  private:
   //thread to process raw data
@@ -104,8 +107,6 @@ class PubHandler {
   //publish callback
   void CheckTimer(uint32_t id);
   void PublishPointCloud();
-  static void OnLivoxLidarPointCloudCallback(uint32_t handle, const uint8_t dev_type,
-                                             LivoxLidarEthernetPacket *data, void *client_data);
   
   static bool GetLidarId(LidarProtoType lidar_type, uint32_t handle, uint32_t& id);
   static uint64_t GetEthPacketTimestamp(uint8_t timestamp_type, uint8_t* time_stamp, uint8_t size);

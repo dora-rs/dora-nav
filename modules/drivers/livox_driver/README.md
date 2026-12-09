@@ -80,7 +80,9 @@ dora start modules/drivers/livox_driver/dataflow.yml
 - **一个节点、两个源。** 清单里本节点的第一个 source ID 是雷达（`pointcloud`、`pointcloud_execution`），第二个是雷达内置的 IMU（带 basis 的 `imu`、`imu_execution`）。档案把这个节点同时绑成 `bindings.lidar` 和 `bindings.imu`，`yaw_motion` 写 IMU 的 source ID（见 `robots/_drivers/livox_mid360.yaml` 和 `contracts/source_basis.md`）。没有 `NAV_SOURCE_BINDING` 就拒绝启动。
 - **先绑定，后采集。** 绑定（challenge、install、activate）完成后才启动 Livox SDK。激活之前收到的数据、以及没法确定是在激活之后收到的点云帧，都丢掉，不占序号。
 - **时间。** 在 SDK 回调里、排队之前，取主机 `CLOCK_MONOTONIC` 作为接收时刻。一帧点云的区间覆盖它所有数据包的接收时刻，再按 `sample_delay_bound_ns` 和映射的 `uncertainty_ns` 放宽。映射必须是已验证的 `input_domain: mono`、`offset_ns: "0"`。雷达自己的时间（PTP/GPS）和墙钟都不进 basis。延迟上界或映射未知、数值不是有限数时，观测无效，序号照样前进。
+- **算法时钟跳变。** 估计器用来计算的旧时间戳（`imu` 的 `header.timestamp`、点的时间）没有 PTP 时是主机墙钟，有 PTP/GPS 时是雷达的时钟。驱动按流跟踪这个时钟相对接收时刻的偏移；允许的偏差是 `sample_delay_bound_ns` 加 `clock_step_bound_ns`，在一个观测之内、以及和本流上一个观测之间都检查（慢漂移会跟上）。超过时（NTP 跳变、进出 PTP、时间溢出）观测无效，原因是 `algorithm_clock_step`，这条流之后的观测也都无效，直到图重启。
+- **一份配置。** 两条流用节点的同一份源配置：`sample_delay_bound_ns` 要同时覆盖点云包和 IMU 采样；`frame` 必须是驱动自己的 `livox_frame`。握手之前就检查 source ID 和 frame，不符合就不启动，不会先报 activated 再退出。声明了 `imu_execution` 的雷达驱动总是列两个 source ID，即使另外绑了独立的 IMU。
 - **单位。** `imu` 的 JSON 和旧输出一样：加速度是 g（档案的 `sensors.lidar.imu_accel_unit` 默认就是 g），角速度是 rad/s。`imu_execution` 的字段和 WIT 的相同。
-- **发送。** 轮询线程只把输出放进队列（容量 64，满了丢最旧的），主线程在 Dora 事件（tick）上发送。Dora 的上下文不能被多个线程同时使用。旧模式（没有 `NAV_SOURCE_CONFIG`）不变。
+- **发送。** 轮询线程只把输出放进队列（容量 64，满了丢最旧的），主线程在 Dora 事件（tick）上发送。Dora 的上下文不能被多个线程同时使用。源模式下轮询线程启动时不再等 3 秒（握手在 SDK 启动之前已经完成，等下去的数据只会过时）。旧模式（没有 `NAV_SOURCE_CONFIG`）不变。
 - **只绑一台雷达**（index 0）。在源模式下，其他雷达的数据都丢掉，报一次错。
-- **离线测试：** `tests/runtime_v2/test_livox_source.cpp`，在 `build-execution-v2` 里构建，CTest 名是 `livox_source`。它不需要 Livox SDK、雷达或网络。
+- **离线测试：** `tests/runtime_v2/test_livox_source.cpp`，在 `build-execution-v2` 里构建，CTest 名是 `livox_source`。它不需要 Livox SDK、雷达或网络。驱动自己的 `test_livox_receipt_plumbing`（找到 GTest 时构建，CTest 名 `livox_receipt_plumbing`）用合成数据包测试接收时刻在厂商管线里的传递、帧定时器、点云队列的跨线程交接，以及源模式下轮询线程只排队、不调用 Dora。

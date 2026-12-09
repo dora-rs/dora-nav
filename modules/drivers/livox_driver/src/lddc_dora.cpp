@@ -94,7 +94,7 @@ int LddcDora::RegisterLds(Lds *lds) {
  * @brief Start the point-cloud and IMU polling threads.
  *
  * Mirrors the official driver's PointCloudDataPollThread / ImuDataPollThread:
- *   - Both threads sleep 3 s on startup to let the SDK connect to the lidar.
+ *   - Both threads sleep 3 s on startup to let the SDK connect to the lidar (legacy only; not in /2 source mode).
  *   - Each then loops: block on its semaphore → drain the queue → repeat.
  *   - Exit when future_ becomes ready (set_value() called in destructor).
  */
@@ -110,7 +110,8 @@ void LddcDora::StartPollThreads() {
  *   sleep 3 s → loop { Wait(pcd_semaphore) → drain queue } until exit signal.
  */
 void LddcDora::PcdPollThread() {
-  std::this_thread::sleep_for(std::chrono::seconds(3));
+  // /2: no start-up sleep. The source handshake ran before the SDK started, and data held back now would be stale.
+  if (!streams_) std::this_thread::sleep_for(std::chrono::seconds(3));
   std::cout << "[PcdPollThread] Starting point-cloud polling loop." << std::endl;
 
   std::future_status status;
@@ -143,7 +144,8 @@ void LddcDora::PcdPollThread() {
  * completely independent of any Dora timer.
  */
 void LddcDora::ImuPollThread() {
-  std::this_thread::sleep_for(std::chrono::seconds(3));
+  // /2: no start-up sleep. The source handshake ran before the SDK started, and data held back now would be stale.
+  if (!streams_) std::this_thread::sleep_for(std::chrono::seconds(3));
   std::cout << "[ImuPollThread] Starting IMU polling loop (200 Hz hardware rate)." << std::endl;
 
   std::future_status status;
@@ -260,7 +262,7 @@ livox_dora::ImuReading LddcDora::ToImuReading(const ImuData& imu_data) {
   livox_dora::ImuReading reading;
   reading.gyro = {imu_data.gyro_x, imu_data.gyro_y, imu_data.gyro_z};       // rad/s
   reading.accel_g = {imu_data.acc_x, imu_data.acc_y, imu_data.acc_z};       // g
-  reading.algorithm_time_s = imu_data.time_stamp / 1e9;                     // ns → s
+  reading.algorithm_ns = imu_data.time_stamp;                               // ns (imu_json writes s)
   return reading;
 }
 

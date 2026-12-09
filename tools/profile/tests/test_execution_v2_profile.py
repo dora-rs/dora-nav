@@ -296,6 +296,26 @@ def shared(change):
     return lambda:render_execution_configs(p,robot=r,drivers=d,modules=m)
 
 
+def livox_beside_a_separate_imu(source_ids):
+    """fixture() with the Livox driver on the lidar slot, its own IMU unused: the IMU slot keeps the separate WIT."""
+    import yaml
+    p,r,d,m=fixture(HUNTER)
+    d['lidar']=yaml.safe_load((ROOT/'robots/_drivers/livox_mid360.yaml').read_text())
+    p['source_templates']['rslidar']['source_ids']=source_ids
+    for entry in p['source_templates'].values():
+        bindings=entry['config'].get('policy',{}).get('bindings')
+        if bindings is not None:bindings.update({source:None for source in source_ids[1:]})
+    return lambda:render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+def test_a_lidar_driver_with_a_built_in_imu_lists_both_sources_beside_a_separate_imu():
+    # livox_driver stamps its IMU with the node's second source ID whether or not that IMU is used
+    with pytest.raises(ProfileError,match='lists its lidar source, then its IMU source'):livox_beside_a_separate_imu(['rslidar'])()
+    out=livox_beside_a_separate_imu(['rslidar','rslidar_imu'])()
+    nodes=out['manifest']['nodes']
+    assert nodes['rslidar']['source_ids']==['rslidar','rslidar_imu'] and nodes['imu']['source_ids']==['imu','yaw_motion']
+
+
 def test_shared_node_without_imu_execution_is_refused():
     def change(p,d):
         lidar=copy.deepcopy(d['lidar']);lidar['execution']['outputs'].pop('imu_execution')

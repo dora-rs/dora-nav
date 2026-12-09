@@ -317,7 +317,7 @@ void LidarPubHandler::PointCloudProcess(RawPacket & pkt) {
   if (pkt.lidar_type == LidarProtoType::kLivoxLidarType) {
     LivoxLidarPointCloudProcess(pkt);
     std::lock_guard<std::mutex> lock(mutex_);  // the frame that takes these points takes this receipt too
-    receipt_.add(pkt.receipt_mono_ns);
+    receipt_.add(pkt.receipt_mono_ns, pkt.time_stamp);  // and how far the packet's own time stood from it
   } else {
     static bool flag = false;
     if (!flag) {

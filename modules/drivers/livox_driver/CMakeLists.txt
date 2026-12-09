@@ -47,13 +47,18 @@ target_link_libraries(${PROJECT_NAME}
     ${DORA_NODE_API_LIB}
 )
 
-# Tests (Tracer Mini T2): the /2 receipt plumbing with synthetic packets; no lidar or network. The SDK-independent /2
-# source logic is tested in build-execution-v2 (tests/runtime_v2/test_livox_source.cpp).
+# Tests (Tracer Mini T2), like rslidar's and wit's when GTest is found: the /2 receipt plumbing, frame timer, packet
+# queue and poll paths with synthetic packets; no lidar, network or Dora runtime (test_poll_paths.cpp stands in for
+# Dora's dora_send_output). The SDK-independent /2 source logic is tested in build-execution-v2
+# (tests/runtime_v2/test_livox_source.cpp).
 find_package(GTest)
 if(GTest_FOUND)
   enable_testing()
   add_executable(test_livox_receipt_plumbing
       test/test_receipt_plumbing.cpp
+      test/test_poll_paths.cpp
+      src/lddc_dora.cpp
+      src/dora_node.cpp
       src/lds.cpp
       src/comm/cache_index.cpp
       src/comm/comm.cpp

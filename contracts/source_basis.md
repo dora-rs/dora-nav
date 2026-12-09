@@ -237,7 +237,7 @@ in the tests. The pinned SDK vector copy must match Nav byte-for-byte.
 | --- | --- |
 | WIT `imu` / `imu/v1`; `imu_execution` / `sensor.execution_imu/v1` | Same acquisition and identity; unknown sample delay, wall-clock step, nonfinite sensor values invalidate both. |
 | RoboSense `pointcloud_execution` / `cloud.execution/v1` | Owned scan range and capture identity; unknown domain/mapping/range invalidates. PCAP remains simulated. |
-| Livox Mid-360 `pointcloud_execution` / `cloud.execution/v1`; `imu` / `imu/v1`; `imu_execution` / `sensor.execution_imu/v1` | Two sources of one bound node (see below). Host CLOCK_MONOTONIC packet-receipt span, widened by the sample delay bound and mapping uncertainty; only a verified `mono` identity mapping is admitted. Unknown delay/mapping or nonfinite values invalidate; data received before activation is dropped. |
+| Livox Mid-360 `pointcloud_execution` / `cloud.execution/v1`; `imu` / `imu/v1`; `imu_execution` / `sensor.execution_imu/v1` | Two sources of one bound node (see below). Host CLOCK_MONOTONIC packet-receipt span, widened by the sample delay bound and mapping uncertainty; only a verified `mono` identity mapping is admitted. Unknown delay/mapping or nonfinite values invalidate; data received before activation is dropped. A step in the legacy algorithm clock invalidates that stream until a graph restart (see below). |
 | LIO `odom`, `odom_imu` / `odom.lio/v1`; `cloud_body_execution` / `cloud.execution/v1` | Actual selected scan, consumed IMU and prior integration boundary; prediction retains the last update and subsequent consumed IMU. Missing/private-unproven boundary or gaps invalidate. Prediction has a separate source ID. |
 | HDL `pose` / `pose.map_base/v1` | That work item's raw scan and consumed IMU, canonical reset and generation; non-CORRECTED, old reset, missing IMU, unproven offset or unavailable tick invalidates/drops. |
 | Fuser `map_base` / `pose.map_base/v1`; `map_odom` / `pose.map_odom/v1` | Current `odom.*`, stored `correction.*` and matched `alignment.*` endpoints. Transform uses the latter two and a `.transform` source ID. Correction age is never refreshed by new odometry. |
@@ -292,3 +292,16 @@ One node may produce both the cloud and the IMU (the Livox Mid-360): an executio
 (primary, the config's `source_id`) and then the IMU's. The driver stamps each stream with its own ID, sequence and
 coverage, under the node's one process instance. `yaw_motion` names the IMU's ID, never the lidar's. Two separate nodes
 (RoboSense plus WIT) are unchanged. `SourceBootstrap::source_ids()` gives a node its manifest entry, in order.
+
+A lidar driver that declares `imu_execution` always lists the two IDs, even when a separate IMU is bound (its own IMU
+is then unused). Both streams use the node's one source config: its `sample_delay_bound_ns` must cover the lidar's
+packets and the IMU's samples, and its `frame` must be the driver's own (`livox_frame`). The driver checks the IDs and
+the frame before the binding handshake, so it never reports itself activated with a binding it cannot serve.
+
+The legacy timestamps the estimators compute with (`imu` `header.timestamp`, the cloud's point times) are host
+realtime without PTP, or the lidar's PTP/GPS clock: never a basis time, but LIO and HDL integrate across them. The
+driver therefore tracks, per stream, how far that clock stands from receipt. With PTP the algorithm time is the sample
+time, received up to `sample_delay_bound_ns` later, so the allowed spread is that bound plus `clock_step_bound_ns`,
+within one observation and against the stream's previous one (slow drift is followed). Beyond it (an NTP step, a
+switch into or out of PTP, a time that does not fit) the observation is invalid with reason `algorithm_clock_step`,
+and so is every later one of that stream until a graph restart.

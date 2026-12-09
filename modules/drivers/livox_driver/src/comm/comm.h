@@ -37,6 +37,7 @@
 #include <map>
 
 #include "lidar_imu_data_queue.h"
+#include <atomic>
 #include "receipt_span.hpp"
 
 namespace livox_ros {
@@ -208,8 +209,10 @@ typedef struct {
 
 typedef struct {
   StoragePacket *storage_packet;
-  volatile uint32_t rd_idx;
-  volatile uint32_t wr_idx;
+  // One producer (the SDK's point thread) and one consumer (a poll thread): atomic, so a slot is written before its
+  // index is published and read before it is freed. volatile ordered nothing, and a frame's receipt rides in the slot.
+  std::atomic<uint32_t> rd_idx;
+  std::atomic<uint32_t> wr_idx;
   uint32_t mask;
   uint32_t size; /**< must be power of 2. */
 } LidarDataQueue;

@@ -62,8 +62,9 @@ class DoraNode;
  *   - ImuPollThread:  blocks on imu_semaphore_, publishes IMU frames at
  *                     whatever rate the hardware produces them (200 Hz for MID360)
  *
- * Neither thread depends on a Dora timer.  The Dora event loop in the main
- * thread only needs to wait for DoraEventType_Stop to perform a clean shutdown.
+ * Neither thread depends on a Dora timer.  Legacy: they publish, and the Dora
+ * event loop in the main thread only waits for DoraEventType_Stop.  /2 source
+ * mode (SetExecutionOutputs): they only queue, and main sends on its events.
  */
 class LddcDora final {
  public:
