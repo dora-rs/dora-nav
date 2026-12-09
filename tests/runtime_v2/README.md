@@ -167,8 +167,10 @@ profiles don't read it.
   must turn while it drives: one actuator send with v > 0 and a nonzero yaw rate. On `final_heading`, it must turn
   in place (v 0, a nonzero yaw rate) at or after the plant's disturbance. `motion_send` carries the yaw rate from the
   0x111 angular field.
-- **O8** (`cases.O8_STOP_EVIDENCE_NS`, `evidence.fence_availability`): the stop evidence of every verified fence of
-  an attempt must exist at the gate within 500 ms of its barrier, the later of the fence ack and its receipt. The
+- **O8** (`cases.O8_STOP_EVIDENCE_NS`, `evidence.fence_availability`): the driver feedback completing the stop evidence
+  of every verified fence of an attempt must be published within 500 ms of its barrier, the later of the fence ack
+  and its receipt. The publication time (the chassis node's `output`, recorded just before its send) is a lower bound
+  on the gate's receipt: the gate's trace has no sequence to correlate, so the chassis-to-gate transit is not counted. The
   gateway reads a latched fence again and again (reconcile, every rearm and gateway restart), so a read's
   `confirmed_at` is when it was read, seconds later on a latched fence. Availability is instead the first chassis
   feedback publication of the fence's binding (graph, gate and driver instance) in which every role has a newer valid

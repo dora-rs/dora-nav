@@ -92,8 +92,8 @@ def high_ns(t):return int(t['value_ns'])+int(t['uncertainty_ns'])
 
 
 def fence_availability(reads,feedback,window_ns):
-    """O8 (Tracer): when each verified fence's stop evidence first existed at the gate (test_stop_window.cpp's
-    first_evidence_ns). The gateway reads a latched fence again and again (reconcile), so a read's confirmed_at is when
+    """O8 (Tracer): when the driver published the feedback completing each verified fence's stop evidence
+    (test_stop_window.cpp's first_evidence_ns), a lower bound on the gate's receipt. The gateway reads a latched fence again and again (reconcile), so a read's confirmed_at is when
     it was read. The fence's first read gives the gate's run (each role's first sample after the barrier); the fence is
     available at the first driver feedback publication of the same binding (graph, gate and driver instance) in which
     every role has a newer valid sample of that run and low(end) - high(start) >= window_ns, as StopWindow::evidence
