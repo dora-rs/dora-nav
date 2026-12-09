@@ -1,0 +1,427 @@
+# Execution /2 profile (tools/profile/render.py --execution) for agilex_hunter_se: SYNTHETIC simulation values for
+# offline tests and examples, not measured on a robot. Budgets, periods and source roles: the P4A frozen fixture
+# (tests/runtime_v2/fixtures/p4a-v1.json, revision p4a-v1). /2 admits simulation only (simulation: true).
+# Robot: hunter-se-dora-node robots/agilex_hunter_se (Ackermann; rslidar + a separate WIT IMU).
+protocol: nav-exec/2
+robot_id: hunter
+resource: base
+simulation: true
+goal_resume:
+  max_resumes: 0
+gate:
+  binding:
+    robot_id: hunter
+    resource: base
+  simulated: true
+  health_max_ttl_ns: '1500000000'
+  lease_max_ttl_ns: '500000000'
+  command_max_age_ns: '200000000'
+  tick_timeout_ns: '500000000'
+  state_period_ns: '100000000'
+  margin_driver_gate_ns: '100000000'
+  margin_gate_relay_ns: '100000000'
+  margin_relay_provider_ns: '100000000'
+  max_records: 128
+  max_linear: 0.3
+  max_reverse: 0.2
+  max_angular: 0.14720142987523394
+  window:
+    simulated: true
+    feedback_source: base
+    window_ns: '200000000'
+    history_capacity: 512
+    stop_linear: 0.01
+    stop_angular: 0.01
+    sources:
+      system:
+        source_id: system
+        source_instance: null
+        max_age_ns: '500000000'
+        max_gap_ns: '150000000'
+        error_bound: 0.0
+      linear_motion:
+        source_id: linear_motion
+        source_instance: null
+        max_age_ns: '300000000'
+        max_gap_ns: '100000000'
+        error_bound: 0.0
+      yaw_motion:
+        source_id: yaw_motion
+        source_instance: null
+        max_age_ns: '300000000'
+        max_gap_ns: '80000000'
+        error_bound: 0.0
+  localization_source: loc_trust
+  localization_frame: map
+  source_policy: &trust_policy
+    bindings:
+      navcmd: null
+      cmd_gate: null
+      base: null
+      system: null
+      linear_motion: null
+      imu: null
+      yaw_motion: null
+      rslidar: null
+      super_lio: null
+      super_lio.prediction: null
+      hdl: null
+      pose_fuser: null
+      pose_fuser.transform: null
+      loc_trust: null
+      loc_refine: null
+      pure_pursuit: null
+    roles:
+      odom.imu:
+        max_age_ns: '750000000'
+        max_gap_ns: '100000000'
+      odom.lidar:
+        max_age_ns: '750000000'
+        max_gap_ns: '300000000'
+      cloud.imu:
+        max_age_ns: '750000000'
+        max_gap_ns: '100000000'
+      cloud.lidar:
+        max_age_ns: '750000000'
+        max_gap_ns: '300000000'
+      correction.imu:
+        max_age_ns: '1000000000'
+        max_gap_ns: '100000000'
+      correction.lidar:
+        max_age_ns: '1000000000'
+        max_gap_ns: '300000000'
+      transform.correction.imu:
+        max_age_ns: '1000000000'
+        max_gap_ns: '100000000'
+      transform.correction.lidar:
+        max_age_ns: '1000000000'
+        max_gap_ns: '300000000'
+      transform.alignment.imu:
+        max_age_ns: '1000000000'
+        max_gap_ns: '100000000'
+      transform.alignment.lidar:
+        max_age_ns: '1000000000'
+        max_gap_ns: '300000000'
+      robot_at_transform.imu:
+        max_age_ns: '1000000000'
+        max_gap_ns: '100000000'
+      robot_at_transform.lidar:
+        max_age_ns: '1000000000'
+        max_gap_ns: '300000000'
+navcmd:
+  port: 12001
+  token: offline-only
+  relay_timeout_ns: 1500000000
+  startup_timeout_ns: 10000000000
+  tick_timeout_ns: 500000000
+  max_pending: 16
+  max_operations: 128
+  health_max_ttl_ns: 1500000000
+  max_goals: 128
+  gate_state_timeout_ns: 400000000
+driver:
+  authority:
+    robot_id: hunter
+    resource: base
+    simulated: true
+    nonce_ttl_ns: 1250000000
+    command_max_age_ns: 200000000
+    send_guard_ns: 2000000
+    health_max_ttl_ns: 1500000000
+    feedback_max_age_ns: 500000000
+    max_records: 128
+    confirmation: simulated_test
+    min_battery_v: 22.0
+    max_v: 0.3
+    max_reverse: 0.2
+    max_angular: 0.14720142987523394
+    wheelbase: 0.55
+    track_width: 0.52
+    max_steering_angle: 0.26359
+    max_inner_steer: 0.3
+    sources:
+      system:
+        source_id: system
+        source_instance: null
+      linear_motion:
+        source_id: linear_motion
+        source_instance: null
+      yaw_motion:
+        source_id: yaw_motion
+        source_instance: null
+  feedback:
+    queue_capacity: 1024
+    source_id: base
+    sources:
+      system:
+        max_age_ns: 500000000
+        max_gap_ns: 150000000
+        error_bound: 0.0
+      linear_motion:
+        max_age_ns: 300000000
+        max_gap_ns: 100000000
+        error_bound: 0.0
+      yaw_motion:
+        max_age_ns: 300000000
+        max_gap_ns: 80000000
+        error_bound: 0.0
+  clock:
+    latency_bound_ns: 0
+    max_bracket_ns: 1000
+    max_segments: 1024
+  imu:
+    frame: imu
+    rotation:
+    - - 1
+      - 0
+      - 0
+    - - 0
+      - 1
+      - 0
+    - - 0
+      - 0
+      - 1
+  max_frames_per_tick: 128
+  simulation_transport:
+    period_ns: 10000000
+    battery_v: 24.0
+gateway:
+  robot_id: hunter
+  resource: base
+  simulation: true
+  definition_version: p4a-v1
+  endpoint:
+    host: 127.0.0.1
+    port: 12001
+    timeout_s: 2.0
+    token_env: SDK_NAV_TEST_TOKEN
+  versions:
+    schema: robot-exec/1
+    nav_api: nav-exec/2
+    nav: offline
+    core: offline
+    package: offline
+  frames:
+  - map
+  limits:
+    linear_speed_m_s: 0.3
+    angular_speed_rad_s: 0.14720142987523394
+  sources:
+    pose: pose_fuser
+    localization: loc_trust
+    chassis: base
+    clock: local_boot_monotonic
+  max_state_age_ns: 1000000000
+  source_validation:
+    protocol: nav-source/1
+    policy:
+      pose: &pose_policy
+        bindings:
+          navcmd: null
+          cmd_gate: null
+          base: null
+          system: null
+          linear_motion: null
+          imu: null
+          yaw_motion: null
+          rslidar: null
+          super_lio: null
+          super_lio.prediction: null
+          hdl: null
+          pose_fuser: null
+          pose_fuser.transform: null
+          loc_trust: null
+          loc_refine: null
+          pure_pursuit: null
+        roles:
+          odom.imu:
+            max_age_ns: '750000000'
+            max_gap_ns: '100000000'
+          odom.lidar:
+            max_age_ns: '750000000'
+            max_gap_ns: '300000000'
+          correction.imu:
+            max_age_ns: '1000000000'
+            max_gap_ns: '100000000'
+          correction.lidar:
+            max_age_ns: '1000000000'
+            max_gap_ns: '300000000'
+          alignment.imu:
+            max_age_ns: '1000000000'
+            max_gap_ns: '100000000'
+          alignment.lidar:
+            max_age_ns: '1000000000'
+            max_gap_ns: '300000000'
+      localization: *trust_policy
+source_templates:
+  navcmd:
+    source_ids:
+    - navcmd
+    config:
+      source_id: navcmd
+      config_revision: p4a-v1
+      frame: map
+      simulated: true
+      policy: *pose_policy
+      tick_timeout_ns: '500000000'
+  cmd_gate:
+    source_ids:
+    - cmd_gate
+    config:
+      source_id: cmd_gate
+      config_revision: p4a-v1
+      frame: map
+      simulated: true
+      policy: *trust_policy
+      tick_timeout_ns: '500000000'
+  base:
+    source_ids:
+    - base
+    - system
+    - linear_motion
+    config:
+      source_id: base
+      config_revision: p4a-v1
+      frame: base_footprint
+      simulated: true
+  imu:
+    source_ids:
+    - imu
+    - yaw_motion
+    config:
+      source_id: imu
+      config_revision: p4a-v1
+      frame: imu
+      simulated: true
+      sample_delay_bound_ns: '0'
+      clock_step_bound_ns: '1000'
+      mapping:
+        input_domain: mono
+        offset_ns: '0'
+        uncertainty_ns: '0'
+        valid_lower_ns: '0'
+        valid_upper_ns: '18446744073709551615'
+        verified: false
+  rslidar:
+    source_ids:
+    - rslidar
+    config:
+      source_id: rslidar
+      config_revision: p4a-v1
+      frame: rslidar
+      simulated: true
+      sample_delay_bound_ns: '0'
+      clock_step_bound_ns: '1000'
+      mapping:
+        input_domain: mono
+        offset_ns: '0'
+        uncertainty_ns: '0'
+        valid_lower_ns: '0'
+        valid_upper_ns: '18446744073709551615'
+        verified: false
+  super_lio:
+    source_ids:
+    - super_lio
+    - super_lio.prediction
+    config:
+      source_id: super_lio
+      config_revision: p4a-v1
+      frame: map
+      simulated: true
+      policy: &leaf_policy
+        bindings:
+          navcmd: null
+          cmd_gate: null
+          base: null
+          system: null
+          linear_motion: null
+          imu: null
+          yaw_motion: null
+          rslidar: null
+          super_lio: null
+          super_lio.prediction: null
+          hdl: null
+          pose_fuser: null
+          pose_fuser.transform: null
+          loc_trust: null
+          loc_refine: null
+          pure_pursuit: null
+        roles:
+          imu:
+            max_age_ns: '500000000'
+            max_gap_ns: '100000000'
+          lidar:
+            max_age_ns: '600000000'
+            max_gap_ns: '300000000'
+      tick_timeout_ns: '500000000'
+      input_frames:
+        pointcloud_execution: rslidar
+        imu: imu
+  hdl:
+    source_ids:
+    - hdl
+    config:
+      source_id: hdl
+      config_revision: p4a-v1
+      frame: map
+      simulated: true
+      policy: *leaf_policy
+      tick_timeout_ns: '500000000'
+      input_frames:
+        pointcloud_execution: rslidar
+        imu: imu
+  pose_fuser:
+    source_ids:
+    - pose_fuser
+    - pose_fuser.transform
+    config:
+      source_id: pose_fuser
+      config_revision: p4a-v1
+      frame: map
+      simulated: true
+      policy: *pose_policy
+      tick_timeout_ns: '500000000'
+  loc_trust:
+    source_ids:
+    - loc_trust
+    config:
+      source_id: loc_trust
+      config_revision: p4a-v1
+      frame: map
+      simulated: true
+      policy: *trust_policy
+      tick_timeout_ns: '500000000'
+  loc_refine:
+    source_ids:
+    - loc_refine
+    config:
+      source_id: loc_refine
+      config_revision: p4a-v1
+      frame: map
+      simulated: true
+      policy: *leaf_policy
+      tick_timeout_ns: '500000000'
+  pure_pursuit:
+    source_ids:
+    - pure_pursuit
+    config:
+      source_id: pure_pursuit
+      config_revision: p4a-v1
+      frame: map
+      simulated: true
+      policy: *pose_policy
+      tick_timeout_ns: '500000000'
+startup_timeout_ns: '10000000000'
+tick_ns: 20000000
+rearm_budgets_ns:
+  driver: 500000000
+  gate: 750000000
+  relay: 1000000000
+  provider: 1250000000
+bindings:
+  backend: navcmd
+  gate: cmd_gate
+  driver: base
+  imu: imu
+  lidar: rslidar
+  tracker: pure_pursuit

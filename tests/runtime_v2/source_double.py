@@ -1,4 +1,8 @@
-"""Five opt-in source doubles. No estimator or localization authority is forged."""
+"""Six opt-in source doubles. No estimator or localization authority is forged.
+
+imu and rslidar are the Hunter's two sensor nodes; livox is the Tracer Mini's one Livox Mid-360 node, the lidar and its
+built-in IMU (config source_id and imu_source_id). The estimators take the cloud in config cloud_frame (default
+base_footprint, the P4A rslidar double's frame)."""
 from collections import deque
 from copy import deepcopy
 import json
@@ -8,12 +12,12 @@ from . import source_values as v
 
 
 class SourceDouble:
-    KINDS={'imu','rslidar','super_lio','hdl','loc_refine'}
+    KINDS={'imu','rslidar','livox','super_lio','hdl','loc_refine'}
     def __init__(self,kind,template,participant,clock,emit):
         if kind not in self.KINDS or template['simulated'] is not True:raise ValueError('simulated source double only')
         self.kind=kind;self.cfg=deepcopy(template);self.p=participant;self.clock=clock;self.emit=emit
         self.truths={};self.truth=None;self.last_truth_seq=0;self.used_truth=0;self.imu=deque(maxlen=400);self.cloud=None
-        self.last_cloud=0;self.last_emit=None;self.last_tick=None;self.seq=0;self.cloud_seq=0;self.reset_ref=None;self.generation=0
+        self.last_cloud=0;self.last_emit=None;self.last_tick=None;self.seq=0;self.imu_seq=0;self.lidar_truth=0;self.cloud_seq=0;self.reset_ref=None;self.generation=0
         self.reset_at=None;self.highwater={};self.last_scan_time=None;self.reset_dirty=False;self.published_cloud=None;self.burst_done=False
 
     def send(self,port,value):self.emit(port,value if isinstance(value,bytes) else v.encode(value))
@@ -60,7 +64,7 @@ class SourceDouble:
                 self.imu.append(b)
             elif port=='pointcloud_execution':
                 meta,raw=v.unwrap_cloud(wire);b=self._accept_basis(meta['basis'],'cloud')
-                if meta['frame']!='base_footprint':raise ValueError('cloud frame')
+                if meta['frame']!=self.cfg.get('cloud_frame','base_footprint'):raise ValueError('cloud frame')
                 self.cloud=(b,raw)
             elif port=='proposal' and self.kind=='loc_refine':
                 if self.reset_ref is None:return
@@ -77,6 +81,7 @@ class SourceDouble:
             self.p.abort();self.fail();return
         self.last_tick=now
         if self.kind=='loc_refine':return
+        if self.kind=='livox':self._livox(now);return
         if self.reset_dirty and self.kind=='hdl':
             self.reset_dirty=False
             self.send('pose',v.attach(dict(frame='map'),self.next_basis(valid=False,reason='reset_pending')))
@@ -95,13 +100,7 @@ class SourceDouble:
             self.used_truth=int(t['seq']);self.last_emit=now
             for t in pending:
                 self.seq+=1
-                b=v.leaf(self.cfg['source_id'],self.p.instance,self.p.boot_id,self.seq,self.cfg['config_revision'],'imu' if self.kind=='imu' else 'lidar',t['source_timestamp'],t['valid'])
-                if self.kind=='imu':
-                    angular=dict(x=0.,y=0.,z=t['yaw_rate'])
-                    self.send('imu',v.attach(dict(header=dict(timestamp=int(t['source_timestamp']['value_ns'])/1e9,seq=self.seq,frame_id=self.cfg['frame']),linear_acceleration=dict(x=0.,y=0.,z=1.),angular_velocity=angular),b))
-                    self.send('imu_execution',dict(source_id=b['source_id'],source_instance=b['source_instance'],seq=b['seq'],source_timestamp=b['source_timestamp'],simulated=True,valid=b['valid'],frame=self.cfg['frame'],angular_velocity_unit='rad/s',angular_velocity=angular))
-                elif t['valid']:
-                    scan,raw=v.scan(t);self.send('pointcloud',raw);self.send('pointcloud_execution',v.wrap_cloud(raw,b));self.send('scan',scan)
+                (self._imu_sample if self.kind=='imu' else self._lidar_sample)(t,self.cfg['source_id'],self.seq)
             return
         if self.cloud is None or not self.imu:return
         cloud,raw=self.cloud;scan_ns=int(cloud['source_timestamp']['value_ns'])
@@ -138,6 +137,30 @@ class SourceDouble:
                 self.send('cloud_body',raw);self.send('cloud_body_execution',v.wrap_cloud(raw,cb))
         self.last_cloud=int(cloud['seq'])
 
+
+    def _imu_sample(self,t,source_id,seq):
+        b=v.leaf(source_id,self.p.instance,self.p.boot_id,seq,self.cfg['config_revision'],'imu',t['source_timestamp'],t['valid'])
+        angular=dict(x=0.,y=0.,z=t['yaw_rate'])
+        self.send('imu',v.attach(dict(header=dict(timestamp=int(t['source_timestamp']['value_ns'])/1e9,seq=seq,frame_id=self.cfg['frame']),linear_acceleration=dict(x=0.,y=0.,z=1.),angular_velocity=angular),b))
+        self.send('imu_execution',dict(source_id=b['source_id'],source_instance=b['source_instance'],seq=b['seq'],source_timestamp=b['source_timestamp'],simulated=True,valid=b['valid'],frame=self.cfg['frame'],angular_velocity_unit='rad/s',angular_velocity=angular))
+
+    def _lidar_sample(self,t,source_id,seq):
+        # An invalid truth sample still takes its sequence number: the gap marks the missing scan downstream.
+        b=v.leaf(source_id,self.p.instance,self.p.boot_id,seq,self.cfg['config_revision'],'lidar',t['source_timestamp'],t['valid'])
+        if t['valid']:
+            scan,raw=v.scan(t);self.send('pointcloud',raw);self.send('pointcloud_execution',v.wrap_cloud(raw,b,self.cfg['frame']));self.send('scan',scan)
+
+    def _livox(self,now):
+        # The Mid-360: its IMU delivers every truth sample in order (the imu kind's rule, no startup backlog); its lidar
+        # scans the newest truth at period_ns. Two sources of one node, each with its own contiguous sequence.
+        t=self.truth
+        if not t or now<v.lower(t['source_timestamp']) or now-v.lower(t['source_timestamp'])>int(self.cfg['tick_timeout_ns']):return
+        if int(t['seq'])>self.used_truth:
+            pending=sorted((x for x in self.truths.values() if int(x['seq'])>self.used_truth),key=lambda x:int(x['seq'])) if self.used_truth>0 else [t]
+            self.used_truth=int(t['seq'])
+            for sample in pending:self.imu_seq+=1;self._imu_sample(sample,self.cfg['imu_source_id'],self.imu_seq)
+        if int(t['seq'])>self.lidar_truth and (self.last_emit is None or now-self.last_emit>=int(self.cfg['period_ns'])):
+            self.lidar_truth=int(t['seq']);self.last_emit=now;self.seq+=1;self._lidar_sample(t,self.cfg['source_id'],self.seq)
 
     def burst_cloud(self,count,now):
         # Repeated derived outputs of the SAME acquired scan. Original leaf

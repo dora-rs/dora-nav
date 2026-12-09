@@ -141,7 +141,7 @@ void Lds::StorageLvxPointData(PointFrame* frame) {
 
     lidars_[index].connect_state = kConnectStateSampling;
 
-    PushLidarData(&lidar_point, index, base_time);
+    PushLidarData(&lidar_point, index, base_time, livox_dora::ReceiptSpan{});  // a file: no host receipt
   }
 }
 
@@ -163,11 +163,12 @@ void Lds::StoragePointData(PointFrame* frame) {
       printf("Storage point data failed, lidar type:%u, handle:%u.\n", lidar_point.lidar_type, lidar_point.handle);
       continue;
     }
-    PushLidarData(&lidar_point, index, base_time);
+    PushLidarData(&lidar_point, index, base_time, frame->receipt[i]);
   }
 }
 
-void Lds::PushLidarData(PointPacket* lidar_data, const uint8_t index, const uint64_t base_time) {
+void Lds::PushLidarData(PointPacket* lidar_data, const uint8_t index, const uint64_t base_time,
+                        const livox_dora::ReceiptSpan receipt) {
   if (lidar_data == nullptr) {
     return;
   }
@@ -182,7 +183,7 @@ void Lds::PushLidarData(PointPacket* lidar_data, const uint8_t index, const uint
   }
 
   if (!QueueIsFull(queue)) {
-    QueuePushAny(queue, (uint8_t *)lidar_data, base_time);
+    QueuePushAny(queue, (uint8_t *)lidar_data, base_time, receipt);
     if (!QueueIsEmpty(queue)) {
       if (pcd_semaphore_.GetCount() <= 0) {
         pcd_semaphore_.Signal();

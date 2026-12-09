@@ -10,6 +10,8 @@ from .schema import ProfileError
 CAPABILITIES={'execution.feedback/2','execution.arm_ack/2','execution.command_fence/2','execution.mode/1'}
 ROLES={'system','linear_motion','yaw_motion'}
 EXECUTION_DECL_KEYS=('protocol','nodes','inputs','outputs','capabilities','feedback_roles')
+DRIVER_LIMIT_KEYS=('min_battery_v','max_v','max_reverse','max_angular')     # every /2 driver
+ACKERMANN_KEYS=('wheelbase','max_steering_angle','track_width','max_inner_steer')   # an Ackermann driver only
 
 def fail(text):raise ProfileError('execution /2: '+text)
 def exact(value,keys):
@@ -60,12 +62,22 @@ def _render(p,robot,drivers,modules):
     binding=p['bindings'];exact(binding,'backend gate driver imu lidar tracker')
     if binding['backend']!='navcmd' or binding['gate']!='cmd_gate' or binding['driver']!=robot['chassis']['node_id']:fail('spine/driver identities')
     for v in binding.values():ident(v)
+    # One node may be both the lidar and the IMU (a lidar with a built-in IMU, such as the Livox Mid-360): its one
+    # driver declares both outputs and is given as drivers['lidar'] (drivers['imu'] absent or the same description).
+    shared=binding['imu']==binding['lidar']
+    if shared and 'imu' in drivers and drivers['imu']!=drivers.get('lidar'):fail('one driver produces both the lidar and the IMU')
+    if shared and set(drivers)=={'chassis','lidar'}:drivers={**drivers,'imu':drivers['lidar']}
     if set(drivers)!= {'chassis','imu','lidar'}:fail('selected driver declarations required')
     chassis=declaration(drivers['chassis'].get('execution'),chassis=True)
     if drivers['chassis'].get('chassis_contract_version')!=1:fail('chassis contract major')
     if chassis['inputs'].get('feedback_imu')!='sensor.execution_imu/v1':fail('measured IMU input required')
     if declaration(drivers['imu'].get('execution'))['outputs'].get('imu_execution')!='sensor.execution_imu/v1':fail('IMU producer')
     if declaration(drivers['lidar'].get('execution'))['outputs'].get('pointcloud_execution')!='cloud.execution/v1':fail('atomic cloud producer')
+    # A lidar with a built-in IMU (livox_driver) always sends both streams, the IMU as its node's second source: it is
+    # bound as both, never beside a separate IMU (its IMU unconsumed) or as the IMU alone (its cloud misnamed).
+    both={'pointcloud_execution','imu_execution'}
+    if not shared and any(both<=set(drivers[slot]['execution']['outputs']) for slot in ('imu','lidar')):
+        fail('a lidar with a built-in IMU is bound as both the lidar and the IMU')
     supported=set(binding[k] for k in ('driver','imu','lidar'))
     for module in modules:
         declaration(module.get('execution'))
@@ -79,6 +91,8 @@ def _render(p,robot,drivers,modules):
     for node,entry in templates.items():
         exact(entry,'source_ids config');cfg=entry['config']
         if not entry['source_ids'] or entry['source_ids'][0]!=cfg['source_id']:fail('source aliases')
+        # The shared node stamps its cloud with the first source ID and its IMU with the second (livox_driver).
+        if shared and node==binding['lidar'] and len(entry['source_ids'])!=2:fail('a lidar with a built-in IMU lists its lidar source, then its IMU source')
         for source in entry['source_ids']:
             ident(source)
             if source in aliases:fail('duplicate source alias')
@@ -96,9 +110,18 @@ def _render(p,robot,drivers,modules):
         configs[node]=cfg
     for cfg in configs.values():
         if 'policy' in cfg and not set(cfg['policy']['bindings'])<=aliases:fail('undeclared source dependency')
+    # The estimators and the chassis driver read their sensor inputs in a configured frame: it must be the one their
+    # producer stamps. A profile that names no input frame for a port (the P4A graph) is left to the node's startup.
+    imu=p['driver'].get('imu')    # the chassis driver's measured IMU input (feedback_imu, required above)
+    if not isinstance(imu,dict) or imu.get('frame')!=configs[binding['imu']]['frame']:fail('driver IMU frame is not its producer frame')
+    for cfg in (configs['super_lio'],configs['hdl']):
+        for port,producer in (('imu','imu'),('pointcloud_execution','lidar')):
+            if port in cfg.get('input_frames',{}) and cfg['input_frames'][port]!=configs[binding[producer]]['frame']:
+                fail('input frame of '+port+' is not its producer frame')
     gate=p['gate'];nav=p['navcmd'];driver=p['driver'];authority=driver['authority'];kin=robot['kinematics']
     required_kin={'type','max_linear','max_reverse','max_angular','min_turning_radius'}
     if not required_kin<=set(kin):fail('normalized robot kinematics required (use schema.load_robot)')
+    if kin['type'] not in ('ackermann','differential'):fail('kinematics type')
     if kin['type']=='ackermann':
         radius=number(kin['min_turning_radius'])
         if radius<=0:fail('normalized robot kinematics requires positive turning radius')
@@ -118,14 +141,20 @@ def _render(p,robot,drivers,modules):
         if type(authority[key]) is not int or not 0<authority[key]<2**64:fail('driver bounds')
     # Permit left at the driver's pre-send check; covers its check-to-write gap.
     if type(authority.get('send_guard_ns')) is not int or not 0<authority['send_guard_ns']<authority['command_max_age_ns']:fail('driver send guard')
-    for key in ('min_battery_v','max_v','max_reverse','max_angular','wheelbase','max_steering_angle','track_width','max_inner_steer'):
-        if number(authority[key])<=0:fail('positive driver geometry/limit')
+    # Every driver states its limits; only an Ackermann driver states steering geometry (Tracer Mini plan T1): a
+    # differential driver with any of it is refused rather than ignored.
+    geometry=ACKERMANN_KEYS if kin['type']=='ackermann' else ()
+    if kin['type']=='differential' and any(key in authority for key in ACKERMANN_KEYS):fail('Ackermann geometry on a differential robot')
+    for key in DRIVER_LIMIT_KEYS+geometry:
+        if key not in authority:fail(('Ackermann geometry required: ' if key in geometry else 'driver limit required: ')+key)
+        # A differential base may never reverse (max_reverse 0, as nav_command and the gate read it).
+        if number(authority[key])<=0 and not (key=='max_reverse' and kin['type']=='differential'):fail('positive driver geometry/limit')
     exact(gate['window'],'simulated feedback_source window_ns history_capacity stop_linear stop_angular sources')
     duration(gate['window']['window_ns']);number(gate['window']['stop_linear']);number(gate['window']['stop_angular'])
     if type(gate['window']['history_capacity']) is not int or not 2<=gate['window']['history_capacity']<=65536:fail('bounded observation history')
     if gate['window']['feedback_source']!=configs[binding['driver']]['source_id']:fail('feedback source')
     if gate['localization_source']!=configs['loc_trust']['source_id'] or gate['localization_frame']!='map':fail('localization identity/frame')
-    if set(gate['window']['sources'])!=ROLES or set(authority['sources'])!=ROLES:fail('all measured roles required')
+    if set(gate['window']['sources'])!=ROLES or set(authority['sources'])!=ROLES or set(driver['feedback']['sources'])!=ROLES:fail('all measured roles required')
     if gate['binding']!=dict(robot_id=p['robot_id'],resource=p['resource']):fail('runtime gate instances must not be configured')
     if gate['simulated'] is not True or gate['window']['simulated'] is not True or authority['simulated'] is not True:fail('execution mode mismatch')
     for key in ('max_linear','max_reverse','max_angular'):
@@ -147,8 +176,16 @@ def _render(p,robot,drivers,modules):
         if source['source_instance'] is not None or source['source_id'] not in aliases:fail('window role binding')
         if authority['sources'][role]!=dict(source_id=source['source_id'],source_instance=None):fail('driver source role mismatch')
         expected_node=binding['imu'] if role=='yaw_motion' else binding['driver']
-        if source['source_id'] not in templates[expected_node]['source_ids']:fail('wrong measured feedback producer')
+        producers=templates[expected_node]['source_ids'][1:] if shared and role=='yaw_motion' else templates[expected_node]['source_ids']
+        if source['source_id'] not in producers:fail('wrong measured feedback producer')
         duration(source['max_age_ns']);duration(source['max_gap_ns']);number(source['error_bound'])
+        # The gate's stop window judges the driver's feedback roles by the driver's own limits (O8: 5 Hz system feedback
+        # needs both over 200 ms): one stated twice must not drift apart (EPYC #117 follow-up (a)).
+        feedback=driver['feedback']['sources'][role]
+        for key in ('max_age_ns','max_gap_ns','error_bound'):
+            value=number(feedback[key]) if key=='error_bound' else feedback[key]
+            if key!='error_bound' and (type(value) is not int or not 0<value<2**64):fail('driver feedback bounds')
+            if (number(source[key]) if key=='error_bound' else int(source[key]))!=value:fail('gate window '+role+' '+key+' is not the driver feedback '+key)
     if gate['source_policy']!=configs[binding['gate']]['policy']:fail('gate source policy mismatch')
     budgets=p['rearm_budgets_ns'];exact(budgets,'driver gate relay provider')
     ds=[budgets[k] for k in ('driver','gate','relay','provider')]

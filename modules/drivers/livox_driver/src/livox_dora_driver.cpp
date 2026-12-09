@@ -35,9 +35,8 @@
 #include "lddc_dora.h"
 #include "lds_lidar.h"
 
-extern "C"{
-#include "node_api.h"
-}
+#include <dora_nav/source_dora.hpp>   // includes node_api.h (no include guard: once per translation unit)
+#include "execution_source.hpp"
 
 using namespace livox_ros;
 
@@ -58,6 +57,14 @@ int main(int argc, char **argv) {
     return -1;
   }
   std::cout << "Dora context initialized successfully" << std::endl;
+
+  // /2 source mode (NAV_SOURCE_CONFIG, set by the /2 wiring). Declared before dora_node: its poll threads, joined when it
+  // is destroyed, use these. 64 outputs is several 10 ms ticks of 200 Hz IMU and 10 Hz clouds (two outputs each).
+  const char* source_config = std::getenv("NAV_SOURCE_CONFIG");
+  const bool execution_mode = source_config && *source_config;
+  livox_dora::ExecutionOutbox execution_outbox(64);
+  std::unique_ptr<dora_nav::source::SourceBootstrap> source_bootstrap;
+  std::unique_ptr<livox_dora::SourceStreams> source_streams;
 
   livox_ros::DoraNode dora_node(dora_context);
 
@@ -85,6 +92,35 @@ int main(int argc, char **argv) {
 
   std::cout << "Data Source is raw lidar." << std::endl;
 
+  // ── /2 source mode: bind before the SDK starts, so nothing is acquired before activation ────────────────
+  // The lidar and its built-in IMU are two sources of one bound node (the manifest's first and second source IDs),
+  // so the binding (NAV_SOURCE_BINDING) is required; a failure here needs a graph restart. The binding and config are
+  // checked before the handshake, so a node that could not serve them never reports itself activated.
+  if (execution_mode) {
+    try {
+      const char* binding_path = std::getenv("NAV_SOURCE_BINDING");
+      if (!binding_path || !*binding_path) {
+        throw std::invalid_argument("NAV_SOURCE_BINDING required: the lidar and its IMU are two sources of one bound node");
+      }
+      livox_dora::check_source_files(dora_nav::source::source_file(binding_path),
+                                     dora_nav::source::source_file(source_config), frame_id);
+      source_bootstrap = dora_nav::source::bootstrap_dora_from_env(dora_context);
+      if (!source_bootstrap) {
+        throw std::invalid_argument("NAV_SOURCE_BINDING required: the lidar and its IMU are two sources of one bound node");
+      }
+      std::vector<std::string> source_ids;
+      for (const auto& id : source_bootstrap->source_ids()) source_ids.push_back(id.get<std::string>());
+      source_streams = std::make_unique<livox_dora::SourceStreams>(source_bootstrap->take_leaf_config(), source_ids);
+      source_streams->activate(livox_dora::receipt_now_ns());
+    } catch (const std::exception& error) {
+      std::cerr << "Livox /2 source startup failed (graph restart required): " << error.what() << std::endl;
+      free_dora_context(dora_context);
+      return -1;
+    }
+    dora_node.lddc_ptr_->SetExecutionOutputs(source_streams.get(), &execution_outbox);
+    std::cout << "/2 source mode: bound and active; outputs are sent on Dora events (tick)" << std::endl;
+  }
+
   // LIVOX_CONFIG (Plan 7 M5) selects the lidar / host IP config; default: the path relative to apps/ as before
   const char* env_cfg = std::getenv("LIVOX_CONFIG");
   std::string user_config_path = env_cfg && *env_cfg ? std::string(env_cfg)
@@ -110,21 +146,29 @@ int main(int argc, char **argv) {
   //                   IMU samples ready (200 Hz for MID360).
   //
   //   No Dora timer is involved — both threads are fully hardware-triggered.
+  //   /2 source mode: they only queue outputs, which this (main) thread sends on its Dora events.
   //
   dora_node.lddc_ptr_->StartPollThreads();
 
-  // ── Dora event loop — only needs to handle Stop ───────────────────────────
+  // ── Dora event loop ───────────────────────────────────────────────────────
   //
-  // Because data publishing is handled entirely by the two background threads,
-  // the main loop has nothing to do except keep the process alive and react to
-  // the Dora stop signal for a clean shutdown.
+  // Legacy: the two background threads publish, so the main loop only keeps the process alive and reacts to the Dora
+  // stop signal. /2: the main thread alone uses the Dora context; on each event (the /2 wiring's tick) it sends what
+  // the threads queued.
   //
   std::cout << "Entering Dora event loop (waiting for Stop event)..." << std::endl;
 
   while (true) {
-    void *event = dora_next_event(dora_context);
+    void *event = execution_mode ? dora_nav::source::next_source_event(dora_context, source_bootstrap.get())
+                                 : dora_next_event(dora_context);
     if (event == nullptr) {
-      std::cerr << "ERROR: unexpected end of event" << std::endl;
+      if (execution_mode && source_bootstrap->reason() == "source_input_closed_or_stopped") {  // Dora's stop, or a closed input
+        std::cout << "/2 source event stream ended (stop or closed input) — shutting down." << std::endl;
+      } else if (execution_mode) {
+        std::cerr << "ERROR: /2 source binding ended: " << source_bootstrap->reason() << std::endl;
+      } else {
+        std::cerr << "ERROR: unexpected end of event" << std::endl;
+      }
       break;
     }
 
@@ -135,12 +179,21 @@ int main(int argc, char **argv) {
       std::cout << "Received Dora stop event — shutting down." << std::endl;
       break;
     }
-    // Any other event type (none expected since we have no inputs) is ignored.
+    // Legacy: any other event type (none expected since we have no inputs) is ignored. /2: this thread owns the
+    // context, so it sends what the poll threads queued (the /2 wiring gives this node a tick input).
+    if (execution_mode) {
+      execution_outbox.flush([&](const livox_dora::Output& output) {
+        if (dora_send_output(dora_context, output.port.data(), output.port.size(), output.data.data(), output.data.size()) != 0) {
+          std::cerr << "Failed to send /2 output " << output.port << std::endl;
+        }
+      });
+    }
   }
+  execution_outbox.stop();  // late pushes from the poll threads (joined when dora_node goes) are refused
 
   // ── Cleanup ───────────────────────────────────────────────────────────────
   // ~LddcDora() will signal the poll threads to exit and join them.
-  // ~DoraNode() will free the Dora context.
+  // The Dora context is not freed on this path (~DoraNode only logs), as before: the process is exiting.
   std::cout << "Livox Dora Driver finished successfully." << std::endl;
   return 0;
 }

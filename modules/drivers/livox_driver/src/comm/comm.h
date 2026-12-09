@@ -37,6 +37,8 @@
 #include <map>
 
 #include "lidar_imu_data_queue.h"
+#include <atomic>
+#include "receipt_span.hpp"
 
 namespace livox_ros {
 
@@ -178,6 +180,7 @@ typedef struct {
   uint64_t base_time[kMaxSourceLidar] {};
   uint8_t lidar_num {};
   PointPacket lidar_point[kMaxSourceLidar] {};
+  livox_dora::ReceiptSpan receipt[kMaxSourceLidar] {};  /**< host CLOCK_MONOTONIC receipt of each lidar's packets (/2) */
 } PointFrame;
 
 #pragma pack()
@@ -188,6 +191,7 @@ typedef struct {
   uint64_t base_time;
   uint32_t points_num;
   std::vector<PointXyzlt> points;
+  livox_dora::ReceiptSpan receipt;  /**< host CLOCK_MONOTONIC receipt of its packets (/2 source mode) */
 } StoragePacket;
 
 typedef struct {
@@ -200,12 +204,15 @@ typedef struct {
   uint64_t time_stamp;
   uint64_t point_interval;
   std::vector<uint8_t> raw_data;
+  uint64_t receipt_mono_ns;  /**< host CLOCK_MONOTONIC when the SDK handed the packet over (/2 source mode) */
 } RawPacket;
 
 typedef struct {
   StoragePacket *storage_packet;
-  volatile uint32_t rd_idx;
-  volatile uint32_t wr_idx;
+  // One producer (the SDK's point thread) and one consumer (a poll thread): atomic, so a slot is written before its
+  // index is published and read before it is freed. volatile ordered nothing, and a frame's receipt rides in the slot.
+  std::atomic<uint32_t> rd_idx;
+  std::atomic<uint32_t> wr_idx;
   uint32_t mask;
   uint32_t size; /**< must be power of 2. */
 } LidarDataQueue;

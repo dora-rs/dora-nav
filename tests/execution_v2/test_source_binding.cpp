@@ -38,3 +38,14 @@ TEST(Binding, WholeRosterDoesNotAuthorizeUnconfiguredPeers){
  auto a=i;a.erase("roster");a["kind"]="activate";b.on_control(a,3);ASSERT_TRUE(b.ready());
  auto context=b.take_context();EXPECT_EQ(context.policy.bindings.at("lidar"),"lidar-instance");EXPECT_EQ(context.policy.bindings.count("unrelated"),0u);
 }
+TEST(Binding, NodeSourceIdsInManifestOrder){
+ // A node with two sources (a lidar and its built-in IMU) reads which is which from its own manifest entry.
+ SourceBootstrap b(manifest(),"lio","instance","boot",config());
+ EXPECT_EQ(b.source_ids(),Json::array({"lio","lio.prediction"}));
+}
+TEST(Binding, ReasonNamesWhyTheBindingEnded){
+ SourceBootstrap b(manifest(),"lio","instance","boot",config());
+ EXPECT_EQ(b.reason(),"");
+ b.abort("source_input_closed_or_stopped");
+ EXPECT_TRUE(b.failed());EXPECT_EQ(b.reason(),"source_input_closed_or_stopped");
+}

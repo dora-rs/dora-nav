@@ -36,3 +36,122 @@ runtime harness itself needs pidfd, so it runs only on Orin.
 
 `tools/conformance/tests/test_make_sim_map.py` runs `dora`. It skips when `dora list` reaches no coordinator, and
 never starts one.
+
+## Package robots
+
+`graph.py` prepares one offline /2 graph per package robot, a `GraphRobot`. Nothing in it runs Dora.
+
+| | `HUNTER_SE` (P4A; the default) | `TRACER_MINI` |
+|---|---|---|
+| call | `prepare_graph(dir, paths, scenario)` | `prepare_graph(dir, paths, scenario, robot=TRACER_MINI)` |
+| package checkout | `paths['hunter_root']` (`DORA_HUNTER_ROOT`) | `paths['tracer_root']`, from `env_paths.tracer_root()`: `DORA_TRACER_ROOT`, else the in-tree stand-in `tests/execution_v2/packages/tracer_mini_standin` |
+| robot profile | `robots/agilex_hunter_se/robot.yaml` | `robots/agilex_tracer_mini/robot.yaml` |
+| fixture | `fixtures/p4a-v1.json` | `fixtures/tracer-mini-v1.json` |
+| sensor doubles | `rslidar`, `imu` | `livox`: the lidar (source `livox`) and its IMU (source `livox_imu`, the yaw_motion role), both in `livox_frame` |
+| planner | hybrid A* with its runtime test hooks | the production grid A* (`build-execution-v2/astar/astar_planner_dora_node`), which has no replan input |
+| routes | straight, curve, reverse, cusp, final_heading | straight, curve, final_heading; `max_reverse` is 0, so reverse and cusp are refused |
+| chassis config | `gen/hunter-wrapper.json`, `gen/hunter-faults.json` | `gen/chassis-wrapper.json`, `gen/chassis-faults.json` |
+
+The Hunter graph is byte-identical to the P4A graph. The source doubles still import the nav-source/1 participant from
+the Hunter package, so the Tracer graph also needs `paths['hunter_root']`. The stand-in package has the robot and driver
+descriptions but no chassis node: its graph prepares and validates, and qualifies its routes (`qualify_routes`, the grid
+A* in `route_probe`), but it cannot run.
+
+### The chassis node: `tests/runtime_v2/node.py` of the package
+
+The graph's `chassis` node runs `<DORA_NODE_PYTHON> -m tests.runtime_v2.node --config gen/<wrapper>-wrapper.json
+--faults gen/<wrapper>-faults.json` with `PYTHONPATH=<package root>` and `restart_policy: never`. The Hunter's
+`hunter-se-dora-node/tests/runtime_v2/node.py` with `plant.py` is the reference implementation. A package's node
+meets the following contract.
+
+**Entry.** `run_fixture(config_path, fault_path, *, node_factory=None, clock=None, record=None)` runs the package's
+unchanged production driver runtime with the `execution` config. `node_factory` is `dora.Node` by default. Offline
+tests pass their own `node_factory`, `clock` (`monotonic_ns()` and `boot_id`) and `record`. `__main__` parses
+`--config` and `--faults` and exits with the return value of `run_fixture`. The node refuses to start unless
+`execution.authority.simulated` and `plant.simulated` are both true.
+
+**Ports.** The inputs are those of the production graph:
+- `cmd_vel` from cmd_gate.
+- `arm` and `estop` from navcmd.
+- `source_control`.
+- `feedback_imu`, the IMU node's `imu_execution` (`livox/imu_execution` on the Tracer).
+- `tick`, `dora/timer/millis/10`, which is the plant's clock.
+
+The outputs are the production `state`, `odom` and `source_reply`, plus `plant_truth`.
+
+**Config** (`--config`):
+- `execution`: the driver's nav-exec/2 config exactly as the /2 render gives it. Its keys are `authority`, `feedback`,
+  `clock`, `imu`, `max_frames_per_tick`, `simulation_transport` and `source_binding`.
+- `plant`: described below.
+- `trace_path`: the JSONL event file. The node creates it exclusively.
+- `fault_trigger`: the path of the driver fault trigger.
+- `trace_limit_bytes`: 1 byte to 256 MiB. Past it, the node writes one `{"kind":"trace_incomplete","reason":"capacity"}`
+  line and records nothing more.
+
+**Plant** (`plant`):
+- `run_id`, `simulated` (true), `pose` `{x, y, yaw}` (the start) and `battery_v`.
+- `system_period_ns` and `linear_period_ns`: the periods of the system-state and motion-state feedback frames. On the
+  Tracer they are 200 ms (5 Hz) and 20 ms.
+- `truth_period_ns`: the `plant_truth` period.
+- `tick_timeout_ns`: a gap between two plant advances longer than this makes the plant invalid (`plant_tick_gap`). It
+  then moves no more, sends no feedback frames and refuses nonzero frames.
+- `substep_ns`: the integration step, at most 10 ms.
+- `realtime_offset_ns`: synthetic realtime is monotonic time plus this offset, fed through the production clock mapper.
+- `kinematics`: `differential` on a differential base, which the plant moves as a unicycle by the linear and angular
+  velocity of the last motion frame the driver wrote. A zero frame stops it. The Hunter's bicycle plant has
+  `wheelbase` and `track_width` instead and no `kinematics` key.
+- The control mode: the plant takes the driver's control-mode frame (AgileX 0x421) and reports that mode in its
+  system-state frames from its next sample on. The driver arms only on a system sample, stamped after that frame,
+  that shows CAN mode. A plant that ignores the frame can never arm. One that always reports CAN mode voids the check.
+- `heading_disturbance` `{goal, within_m, yaw_delta}`: final_heading route only. Once the plant is within `within_m` of
+  `goal`, it adds `yaw_delta` to its heading, once, and records `plant_disturbance`.
+
+The plant is fed only by frames the driver actually writes. It has no command or authority input.
+
+**`plant_truth`.** Every `truth_period_ns` the node sends a JSON object as a uint8 array:
+
+```
+{"schema":"test.plant_truth/v1","run_id","boot_id","seq":"<n>","source_timestamp":{"clock_domain":<boot_id>,
+ "value_ns":"<monotonic>","uncertainty_ns":"0"},"simulated":true,"valid","reason","pose":{"x","y","yaw"},"v","yaw_rate"}
+```
+
+`seq` increases by 1 per sample. The doubles take every pose and rate from it. The `livox` IMU emits one sample per
+truth sample, so `truth_period_ns` is the IMU rate: 10 ms in `tracer-mini-v1`. `test_stop_window` O8 covers the 200 Hz
+Mid-360 IMU and the 5 Hz system rate with 500 ns timestamp uncertainty and 5 ms period drift. A 190 ms `window_ns`
+gives stop evidence within 500 ms of the barrier. A window of one whole system period needs a third system sample, about
+600 ms after the barrier: that is the 200 ms in `tracer-mini-v1` and in the example profile. The Tracer's window is a
+budget decision that is still open.
+
+**Trace** (`trace_path`). `evidence.py`, `faults.py` and `cases.py` read `send`, `authority_transition`,
+`plant_disturbance`, `intentional_drop` and `trace_incomplete`. The other events are diagnostics:
+- `receive` `{at_ns, port, wire_hex}` for every input except `tick`.
+- `output` `{at_ns, port, wire_hex}` for every output.
+- `lifecycle` for every non-INPUT event.
+- `send` `{at_ns, can_id, data_hex, permit, generation, ticket}` for every frame written to the plant. `can_id` is
+  an integer. `permit` is the driver's permission, `{kind, message}`, where `kind` is `motion`, `zero` or `arm`. A
+  `motion` permit's `message` carries `valid_until_ns`, `hard_deadline_ns`, `task_id`, `backend_goal_id`,
+  `control_epoch` and `fence_seq`. The evidence decodes `can_id` 0x111 (8 bytes) as four big-endian int16 values:
+  linear mm/s, angular 0.001 rad/s, lateral, and steering 0.001 rad. A nonzero frame without a `motion` permit, a
+  frame of another length or a missing permit field fails the case (`trace_incomplete`).
+- `authority_transition` `{at_ns, previous, current, reason, mechanism}`. `mechanism` is `health_deadline` when the
+  authority expired at its health deadline.
+- `late_command`.
+- `sample` `{role, seq, at_ns, valid}`.
+- `plant_disturbance` and `plant_invalid`.
+- `intentional_drop`, `intentional_delay` and `deliver_delayed` for faults.
+
+**Faults.** The graph writes `--faults` as `{}`. The allowed keys are `drop_fence_operation`, `delay_fence_operation`,
+`delay_fence_ns` and `drop_ack_operation`. The runner's driver faults use `fault_trigger`. The node reads the file
+when the first revoke or retire `cmd_vel` arrives after the file appears. The file must be exactly
+`{"action":"drop_fence"}` or `{"action":"drop_ack"}`. The first retire from then on, which may be that same message,
+arms the action for its `operation_id`. `drop_fence` drops that retire once. `drop_ack` drops, once, the `state` feedback whose
+`authorization.last_fence` acknowledges that operation.
+
+**Not yet robot-neutral.** The runtime runner (`run.py`, `matrix.py`, `cases.py`, `evidence.py`,
+`tools/sdk/test_runtime_v2.py`) knows only the p4a and p4b profiles. A Tracer E2E batch still needs:
+- a matrix profile with the Tracer's routes, its fixture and `prepare_graph(..., robot=TRACER_MINI)`;
+- `source_hashes` roots for the Tracer package;
+- the truth stream taken from `livox` instead of `imu` (`evidence.normalized_event`);
+- per-route checks for a differential base. `curve` now requires steering, and `final_heading` requires a controller
+  replan; a differential base turns in place instead.
+- leaving out `reset_with_cached_planner`, whose path hold is a hybrid A* test hook.

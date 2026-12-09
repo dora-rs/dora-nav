@@ -57,6 +57,7 @@ typedef struct {
   float acc_x;         /**< Accelerometer X axis, Unit:g */
   float acc_y;         /**< Accelerometer Y axis, Unit:g */
   float acc_z;         /**< Accelerometer Z axis, Unit:g */
+  uint64_t receipt_mono_ns;  /**< host CLOCK_MONOTONIC when the SDK handed the packet over (/2 source mode) */
 } ImuData;
 
 class LidarImuDataQueue {

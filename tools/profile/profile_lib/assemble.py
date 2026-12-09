@@ -745,7 +745,14 @@ def apply_pools(robot, entries, flow):
 # --- the dataflow ---
 
 def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None, pipeline=None, map_origin=None):
-    """The dataflow of one flow of a profile (render_dataflow's text, without the render id), assembled from the module
+    """The dataflow text of assemble_graph (below)."""
+    return assemble_graph(robot, site, repo, flow, map_dir, log_dir, pipeline, map_origin)[0]
+
+
+def assemble_graph(robot, site, repo, flow="nav", map_dir=None, log_dir=None, pipeline=None, map_origin=None):
+    """The dataflow of one flow of a profile, as (text, roles, ports, chassis_id): render_dataflow's text without the
+    render id, each node's role ({node id: role}), the port table it is wired by (Plan.ports) and the chassis node's id
+    (None in a flow without one): what render_execution wires the /2 overlay with. Assembled from the module
     descriptions; the profile's pipeline: (or the argument) chooses modules (roles not given: default_pipeline) and
     binds slots. Every profile of the render matrix gives the baseline's text, comments aside, and a refused case the
     message the template renderer gave (tests/pre_switch.py). Flow placeholders of the descriptions: @FLOW_MODE@ (the
@@ -908,8 +915,9 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
     owners.update({e.node["id"]: (e.file, e.id_field) for e in entries if e.driver is not None})
     _check_graph(text, owners, {e.node["id"]: e.driver for e in entries if e.driver is not None}, ASSEMBLED)
     nodes = [dict(e.node, _file=e.driver or e.file) for e in entries]
-    check_safety(nodes, {e.node["id"]: e.role for e in entries}, chassis_id if p.has_chassis else None, ports)
-    return text
+    roles = {e.node["id"]: e.role for e in entries}
+    check_safety(nodes, roles, chassis_id if p.has_chassis else None, ports)
+    return text, roles, ports, chassis_id if p.has_chassis else None
 
 
 def assemble_ports(robot, repo, pipeline=None):

@@ -237,6 +237,7 @@ in the tests. The pinned SDK vector copy must match Nav byte-for-byte.
 | --- | --- |
 | WIT `imu` / `imu/v1`; `imu_execution` / `sensor.execution_imu/v1` | Same acquisition and identity; unknown sample delay, wall-clock step, nonfinite sensor values invalidate both. |
 | RoboSense `pointcloud_execution` / `cloud.execution/v1` | Owned scan range and capture identity; unknown domain/mapping/range invalidates. PCAP remains simulated. |
+| Livox Mid-360 `pointcloud_execution` / `cloud.execution/v1`; `imu` / `imu/v1`; `imu_execution` / `sensor.execution_imu/v1` | Two sources of one bound node (see below). Host CLOCK_MONOTONIC packet-receipt span, widened by the sample delay bound and mapping uncertainty; only a verified `mono` identity mapping is admitted. Unknown delay/mapping or nonfinite values invalidate; data received before activation is dropped. A step in the legacy algorithm clock invalidates that stream until a graph restart (see below). |
 | LIO `odom`, `odom_imu` / `odom.lio/v1`; `cloud_body_execution` / `cloud.execution/v1` | Actual selected scan, consumed IMU and prior integration boundary; prediction retains the last update and subsequent consumed IMU. Missing/private-unproven boundary or gaps invalidate. Prediction has a separate source ID. |
 | HDL `pose` / `pose.map_base/v1` | That work item's raw scan and consumed IMU, canonical reset and generation; non-CORRECTED, old reset, missing IMU, unproven offset or unavailable tick invalidates/drops. |
 | Fuser `map_base` / `pose.map_base/v1`; `map_odom` / `pose.map_odom/v1` | Current `odom.*`, stored `correction.*` and matched `alignment.*` endpoints. Transform uses the latter two and a `.transform` source ID. Correction age is never refreshed by new odometry. |
@@ -282,3 +283,41 @@ Gap summaries with multiple observations must cover the conservative span
 `last.upper - first.lower`: use an overflow-safe ceiling divided by the number
 of adjacent steps, also bounded below by either endpoint's uncertainty width.
 The shared C++/Python vectors include both impossible and boundary-valid cases.
+
+### A lidar with a built-in IMU
+
+One node may produce both the cloud and the IMU (the Livox Mid-360): an execution profile then binds it as both
+`bindings.lidar` and `bindings.imu`. Its driver declares `pointcloud_execution` and `imu_execution` and is given once
+(`drivers.imu` absent or the same description). Its single source template lists exactly two source IDs, the lidar's
+(primary, the config's `source_id`) and then the IMU's. The driver stamps each stream with its own ID, sequence and
+coverage, under the node's one process instance. `yaw_motion` names the IMU's ID, never the lidar's. Two separate nodes
+(RoboSense plus WIT) are unchanged. `SourceBootstrap::source_ids()` gives a node its manifest entry, in order.
+
+A lidar driver that declares both `pointcloud_execution` and `imu_execution` always sends both streams, so it is bound
+as both the lidar and the IMU: never beside a separate IMU (its IMU unconsumed) or as the IMU alone (its cloud would
+carry the IMU node's first ID). Both streams use the node's one source config: its `sample_delay_bound_ns` must cover
+the lidar's packets and the IMU's samples, and its `frame` must be the driver's own (`livox_frame`). The driver checks
+the IDs, the frame and that the config parses before the binding handshake, so it never reports itself activated with
+a binding it cannot serve. At render, the chassis driver's `imu.frame` and the `input_frames` of `super_lio` and `hdl`
+for `imu` and `pointcloud_execution` must equal the frames of the bound IMU and lidar nodes (a port without an input
+frame is left to the node's startup check).
+
+The legacy timestamps the estimators compute with (`imu` `header.timestamp`, the cloud's point times) are host
+realtime without PTP, or the lidar's PTP/GPS clock: never a basis time, but LIO and HDL integrate across them. The
+driver therefore tracks, per stream, how far that clock stands from receipt. With PTP the algorithm time is the sample
+time, received up to `sample_delay_bound_ns` (D) later, so the allowed spread is D plus `clock_step_bound_ns` (S),
+within one observation and against the stream's last steady one (slow drift is followed). An observation beyond it is
+invalid with reason `algorithm_clock_step`; so is the first observation back on the reference after one (it may be a
+stepped sample whose lateness cancels the step). One alone (a late delivery, a preemption between the callback's two
+clock reads) invalidates only itself and the next. A second in a row at the same offset (within D + S of the first) is
+a step (an NTP step, a switch into or out of PTP), and every later observation of that stream is invalid until a
+graph restart. A burst after a receive stall is late by about a sample period less per sample, so its samples do not
+agree and the stream recovers, but only while D + S stays below the sample period (5 ms for the 200 Hz IMU) and the
+backlog drains faster than that margin per sample. D bounds the normal delivery delay: samples later than it are
+invalid, and a stall that the margin cannot tell from a step latches. The window is symmetric because the driver
+does not know which clock a packet carries; after a sound reference, and while delivery stays within D, a step above
+2D + S is always caught, and a smaller one may pass (about twice the delay uncertainty the basis already carries). A
+stream's first observation is its reference and is published valid; if it was itself off, the stream latches at
+start. The reference follows slow change, so it does not grow with time across a long silence (a PTP lidar drifting
+from the host across a reconnect latches), and a delivery delay that grows by less than D + S per observation is not
+seen as late.

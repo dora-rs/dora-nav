@@ -19,3 +19,16 @@ node:                             # the dataflow node block; its id is @LIDAR@ i
     POINT_CLOUD_FORMAT: MID360
     LIVOX_CONFIG: "@GEN@/lidar.json"
   outputs: [pointcloud, imu]
+
+# Optional /2 overlay declaration; legacy node block remains unchanged. One node is two sources: the lidar (the
+# manifest's first source ID, pointcloud_execution) and its built-in IMU (the second, imu_execution and the imu output
+# with basis; accel in g as on the legacy imu output, gyro in rad/s). A profile binds it as both bindings.lidar and
+# bindings.imu; see modules/drivers/livox_driver/README.md.
+execution:
+  protocol: nav-source/1
+  inputs:
+    source_control: source.binding/v1
+  outputs:
+    source_reply: source.binding/v1
+    pointcloud_execution: cloud.execution/v1
+    imu_execution: sensor.execution_imu/v1

@@ -81,3 +81,12 @@ TEST(Gate, NewerFenceAnswersWaitersOfThePendingFenceItReplaces){
   auto ack=feedback(4,33);ack["authorization"]["applied_fence_seq"]=g.state()["fence_seq"];ack["authorization"]["last_fence"]={{"request",request("b")},{"fence_seq",g.state()["fence_seq"]},{"applied_fence_seq",g.state()["fence_seq"]}};
   auto done=g.on_feedback(ack,33);ASSERT_EQ(done.relay_replies.size(),1u);EXPECT_EQ(done.relay_replies[0]["id"],"b-rpc");EXPECT_EQ(done.relay_replies[0]["phase"],"final");}
 }
+TEST(Gate, ZeroReverseLimitStopsAReverseCommand){
+ // A differential base that never reverses (profile max_reverse 0): a reverse command, turning or not, becomes a stop.
+ auto cfg=gate_config();cfg["max_reverse"]=0.;ExecutionGateV2 g(cfg,"gate");arm_gate(g);
+ auto lease=context();lease["sequence"]="1";lease["valid_until_ns"]="60";g.on_control(control("renew",lease),42);
+ auto motion=g.filter({-.1,0.,.1},context(),43);ASSERT_FALSE(motion.driver_commands.empty());
+ const auto m=motion.driver_commands.back();EXPECT_EQ(m["kind"],"motion");
+ EXPECT_EQ(m["vx"].get<double>(),0.);EXPECT_EQ(m["wz"].get<double>(),0.);
+ auto forward=g.filter({.1,0.,.1},context(),44);EXPECT_GT(forward.driver_commands.back()["vx"].get<double>(),0.);
+}
