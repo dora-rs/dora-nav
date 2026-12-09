@@ -29,6 +29,19 @@ GRAPH_KEYS = {'DORA_SDK_ROOT': 'sdk_root', 'DORA_HUNTER_ROOT': 'hunter_root', 'D
               'DORA_SDK_PYTHON': 'sdk_python', 'DORA_HUNTER_PYTHON': 'hunter_python'}
 
 
+TRACER_STANDIN = NAV_ROOT / 'tests/execution_v2/packages/tracer_mini_standin'
+
+
+def tracer_root():
+    """DORA_TRACER_ROOT, the tracer-mini-dora-node checkout the Tracer graph (graph.TRACER_MINI) takes its robot profile,
+    driver description and chassis node (tests/runtime_v2/node.py) from; else the in-tree stand-in package, which has
+    the descriptions but no chassis node, so its graph prepares and validates but cannot run. Not a runner name."""
+    value = os.environ.get('DORA_TRACER_ROOT') or str(TRACER_STANDIN)
+    if not os.path.isabs(value):
+        raise ValueError('DORA_TRACER_ROOT=%s: an absolute path is required' % value)
+    return Path(value)
+
+
 def path(name):
     """The path in environment variable name, else its Orin default; KeyError for a name this module does not own,
     ValueError for a value that is not an absolute path (the graphs write these paths into their nodes)."""

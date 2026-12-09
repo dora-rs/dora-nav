@@ -10,6 +10,13 @@ def fixture(hunter_root):
         'chassis':Path(hunter_root)/'robots/_drivers/agilex_hunter_v2.yaml',
         'imu':ROOT/'robots/_drivers/wit_hwt9073.yaml','lidar':ROOT/'robots/_drivers/rslidar_helios16p.yaml'}.items()}
     modules=[yaml.safe_load((ROOT/'modules/_catalog'/path).read_text()) for path in ['spine/navcmd.yaml','spine/cmd_gate.yaml','lio3d_hdl.yaml','pure_pursuit.yaml','hybrid_astar.yaml']]
+    profile,robot=synthetic_profile()
+    return profile,robot,drivers,modules
+
+
+def synthetic_profile():
+    """(profile, robot) of fixture() without reading any file: the complete synthetic /2 schema the offline graphs
+    (tests/runtime_v2/graph.py) start from, then overwrite with a robot's values."""
     # Synthetic geometry; the inner cap must fit the centre angle (inner(.4, L 1, T .5) = .4417 < .45).
     robot=dict(robot_id='r',chassis=dict(node_id='chassis',driver='agilex_hunter_v2'),kinematics=dict(type='ackermann',max_linear=.4,max_reverse=.2,max_angular=.16,wheelbase=1.,max_steering_angle=.4,min_turning_radius=1./math.tan(.4)))
     names=['navcmd','cmd_gate','chassis','imu','rslidar','super_lio','hdl','pose_fuser','loc_trust','loc_refine','pure_pursuit']
@@ -33,7 +40,7 @@ def fixture(hunter_root):
     navcmd=dict(port=0,token='offline-only',relay_timeout_ns=150000000,startup_timeout_ns=500000000,tick_timeout_ns=100000000,max_pending=16,max_operations=128,health_max_ttl_ns=300000000,max_goals=128,gate_state_timeout_ns=100000000)
     gateway=dict(robot_id='r',resource='base',simulation=True,definition_version='offline-v2',endpoint=dict(host='127.0.0.1',port=12001,timeout_s=.2,token_env='SDK_NAV_TEST_TOKEN'),versions=dict(schema='robot-exec/1',nav_api='nav-exec/2',nav='offline',core='offline',package='offline'),frames=['map'],limits=dict(linear_speed_m_s=.4,angular_speed_rad_s=.16),sources=dict(pose='pose_fuser',localization='loc_trust',chassis='chassis',clock='local_boot_monotonic'),max_state_age_ns=100000000,source_validation=dict(protocol='nav-source/1',policy=dict(pose=templates['pose_fuser']['config']['policy'],localization=templates['loc_trust']['config']['policy'])))
     profile=dict(protocol='nav-exec/2',robot_id='r',resource='base',simulation=True,goal_resume=dict(max_resumes=0),gate=gate,navcmd=navcmd,driver=driver,gateway=gateway,source_templates=templates,startup_timeout_ns='500000000',tick_ns=10000000,rearm_budgets_ns=dict(driver=50000000,gate=70000000,relay=90000000,provider=110000000),bindings=dict(backend='navcmd',gate='cmd_gate',driver='chassis',imu='imu',lidar='rslidar',tracker='pure_pursuit'))
-    return profile,robot,drivers,modules
+    return profile,robot
 
 
 def shared_lidar_imu_fixture(hunter_root,driver=None):
