@@ -3,6 +3,7 @@ own values, and the P4A/P4B graphs kept as they were accepted. Never launches Do
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from . import graph, graph_p4b
@@ -45,7 +46,10 @@ def test_the_p4_graphs_leave_the_profile_s_dora_block_out(tmp_path):
 
 def test_the_p4_graphs_ignore_a_dora_block_in_the_hunter_profile(tmp_path, monkeypatch):
     # P4A and P4B as prepared, from a Hunter profile whose dora: block differs from P4B's: neither graph takes it
-    from .test_graph_p4b_offline import PATHS, SCENARIO, gen, nodes
+    from .test_graph_p4b_offline import FIX, PATHS, SCENARIO, gen, nodes
+    from .site_map import site_map_missing
+    if site_map_missing(FIX):
+        pytest.skip(site_map_missing(FIX))
     load = graph.load_robot
 
     def with_block(path):

@@ -2,19 +2,57 @@
 #include <gtest/gtest.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
+
+#include <unistd.h>
 
 #include "lio/params.h"
 #include "param_loader.h"
 
 namespace {
+// A parameter file of its own (ctest -j runs the tests as parallel processes): mkstemps picks a name no other process
+// holds. The files go when the process that made them exits (not a forked child).
 std::string tmp_yaml(const std::string& body) {
-  std::string p = ::testing::TempDir() + "super_lio_dora_params.yaml";
-  std::ofstream(p) << "/**:\n  ros__parameters:\n" << body;
+  struct Files {
+    pid_t owner = getpid();
+    std::vector<std::string> paths;
+    ~Files() {
+      if (getpid() == owner)
+        for (const auto& p : paths) std::remove(p.c_str());
+    }
+  };
+  static Files files;
+  std::string p = ::testing::TempDir();
+  if (p.empty() || p.back() != '/') p += '/';  // TEST_TMPDIR comes as set
+  p += "super_lio_dora_params_XXXXXX.yaml";
+  const int fd = mkstemps(&p[0], 5);  // 5: ".yaml"
+  if (fd < 0) {
+    ADD_FAILURE() << "cannot create " << p;
+    return p;
+  }
+  close(fd);
+  files.paths.push_back(p);
+  std::ofstream out(p);
+  out << "/**:\n  ros__parameters:\n" << body;
+  if (!out.flush()) ADD_FAILURE() << "cannot write " << p;
   return p;
 }
 }  // namespace
+
+// ctest runs each test in its own process and, with -j, at the same time: tests that wrote one shared temp file read
+// each other's parameters (Xavier P5, ctest -j6). Two files written here stand for two such tests.
+TEST(ParamLoader, TempYamlFilesAreNotShared) {
+  const std::string first = tmp_yaml("    lio.sensor.blind: 1.0\n");
+  const std::string second = tmp_yaml("    lio.sensor.blind: 2.0\n");
+  EXPECT_NE(first, second);
+  std::ifstream in(first);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  EXPECT_NE(text.find("blind: 1.0"), std::string::npos) << text;
+}
 
 TEST(ParamLoader, TracerYaml) {
   LI2Sup::DoraParams extra;

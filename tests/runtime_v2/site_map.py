@@ -1,8 +1,9 @@
 """The P4B site (design §19.5): a hash-pinned copy of the Hunter test-area map, its fitted floor plane and the
 cleaned point cloud that rendering, HDL and loc_refine share (the planner keeps map.pgm).
 
-The map is never committed: prepare_site copies it from the Orin copy named in the fixture, checks every hash
-before and after the copy, and refuses on any mismatch. The cleaned cloud drops the points at least clear_z_min
+The map is never committed: prepare_site copies it from the Orin copy named in the fixture (or from
+DORA_P4B_SITE_MAP, the same files on another host), checks every hash before and after the copy, and refuses on any
+mismatch. The cleaned cloud drops the points at least clear_z_min
 above the fitted floor inside the site's two clear boxes (a person beside the start and one stray cell, both
 already cleared from map.pgm), the same rule as pcd_to_grid.py --clear-box with --z-min 0.10.
 """
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import numpy as np
@@ -19,8 +21,20 @@ PCD_FIELDS=('x','y','z','intensity')
 
 
 def load_fixture(name):
-    """A frozen runtime fixture by revision name ('p4a-v1' / 'p4b-v1')."""
-    return json.loads((FIXTURES/f'{name}.json').read_text())
+    """A frozen runtime fixture by revision name ('p4a-v1' / 'p4b-v1'). DORA_P4B_SITE_MAP replaces only where the P4B
+    map is read from: the fixture file and the hashes prepare_site checks stay as they are."""
+    fixture=json.loads((FIXTURES/f'{name}.json').read_text())
+    override=os.environ.get('DORA_P4B_SITE_MAP')
+    if 'source_dir' in fixture.get('map',{}) and override:
+        if not os.path.isabs(override):raise ValueError(f'DORA_P4B_SITE_MAP={override}: an absolute path is required')
+        fixture['map']['source_dir']=override
+    return fixture
+
+
+def site_map_missing(fixture):
+    """Why the fixture's site map cannot be read on this host (a test's skip reason), or None."""
+    src=Path(fixture['map']['source_dir'])
+    return None if src.is_dir() else f'P4B site map {src} is not there: set DORA_P4B_SITE_MAP to a copy of it'
 
 
 def floor_z(plane,x,y):

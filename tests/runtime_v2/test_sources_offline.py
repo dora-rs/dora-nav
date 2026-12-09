@@ -1,10 +1,10 @@
 """Source doubles feed real codecs/fuser/trust; no graph, sockets or devices."""
 import copy
 import json
-import os
 from pathlib import Path
 import subprocess
 import pytest
+from .env_paths import require
 from .source_double import SourceDouble
 from . import source_values as values
 
@@ -135,7 +135,7 @@ def test_cloud_codec_and_ray_scan_are_real_formats():
 
 def test_real_source_participant_requires_install_and_activation(monkeypatch):
     import sys
-    hunter=Path(os.environ.get('DORA_HUNTER_ROOT','/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1'))
+    hunter=require('DORA_HUNTER_ROOT')
     monkeypatch.syspath_prepend(str(hunter))
     from agilex_hunter_node.execution.source_binding import SourceParticipant,digest
     d,_,c,out=make('imu');cfg=dict(source_id='imu',frame='imu',config_revision='p4a-v1',simulated=True)
@@ -188,7 +188,7 @@ def test_loc_refine_proposal_is_only_a_sequenced_request():
 
 def test_source_entry_rejects_hardware_before_node_creation(monkeypatch):
     from .source_double import run_source
-    hunter=Path(os.environ.get('DORA_HUNTER_ROOT','/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1'));monkeypatch.syspath_prepend(str(hunter))
+    hunter=require('DORA_HUNTER_ROOT');monkeypatch.syspath_prepend(str(hunter))
     def forbidden():raise AssertionError('Node constructed')
     with pytest.raises(ValueError,match='simulation'):run_source('imu',dict(double=dict(simulated=False)),node_factory=forbidden)
 

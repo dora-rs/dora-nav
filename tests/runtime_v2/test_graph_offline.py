@@ -1,11 +1,11 @@
 import json
-from pathlib import Path
 import pytest
 import yaml
+from . import env_paths
 from .graph import prepare_graph,validate_graph,qualify_routes
 
-N=Path(__file__).resolve().parents[2];S=Path('/home/nvidia/.codex/worktrees/123c/open-robot-stack');H=Path('/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1')
-PATHS=dict(nav_root=N,sdk_root=S,hunter_root=H,node_python=S/'.venv/nav311/bin/python',sdk_python=S/'.venv/sdk311/bin/python',hunter_python=Path('/home/nvidia/nvme/dora-lab/tmp/hunter-p1-test-venv/bin/python'),dora_cli=N/'build-sdk-dora/debug/dora')
+env_paths.require('DORA_HUNTER_ROOT',module=True);env_paths.require('DORA_NODE_PYTHON',module=True)
+PATHS=env_paths.graph_paths();N=PATHS['nav_root']
 SCENARIO=dict(run_id='offline-test',case='straight',ports=dict(execution=22101,operator=22102,websocket=22103),token='private-fixture-only')
 
 @pytest.fixture
