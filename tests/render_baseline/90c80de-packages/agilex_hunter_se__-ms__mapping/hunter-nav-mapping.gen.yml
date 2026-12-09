@@ -5,9 +5,11 @@
 # The mapping flow has no chassis and no planner: the car is driven by the RC remote only.
 # Dora's zenoh overlay (gen/zenoh-overlay.json5, the robot profile's dora.zenoh_real_time_queue) reaches the nodes
 # only through the Dora daemon's environment.
-# By hand, stop any other daemon (dora stop, dora destroy), then, from this directory, before dora start:
+# By hand, stop any other daemon (dora stop, dora destroy), then, from this directory, start the daemon with
+# it; daemon_overlay.py exits 0 only when the running daemon has it, and only then does the dataflow start:
 #   DORA_ZENOH_CONFIG_OVERLAY=$PWD/gen/zenoh-overlay.json5 dora up
-#   python3 <Dora Nav>/apps/common/daemon_overlay.py $PWD/gen/zenoh-overlay.json5   (exit 0: the daemon has it)
+#   python3 @CORE@/apps/common/daemon_overlay.py $PWD/gen/zenoh-overlay.json5 && \
+#     dora start hunter-nav-mapping.gen.yml --name hunter-nav-mapping
 nodes:
   - id: rslidar
     path: @CORE@/build/modules/drivers/rslidar_sdk/rslidar_dora_node

@@ -8,6 +8,7 @@ its spawner drops the variable from a node's `env:` (binaries/daemon/src/spawn/s
 the render never writes it there, and refuses a description that does."""
 import json
 import os
+import subprocess
 
 import pytest
 import yaml
@@ -160,22 +161,51 @@ def test_no_node_env_carries_the_overlay(tmp_path):
 # The overlay reaches the nodes only through the Dora daemon's environment: autostart.sh hands it over, and the banner
 # of every flow that has one says how to start the daemon by hand (dora up, then dora start, as the banner's "Run")
 HAND_UP = "DORA_ZENOH_CONFIG_OVERLAY=$PWD/gen/zenoh-overlay.json5 dora up"
-HAND_CHECK = "apps/common/daemon_overlay.py $PWD/gen/zenoh-overlay.json5"
 
 
 def banner(text):
     return text[:text.index("\nnodes:\n")].splitlines()
 
 
+def overlay_note(text):
+    lines = banner(text)
+    return lines[[i for i, line in enumerate(lines) if "zenoh overlay" in line][0]:]
+
+
+def note_commands(note):
+    """The note's commands as they are pasted: its indented lines without the comment marker."""
+    return [line[4:] for line in note if line.startswith("#   ")]
+
+
 @pytest.mark.parametrize("flow", ["nav", "localization", "mapping"])
 def test_the_banner_says_how_the_daemon_gets_the_overlay(tmp_path, flow):
     site, kw = (None, {"map_dir": "/nav-test/map"}) if flow == "mapping" else (SITE, {})
-    lines = banner(render_dataflow(robot_with(tmp_path, P4B), site, REPO, flow=flow, **kw))
-    note = lines[[i for i, line in enumerate(lines) if "zenoh overlay" in line][0]:]
+    text = render_dataflow(robot_with(tmp_path, P4B), site, REPO, flow=flow, **kw)
+    note = overlay_note(text)
     assert all(line.startswith("# ") and len(line) <= 120 for line in note), note
-    note = "\n".join(note)
-    assert "#   " + HAND_UP + "\n" in note and HAND_CHECK in note and "dora stop, dora destroy" in note, note
-    assert ("autostart.sh" in note) == (flow == "nav"), note           # only the nav flow is autostart.sh's
+    cmds = note_commands(note)
+    start = [line for line in banner(text) if line.startswith("# Run from this directory")][0]
+    start = start.split(": ", 1)[1].split("  (or autostart.sh)")[0]
+    assert cmds == [HAND_UP,
+                    "python3 ../common/daemon_overlay.py $PWD/gen/zenoh-overlay.json5 && \\",
+                    "  " + start], cmds                                 # the check gates the start
+    # from this directory (apps/<apps_dir>/, made by the render: not in the tree)
+    assert os.path.isfile(os.path.normpath(os.path.join(REPO, "apps", load_robot(ROBOT_YAML)["apps_dir"],
+                                                        "../common/daemon_overlay.py")))
+    assert "dora stop, dora destroy" in "\n".join(note), note
+    assert ("autostart.sh" in "\n".join(note)) == (flow == "nav"), note    # only the nav flow is autostart.sh's
+    script = tmp_path / "hand_start.sh"
+    script.write_text("\n".join(cmds) + "\n")
+    r = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr                                    # it pastes into a shell as it is
+
+
+def test_a_workspace_render_names_the_core_s_checker(tmp_path):
+    # a package's dataflow is rendered outside the tree: the checker is the Dora Nav checkout's, by its absolute path
+    layout = _package(tmp_path, "dora:\n  zenoh_real_time_queue: 16\n")
+    cmds = note_commands(overlay_note(render_dataflow(load_robot(layout.robot("hunter_dora")[0]), SITE, layout)))
+    assert cmds[1] == "python3 %s $PWD/gen/zenoh-overlay.json5 && \\" % os.path.join(REPO, "apps", "common",
+                                                                                         "daemon_overlay.py"), cmds
 
 
 @pytest.mark.parametrize("block", ["", "dora:\n  shared_memory_pool_size: {rslidar: 64MiB}\n"])

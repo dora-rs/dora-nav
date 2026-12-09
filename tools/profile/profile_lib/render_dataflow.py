@@ -102,7 +102,8 @@ EMITTED_NODE_KEYS = NODE_KEYS + (POOL_KEY,)
 # that variable (and ZENOH_CONFIG, which replaces the whole config) only from its own environment, which every node it
 # spawns inherits; it drops them from a node's env: with a warning (Dora 1.1 binaries/daemon/src/spawn/spawner.rs
 # DEPLOYMENT_ZENOH_ENV). So the render writes the overlay file and names it in bringup.env (ZENOH_OVERLAY), where
-# autostart.sh hands it to the daemon; a description or driver env naming either variable is refused.
+# autostart.sh hands it to the daemon, and the dataflow's banner says how to do it by hand; a description or driver env
+# naming a variable of DORA_DEPLOYMENT_ENV or DORA_CONTROL_ENV (below) is refused.
 ZENOH_OVERLAY_FILE = "zenoh-overlay.json5"
 ZENOH_WAIT_BEFORE_DROP_US = 1000      # P4B's overlay keeps zenoh's 1 ms wait before a drop
 # Dora 1.1's spawner drops these from a node's env: with only a warning (binaries/daemon/src/spawn/spawner.rs): the
@@ -132,19 +133,21 @@ def check_env_name(name, where):
                            % (where, name))
 
 
-def overlay_banner(nav):
+def overlay_banner(nav, checker, start):
     """The dataflow banner's lines on the zenoh overlay (only for a profile with dora.zenoh_real_time_queue): Dora
     passes it to the nodes only from the daemon's environment, so a dataflow started by hand needs its daemon started
-    with it."""
+    with it. checker: apps/common/daemon_overlay.py as a path from the dataflow's directory; start: the banner's dora
+    start command, which the check gates. The indented lines paste into a shell as they are."""
     return [
         "# Dora's zenoh overlay (gen/%s, the robot profile's dora.zenoh_real_time_queue) reaches the nodes"
         % ZENOH_OVERLAY_FILE,
         "# only through the Dora daemon's environment." + (" autostart.sh starts the daemon with it and refuses one "
                                                            "without it." if nav else ""),
-        "# By hand, stop any other daemon (dora stop, dora destroy), then, from this directory, before dora start:",
+        "# By hand, stop any other daemon (dora stop, dora destroy), then, from this directory, start the daemon with",
+        "# it; daemon_overlay.py exits 0 only when the running daemon has it, and only then does the dataflow start:",
         "#   DORA_ZENOH_CONFIG_OVERLAY=$PWD/gen/%s dora up" % ZENOH_OVERLAY_FILE,
-        "#   python3 <Dora Nav>/apps/common/daemon_overlay.py $PWD/gen/%s   (exit 0: the daemon has it)"
-        % ZENOH_OVERLAY_FILE,
+        "#   python3 %s $PWD/gen/%s && \\" % (checker, ZENOH_OVERLAY_FILE),
+        "#     " + start,
     ]
 
 

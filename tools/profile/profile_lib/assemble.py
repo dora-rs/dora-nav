@@ -891,8 +891,11 @@ def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None,
                       if not listen else
                       "# The %s flow has no planner: the chassis only listens (no command, no arm); the car is driven "
                       "by the RC remote only." % flow)
-    if zenoh_overlay(robot) is not None:
-        banner += overlay_banner(nav)
+    if zenoh_overlay(robot) is not None:      # the checker of the tree from a tree render; else by its absolute path
+        checker = os.path.join(layout.core, "apps", "common", "daemon_overlay.py")
+        if layout.workspace is None:
+            checker = os.path.relpath(checker, layout.apps(robot["apps_dir"]))
+        banner += overlay_banner(nav, checker, "dora start %s%s --name %s" % (name, DATAFLOW_SUFFIX, name))
     text = "\n".join(banner + ["nodes:"] + [e.text for e in entries]) + "\n"
 
     # checks: plain sources of the descriptions, today's graph check (owners: a module's node -> its description, a

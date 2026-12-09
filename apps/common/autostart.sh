@@ -29,8 +29,8 @@
 #      dora.zenoh_real_time_queue (gen/bringup.env ZENOH_OVERLAY=gen/zenoh-overlay.json5) exports
 #      DORA_ZENOH_CONFIG_OVERLAY=<app directory>/gen/zenoh-overlay.json5 for dora up, then daemon_overlay.py checks that
 #      the running daemon carries it: Dora takes it only from the daemon's environment (never from a node's env), and
-#      dora up leaves a daemon that is already running as it is. Without it nothing starts (exit 1): stop the daemon
-#      (dora destroy) and start again.
+#      dora up leaves a daemon that is already running as it is. Without it nothing starts (exit 1): stop that
+#      daemon's dataflows (dora stop) and the daemon (dora destroy), then start again.
 set -u
 SCRIPTS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$SCRIPTS/../.." && pwd)
