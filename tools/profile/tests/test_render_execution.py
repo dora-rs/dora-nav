@@ -96,6 +96,8 @@ def test_execution_dataflow_is_the_wired_v2_graph(tmp_path, which):
     d, flow = app(ws, which)
     text = flow.read_text()
     assert "# render id: " in text and "execution /2" in text and "autostart.sh" in text
+    # Only the chassis is simulated: the sensor drivers run on the robot's devices (independent review, Minor).
+    assert "never the base" in text and "do not start it while the robot's /1 render runs" in text
     by = nodes_of(flow)
     manifest = gen_json(d, "source_manifest.json")
     p = yaml.safe_load((PROFILES / (ROBOTS[which][0] + ".yaml")).read_text())
@@ -153,8 +155,8 @@ def test_configs_only_writes_the_v2_configs_into_out(tmp_path, which):
 # with hunter-se-dora-node 61dfbc7 (DORA_HUNTER_ROOT's default) and this tree's stand-in package.
 V1 = {"hunter": "064411e00c94567c3f7713780b1ec2ba19e78dfa01a0cf075ca1deff692ca5c5",
       "tracer": "3938e895057673cff10aac8814d17f44a96d3875ec4bfcc1f11b465da83892ff"}
-V2 = {"hunter": "279ec36f048150b9ee44df8274bc38ab95a78f9f9078eb7d73b654e8a8c61440",
-      "tracer": "2df521494695ad5a5071bee74f864254655948faf696f70d2b82dda7a37cee32"}
+V2 = {"hunter": "5b579ff2fbf4cf74ca66040ce4afd9817f97ef858cf1da26201eff6e113de55b",
+      "tracer": "e0a39a0bf49c528c9e214d572fc2e1a546b5d2c14b39cb31bf2270dee0cec842"}
 
 
 @pytest.mark.parametrize("which", ["hunter", "tracer"])

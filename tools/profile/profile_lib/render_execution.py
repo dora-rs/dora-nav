@@ -1,7 +1,8 @@
 """render.py --execution PROFILE: a robot's execution /2 render.
 
 The nav flow of the robot and site profiles, with the explicit /2 overlay of PROFILE (execution_v2.render, which
-refuses anything but a complete simulation profile: no hardware is admitted) applied to its node configs and wired into
+refuses anything but a complete simulation profile: the chassis driver drives a simulated transport, never the base)
+applied to its node configs and wired into
 its dataflow (wiring.wire_execution_ports with the overlay, which checks the safety rules before and after). It is an
 app of its own, next to the robot's /1 render and never in place of it:
 
@@ -105,8 +106,9 @@ def execution_dataflow(robot, site, repo, overlay, path, profile_bytes):
     banner += [
         "# The execution /2 render (nav-exec/2): the overlay of %s (sha256 %s), source manifest %s."
         % (os.path.basename(path), hashlib.sha256(profile_bytes).hexdigest()[:16], overlay["manifest_sha256"][:16]),
-        "# Simulation only: every /2 node is configured simulated, no hardware is admitted. Not started by autostart.sh",
-        "# (no bringup.env); the robot's /1 render is the app without -execution.",
+        "# Simulation only: the chassis drives a simulated transport, never the base. The sensor drivers are the robot's",
+        "# own on its devices (lidar network, IMU port): do not start it while the robot's /1 render runs. Not started",
+        "# by autostart.sh (no bringup.env); the robot's /1 render is the app without -execution.",
         "# The base is NOT armed at start: cmd_gate takes no arm input; only navcmd's execution control arms it.",
     ]
     return "\n".join(banner + ["nodes:"] + [emit_node(n) for n in nodes]) + "\n"

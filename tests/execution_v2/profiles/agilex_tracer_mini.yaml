@@ -4,6 +4,9 @@
 # Robot: agilex_tracer_mini (differential, never reverses: max_reverse 0; one Livox Mid-360 node is both the
 # lidar and its IMU, source IDs livox / livox_imu, frame livox_frame). Feedback: system 5 Hz (max_gap 300 ms,
 # O8), linear_motion 50 Hz, yaw_motion 200 Hz; the gate window states the same limits (the render checks it).
+# gate.window.window_ns is P4A's 200 ms, one whole system period: with real timestamp uncertainty the stop evidence
+# then needs a third system sample, ~600 ms after the barrier. O8's 500 ms needs window_ns <= 190 ms
+# (tests/execution_v2/test_stop_window.cpp); the Tracer's value is a budget decision, still open.
 protocol: nav-exec/2
 robot_id: tracer
 resource: base

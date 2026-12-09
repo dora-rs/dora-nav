@@ -100,6 +100,9 @@ The outputs are the production `state`, `odom` and `source_reply`, plus `plant_t
 - `kinematics`: `differential` on a differential base, which the plant moves as a unicycle by the linear and angular
   velocity of the last motion frame the driver wrote. A zero frame stops it. The Hunter's bicycle plant has
   `wheelbase` and `track_width` instead and no `kinematics` key.
+- The control mode: the plant takes the driver's control-mode frame (AgileX 0x421) and reports that mode in its
+  system-state frames from its next sample on. The driver arms only on a system sample, stamped after that frame,
+  that shows CAN mode. A plant that ignores the frame can never arm. One that always reports CAN mode voids the check.
 - `heading_disturbance` `{goal, within_m, yaw_delta}`: final_heading route only. Once the plant is within `within_m` of
   `goal`, it adds `yaw_delta` to its heading, once, and records `plant_disturbance`.
 
@@ -113,16 +116,23 @@ The plant is fed only by frames the driver actually writes. It has no command or
 ```
 
 `seq` increases by 1 per sample. The doubles take every pose and rate from it. The `livox` IMU emits one sample per
-truth sample, so `truth_period_ns` is the IMU rate: 10 ms in `tracer-mini-v1`. The 200 Hz Mid-360 IMU and the 5 Hz
-system rate are proven offline by `test_stop_window` O8: stop evidence within 500 ms of the barrier.
+truth sample, so `truth_period_ns` is the IMU rate: 10 ms in `tracer-mini-v1`. `test_stop_window` O8 covers the 200 Hz
+Mid-360 IMU and the 5 Hz system rate with 500 ns timestamp uncertainty and 5 ms period drift. A 190 ms `window_ns`
+gives stop evidence within 500 ms of the barrier. A window of one whole system period needs a third system sample, about
+600 ms after the barrier: that is the 200 ms in `tracer-mini-v1` and in the example profile. The Tracer's window is a
+budget decision that is still open.
 
-**Trace** (`trace_path`). These events are read by `evidence.py`, `faults.py` and `cases.py`:
+**Trace** (`trace_path`). `evidence.py`, `faults.py` and `cases.py` read `send`, `authority_transition`,
+`plant_disturbance`, `intentional_drop` and `trace_incomplete`. The other events are diagnostics:
 - `receive` `{at_ns, port, wire_hex}` for every input except `tick`.
 - `output` `{at_ns, port, wire_hex}` for every output.
 - `lifecycle` for every non-INPUT event.
-- `send` `{at_ns, can_id, data_hex, permit, generation, ticket}` for every frame written to the plant. The evidence
-  decodes `can_id` 0x111 as four big-endian int16 values: linear mm/s, angular 0.001 rad/s, lateral, and steering
-  0.001 rad. A nonzero frame without a `motion` permit fails the case.
+- `send` `{at_ns, can_id, data_hex, permit, generation, ticket}` for every frame written to the plant. `can_id` is
+  an integer. `permit` is the driver's permission, `{kind, message}`, where `kind` is `motion`, `zero` or `arm`. A
+  `motion` permit's `message` carries `valid_until_ns`, `hard_deadline_ns`, `task_id`, `backend_goal_id`,
+  `control_epoch` and `fence_seq`. The evidence decodes `can_id` 0x111 (8 bytes) as four big-endian int16 values:
+  linear mm/s, angular 0.001 rad/s, lateral, and steering 0.001 rad. A nonzero frame without a `motion` permit, a
+  frame of another length or a missing permit field fails the case (`trace_incomplete`).
 - `authority_transition` `{at_ns, previous, current, reason, mechanism}`. `mechanism` is `health_deadline` when the
   authority expired at its health deadline.
 - `late_command`.
