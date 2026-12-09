@@ -1,0 +1,77 @@
+# STAND-IN for offline /2 render tests: robots/tracer_mini/robot.yaml of Dora Nav with the chassis driver
+# agilex_tracer_v2 (this package) and without its studio model. Not a measured profile of a real robot.
+# AgileX Tracer Mini + Livox Mid-360 top mount, onboard Jetson AGX Orin. The one place for this robot's physical
+# values: tools/profile derives every node's speed caps, footprint, extrinsics, maps and network settings from
+# here and from the site profile (sites/<site>/site.yaml); modules: holds tuning only (docs/ROBOT_PROFILE.md).
+# Angles in radians. All body-fixed values are in base_footprint = the turning centre on the ground (drive axle,
+# 0.09 m behind the front edge, measured 2026-11-05).
+robot: agilex_tracer_mini
+robot_id: tracer                  # Studio / Zenoh dviz/<robot_id>/..., dataflow name prefix
+apps_dir: tracer                  # generated dataflow in apps/tracer/, node configs in apps/tracer/gen/. Keep it:
+                                  # autostart.sh starts only the render in its own directory, apps/tracer/
+dataflow_name: tracer-nav         # Keep it: autostop.sh stops the name autostart.sh recorded (apps/tracer/.started_name)
+                                  # but falls back to tracer-nav; Studio's replay refuses while tracer-nav runs; the
+                                  # runbooks and tools name it (docs/ROBOT_PROFILE.md, "开机")
+
+base:
+  footprint: [[0.09, 0.20], [0.09, -0.20], [-0.31, -0.20], [-0.31, 0.20]]   # body 0.40 x 0.40 m
+  base_link: {xyz: [-0.11, 0, 0.065], rpy: [0, 0, 0]}                     # tracer-mini-ros2 URDF body centre
+
+kinematics:
+  type: differential
+  max_linear: 0.2                 # m/s: RPP desired speed, cmd_gate and chassis caps (Nav2 nav2_tracer_map.yaml)
+  max_angular: 0.6                # rad/s
+  min_linear: 0.0                 # no dead band
+  rotate_to_heading: {min_angle: 0.785}   # rotate in place first beyond 45 deg, at max_angular (the default)
+  final_heading: {min_angular_vel: 0.15, gain: 1.5}
+
+chassis:
+  driver: agilex_tracer_v2
+  node_id: tracer
+  params: {port: can_usb}         # USB-CAN (gs_usb), 500 kbit/s
+
+sensors:
+  lidar:
+    driver: livox_mid360
+    mount: {xyz: [0.03, 0, 0.414], rpy: [0, 0, 0]}                     # livox_frame (URDF, PR #3 cc9457a)
+    imu_in_lidar: {xyz: [0.011, 0.02329, -0.04412], rpy: [0, 0, 0]}    # Mid-360 manual
+    imu_accel_unit: g
+    network: {nic: eno1, host_ip: 192.168.2.50, lidar_ip: 192.168.2.158}
+
+obstacles:                        # cloud_to_scan (superlio_bringup scan_tracer.yaml), in base_footprint
+  z_band: [0.10, 0.60]
+  range: [0.15, 8.0]
+
+modules:                          # tuning over each module's default file (modules/.../config/*_default.*)
+  pure_pursuit:                   # RPP as Nav2 nav2_tracer_map.yaml; over pure_pursuit_default.json
+    lookahead_dist: 0.6
+    min_lookahead_dist: 0.3
+    max_lookahead_dist: 0.9
+    regulated_linear_scaling_min_speed: 0.1
+    min_approach_linear_velocity: 0.1
+    use_collision_detection: true # collision_monitor PolygonStop (stop zone = footprint + 0.10 m, derived)
+    xy_goal_tolerance: 0.05       # SimpleGoalChecker, stateful
+    yaw_goal_tolerance: 0.1396
+    path_timeout_s: 2.5           # 2.5 replanning periods of the 1 Hz planner
+    scan_timeout_s: 1.0
+    pose_timeout_s: 0.5
+  astar_planner:                  # NavFn / costmap values of nav2_tracer_map.yaml; over astar_planner_config.json
+    inflation_radius: 0.55
+    goal_tolerance: 0.3
+    replan_period_s: 1.0          # bt_tracer.xml
+    resample_m: 0.1
+    unknown_is_lethal: true
+    # Plan 7 M4 clearance band (not in Nav2): the stop zone reaches 0.30 m to the side (half width 0.20 + 0.10)
+    # and has no recovery, so every cell closer than 0.35 m (0.30 + one cell) to an obstacle costs like a 1 m detour
+    clearance_radius: 0.35
+    clearance_penalty: 1000
+  super_lio:                      # the Tracer's values before the module default became robot-neutral (plan 4 wrap-up):
+    lio.map.save_map_dir: /tmp/super_lio_tracer_unused   # kept so its render stays byte-identical to the golden;
+    lio.ros.lidar_topic: /livox/lidar                    # unused (save_map is off, the Dora node reads no topics)
+    lio.ros.imu_topic: /livox/imu
+
+bringup:                          # autostart waits for a ping of sensors.lidar.network.lidar_ip and for the link
+                                  # chassis.params.port (derived; bringup.wait_for would replace that)
+  conflicting_user_units: [superlio-loc, tracer-loc]   # the old ROS 2 stack's user units. autostart.sh refuses
+                                  # while one is active; apps/common/install_autostart.sh writes them into the unit's
+                                  # Conflicts= and checks them on --enable (render, then reinstall after a change)

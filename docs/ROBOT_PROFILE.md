@@ -205,6 +205,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 ```bash
 python3 tools/profile/render.py --robot <档案名> --site <场地名> [--configs-only [--out DIR]] [--repo DIR] [--env-file FILE]
 python3 tools/profile/render.py --robot <档案名> --flow mapping --map-dir <目录> [--map-origin X,Y,YAW_DEG]
+python3 tools/profile/render.py --robot <档案名> --site <场地名> --execution <执行 /2 档案> [--configs-only [--out DIR]] [--package DIR --workspace DIR]
 ```
 
 - **完整生成**写到 `apps/<apps_dir>/`：
@@ -219,6 +220,9 @@ python3 tools/profile/render.py --robot <档案名> --flow mapping --map-dir <�
   ```
 - `--flow nav|mapping|localization`：默认 `nav`，上面说的完整生成。`mapping` 和 `localization` 生成没有底盘、规划器、控制器的数据流，用法见"做一个新场地（不用 ROS）"；`mapping` 要 `--map-dir`、不要 `--site`，`localization` 要 `--site`、可带 `--log-dir`；`--configs-only` 只给 `nav`。选中的模块有读 `chassis.odom` 的（核心的模块都不读），这两个流程里多一个**只听的**底盘节点：只有定时器输入，没有 `cmd_vel`、`arm`、`estop` 的来源（`docs/NAV_MODULES.md` "只听的底盘"）；mapping 渲染这时也写 `gen/chassis.json`。
 - `--map-origin X,Y,YAW_DEG`：只和 `--flow mapping` 一起用（别的流程带它，退出码 2）。建图开始的位姿在新地图坐标系里的值（米、度，三个有限的数），默认 `0,0,0`；模块描述里的 `@MAP_ORIGIN@` 得到 `x,y,yaw_deg` 文本。不用 `@MAP_ORIGIN@` 的建图描述不理会它（核心的 `super_lio_map` 就不用：它的地图原点是车停的起点，见上面"做一个新场地"）。
+- `--execution <执行 /2 档案>`：只和 nav 流程一起用（别的流程带它，退出码 2）。生成这台车的**执行 /2 渲染**（`tools/profile/profile_lib/render_execution.py`）：nav 渲染，加上档案里显式的 /2 叠加（`execution_v2.py` 检查：只接受仿真档案，`simulation: true`，不接纳任何硬件），叠加写进节点配置、接进数据流（`wire_execution_ports` 前后各查一遍安全规则）。档案是一个 YAML 映射，例子：`tests/execution_v2/profiles/agilex_hunter_se.yaml`（阿克曼，雷达 + 单独的 IMU）、`agilex_tracer_mini.yaml`（差速，不倒车 `max_reverse: 0`，一个 Livox Mid-360 节点同时是雷达和它的 IMU，帧 `livox_frame`）。`bindings` 里写图里的节点 id：`driver` 是底盘节点，`lidar` / `imu` 是传感器节点（内置 IMU 的雷达两个写同一个），驱动描述从车自己的 `robots/_drivers/` 取。
+  - 写成**一个单独的应用**：`apps/<apps_dir>-execution/<dataflow_name>-execution.gen.yml` 和它的 `gen/`（/1 的配置，加 /2 的 `nav_execution.json`、`source_manifest.json`、`gateway_execution.json`、每个源节点的 `source.<节点>.json` / `binding.<节点>.json`，`cmd_gate.json`、`chassis.json` 多一个 `execution` 键）。**不写 `bringup.env`**，`autostart.sh` 永远不启动它；/1 渲染（`apps/<apps_dir>/`）一个字节都不动。
+  - 同一份档案里，网关的停车窗口 `gate.window.sources` 和底盘驱动的 `driver.feedback.sources` 每个角色的 `max_age_ns`、`max_gap_ns`、`error_bound` 必须一样（不一样就拒绝）：比如 5 Hz 的 `system` 反馈，两边的 `max_gap_ns` 都要大于 200 ms（例子里 300 ms）。
 - `--repo DIR`：从哪个 DORA_NAV 目录读、往哪写，默认是脚本所在的仓库。
 - `--package DIR`（可以写多次）、`--workspace DIR`：树外的机器人包和输出的工作区，见 `docs/INTEGRATION.md` 第 9 节。包按给出的顺序查找，最后查 Dora Nav，同名报错。
 - `--env-file FILE`：从 KEY=VALUE 文件读 `NAV_VIZ_CMD_GOAL_ENABLED`；不给时从环境变量读。开机时不给：systemd 单元已经把 `~/.config/dora-nav/env` 读进环境。
