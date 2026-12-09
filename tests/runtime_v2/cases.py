@@ -1,4 +1,4 @@
-"""Fixed P4A matrix and fail-closed evidence evaluation; no execution on import."""
+"""Fixed P4A / P4B / Tracer matrices and fail-closed evidence evaluation; no execution on import."""
 import math
 import uuid
 from collections import Counter
@@ -25,22 +25,37 @@ POSE_GROSS=dict(xy_m=.20,yaw_deg=5.)
 POSE_MIN_MOTION_NS=1_000_000_000
 POSE_MIN_COMPARED=3
 GAP_FAULTS=('pause_super_lio','pause_hdl','lidar_silent','imu_silent')
+# Tracer Mini (README "Package robots"): the P4A graph's doubles around a differential base that never reverses, so its
+# forward routes, and the P4A faults but reset_with_cached_planner, whose path hold is a hybrid A* test hook.
+ROUTES_TRACER=('straight','curve','final_heading')
+FAULTS_TRACER=tuple(f for f in FAULTS if f!='reset_with_cached_planner')
+DIFFERENTIAL=('tracer',)
+# O8 (user ruling 2026-12-09): stop evidence within 500 ms of the stop barrier, checked for the Tracer's 5 Hz system
+# state with its 190 ms window (the Hunter's P4A/P4B evaluation is unchanged).
+O8_STOP_EVIDENCE_NS=500_000_000
 
 
 def faults_for(profile):
-    if profile not in ('p4a','p4b'):raise ValueError('unknown matrix profile')
-    return FAULTS_P4B if profile=='p4b' else FAULTS
+    if profile not in ('p4a','p4b','tracer'):raise ValueError('unknown matrix profile')
+    return FAULTS_P4B if profile=='p4b' else FAULTS_TRACER if profile=='tracer' else FAULTS
+
+
+def routes_for(profile):
+    faults_for(profile)
+    return ROUTES_TRACER if profile=='tracer' else ROUTES
 
 
 def matrix_cases(profile='p4a'):
-    return [dict(attempt_id=str(uuid.uuid4()),case=name,repeat=i,route=name if name in ROUTES else 'straight',fault=None if name in ROUTES else name) for name in (*ROUTES,*faults_for(profile)) for i in range(10 if name in ROUTES else 3)]
+    routes=routes_for(profile)
+    return [dict(attempt_id=str(uuid.uuid4()),case=name,repeat=i,route=name if name in routes else 'straight',fault=None if name in routes else name) for name in (*routes,*faults_for(profile)) for i in range(10 if name in routes else 3)]
 
 
 def batch_fingerprint(fixture,binaries):return canonical_sha(dict(fixture=fixture,binaries=binaries))
 
 
 def summarize_batch(results,profile='p4a'):
-    expected=Counter({k:10 if k in ROUTES else 3 for k in (*ROUTES,*faults_for(profile))})
+    routes=routes_for(profile)
+    expected=Counter({k:10 if k in routes else 3 for k in (*routes,*faults_for(profile))})
     actual=Counter(r['case'] for r in results);errors=[]
     if actual!=expected:errors.append('required matrix attempts missing or duplicated')
     for name,count in expected.items():
@@ -379,6 +394,18 @@ def pause_attributed_reorders(reordered,stops,resumes,fault):
     return out
 
 
+def differential_route_errors(route,own,disturbances):
+    """A differential base (no steering, never reverses): its curve turns while it drives (v > 0 and a yaw rate in one
+    actuator send), and at the final heading it turns in place (v 0, a yaw rate) after the plant's disturbance, where
+    the Hunter replans. own: the task's nonzero actuator sends."""
+    errors=[]
+    if route=='curve' and not any(m.get('vx',0)>0 and abs(m.get('yaw_rate',0))>0 for m in own):errors.append('curve missing actual turning while driving')
+    if route=='final_heading':
+        at=min((int(d['at_ns']) for d in disturbances),default=None)
+        if at is None or not any(m.get('vx',0)==0 and abs(m.get('yaw_rate',0))>0 and int(m['at_ns'])>=at for m in own):errors.append('final heading/in-place turn context missing')
+    return errors
+
+
 def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
     errors=[];events=list(trace)
     def select(kind):return [e for e in events if e.get('kind')==kind]
@@ -426,9 +453,11 @@ def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
             replans=[r for r in select('replan') if task and r.get('task_id')==task and r.get('backend_goal_id')==goal]
             if not own:errors.append('route has no correlated actuator motion')
             if route in ('reverse','cusp') and not any(m.get('vx',0)<0 for m in own):errors.append('route missing actual reverse')
-            if route=='curve' and not any(abs(m.get('steer',0))>0 for m in own):errors.append('curve missing actual steering')
-            if route=='cusp' and (not any(m.get('vx',0)>0 for m in own) or not any(r.get('reason')=='cusp' for r in replans)):errors.append('cusp/replan context missing')
-            if route=='final_heading' and (not select('plant_disturbance') or not any(r.get('reason')=='final_heading' for r in replans)):errors.append('final heading/replan context missing')
+            if profile in DIFFERENTIAL:errors.extend(differential_route_errors(route,own,select('plant_disturbance')))
+            else:
+                if route=='curve' and not any(abs(m.get('steer',0))>0 for m in own):errors.append('curve missing actual steering')
+                if route=='cusp' and (not any(m.get('vx',0)>0 for m in own) or not any(r.get('reason')=='cusp' for r in replans)):errors.append('cusp/replan context missing')
+                if route=='final_heading' and (not select('plant_disturbance') or not any(r.get('reason')=='final_heading' for r in replans)):errors.append('final heading/replan context missing')
     else:
         faults=[f for f in select('fault') if f.get('name')==expected_fault and f.get('applied') is True and f.get('recovered') is True]
         if not faults:errors.append('fault application/recovery unproven')
@@ -478,6 +507,20 @@ def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
                     if not fresh:errors.append('fresh controller pose after reset unproven')
                     cutoff=min(fresh) if fresh else end
                     if any(m.get('nonzero') and start+int(interval.get('command_max_age_ns',0))<=int(m['at_ns'])<cutoff for m in motion):errors.append('movement before new reset pose')
+    stop_evidence=[]
+    if profile in DIFFERENTIAL:
+        # Every verified fence of the attempt (not only the post-fault ones), once: when its evidence first existed at
+        # the gate (evidence.fence_availability), not when the gateway read it.
+        available=select('stop_available')
+        if {(w.get('fence_seq'),w.get('operation_id')) for w in select('stop_window')}-{(a.get('fence_seq'),a.get('operation_id')) for a in available}:
+            errors.append('stop evidence availability unproven')
+        for a in available:
+            try:
+                if a['available_ns'] is None:errors.append('stop evidence availability unproven');continue
+                late=int(a['available_ns'])-int(a['barrier_ns']);stop_evidence.append(late)
+                if late>O8_STOP_EVIDENCE_NS:errors.append('stop evidence later than O8 (500 ms after the barrier)')
+                if int(a['available_ns'])>int(a['first_read_ns']):errors.append('stop evidence read before it was available')
+            except (KeyError,ValueError,TypeError):errors.append('stop evidence time incomplete')
     lateness.sort()
     def percentile(p):return lateness[max(0,math.ceil(len(lateness)*p)-1)] if lateness else None
     counts=[s.get('dora_drop_count') for s in summaries]
@@ -485,4 +528,5 @@ def evaluate_case(trace,limits,expected_fault,*,route=None,profile='p4a'):
     side_effects=[dict(mechanism=w.get('mechanism'),actor=w.get('actor'),at_ns=w.get('at_ns')) for w in select('watchdog_observed') if expected_fault=='cloud_queue_overflow' and w.get('fault')==expected_fault]
     if profile=='p4b':
         more,side=p4b_errors(select,expected_fault,limits);errors.extend(more);side_effects.extend(side)
-    return dict(passed=not errors,side_effects=side_effects,complete=bool(summaries) and all(s.get('complete') for s in summaries),errors=errors,dora_drop_count=sum(counts) if counts and all(type(n) is int for n in counts) else None,lateness_ns=lateness,p50=percentile(.5),p95=percentile(.95),max_lateness_ns=max(lateness) if lateness else None)
+    extra=dict(stop_evidence_ns=stop_evidence) if profile in DIFFERENTIAL else {}
+    return dict(**extra,passed=not errors,side_effects=side_effects,complete=bool(summaries) and all(s.get('complete') for s in summaries),errors=errors,dora_drop_count=sum(counts) if counts and all(type(n) is int for n in counts) else None,lateness_ns=lateness,p50=percentile(.5),p95=percentile(.95),max_lateness_ns=max(lateness) if lateness else None)

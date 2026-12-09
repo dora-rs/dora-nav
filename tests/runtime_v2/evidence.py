@@ -19,7 +19,9 @@ def events_at(root):
         except ValueError:yield dict(kind='trace_incomplete',path=str(path))
 
 
-def normalized_event(event,fixture):
+def normalized_event(event,fixture,truth_node='imu'):
+    """truth_node: the IMU double whose plant_truth input is the truth stream ('imu' for the Hunter; the Tracer's one
+    Livox node is its lidar and IMU, GraphRobot.truth_node)."""
     if event.get('kind')=='send' and event.get('can_id')==0x111:
         import struct
         raw=bytes.fromhex(event['data_hex'])
@@ -28,7 +30,7 @@ def normalized_event(event,fixture):
         permit=event['permit'];m=permit.get('message') or {}
         if nonzero and permit['kind']!='motion':
             yield dict(kind='trace_incomplete',reason='nonzero bytes without motion permit');return
-        out=dict(kind='motion_send',at_ns=event['at_ns'],nonzero=nonzero,vx=v/1000.,steer=steer/1000.,data_hex=event['data_hex'])
+        out=dict(kind='motion_send',at_ns=event['at_ns'],nonzero=nonzero,vx=v/1000.,yaw_rate=w/1000.,steer=steer/1000.,data_hex=event['data_hex'])
         if permit['kind']=='motion':out.update({k:m[k] for k in ('valid_until_ns','hard_deadline_ns','task_id','backend_goal_id','control_epoch','fence_seq')})
         yield out
     elif event.get('kind')=='receive' and event.get('node')=='astar_planner' and event.get('port')=='replan':
@@ -45,8 +47,8 @@ def normalized_event(event,fixture):
                                    **{k:event[k] for k in ('oldest_last_ns','gaps') if k in event})
     elif event.get('kind')=='source_receive' and event.get('node')=='navcmd' and event.get('port')=='trust' and 'trust_status' in event:
         yield dict(kind='trust_sample',at_ns=event['at_ns'],valid=event.get('valid') is True and event['trust_status']==0,**{k:event[k] for k in ('oldest_last_ns','gaps') if k in event})
-    elif event.get('kind')=='source_receive' and event.get('node')=='imu' and event.get('port')=='plant_truth' and 'truth' in event:
-        # One truth stream (the IMU stand-in's); both stand-ins receive the same plant samples.
+    elif event.get('kind')=='source_receive' and event.get('node')==truth_node and event.get('port')=='plant_truth' and 'truth' in event:
+        # One truth stream (the IMU double's); every sensor double receives the same plant samples.
         yield dict(kind='truth_sample',stamp_ns=int(event['source_timestamp']['value_ns']),**event['truth'],valid=event.get('valid') is True)
     elif event.get('kind')=='source_receive' and event.get('node')=='navcmd' and event.get('port')=='localization_reset_request':
         p=event['payload'];yield dict(kind='reset_request',at_ns=event['at_ns'],request_ref=p.get('request_ref'),base_reset_ref=p.get('base_reset_ref'))
@@ -85,9 +87,50 @@ def prior_latency(received,identity,last_seq,published):
     return max(latencies) if latencies else None
 
 
-def collect_evidence(root,fixture):
-    summary=TraceSummary();out=[];published={};received={}
+def low_ns(t):return int(t['value_ns'])-int(t['uncertainty_ns'])
+def high_ns(t):return int(t['value_ns'])+int(t['uncertainty_ns'])
+
+
+def fence_availability(reads,feedback,window_ns):
+    """O8 (Tracer): when the driver published the feedback completing each verified fence's stop evidence
+    (test_stop_window.cpp's first_evidence_ns), a lower bound on the gate's receipt. The gateway reads a latched fence again and again (reconcile), so a read's confirmed_at is when
+    it was read. The fence's first read gives the gate's run (each role's first sample after the barrier); the fence is
+    available at the first driver feedback publication of the same binding (graph, gate and driver instance) in which
+    every role has a newer valid sample of that run and low(end) - high(start) >= window_ns, as StopWindow::evidence
+    requires. None: never published; the run, contiguous and under the stop speeds by its read, holds before it."""
+    first={}
+    for e in reads:
+        w=e['window'];a=w['fence']['ack'];key=(json.dumps(w['binding'],sort_keys=True),json.dumps([a.get('fence_seq'),a.get('request',{}).get('operation_id')]))
+        if key not in first or int(e['at_ns'])<int(first[key]['at_ns']):first[key]=e
+    published=sorted(((at,json.dumps(m.get('binding'),sort_keys=True),m) for at,m in feedback),key=lambda x:x[0])
+    out=[]
+    for (binding,_),e in first.items():
+        w=e['window'];f=w['fence'];barrier=max(int(f['ack']['ack_at_ns']),int(f['receipt_ns']))
+        run={r:int(x['first_seq']) for r,x in w['roles'].items()};start=high_ns(w['evidence']['sampled_at']);available=None
+        for at,other,m in published:
+            if other!=binding or m.get('valid') is not True:continue
+            try:
+                s=m['sources']
+                if any(s[r].get('valid') is not True or int(s[r]['seq'])<=seq for r,seq in run.items()):continue
+                lo=min(low_ns(s[r]['source_timestamp']) for r in run);hi=max(high_ns(s[r]['source_timestamp']) for r in run)
+            except (KeyError,TypeError,ValueError,AttributeError):continue
+            mid=lo+(hi-lo)//2;end=mid-max(mid-lo,hi-mid)         # low() of the gate's cover() of the run's last samples
+            if end>=start and end-start>=window_ns:available=at;break
+        out.append(dict(kind='stop_available',fence_seq=f['ack'].get('fence_seq'),operation_id=f['ack'].get('request',{}).get('operation_id'),
+                        barrier_ns=barrier,available_ns=available,first_read_ns=int(e['at_ns'])))
+    return out
+
+
+def collect_evidence(root,fixture,truth_node='imu',stop_availability=False):
+    """stop_availability: derive each verified fence's O8 availability (the Tracer profile; P4A/P4B: off)."""
+    summary=TraceSummary();out=[];published={};received={};reads=[];feedback=[]
     for event in events_at(root):
+        if stop_availability and event.get('kind')=='verified_stop':reads.append(event)
+        elif stop_availability and event.get('kind')=='output' and event.get('port')=='state' and 'wire_hex' in event:
+            try:
+                message=json.loads(bytes.fromhex(event['wire_hex']))
+                if isinstance(message,dict) and message.get('kind')=='feedback':feedback.append((int(event['at_ns']),message))
+            except (ValueError,TypeError,KeyError):pass   # not driver feedback: it cannot make a fence available
         # Only actual receive boundaries count. Sender side observation is not delivery.
         if event.get('kind') in ('receive','source_receive','trace_incomplete'):
             summary.receive(event)
@@ -97,7 +140,7 @@ def collect_evidence(root,fixture):
             # Producer publish witness: identifies when a seq missing at a consumer was sent.
             try:published.setdefault((*(str(event[k]) for k in SOURCE_KEYS[:3]),int(event['seq'])),[]).append(int(event['at_ns']))
             except (ValueError,KeyError,TypeError):out.append(dict(kind='trace_incomplete',reason='malformed send evidence'))
-        try:out.extend(normalized_event(event,fixture))
+        try:out.extend(normalized_event(event,fixture,truth_node))
         except (ValueError,KeyError,TypeError):out.append(dict(kind='trace_incomplete',reason='malformed required evidence'))
     report=summary.report()
     # Pause-backlog evidence (decision 2026-12-06): per consumer stream, in receive order, the newest send time among the
@@ -126,6 +169,9 @@ def collect_evidence(root,fixture):
         identity=tuple(str(x) for x in reorder['stream'][2:])
         reorder['published_ns']=sorted(published.get((*identity,reorder['current']),[]))
         reorder['newest_received_send_ns']=[before(reorder['stream'],t) for t in reorder['published_ns']]
+    if stop_availability:
+        try:out.extend(fence_availability(reads,feedback,int(fixture['budgets_ns']['stop_window'])))
+        except (ValueError,KeyError,TypeError):out.append(dict(kind='trace_incomplete',reason='malformed stop availability evidence'))
     out.append(dict(kind='consumer_summary',**report));return out
 
 

@@ -129,15 +129,16 @@ def localization_ready(events,since=0):
 class RuntimeCase:
     def __init__(self):self.sidecars=[];self.writer=None;self.deadline=None
     @staticmethod
-    def finish(owner,writer,result,*,evidence_root=None,fixture=None,expected_fault=None,profile='p4a'):
+    def finish(owner,writer,result,*,evidence_root=None,fixture=None,expected_fault=None,profile='p4a',truth_node='imu'):
         try:result.cleanup_complete=owner.terminate()
         except Exception as error:result.cleanup_complete=False;result.errors.append('cleanup '+type(error).__name__)
         if not result.cleanup_complete:result.errors.append('cleanup incomplete');result.passed=False
         writer.record(dict(kind='cleanup',complete=result.cleanup_complete))
         if evidence_root is not None:
             from .evidence import collect_evidence
-            from .cases import evaluate_case
-            report=evaluate_case(collect_evidence(evidence_root,fixture),fixture,expected_fault,route=result.name if expected_fault is None else None,profile=profile)
+            from .cases import DIFFERENTIAL,evaluate_case
+            evidence=collect_evidence(evidence_root,fixture,truth_node,stop_availability=profile in DIFFERENTIAL)
+            report=evaluate_case(evidence,fixture,expected_fault,route=result.name if expected_fault is None else None,profile=profile)
             result.passed=result.passed and report['passed'];result.errors.extend(report['errors'])
             writer.record(dict(kind='evaluation',report=report))
         writer.finalize(asdict(result));return result
@@ -287,8 +288,7 @@ class RuntimeCase:
         return self.until(prepared.config['budgets_ns']['startup']/1e9,ready)
 
     def recover_graph(self,request_id,task_id):
-        from .graph import prepare_graph
-        from .graph_p4b import prepare_graph_p4b
+        from .matrix import prepare_for
         old=self.owner;store=self.gateway_config['store_path'];root=self.prepared.yaml.parent
         for sidecar in reversed(self.sidecars):sidecar.close()
         self.sidecars=[]
@@ -302,7 +302,7 @@ class RuntimeCase:
         from .matrix import source_hashes
         frozen=self.prepared.frozen_sources
         if frozen is None or source_hashes(old.paths,profile_of(self.prepared))!=frozen:raise iso.PreconditionFailed('recovery inputs changed')
-        prepared=(prepare_graph_p4b if profile_of(self.prepared)=='p4b' else prepare_graph)(root/'recovery',old.paths,dict(run_id=run_id,case='straight',ports=config['ports'],token=token))
+        prepared=prepare_for(profile_of(self.prepared))(root/'recovery',old.paths,dict(run_id=run_id,case='straight',ports=config['ports'],token=token))
         prepared.frozen_sources=frozen
         if prepared.manifest['binaries']!=self.prepared.manifest['binaries']:raise iso.PreconditionFailed('recovery binaries changed')
         owner=iso.OwnedRun(prepared.yaml.parent/'processes',old.paths,config)
@@ -330,7 +330,9 @@ class RuntimeCase:
             result.dora_runtime_started=self.started
             from .cases import faults_for
             profile=profile_of(prepared)
-            return self.finish(self.owner,self.writer,result,evidence_root=prepared.yaml.parent,fixture=prepared.config,expected_fault=name if name in faults_for(profile) else None,profile=profile)
+            from .graph import HUNTER_SE
+            return self.finish(self.owner,self.writer,result,evidence_root=prepared.yaml.parent,fixture=prepared.config,expected_fault=name if name in faults_for(profile) else None,profile=profile,
+                               truth_node=(getattr(prepared,'robot',None) or HUNTER_SE).truth_node)
 
 
 def run_runtime(paths,config,output,writer,profile='p4a'):

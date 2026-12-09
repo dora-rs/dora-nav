@@ -256,7 +256,7 @@ def load_tool():
 def run_main(tool,monkeypatch,tmp_path,argv):
     from . import run as run_module
     seen=[]
-    monkeypatch.setattr(tool,'paths_from_env',lambda:{'nav_root':Path('/n')})
+    monkeypatch.setattr(tool,'paths_from_env',lambda profile='p4a':{'nav_root':Path('/n')})
     monkeypatch.setattr(tool.isolation,'inspect_host',lambda:None)
     monkeypatch.setattr(tool.isolation,'preflight',lambda paths,config,snapshot:iso.PreflightResult(True,[],None,{}))
     monkeypatch.setattr(run_module,'run_runtime',lambda paths,config,output,writer,**kw:seen.append(kw) or 0)

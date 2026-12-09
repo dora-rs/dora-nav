@@ -14,8 +14,10 @@ acceptance suites with `-rs` so that skips are listed.
 | `DORA_HUNTER_ROOT` | hunter-se-dora-node checkout | `/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1` |
 | `DORA_HUNTER_PYTHON` | the Hunter package's test Python | `/home/nvidia/nvme/dora-lab/tmp/hunter-p1-test-venv/bin/python` |
 | `DORA_P4B_SITE_MAP` | a copy of the P4B site map (`map.pcd`, `map.pgm`, `map.yaml`) | `map.source_dir` in `fixtures/p4b-v1.json` |
+| `DORA_TRACER_ROOT` | a Tracer Mini package checkout (tracer-mini-dora-node) | the in-tree stand-in `tests/execution_v2/packages/tracer_mini_standin` |
 
-The first five are the names that the P4 runtime runner `tools/sdk/test_runtime_v2.py` requires explicitly.
+The first five are the names that the P4 runtime runner `tools/sdk/test_runtime_v2.py` requires explicitly; its
+`tracer` profile also requires `DORA_TRACER_ROOT` (the stand-in has no chassis node, so it cannot run).
 `tools/sdk/build_source_tests.sh` also follows `DORA_HUNTER_ROOT` and `DORA_HUNTER_PYTHON`, unless
 `DORA_HUNTER_P1_ROOT` or `DORA_HUNTER_P1_PYTHON` is set. The interpreters do not follow `DORA_SDK_ROOT`, because a
 checkout need not hold its own `.venv`. The tests' defaults live only in `env_paths.py`. `DORA_P4B_SITE_MAP` changes
@@ -118,9 +120,9 @@ The plant is fed only by frames the driver actually writes. It has no command or
 `seq` increases by 1 per sample. The doubles take every pose and rate from it. The `livox` IMU emits one sample per
 truth sample, so `truth_period_ns` is the IMU rate: 10 ms in `tracer-mini-v1`. `test_stop_window` O8 covers the 200 Hz
 Mid-360 IMU and the 5 Hz system rate with 500 ns timestamp uncertainty and 5 ms period drift. A 190 ms `window_ns`
-gives stop evidence within 500 ms of the barrier. A window of one whole system period needs a third system sample, about
-600 ms after the barrier: that is the 200 ms in `tracer-mini-v1` and in the example profile. The Tracer's window is a
-budget decision that is still open.
+gives stop evidence within 500 ms of the barrier (worst 401 ms). A window of one whole system period (P4A's 200 ms) needs
+a third system sample, about 600 ms after the barrier. `tracer-mini-v1` and the example profile therefore use 190 ms
+(user ruling 2026-12-09).
 
 **Trace** (`trace_path`). `evidence.py`, `faults.py` and `cases.py` read `send`, `authority_transition`,
 `plant_disturbance`, `intentional_drop` and `trace_incomplete`. The other events are diagnostics:
@@ -147,11 +149,33 @@ when the first revoke or retire `cmd_vel` arrives after the file appears. The fi
 arms the action for its `operation_id`. `drop_fence` drops that retire once. `drop_ack` drops, once, the `state` feedback whose
 `authorization.last_fence` acknowledges that operation.
 
-**Not yet robot-neutral.** The runtime runner (`run.py`, `matrix.py`, `cases.py`, `evidence.py`,
-`tools/sdk/test_runtime_v2.py`) knows only the p4a and p4b profiles. A Tracer E2E batch still needs:
-- a matrix profile with the Tracer's routes, its fixture and `prepare_graph(..., robot=TRACER_MINI)`;
-- `source_hashes` roots for the Tracer package;
-- the truth stream taken from `livox` instead of `imu` (`evidence.normalized_event`);
-- per-route checks for a differential base. `curve` now requires steering, and `final_heading` requires a controller
-  replan; a differential base turns in place instead.
-- leaving out `reset_with_cached_planner`, whose path hold is a hybrid A* test hook.
+### The runtime runner's `tracer` profile
+
+`tools/sdk/test_runtime_v2.py --profile tracer` runs the Tracer graph in real Dora, as `p4a` runs the Hunter's. It
+needs `DORA_TRACER_ROOT`, a Tracer package with the node above, as well as the other `DORA_*` paths. The other
+profiles don't read it.
+- **Matrix** (`cases.py`, 75 attempts): the forward routes `straight`, `curve` and `final_heading`, 10 times each.
+  Then the P4A faults 3 times each, except `reset_with_cached_planner`: its path hold is a hybrid A* test hook.
+  `matrix.prepare_for('tracer')` is `prepare_graph(..., robot=TRACER_MINI)`; graph recovery after a node fault
+  prepares the same robot. The Tracer manifest carries `profile: tracer` and `robot`; the P4A manifest names neither.
+- **Freeze** (`matrix.source_hashes`): the P4A roots, which include the Hunter's (the source doubles run its
+  participant), plus the package's `robots`, `tracer_mini_node` and `tests/runtime_v2`, its `tests/__init__.py` (the
+  node runs as `tests.runtime_v2.node`) and `dora_nav_package.yaml` (the Layout reads its `requires`).
+- **Truth** (`evidence.normalized_event`, `truth_node`): `plant_truth` as received by the robot's IMU double,
+  `GraphRobot.truth_node`: `livox` on the Tracer, `imu` on the Hunter.
+- **Routes** (`cases.differential_route_errors`): a differential base never steers or replans. On `curve`, the task
+  must turn while it drives: one actuator send with v > 0 and a nonzero yaw rate. On `final_heading`, it must turn
+  in place (v 0, a nonzero yaw rate) at or after the plant's disturbance. `motion_send` carries the yaw rate from the
+  0x111 angular field.
+- **O8** (`cases.O8_STOP_EVIDENCE_NS`, `evidence.fence_availability`): the driver feedback completing the stop evidence
+  of every verified fence of an attempt must be published within 500 ms of its barrier, the later of the fence ack
+  and its receipt. The publication time (the chassis node's `output`, recorded just before its send) is a lower bound
+  on the gate's receipt: the gate's trace has no sequence to correlate, so the chassis-to-gate transit is not counted. The
+  gateway reads a latched fence again and again (reconcile, every rearm and gateway restart), so a read's
+  `confirmed_at` is when it was read, seconds later on a latched fence. Availability is instead the first chassis
+  feedback publication of the fence's binding (graph, gate and driver instance) in which every role has a newer valid
+  sample of the run the gate reported at its first read, and `low(end) - high(start) >= window_ns`, which is
+  `StopWindow::evidence`'s condition and `test_stop_window`'s `first_evidence_ns`. It includes the plant's stopping
+  time (none on the Tracer: its plant has no `accel_limits`). A fence without its availability, or available only
+  after its first read, fails. The Tracer's report lists one latency per fence as `stop_evidence_ns`. The Hunter's
+  evaluation and report are unchanged (`collect_evidence(stop_availability=False)`).

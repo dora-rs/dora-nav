@@ -156,7 +156,7 @@ def test_configs_only_writes_the_v2_configs_into_out(tmp_path, which):
 V1 = {"hunter": "064411e00c94567c3f7713780b1ec2ba19e78dfa01a0cf075ca1deff692ca5c5",
       "tracer": "3938e895057673cff10aac8814d17f44a96d3875ec4bfcc1f11b465da83892ff"}
 V2 = {"hunter": "5b579ff2fbf4cf74ca66040ce4afd9817f97ef858cf1da26201eff6e113de55b",
-      "tracer": "e0a39a0bf49c528c9e214d572fc2e1a546b5d2c14b39cb31bf2270dee0cec842"}
+      "tracer": "f06d04939b69333862ed09f5f0cc6aedbbde197a687682d612f0c32b1da60644"}   # window_ns 190 ms (2026-12-09)
 
 
 @pytest.mark.parametrize("which", ["hunter", "tracer"])
