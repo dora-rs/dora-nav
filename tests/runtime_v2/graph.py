@@ -24,6 +24,13 @@ BINARIES={'pose_fuser':'source_provenance/pose_fuser/pose_fuser_node','loc_trust
           'pure_pursuit':'source_provenance/pure_pursuit/pure_pursuit_dora_node','astar_planner':'hybrid_astar_runtime_node',
           'cmd_gate':'cmd_gate/cmd_gate_dora_node','goal_resume':'goal_resume/goal_resume_dora_node'}
 
+def hunter_robot(h):
+    """The Hunter package's robot profile as the P4A/P4B graphs take it: without its dora: block (robot_profile 1.5,
+    the production render's delivery settings), so P4A keeps Dora's defaults and P4B the settings it was accepted with
+    (graph_p4b: its own pools, the overlay in `dora run`'s launch env)."""
+    robot=load_robot(Path(h)/'robots/agilex_hunter_se/robot.yaml');robot['dora']=None;return robot
+
+
 @dataclass
 class PreparedGraph:
     yaml:Path
@@ -104,7 +111,7 @@ def prepare_graph(directory,paths,scenario):
     scenario=deepcopy(scenario);validate_ports(scenario)
     if scenario.get('case') not in {'straight','curve','reverse','cusp','final_heading'}:raise ValueError('unknown route')
     frozen=json.loads((ROOT/'tests/runtime_v2/fixtures/p4a-v1.json').read_text());n=Path(paths['nav_root']);h=Path(paths['hunter_root']);scenario['hunter_root']=str(h)
-    layout=Layout(n,h,directory);robot=load_robot(h/'robots/agilex_hunter_se/robot.yaml');robot['chassis']['node_id']='chassis';robot['robot_id']='p4a-hunter';robot['nav_api'].update(operator_port=scenario['ports']['operator'],app_port=scenario['ports']['execution'])
+    layout=Layout(n,h,directory);robot=hunter_robot(h);robot['chassis']['node_id']='chassis';robot['robot_id']='p4a-hunter';robot['nav_api'].update(operator_port=scenario['ports']['operator'],app_port=scenario['ports']['execution'])
     if abs(robot['kinematics']['min_turning_radius']-frozen['geometry']['wheelbase']/__import__('math').tan(frozen['geometry']['max_steering_angle']))>1e-12:raise ValueError('frozen Hunter geometry changed')
     site=load_site(n/'sites/sim_box_3p2x4p6/site.yaml');base=render_configs(robot,site,{},layout)
     selection=catalog_plan(robot,layout,'nav');ports=selection.ports()

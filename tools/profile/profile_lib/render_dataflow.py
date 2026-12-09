@@ -93,6 +93,73 @@ NODE_KEYS = ("id", "path", "restart_policy", "restart_delay", "max_restart_delay
 RESTART_POLICIES = ("never", "on-failure", "always")
 WAIT_KINDS = ("ping", "link_up")
 
+# The robot profile's dora: block (robot_profile 1.5; P4B fixes A and B, docs/ROBOT_PROFILE.md "dora").
+# A: a node's Dora `shared_memory_pool_size`: written by the renderer from the profile (assemble.apply_pools), never by
+# a description or a driver (not one of their NODE_KEYS); _emit_node writes it after them.
+POOL_KEY = "shared_memory_pool_size"
+EMITTED_NODE_KEYS = NODE_KEYS + (POOL_KEY,)
+# B: zenoh's real-time tx queue, layered onto the config Dora computes by DORA_ZENOH_CONFIG_OVERLAY. Dora's daemon takes
+# that variable (and ZENOH_CONFIG, which replaces the whole config) only from its own environment, which every node it
+# spawns inherits; it drops them from a node's env: with a warning (Dora 1.1 binaries/daemon/src/spawn/spawner.rs
+# DEPLOYMENT_ZENOH_ENV). So the render writes the overlay file and names it in bringup.env (ZENOH_OVERLAY), where
+# autostart.sh hands it to the daemon, and the dataflow's banner says how to do it by hand; a description or driver env
+# naming a variable of DORA_DEPLOYMENT_ENV or DORA_CONTROL_ENV (below) is refused.
+ZENOH_OVERLAY_FILE = "zenoh-overlay.json5"
+ZENOH_WAIT_BEFORE_DROP_US = 1000      # P4B's overlay keeps zenoh's 1 ms wait before a drop
+# Dora 1.1's spawner drops these from a node's env: with only a warning (binaries/daemon/src/spawn/spawner.rs): the
+# deployment's zenoh settings (DEPLOYMENT_ZENOH_ENV) reach a node only from the daemon's own environment; the
+# control-plane wiring (CONTROL_PLANE_ENV) the daemon sets for each node itself
+DORA_DEPLOYMENT_ENV = ("ZENOH_CONFIG", "DORA_ZENOH_CONFIG_OVERLAY", "DORA_ZENOH_OPEN_TIMEOUT_MS")
+DORA_CONTROL_ENV = ("DORA_NODE_CONFIG", "DORA_RUNTIME_CONFIG", "DORA_ZENOH_LISTEN", "DORA_ZENOH_LISTEN_EXTRA",
+                    "DORA_ZENOH_CONNECT", "DORA_ZENOH_MULTICAST", "DORA_RUN_PARENT_PID")
+
+
+def unknown_node_key(key):
+    """The reason for a key of a description's or a driver's node block that is not in NODE_KEYS."""
+    if key == POOL_KEY:
+        return ("set by the robot profile's dora.%s, not by a description (docs/ROBOT_PROFILE.md \"dora\")" % POOL_KEY)
+    return "unknown field (known: %s)" % ", ".join(NODE_KEYS)
+
+
+def check_env_name(name, where):
+    """A description's or a driver's node env variable that Dora would drop: ProfileError."""
+    if name in DORA_DEPLOYMENT_ENV:
+        hint = ("; the robot profile's dora.zenoh_real_time_queue gives the daemon the zenoh overlay "
+                "(docs/ROBOT_PROFILE.md \"dora\")" if name in DORA_DEPLOYMENT_ENV[:2] else "")
+        raise ProfileError("%s: Dora takes %s only from the daemon's environment (its spawner drops it from a node's "
+                           "env)%s" % (where, name, hint))
+    if name in DORA_CONTROL_ENV:
+        raise ProfileError("%s: Dora sets %s for each node itself (its spawner drops it from a node's env)"
+                           % (where, name))
+
+
+def overlay_banner(nav, checker, start):
+    """The dataflow banner's lines on the zenoh overlay (only for a profile with dora.zenoh_real_time_queue): Dora
+    passes it to the nodes only from the daemon's environment, so a dataflow started by hand needs its daemon started
+    with it. checker: apps/common/daemon_overlay.py as a path from the dataflow's directory; start: the banner's dora
+    start command, which the check gates. The indented lines paste into a shell as they are."""
+    return [
+        "# Dora's zenoh overlay (gen/%s, the robot profile's dora.zenoh_real_time_queue) reaches the nodes"
+        % ZENOH_OVERLAY_FILE,
+        "# only through the Dora daemon's environment." + (" autostart.sh starts the daemon with it and refuses one "
+                                                           "without it." if nav else ""),
+        "# By hand, stop any other daemon (dora stop, dora destroy), then, from this directory, start the daemon with",
+        "# it; daemon_overlay.py exits 0 only when the running daemon has it, and only then does the dataflow start:",
+        "#   DORA_ZENOH_CONFIG_OVERLAY=$PWD/gen/%s dora up" % ZENOH_OVERLAY_FILE,
+        "#   python3 %s $PWD/gen/%s && \\" % (checker, ZENOH_OVERLAY_FILE),
+        "#     " + start,
+    ]
+
+
+def zenoh_overlay(robot):
+    """gen/zenoh-overlay.json5 of the profile's dora.zenoh_real_time_queue (as a dict), or None without it."""
+    q = (robot.get("dora") or {}).get("zenoh_real_time_queue")
+    if q is None:
+        return None
+    return {"transport": {"link": {"tx": {"queue": {
+        "size": {"real_time": q},
+        "congestion_control": {"drop": {"wait_before_drop": ZENOH_WAIT_BEFORE_DROP_US}}}}}}}
+
 
 # --- names ---
 
@@ -284,7 +351,7 @@ def _node_block(kind, d, dfile, node_id, subst):
     at = lambda k: "%s: node.%s" % (dfile, k)   # noqa: E731
     for key in node:
         if key not in NODE_KEYS:
-            raise ProfileError("%s: unknown field (known: %s)" % (at(key), ", ".join(NODE_KEYS)))
+            raise ProfileError("%s: %s" % (at(key), unknown_node_key(key)))
     if kind == "chassis" and "id" in node:
         raise ProfileError("%s: the chassis node's id is the robot profile's chassis.node_id; leave it out" % at("id"))
     if "path" not in node:
@@ -310,6 +377,7 @@ def _node_block(kind, d, dfile, node_id, subst):
                 w = at("env.%s" % k)
                 if not isinstance(k, str) or not ENV_KEY_RE.fullmatch(k):
                     raise ProfileError("%s: not a variable name" % w)
+                check_env_name(k, w)
                 if isinstance(v, str):
                     v = _fill(v, subst, w)
                 elif isinstance(v, bool) or not isinstance(v, (int, float)):
@@ -350,11 +418,11 @@ def _node_block(kind, d, dfile, node_id, subst):
 
 
 def _emit_node(node, scalar=_scalar):
-    """The node as dataflow text: keys in NODE_KEYS order, inputs and outputs in flow style; each scalar as `scalar`
-    writes it (default _scalar: YAML's own quoting, as the drivers' blocks and the gateway are written;
-    assemble.emit_node passes its JSON-style quoting for the description nodes)."""
+    """The node as dataflow text: keys in NODE_KEYS order (then the profile's POOL_KEY), inputs and outputs in flow
+    style; each scalar as `scalar` writes it (default _scalar: YAML's own quoting, as the drivers' blocks and the
+    gateway are written; assemble.emit_node passes its JSON-style quoting for the description nodes)."""
     lines = ["  - id: %s" % node["id"]]
-    for key in NODE_KEYS[1:]:
+    for key in EMITTED_NODE_KEYS[1:]:
         if key not in node:
             continue
         value = node[key]
@@ -579,6 +647,8 @@ def render_bringup_env(robot, repo, render_id=None):
         ("WAIT_LINK", " ".join(links)),
         ("CONFLICTING_USER_UNITS", " ".join(units)),
     ]
+    if zenoh_overlay(robot) is not None:      # for the Dora daemon (autostart.sh); only with dora.zenoh_real_time_queue
+        values.append(("ZENOH_OVERLAY", GEN_DIR + "/" + ZENOH_OVERLAY_FILE))
     if render_id is not None:
         values.append(("RENDER_ID", _render_id(render_id)))
     lines = ["# Generated by tools/profile/render.py from robots/%s/robot.yaml -- do not edit. Sourced by autostart.sh;"

@@ -240,6 +240,40 @@ def pipeline_map(v):
     return v
 
 
+# robot.dora (robot_profile 1.5): Dora's delivery settings for this robot, P4B's fixes A and B (user decisions
+# 2026-12-06; tests/runtime_v2/graph_p4b.py). Left out: Dora's defaults, as before the block existed.
+DORA_POOL_MIB = (8, 256)       # shared_memory_pool_size per node: Dora's default 8 MiB up to 256 MiB
+DORA_QUEUE = (2, 16)           # zenoh's real-time tx queue (batches per link): its default 2 up to its maximum 16
+_MIB_RE = re.compile(r"([1-9][0-9]*)MiB")
+
+
+def _pool_table(v):
+    """dora.shared_memory_pool_size: {<node id>: "<N>MiB"} -> {<node id>: bytes}. Which node ids the flow has is checked
+    when it is assembled (assemble.apply_pools)."""
+    if not isinstance(v, dict):
+        raise _Fail("expected a mapping of sizes by node id, like {rslidar: 64MiB}, got %r" % (v,))
+    out = {}
+    for name, size in v.items():
+        if not isinstance(name, str) or not SENSOR_NAME_RE.fullmatch(name):
+            raise _Fail("not a node id (a letter or _, then letters, digits, _ or -)", ".%s" % (name,))
+        m = _MIB_RE.fullmatch(size) if isinstance(size, str) else None
+        if m is None:
+            raise _Fail("expected a size like 64MiB (whole MiB, %d to %d), got %r" % (DORA_POOL_MIB + (size,)),
+                        ".%s" % name)
+        mib = int(m.group(1))
+        if not DORA_POOL_MIB[0] <= mib <= DORA_POOL_MIB[1]:
+            raise _Fail("expected %d to %d MiB, got %r" % (DORA_POOL_MIB + (size,)), ".%s" % name)
+        out[name] = mib * 1024 * 1024
+    return out
+
+
+def _real_time_queue(v):
+    if isinstance(v, bool) or not isinstance(v, int) or not DORA_QUEUE[0] <= v <= DORA_QUEUE[1]:
+        # checked here: an overlay leaf skips zenoh's own queue-size validation, so 17 would be taken
+        raise _Fail("expected a whole number of batches, %d to %d, got %r" % (DORA_QUEUE + (v,)))
+    return v
+
+
 class _SensorsTable:
     """sensors: the robot's sensor instances by name (nav modules P1b, decision 2). The keys lidar and imu keep
     today's entries (their fields below; None when left out), every other key is a generic {driver, mount, params}.
@@ -343,6 +377,13 @@ ROBOT_SPEC = {
             "max_goal_per_s": Field(_num, default=2.0),     # goal + initialpose rate limit (token bucket, burst 2)
         }),
     },
+    # Dora's delivery settings (robot_profile 1.5, docs/ROBOT_PROFILE.md "dora"); left out: Dora's defaults
+    "dora": _Optional({
+        # A: {<node id>: <N>MiB}, the node's `shared_memory_pool_size` in every flow that has the node
+        "shared_memory_pool_size": Field(_pool_table, default={}),
+        # B: zenoh's real-time tx queue; renders gen/zenoh-overlay.json5 for the Dora daemon (bringup.env ZENOH_OVERLAY)
+        "zenoh_real_time_queue": Field(_real_time_queue, default=None),
+    }),
 }
 
 def _nonneg(v):

@@ -37,7 +37,8 @@ import yaml
 from .bundles import LEGACY_KEYS, check_spec
 from .derive import check_entry
 from .render_configs import _robot_file
-from .render_dataflow import ID_RE, NODE_KEYS, PLACEHOLDER_RE, RESTART_POLICIES, SOURCE_RE, _node_block
+from .render_dataflow import (ID_RE, NODE_KEYS, PLACEHOLDER_RE, RESTART_POLICIES, SOURCE_RE, _node_block,
+                              unknown_node_key)
 from .schema import KINEMATICS_TYPES, MAP_TYPE_RE, ProfileError, reserved_map_type
 
 ROLES = ("chassis", "sensor", "localization", "mapper", "obstacle", "world_model", "path_source", "tracker")
@@ -377,7 +378,7 @@ def _check_nodes(m, mfile, role, sensor, spine, legacy):
             _fail(mfile, at, "expected a node block (mapping)")
         for k in n:
             if k not in NODE_KEYS:
-                _fail(mfile, "%s.%s" % (at, k), "unknown field (known: %s)" % ", ".join(NODE_KEYS))
+                _fail(mfile, "%s.%s" % (at, k), unknown_node_key(k))
         _required(mfile, at, n, NODE_REQUIRED)
         _self_check(mfile, "%s.id" % at, n["id"], sensor)
         nid = _str(mfile, "%s.id" % at, n["id"])

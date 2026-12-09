@@ -12,7 +12,7 @@ from profile_lib.versions import Version, parse_range, parse_version, satisfied
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 # R1's 1.0 baseline, then nav modules C4 (contracts/CHANGELOG.md "1.1"): robot_profile, driver_description and
 # package_manifest one minor up, module_description and port_types new
-PLAN = {"robot_profile": "1.4", "driver_description": "1.2", "chassis_contract": "1.3", "sensor_formats": "1.1",
+PLAN = {"robot_profile": "1.5", "driver_description": "1.2", "chassis_contract": "1.3", "sensor_formats": "1.1",
         "nav_api": "1.5", "package_manifest": "1.1", "bridge_json": "1.0", "module_description": "1.2",
         "port_types": "1.4", "dviz_protocol": "1.0"}
 
@@ -221,3 +221,11 @@ def test_missing_versions_file_is_a_clear_error(tmp_path):
 def test_the_robot_profile_fingerprint_covers_the_site_replay_key_rule():    # P4 final review 1
     from profile_lib import schema
     assert "site.replay module: " + schema.MODULE_KEY_RE.pattern in versions.field_tables()["robot_profile"]
+
+
+@pytest.mark.parametrize("name,value", [("DORA_POOL_MIB", (8, 512)), ("DORA_QUEUE", (2, 32))])
+def test_the_robot_profile_fingerprint_covers_the_dora_bounds(monkeypatch, name, value):    # robot_profile 1.5
+    from profile_lib import schema
+    before = versions.fingerprints()["robot_profile"]
+    monkeypatch.setattr(schema, name, value)
+    assert versions.fingerprints()["robot_profile"] != before

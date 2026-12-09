@@ -3,7 +3,7 @@
   ros__parameters:
     lio.dora.point_format: XYZITRR
     lio.eva.timer: true
-    lio.extrinsic.lidar_imu: [0.0, 0.0, 0.147, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0]
+    lio.extrinsic.lidar_imu: [0.0, 0.0, 0.389, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0]
     lio.extrinsic.odom_robo: [0.51, 0.0, 0.41, 0.0, 0.0, 0.0]
     lio.hash_map.hash_capacity: 2000000
     lio.hash_map.vox_resolution: 0.5
