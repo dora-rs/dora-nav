@@ -27,3 +27,8 @@ those are `DORA_ROOT` (the Dora C prefix) and `NAV_TEST_PYTHON` (the interpreter
 CTest script). In `tests/source_provenance` they are `NAV_DEPENDENCY_PREFIX` and `DORA_ROOT`. The first configure
 of a build directory caches each value, and a later configure keeps it. To change a value, pass `-D<NAME>=...` or
 remove the directory's `CMakeCache.txt`.
+
+Two tests measure the p99 of a LiDAR tick against the design's 30 ms. A slower host can run them with an explicit
+budget, for example `NAV_TEST_P99_BUDGET_MS=35`, for a diagnostic run only. The run warns when the budget is not
+30 ms, and its summary names every budget used, `-q` included: `LiDAR tick p99 budget used: 35 ms (...)`. The P4
+runtime harness itself needs pidfd, so it runs only on Orin.

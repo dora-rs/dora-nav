@@ -5,6 +5,7 @@ import time
 import numpy as np
 import pytest
 from .env_paths import require
+from .p99_budget import p99_budget_s
 from .site_map import load_fixture,floor_attitude,prepare_site,site_map_missing
 from .sensor_render import (columns,Pose3,pose3_from_truth,SurfaceModel,HeliosModel,render_scan,encode_xyzitrr,obstacle_scan,
                             imu_sample,make_context,RenderContext)
@@ -146,7 +147,48 @@ def test_make_context_uses_site_and_robot_mounts(site_context):
     assert ctx.plane==tuple(FIX['map']['floor_plane']) and ctx.seed==11
 
 
-def test_render_p99_within_30ms(site_context):
+@pytest.fixture
+def budgets(monkeypatch):
+    """The budget unit tests below record into their own run summary, not this run's."""
+    from . import p99_budget
+    monkeypatch.setattr(p99_budget,'USED',{})
+    return p99_budget
+
+
+def test_the_p99_budget_is_the_design_30_ms_unless_the_run_sets_another(monkeypatch,capsys,budgets):
+    monkeypatch.delenv('NAV_TEST_P99_BUDGET_MS',raising=False)
+    assert p99_budget_s()==.030
+    assert 'p99 budget 30 ms (the design budget)' in capsys.readouterr().out
+
+
+def test_an_explicit_p99_budget_is_used_and_reported(monkeypatch,capsys,budgets):
+    monkeypatch.setenv('NAV_TEST_P99_BUDGET_MS','35')
+    with pytest.warns(UserWarning,match=r'^NAV_TEST_P99_BUDGET_MS=35: p99 budget 35 ms, not the design 30 ms$'):
+        assert p99_budget_s()==pytest.approx(.035)
+    assert 'p99 budget 35 ms (NAV_TEST_P99_BUDGET_MS)' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('bad',['','30ms','0','-5','nan','inf'])
+def test_a_p99_budget_that_is_not_a_positive_number_is_an_error(monkeypatch,bad,budgets):
+    monkeypatch.setenv('NAV_TEST_P99_BUDGET_MS',bad)
+    with pytest.raises(ValueError,match='NAV_TEST_P99_BUDGET_MS'):
+        p99_budget_s()
+
+
+def test_the_run_summary_names_each_p99_budget_used(monkeypatch,budgets):
+    # conftest.py writes these lines at the end of every run, -q included, so a pass never hides its budget
+    from . import conftest
+    monkeypatch.delenv('NAV_TEST_P99_BUDGET_MS',raising=False)
+    p99_budget_s()
+    monkeypatch.setenv('NAV_TEST_P99_BUDGET_MS','35')
+    with pytest.warns(UserWarning):p99_budget_s()
+    lines=[]
+    conftest.pytest_terminal_summary(type('Reporter',(),{'write_line':lambda self,line:lines.append(line)})())
+    assert lines==['LiDAR tick p99 budget used: 30 ms (the design budget)',
+                   'LiDAR tick p99 budget used: 35 ms (NAV_TEST_P99_BUDGET_MS, not the design 30 ms)']
+
+
+def test_render_p99_within_30ms(site_context):          # 30 ms unless NAV_TEST_P99_BUDGET_MS says otherwise
     ctx=site_context;rng=np.random.default_rng(ctx.seed)
     pose=pose3_from_truth(dict(pose=dict(x=-.09,y=.21,yaw=math.radians(2.9))),ctx.plane)
     render_scan(ctx.surface,ctx.helios,ctx.lidar_mount,columns(still(pose)),0,rng,noise=ctx.noise,plane=ctx.plane)
@@ -157,7 +199,8 @@ def test_render_p99_within_30ms(site_context):
         encode_xyzitrr(scan,k*.1);obstacle_scan(scan,FIX['map']['obstacle_band'],k*.1)
         times.append(time.perf_counter()-start)
     assert len(scan.points)>10000
-    assert sorted(times)[int(.99*len(times))-1]<=.030,sorted(times)[-5:]
+    budget=p99_budget_s()
+    assert sorted(times)[int(.99*len(times))-1]<=budget,(budget,sorted(times)[-5:])
 
 
 def test_native_cast_matches_numpy_reference():
@@ -173,7 +216,7 @@ def test_native_cast_matches_numpy_reference():
     np.testing.assert_array_equal(native,ref)
 
 
-def test_standin_scan_tick_with_sends_p99_within_30ms(site_context):
+def test_standin_scan_tick_with_sends_p99_within_30ms(site_context):     # likewise
     # C2: the whole LiDAR tick (column poses, render, encode, envelope, obstacle scan and the Arrow conversion of every
     # send) within the design's 30 ms, while the plant moves and turns.
     from . import source_values as v
@@ -191,5 +234,5 @@ def test_standin_scan_tick_with_sends_p99_within_30ms(site_context):
             before=len(sent);start=time.perf_counter();s.tick(t);took=time.perf_counter()-start
             if len(sent)>before:ticks.append(took)
     assert len(ticks)>=35 and len(sent)==3*len(ticks)
-    ticks=sorted(ticks[1:])
-    assert ticks[int(.99*len(ticks))-1]<=.030,ticks[-5:]
+    ticks=sorted(ticks[1:]);budget=p99_budget_s()
+    assert ticks[int(.99*len(ticks))-1]<=budget,(budget,ticks[-5:])
