@@ -105,6 +105,16 @@ def test_the_feedback_limits_are_the_tracer_rates(graph):
     assert window['system']['max_gap_ns']=='300000000'         # 5 Hz system state (O8)
 
 
+def test_the_stop_window_meets_o8_at_the_5hz_system_rate(graph):
+    """User ruling 2026-12-09: window_ns 190 ms, so stop evidence at the 5 Hz system rate arrives within O8's 500 ms
+    with real timestamp uncertainty (worst 401 ms, tests/execution_v2/test_stop_window.cpp). The example profile states
+    the same window."""
+    assert FIXTURE['budgets_ns']['stop_window']==190*MS and FIXTURE['periods_ns']['system']==200*MS
+    assert graph.overlay['files']['cmd_gate.json']['execution']['window']['window_ns']==str(190*MS)
+    profile=yaml.safe_load((N/'tests/execution_v2/profiles/agilex_tracer_mini.yaml').read_text())
+    assert profile['gate']['window']['window_ns']==str(190*MS)
+
+
 def test_the_tracer_graph_passes_unmodified_safety(graph):
     validate_graph(graph);flow=yaml.safe_load(graph.yaml.read_text())
     for node in flow['nodes']:

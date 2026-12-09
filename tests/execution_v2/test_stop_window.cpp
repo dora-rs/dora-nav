@@ -24,9 +24,9 @@ TEST(Window, OutputConformsToStrictPrivateSchema){StopWindow w(window_policy(),b
 // two system samples one period apart prove at most (period - jitter - 2 uncertainty). Real timestamps are intervals
 // (the driver's clock mapper brackets each frame; the profiles' max_bracket_ns is 1000) and a CAN period drifts, so:
 //  - O8 holds for window_ns at most the system period minus that margin: 190 ms against a 200 ms period with up to
-//    5 ms of period drift and 500 ns of timestamp uncertainty gives stop evidence within 500 ms of the barrier;
-//  - a window of a whole system period (200 ms, the example profiles' P4A value) needs a third system sample, up to
-//    ~600 ms after the barrier (the window_ns for the Tracer is a budget decision, not this test's);
+//    5 ms of period drift and 500 ns of timestamp uncertainty gives stop evidence within 500 ms of the barrier (the
+//    Tracer's window_ns, user ruling 2026-12-09: tracer-mini-v1 and the example profile);
+//  - a window of a whole system period (P4A's 200 ms) needs a third system sample, up to ~600 ms after the barrier;
 //  - with P4A's 150 ms system max_gap every system sample breaks the window: no evidence at all.
 namespace {
 constexpr uint64_t kMs=1000000;

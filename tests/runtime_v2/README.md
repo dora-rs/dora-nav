@@ -118,9 +118,9 @@ The plant is fed only by frames the driver actually writes. It has no command or
 `seq` increases by 1 per sample. The doubles take every pose and rate from it. The `livox` IMU emits one sample per
 truth sample, so `truth_period_ns` is the IMU rate: 10 ms in `tracer-mini-v1`. `test_stop_window` O8 covers the 200 Hz
 Mid-360 IMU and the 5 Hz system rate with 500 ns timestamp uncertainty and 5 ms period drift. A 190 ms `window_ns`
-gives stop evidence within 500 ms of the barrier. A window of one whole system period needs a third system sample, about
-600 ms after the barrier: that is the 200 ms in `tracer-mini-v1` and in the example profile. The Tracer's window is a
-budget decision that is still open.
+gives stop evidence within 500 ms of the barrier (worst 401 ms). A window of one whole system period (P4A's 200 ms) needs
+a third system sample, about 600 ms after the barrier. `tracer-mini-v1` and the example profile therefore use 190 ms
+(user ruling 2026-12-09).
 
 **Trace** (`trace_path`). `evidence.py`, `faults.py` and `cases.py` read `send`, `authority_transition`,
 `plant_disturbance`, `intentional_drop` and `trace_incomplete`. The other events are diagnostics:
