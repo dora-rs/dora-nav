@@ -3,11 +3,11 @@ import shutil
 from pathlib import Path
 import numpy as np
 import pytest
-from .site_map import load_fixture,prepare_site,clean_points,floor_z,floor_attitude,read_pcd
+from .site_map import load_fixture,prepare_site,clean_points,floor_z,floor_attitude,read_pcd,site_map_missing
 
 FIX=load_fixture('p4b-v1')
 SRC=Path(FIX['map']['source_dir'])
-needs_map=pytest.mark.skipif(not SRC.is_dir(),reason='Orin site map copy not present')
+needs_map=pytest.mark.skipif(site_map_missing(FIX) is not None,reason=str(site_map_missing(FIX)))
 
 
 def test_floor_z_and_attitude_follow_the_plane():

@@ -4,7 +4,8 @@ import struct
 import time
 import numpy as np
 import pytest
-from .site_map import load_fixture,floor_attitude,prepare_site
+from .env_paths import require
+from .site_map import load_fixture,floor_attitude,prepare_site,site_map_missing
 from .sensor_render import (columns,Pose3,pose3_from_truth,SurfaceModel,HeliosModel,render_scan,encode_xyzitrr,obstacle_scan,
                             imu_sample,make_context,RenderContext)
 
@@ -132,11 +133,10 @@ def test_noise_reproducible_by_seed():
 
 @pytest.fixture(scope='module')
 def site_context(tmp_path_factory):
-    from pathlib import Path
     import yaml
-    if not __import__('os').path.isdir(FIX['map']['source_dir']):pytest.skip('Orin site map copy not present')
+    if site_map_missing(FIX):pytest.skip(site_map_missing(FIX))
+    robot=yaml.safe_load((require('DORA_HUNTER_ROOT')/'robots/agilex_hunter_se/robot.yaml').read_text())
     site=prepare_site(tmp_path_factory.mktemp('site'),FIX)
-    robot=yaml.safe_load((Path('/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1/robots/agilex_hunter_se/robot.yaml')).read_text())
     return make_context(site,FIX,robot,seed=11)
 
 

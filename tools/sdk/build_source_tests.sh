@@ -38,8 +38,8 @@ if (( SOURCE_TASK >= 7 )); then
 fi
 ctest --test-dir "$SOURCE_BUILD" --output-on-failure --no-tests=error
 if (( SOURCE_TASK >= 2 )); then
-  export DORA_HUNTER_P1_ROOT="${DORA_HUNTER_P1_ROOT:-/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1}"
-  "${DORA_HUNTER_P1_PYTHON:-/home/nvidia/nvme/dora-lab/tmp/hunter-p1-test-venv/bin/python}" \
+  export DORA_HUNTER_P1_ROOT="${DORA_HUNTER_P1_ROOT:-${DORA_HUNTER_ROOT:-/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1}}"
+  "${DORA_HUNTER_P1_PYTHON:-${DORA_HUNTER_PYTHON:-/home/nvidia/nvme/dora-lab/tmp/hunter-p1-test-venv/bin/python}}" \
     "$SOURCE_ROOT/tests/source_provenance/check_p1_imu.py" "$SOURCE_BUILD/imu_execution.json"
 fi
 

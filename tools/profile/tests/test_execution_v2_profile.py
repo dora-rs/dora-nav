@@ -7,8 +7,10 @@ from profile_lib.render_configs import render_execution_configs
 from profile_lib.schema import ProfileError
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tests/execution_v2'))
+sys.path.insert(0,str(ROOT/'tests'))
 from profile_fixture import fixture
-HUNTER='/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1'
+from runtime_v2.env_paths import require
+HUNTER=str(require('DORA_HUNTER_ROOT',module=True))
 
 def render(p=None):
     original,robot,drivers,modules=fixture(HUNTER)

@@ -6,18 +6,29 @@ import tempfile
 from pathlib import Path
 import pytest
 import yaml
+from . import env_paths,graph_p4b
 from .graph import BINARIES,prepare_graph,qualify_routes
-from .graph_p4b import ESTIMATORS,STANDINS,prepare_graph_p4b,validate_graph_p4b
-from .site_map import load_fixture
+from .graph_p4b import ESTIMATORS,STANDINS,validate_graph_p4b
+from .site_map import load_fixture,site_map_missing
 
-N=Path(__file__).resolve().parents[2];S=Path('/home/nvidia/.codex/worktrees/123c/open-robot-stack');H=Path('/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1')
-PATHS=dict(nav_root=N,sdk_root=S,hunter_root=H,node_python=S/'.venv/nav311/bin/python',sdk_python=S/'.venv/sdk311/bin/python',hunter_python=Path('/home/nvidia/nvme/dora-lab/tmp/hunter-p1-test-venv/bin/python'),dora_cli=N/'build-sdk-dora/debug/dora')
+env_paths.require('DORA_HUNTER_ROOT',module=True);env_paths.require('DORA_NODE_PYTHON',module=True)
+PATHS=env_paths.graph_paths();N=PATHS['nav_root'];H=PATHS['hunter_root']     # N, H: test_runner_offline imports them
 SCENARIO=dict(run_id='offline-p4b',case='final_heading',ports=dict(execution=22111,operator=22112,websocket=22113),token='private-fixture-only')
 FIX=load_fixture('p4b-v1')
 # Recorded before Task 7 as b2b74bd3190c4a267dd581cf7895eae0e01b817ce8705e100dda3afd9b8e7e67 with only the graph dir
 # normalised, so it held only in the DORA_NAV-sdk-local checkout. Re-recorded (merge prep, 2026-12-08) with the Nav root
 # normalised too: the same graph, whose old-normalisation digest at that root is still b2b74bd3...
-P4A_FINAL_HEADING_DIGEST='88aec9afa781106336e433f1fc579dabf341af06812d271a5501ccb41ad9d03c'
+P4A_FINAL_HEADING_DIGEST_NAV_ONLY='88aec9afa781106336e433f1fc579dabf341af06812d271a5501ccb41ad9d03c'
+# Portability (2026-12-08): the Hunter checkout, the nodes' interpreter and the SDK root are masked too, so the digest
+# holds wherever the checkouts are (Xavier's dnx); on Orin's default checkouts the same graph still gives the digest
+# above under the old normalisation (test_p4a_prepare_graph_unchanged checks both).
+P4A_FINAL_HEADING_DIGEST='bf11d2c9e3ecdaac53a31481549d46e15759d2bdd7cad5d19b276895a15640d3'
+
+
+def prepare_graph_p4b(directory,paths,scenario):
+    """graph_p4b.prepare_graph_p4b, skipping the test on a host without the P4B site map (DORA_P4B_SITE_MAP)."""
+    if site_map_missing(FIX):pytest.skip(site_map_missing(FIX))
+    return graph_p4b.prepare_graph_p4b(directory,paths,scenario)
 
 
 @pytest.fixture(scope='module')
@@ -127,13 +138,41 @@ def test_p4b_graph_passes_check_safety(tmp_path):
     with pytest.raises(ValueError):validate_graph_p4b(own)
 
 
-def test_p4a_prepare_graph_unchanged():
+def p4a_digest(paths,masks):
+    """The P4A final_heading graph's digest: every file of the graph and its gen/, with each root in masks replaced by
+    its token (the graph directory first, then the masks, longest path first)."""
     with tempfile.TemporaryDirectory() as tmp:
-        g=prepare_graph(Path(tmp)/'graph',dict(nav_root=N,sdk_root=S,hunter_root=H,node_python=S/'.venv/nav311/bin/python'),
+        g=prepare_graph(Path(tmp)/'graph',paths,
                         dict(run_id='offline-test',case='final_heading',ports=dict(execution=22101,operator=22102,websocket=22103),token='private-fixture-only'))
-        d=str(g.yaml.parent).encode();n=str(N).encode();h=hashlib.sha256()   # graph dir, then the Nav checkout's root
-        for path in [g.yaml]+sorted((g.yaml.parent/'gen').iterdir()):h.update(path.name.encode()+b'\0'+path.read_bytes().replace(d,b'<DIR>').replace(n,b'<NAV>')+b'\0')
-        assert h.hexdigest()==P4A_FINAL_HEADING_DIGEST
+        subs=[(str(g.yaml.parent).encode(),b'<DIR>')]+sorted(((str(paths[k]).encode(),t) for k,t in masks),key=lambda s:-len(s[0]))
+        h=hashlib.sha256()
+        for path in [g.yaml]+sorted((g.yaml.parent/'gen').iterdir()):
+            data=path.read_bytes()
+            for root,token in subs:data=data.replace(root,token)
+            h.update(path.name.encode()+b'\0'+data+b'\0')
+        return h.hexdigest()
+
+
+ROOT_MASKS=(('nav_root',b'<NAV>'),('hunter_root',b'<HUNTER>'),('node_python',b'<NODE_PYTHON>'),('sdk_root',b'<SDK>'))
+P4A_PATHS=('nav_root','sdk_root','hunter_root','node_python')
+
+
+def test_p4a_prepare_graph_unchanged():
+    paths={k:PATHS[k] for k in P4A_PATHS}
+    assert p4a_digest(paths,ROOT_MASKS)==P4A_FINAL_HEADING_DIGEST
+    if all(str(paths[k])==str(v) for k,v in env_paths.orin_graph_paths().items() if k in P4A_PATHS):
+        # on the Orin checkouts it was recorded with: the same graph under the earlier normalisation (graph dir and Nav
+        # root only), i.e. the new digest only masks more roots
+        assert p4a_digest(paths,ROOT_MASKS[:1])==P4A_FINAL_HEADING_DIGEST_NAV_ONLY
+
+
+def test_p4a_digest_does_not_depend_on_where_the_checkouts_are(tmp_path):
+    # the same checkouts and interpreter under other names, as another host would have them
+    (tmp_path/'bin').mkdir()
+    for name,key in (('hunter','hunter_root'),('sdk','sdk_root'),('bin/python3','node_python')):(tmp_path/name).symlink_to(PATHS[key])
+    moved=dict({k:PATHS[k] for k in P4A_PATHS},hunter_root=tmp_path/'hunter',sdk_root=tmp_path/'sdk',node_python=tmp_path/'bin/python3')
+    assert p4a_digest(moved,ROOT_MASKS)==P4A_FINAL_HEADING_DIGEST
+    assert p4a_digest(moved,ROOT_MASKS[:1])!=P4A_FINAL_HEADING_DIGEST_NAV_ONLY      # the old normalisation would not hold
 
 
 def test_routes_match_site_poses():
