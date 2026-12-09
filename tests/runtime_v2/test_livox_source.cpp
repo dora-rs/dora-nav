@@ -153,11 +153,12 @@ TEST(LivoxSource,AnAlgorithmClockStepInvalidatesTheStreamUntilRestart) {
   EXPECT_TRUE(cloud_basis(s.cloud(span(8000,9000),"MID360",mid360())).valid);   // the lidar stream checks its own packets
   EXPECT_FALSE(cloud_basis(s.cloud(span(9000,9500,-5000),"MID360",mid360())).valid);   // a step inside one frame
   EXPECT_FALSE(cloud_basis(s.cloud(span(9600,9700,-5000,-5000),"MID360",mid360())).valid);   // that persists
-  EXPECT_FALSE(cloud_basis(s.cloud(span(9800,9900),"MID360",mid360())).valid);
+  EXPECT_FALSE(cloud_basis(s.cloud(span(9800,9900,-5000,-5000),"MID360",mid360())).valid);   // and agrees: latched
+  EXPECT_FALSE(cloud_basis(s.cloud(span(10000,10100),"MID360",mid360())).valid);
 }
 
 // One sample off its clock (delivered later than its delay bound, or stamped after a preemption) is itself invalid,
-// but the clock has not moved: the stream goes on. A second in a row is a step.
+// but the clock has not moved: the stream goes on. A second in a row at the same offset is a step.
 TEST(LivoxSource,ALoneExcursionInvalidatesOnlyItself) {
   SourceStreams s(leaf(),kIds);s.activate(0);
   const auto imu=[&](uint64_t t,int64_t step) {return json(port(s.imu(reading(t,step),t),"imu"))["valid"].get<bool>();};
@@ -166,7 +167,20 @@ TEST(LivoxSource,ALoneExcursionInvalidatesOnlyItself) {
   EXPECT_FALSE(cloud_basis(s.cloud(span(6100,6200,-5000),"MID360",mid360())).valid);
   EXPECT_TRUE(cloud_basis(s.cloud(span(6300,6400),"MID360",mid360())).valid);
   EXPECT_FALSE(imu(8500,3000));EXPECT_TRUE(imu(8600,0));                   // a later lone one is lone too
-  EXPECT_FALSE(imu(9000,3000));EXPECT_FALSE(imu(10000,-3000));EXPECT_FALSE(imu(11000,0));   // two in a row: latched
+  EXPECT_FALSE(imu(9000,3000));EXPECT_FALSE(imu(10000,-3000));EXPECT_TRUE(imu(11000,0));    // off, but disagreeing
+  EXPECT_FALSE(imu(12000,3000));EXPECT_FALSE(imu(13000,4000));EXPECT_FALSE(imu(14000,0));    // two agreeing: latched
+}
+
+// The SDK's receive thread stalls with PTP: samples taken every 5 us (here) arrive together, each later than its
+// delay bound by a sample period less than the one before. That is not a clock step: the stream recovers.
+TEST(LivoxSource,ADeliveryStallDoesNotLatch) {
+  SourceStreams s(leaf(),kIds);s.activate(0);
+  const auto imu=[&](uint64_t receipt,int64_t late) {
+    return json(port(s.imu(reading(receipt,-late),receipt),"imu"))["valid"].get<bool>();
+  };
+  EXPECT_TRUE(imu(5000,0));
+  EXPECT_FALSE(imu(25000,15000));EXPECT_FALSE(imu(25000,10000));EXPECT_FALSE(imu(25000,5000));
+  EXPECT_TRUE(imu(30000,0));EXPECT_TRUE(imu(35000,0));
 }
 
 TEST(LivoxSource,AStepInsideTheFirstFrameIsCaught) {

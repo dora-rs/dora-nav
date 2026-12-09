@@ -57,5 +57,6 @@ def shared_lidar_imu_fixture(hunter_root,driver=None):
         bindings.update(livox=None,livox_imu=None)
     profile['gate']['window']['sources']['yaw_motion']['source_id']='livox_imu'
     profile['driver']['authority']['sources']['yaw_motion']['source_id']='livox_imu'
+    profile['driver']['imu']['frame']='livox_frame'      # the chassis driver decodes the IMU in its producer's frame
     profile['bindings'].update(imu='livox',lidar='livox')
     return profile,robot,drivers,modules

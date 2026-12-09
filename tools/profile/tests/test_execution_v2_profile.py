@@ -343,6 +343,12 @@ def test_shared_node_keeps_the_driver_frame():
     assert out['manifest']['nodes']['livox']['frame']=='livox_frame'      # livox_driver refuses any other
 
 
+def test_driver_imu_frame_is_its_producer_frame():
+    # the chassis driver refuses IMU samples in another frame: yaw_motion would never be valid, nor the robot armed
+    def change(p,d):p['driver']['imu']['frame']='map'
+    with pytest.raises(ProfileError,match='driver IMU frame'):shared(change)()
+
+
 @pytest.mark.parametrize('consumer',['super_lio','hdl'])
 @pytest.mark.parametrize('port',['imu','pointcloud_execution'])
 def test_consumer_input_frames_match_their_producers(consumer,port):

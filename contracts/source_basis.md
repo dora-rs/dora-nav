@@ -298,8 +298,9 @@ as both the lidar and the IMU: never beside a separate IMU (its IMU unconsumed) 
 carry the IMU node's first ID). Both streams use the node's one source config: its `sample_delay_bound_ns` must cover
 the lidar's packets and the IMU's samples, and its `frame` must be the driver's own (`livox_frame`). The driver checks
 the IDs, the frame and that the config parses before the binding handshake, so it never reports itself activated with
-a binding it cannot serve. At render, the `input_frames` of `super_lio` and `hdl` for `imu` and
-`pointcloud_execution` must equal the frames of the bound IMU and lidar nodes.
+a binding it cannot serve. At render, the chassis driver's `imu.frame` and the `input_frames` of `super_lio` and `hdl`
+for `imu` and `pointcloud_execution` must equal the frames of the bound IMU and lidar nodes (a port without an input
+frame is left to the node's startup check).
 
 The legacy timestamps the estimators compute with (`imu` `header.timestamp`, the cloud's point times) are host
 realtime without PTP, or the lidar's PTP/GPS clock: never a basis time, but LIO and HDL integrate across them. The
@@ -307,8 +308,12 @@ driver therefore tracks, per stream, how far that clock stands from receipt. Wit
 time, received up to `sample_delay_bound_ns` (D) later, so the allowed spread is D plus `clock_step_bound_ns` (S),
 within one observation and against the stream's last steady one (slow drift is followed). An observation beyond it is
 invalid with reason `algorithm_clock_step`. One alone (a late delivery, a preemption between the callback's two clock
-reads) invalidates only itself; a second in a row is a step (an NTP step, a switch into or out of PTP, a time that
-does not fit), and every later observation of that stream is invalid until a graph restart. The window is symmetric
-because the driver does not know which clock a packet carries, so a step is always caught above 2D + S; a smaller one
-may pass, within about twice the delay uncertainty the basis already carries. The window does not grow with time: a
-PTP lidar whose clock drifts from the host's across a long silence (a reconnect) needs a graph restart.
+reads) invalidates only itself, and so does a burst after a receive stall, whose late samples each stand about a
+sample period from the one before. A second in a row at the same offset (within D + S of the first) is a step (an NTP
+step, a switch into or out of PTP), and every later observation of that stream is invalid until a graph restart. So a
+stall still latches the 200 Hz IMU when D + S reaches its 5 ms sample period: D bounds the delivery delay, and is
+sized for the worst stall. The window is symmetric because the driver does not know which clock a packet carries, so a
+step is always caught above 2D + S after a sound reference; a smaller one may pass, within about twice the delay
+uncertainty the basis already carries. A stream's first observation is its reference: if that one was off, the stream
+latches at start. The window does not grow with time: a PTP lidar whose clock drifts from the host's across a long
+silence (a reconnect) needs a graph restart.
