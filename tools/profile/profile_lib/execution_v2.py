@@ -10,6 +10,8 @@ from .schema import ProfileError
 CAPABILITIES={'execution.feedback/2','execution.arm_ack/2','execution.command_fence/2','execution.mode/1'}
 ROLES={'system','linear_motion','yaw_motion'}
 EXECUTION_DECL_KEYS=('protocol','nodes','inputs','outputs','capabilities','feedback_roles')
+DRIVER_LIMIT_KEYS=('min_battery_v','max_v','max_reverse','max_angular')     # every /2 driver
+ACKERMANN_KEYS=('wheelbase','max_steering_angle','track_width','max_inner_steer')   # an Ackermann driver only
 
 def fail(text):raise ProfileError('execution /2: '+text)
 def exact(value,keys):
@@ -99,6 +101,7 @@ def _render(p,robot,drivers,modules):
     gate=p['gate'];nav=p['navcmd'];driver=p['driver'];authority=driver['authority'];kin=robot['kinematics']
     required_kin={'type','max_linear','max_reverse','max_angular','min_turning_radius'}
     if not required_kin<=set(kin):fail('normalized robot kinematics required (use schema.load_robot)')
+    if kin['type'] not in ('ackermann','differential'):fail('kinematics type')
     if kin['type']=='ackermann':
         radius=number(kin['min_turning_radius'])
         if radius<=0:fail('normalized robot kinematics requires positive turning radius')
@@ -118,7 +121,12 @@ def _render(p,robot,drivers,modules):
         if type(authority[key]) is not int or not 0<authority[key]<2**64:fail('driver bounds')
     # Permit left at the driver's pre-send check; covers its check-to-write gap.
     if type(authority.get('send_guard_ns')) is not int or not 0<authority['send_guard_ns']<authority['command_max_age_ns']:fail('driver send guard')
-    for key in ('min_battery_v','max_v','max_reverse','max_angular','wheelbase','max_steering_angle','track_width','max_inner_steer'):
+    # Every driver states its limits; only an Ackermann driver states steering geometry (Tracer Mini plan T1): a
+    # differential driver with any of it is refused rather than ignored.
+    geometry=ACKERMANN_KEYS if kin['type']=='ackermann' else ()
+    if kin['type']=='differential' and any(key in authority for key in ACKERMANN_KEYS):fail('Ackermann geometry on a differential robot')
+    for key in DRIVER_LIMIT_KEYS+geometry:
+        if key not in authority:fail(('Ackermann geometry required: ' if key in geometry else 'driver limit required: ')+key)
         if number(authority[key])<=0:fail('positive driver geometry/limit')
     exact(gate['window'],'simulated feedback_source window_ns history_capacity stop_linear stop_angular sources')
     duration(gate['window']['window_ns']);number(gate['window']['stop_linear']);number(gate['window']['stop_angular'])

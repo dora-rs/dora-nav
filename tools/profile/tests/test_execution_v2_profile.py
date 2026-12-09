@@ -180,3 +180,67 @@ def test_apply_overlay_files_deep_merges_without_mutation():
     base={'a.json':{'x':{'k':1,'m':2}}}
     out=apply_overlay_files(base,{'a.json':{'x':{'k':3}},'b.json':{'y':1}})
     assert out=={'a.json':{'x':{'k':3,'m':2}},'b.json':{'y':1}} and base['a.json']['x']['k']==1
+
+
+# --- T1 (Tracer Mini plan): a differential robot has no Ackermann geometry; an Ackermann one still needs all of it ---
+
+ACKERMANN_KEYS=('wheelbase','max_steering_angle','track_width','max_inner_steer')
+LIMIT_KEYS=('max_v','max_reverse','max_angular','min_battery_v')
+
+
+def differential_fixture():
+    p,r,d,m=fixture(HUNTER)
+    k=r['kinematics']        # as schema.load_robot normalises a differential robot: no turning radius
+    r['kinematics']=dict(type='differential',max_linear=k['max_linear'],max_reverse=k['max_reverse'],max_angular=k['max_angular'],min_turning_radius=None)
+    for key in ACKERMANN_KEYS:p['driver']['authority'].pop(key)
+    return p,r,d,m
+
+
+def test_differential_profile_renders():
+    p,r,d,m=differential_fixture()
+    out=render_execution_configs(p,robot=r,drivers=d,modules=m)
+    authority=out['driver']['execution']['authority']
+    assert not set(ACKERMANN_KEYS)&set(authority)
+    assert {k:authority[k] for k in LIMIT_KEYS}==dict(max_v=.4,max_reverse=.2,max_angular=.16,min_battery_v=22.)
+    assert out['gateway']['limits']['angular_speed_rad_s']<=authority['max_angular']
+
+
+@pytest.mark.parametrize('key',ACKERMANN_KEYS)
+def test_differential_rejects_ackermann_keys(key):
+    p,r,d,m=differential_fixture()
+    p['driver']['authority'][key]=fixture(HUNTER)[0]['driver']['authority'][key]
+    with pytest.raises(ProfileError,match='^execution /2: Ackermann geometry on a differential robot$'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+@pytest.mark.parametrize('key',LIMIT_KEYS)
+def test_differential_requires_the_driver_limits(key):
+    p,r,d,m=differential_fixture();p['driver']['authority'].pop(key)
+    with pytest.raises(ProfileError,match='^execution /2: driver limit required: '+key+'$'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+@pytest.mark.parametrize('key',LIMIT_KEYS)
+def test_differential_driver_limits_are_positive(key):
+    p,r,d,m=differential_fixture();p['driver']['authority'][key]=0.
+    with pytest.raises(ProfileError,match='positive driver geometry/limit'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+def test_differential_driver_limits_only_tighten():
+    p,r,d,m=differential_fixture();p['driver']['authority']['max_angular']=1.
+    with pytest.raises(ProfileError,match='driver/gate limits must only tighten'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+@pytest.mark.parametrize('key',ACKERMANN_KEYS)
+def test_ackermann_still_requires_geometry(key):
+    p,r,d,m=fixture(HUNTER);p['driver']['authority'].pop(key)
+    with pytest.raises(ProfileError,match='^execution /2: Ackermann geometry required: '+key+'$'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)
+
+
+def test_an_unknown_kinematics_type_is_refused():
+    p,r,d,m=differential_fixture();r['kinematics']['type']='omni'
+    with pytest.raises(ProfileError,match='^execution /2: kinematics type$'):
+        render_execution_configs(p,robot=r,drivers=d,modules=m)
