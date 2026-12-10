@@ -88,6 +88,22 @@ python3 tools/nav_ctl.py disarm
 - 上层应用通过导航接口 v1 发目标、取消、查状态（[docs/NAV_API.md](docs/NAV_API.md)）。
 - 早期手写的数据流（`apps/run.yml`、`localization.yml`、`mapping.yml`、`lidar.yml`）还在，用 `dora run apps/xxx.yml` 运行；它们不走档案，节点的工作目录是 `apps/`。
 
+### 4. 测试与 CI
+
+```shell
+python3 -m pip install pytest pytest-xdist pyyaml numpy pyarrow
+python3 -m pytest --ignore=tools/conformance/templates -q -rs -n auto    # 装了 ROS 的机器先 unset PYTHONPATH
+```
+
+GitHub Actions（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在每个 PR 和推到 `main` 时运行，不碰硬件、不装 ROS：
+
+- 在 ubuntu-latest 上用 Python 3.10 和 3.11 跑上面的 pytest；
+- 对树内四台车（`tracer_mini`、`hunter_se`、`ref_ackermann`、`go2_mid360`）跑 L0 静态检查；
+- 核心边界检查（`tools/conformance/core_boundary.py names`）；
+- 执行合约测试向量的校验。
+
+有些测试的前提这台机器上没有：本机构建产物（`build-execution-v2`、`build-sdk-contract`）、SDK 检出、dora 协调器、机器人包、场地地图。这些测试会跳过，并写明缺什么（`-rs` 会列出）。Orin / Xavier 上照旧用 `tools/sdk/` 的脚本构建后运行它们（[tests/runtime_v2/README.md](tests/runtime_v2/README.md)）。
+
 ## 地图工具
 
 `tools/` 下为独立编译的离线工具（在主 CMake 之外单独编译）：
