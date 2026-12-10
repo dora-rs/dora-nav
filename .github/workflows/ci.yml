@@ -39,14 +39,17 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
+      # nlohmann-json and GoogleTest: tests/runtime_v2/test_env_paths_offline.py configures tests/execution_v2 (cmake only)
       - name: Install the test dependencies
         run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends nlohmann-json3-dev libgtest-dev
           python -m pip install pytest pytest-xdist pyyaml numpy pyarrow
           python -m pip list | grep -i -E '^(pytest|pytest-xdist|pyyaml|numpy|pyarrow) '
 
       # -n auto: the suites must not share temp files, ports or state between tests (parallel runs are part of the check)
       - name: pytest
-        run: python -m pytest --ignore=tools/conformance/templates -q -rs -n auto
+        run: python -m pytest --ignore=tools/conformance/templates -q -rfEs -n auto
 
   checks:
     name: static checks (L0, core boundary, contract vectors)
@@ -59,8 +62,9 @@ jobs:
         with:
           python-version: "3.11"
 
+      # pytest: L0's static.golden runs the golden render tests
       - name: Install the tool dependencies
-        run: python -m pip install pyyaml numpy
+        run: python -m pip install pytest pyyaml numpy
 
       - name: Conformance L0 of the in-tree robots
         run: |

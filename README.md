@@ -91,8 +91,9 @@ python3 tools/nav_ctl.py disarm
 ### 4. 测试与 CI
 
 ```shell
+sudo apt install nlohmann-json3-dev libgtest-dev                        # 只给 cmake 配置测试用
 python3 -m pip install pytest pytest-xdist pyyaml numpy pyarrow
-python3 -m pytest --ignore=tools/conformance/templates -q -rs -n auto    # 装了 ROS 的机器先 unset PYTHONPATH
+python3 -m pytest --ignore=tools/conformance/templates -q -rfEs -n auto    # 装了 ROS 的机器先 unset PYTHONPATH
 ```
 
 GitHub Actions（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在每个 PR 和推到 `main` 时运行，不碰硬件、不装 ROS：
