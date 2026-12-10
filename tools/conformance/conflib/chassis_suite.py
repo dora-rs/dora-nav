@@ -59,6 +59,7 @@ GEN_REF = re.compile(r"@GEN@|(?<![A-Za-z0-9_.-])gen(?![A-Za-z0-9_.-])")
 DOUBLE_READY_TIMEOUT_S = 5.0
 DOUBLE_ACK_TIMEOUT_S = 2.0
 DOUBLE_QUIT_WAIT_S = 2.0
+DOUBLE_EXIT_GRACE_S = 2.0          # its stdout at EOF: how long its exit status may take to arrive
 PROBE_READY_TIMEOUT_S = 30.0       # python node start-up on a loaded Orin
 PROBE_REPLY_TIMEOUT_S = 2.0
 BOOT_WAIT_S = 2.0                  # C1: after the probe is ready
@@ -383,6 +384,16 @@ class Double:
     def alive(self):
         return self.proc.poll() is None
 
+    def _exited(self):
+        """Whether the double has exited. A double's stdout reaches EOF a moment before its exit status can be read
+        (wider on a loaded host), so after EOF this waits up to DOUBLE_EXIT_GRACE_S for it."""
+        if self._eof and self.proc.poll() is None:
+            try:
+                self.proc.wait(timeout=DOUBLE_EXIT_GRACE_S)
+            except subprocess.TimeoutExpired:
+                pass
+        return self.proc.poll() is not None
+
     def why_dead(self):
         try:
             with open(self.err_path) as f:
@@ -406,7 +417,7 @@ class Double:
     def wait_ready(self, timeout=DOUBLE_READY_TIMEOUT_S):
         if self._wait(lambda: self._ready is not None, timeout):
             return self._ready
-        if not self.alive():
+        if self._exited():
             raise EnvError(self.why_dead() + " before it was ready")
         raise EnvError("the double %s did not report ready within %g s" % (self.argv[-1], timeout))
 
@@ -420,7 +431,7 @@ class Double:
         except (OSError, ValueError):
             raise EnvError(self.why_dead() if not self.alive() else "cannot write to the double")
         if not self._wait(lambda: self._acks > n, timeout):
-            if not self.alive():
+            if self._exited():
                 raise EnvError(self.why_dead() + " during the run")
             raise EnvError("the double did not acknowledge %s within %g s" % (json.dumps(cmd), timeout))
         with self._cv:

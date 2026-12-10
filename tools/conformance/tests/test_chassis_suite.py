@@ -637,6 +637,37 @@ def test_double_client_early_exit(tmp_path):
         d.close()
 
 
+# A double's stdout reaches EOF a moment before its exit status can be read (a loaded host widens that window: CI, -n
+# auto). The exit, not a ready or ack timeout, is what must be reported. These doubles hold the window open on purpose.
+EXITS_AFTER_EOF = ("import os, sys, time\n{before}os.close(1)\n"
+                   "print('fake_tracer_base: cannot open CAN interface vcan0', file=sys.stderr)\n"
+                   "time.sleep(0.5)\nos._exit(2)\n")
+
+
+def test_double_exit_after_stdout_eof_is_reported_as_the_exit_before_ready(tmp_path):
+    prog = tmp_path / "bad.py"
+    prog.write_text(EXITS_AFTER_EOF.format(before=""))
+    d = cs.Double([sys.executable, str(prog)], str(tmp_path / "d.err"), str(tmp_path))
+    try:
+        with pytest.raises(EnvError, match=r"exited with code 2 .*cannot open CAN interface.* before it was ready"):
+            d.wait_ready(10)
+    finally:
+        d.close()
+
+
+def test_double_exit_after_stdout_eof_is_reported_as_the_exit_during_the_run(tmp_path):
+    prog = tmp_path / "bad.py"
+    prog.write_text(EXITS_AFTER_EOF.format(
+        before="print('{\"t\": 0.0, \"kind\": \"ready\"}', flush=True)\nsys.stdin.readline()\n"))
+    d = cs.Double([sys.executable, str(prog)], str(tmp_path / "d.err"), str(tmp_path))
+    try:
+        d.wait_ready(10)
+        with pytest.raises(EnvError, match=r"exited with code 2 .*cannot open CAN interface.* during the run"):
+            d.command({"cmd": "stop"}, timeout=10)
+    finally:
+        d.close()
+
+
 # --- the probe client (an ephemeral port, never the real probe port) ---------------------------------------------------
 
 def test_probe_client_request_and_timeout():
