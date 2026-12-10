@@ -128,10 +128,15 @@ def test_scan_loss_cannot_hide_motion_with_a_later_stop():
 def test_matrix_freeze_includes_fixture_and_renderer_inputs(tmp_path):
     from .matrix import source_hashes
     paths={k:tmp_path/k for k in ('nav_root','sdk_root','hunter_root')}
-    for path in (paths['nav_root']/'tests/runtime_v2/fixtures/p4a-v1.json',paths['nav_root']/'modules/_catalog/extra.yaml',paths['hunter_root']/'robots/robot.yaml',paths['sdk_root']/'packages/open-robot-sdk/open_robot_sdk/_native.abi3.so'):
+    for path in (paths['nav_root']/'tests/runtime_v2/fixtures/p4a-v1.json',paths['nav_root']/'modules/_catalog/extra.yaml',paths['hunter_root']/'robots/robot.yaml',paths['sdk_root']/'packages/arp-sdk/arp_sdk/_native.abi3.so'):
         path.parent.mkdir(parents=True,exist_ok=True);path.write_text('original')
     first=source_hashes(paths)
     assert len(first)==4
+    (paths['sdk_root']/'packages/arp-sdk/arp_sdk/_native.abi3.so').write_text('rebuilt')
+    assert first!=source_hashes(paths)
+    legacy=paths['sdk_root']/'packages/open-robot-sdk/open_robot_sdk/_native.abi3.so'
+    legacy.parent.mkdir(parents=True,exist_ok=True);legacy.write_text('legacy')
+    assert str(legacy) in source_hashes(paths)
     (paths['nav_root']/'tests/runtime_v2/fixtures/p4a-v1.json').write_text('changed budget')
     assert first!=source_hashes(paths)
 
