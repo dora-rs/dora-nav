@@ -3,8 +3,12 @@
 The offline suites (`pytest tests/runtime_v2`) and the builds they use take every host path from the environment.
 Each variable falls back to the Orin path that P4A/P4B were accepted with, so an Orin run that sets nothing is
 unchanged. An empty variable counts as unset, and a value must be an absolute path. When the Hunter checkout, the
-nodes' interpreter or the site map is missing, the tests that need it skip and name the variable to set. Run
-acceptance suites with `-rs` so that skips are listed.
+nodes' interpreter or the site map is missing, the tests that need it skip and name the variable to set. Likewise, a
+test that needs a native test build skips and names the target when it is not built: `libsensor_ray_cast.so` and
+`source_values_probe` in `build-execution-v2`, `execution_chain_probe` in `build-sdk-contract`.
+`tests/execution_v2/test_composed.py` runs only under `tools/sdk/build_execution_v2_tests.sh` (stage 11, which sets
+`DORA_EXEC_V2_MANIFEST`), and `tests/sdk_execution/test_runtime.py` only with `DORA_SDK_CLI` and `DORA_SDK_PYTHON`
+set. Run acceptance suites with `-rs` so that skips are listed.
 
 | Variable | What | Orin default |
 |---|---|---|

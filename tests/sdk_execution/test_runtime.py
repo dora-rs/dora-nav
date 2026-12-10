@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import uuid
+import pytest
 import yaml
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -82,6 +83,8 @@ def until(fn,timeout=8):
     raise AssertionError('condition did not converge')
 
 def test_real_gate_stops_after_issuer_disappears_while_tracker_keeps_sending(tmp_path):
+    missing=[k for k in ('DORA_SDK_CLI','DORA_SDK_PYTHON') if not os.environ.get(k)]   # empty counts as unset
+    if missing:pytest.skip(f"set {' and '.join(missing)} and build build-sdk-contract first (tests/sdk_execution/README.md)")
     cli=os.environ['DORA_SDK_CLI'];python=os.environ['DORA_SDK_PYTHON']
     flow,config=prepare(tmp_path,python)
     log=(tmp_path/'dora.log').open('w')

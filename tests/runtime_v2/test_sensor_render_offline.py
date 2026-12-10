@@ -8,7 +8,7 @@ from .env_paths import require
 from .p99_budget import p99_budget_s
 from .site_map import load_fixture,floor_attitude,prepare_site,site_map_missing
 from .sensor_render import (columns,Pose3,pose3_from_truth,SurfaceModel,HeliosModel,render_scan,encode_xyzitrr,obstacle_scan,
-                            imu_sample,make_context,RenderContext)
+                            imu_sample,make_context,RenderContext,native_missing)
 
 FIX=load_fixture('p4b-v1')
 HELIOS=HeliosModel(FIX['helios'])
@@ -17,6 +17,7 @@ UP={'xyz':[0.,0.,1.],'rpy':[0.,0.,0.]}
 QUIET=dict(gyro_rad_s=0.,accel_g=0.,range_m=0.)
 IMU_MOUNT={'xyz':[0.51,0.,0.41],'rpy':[0.,0.,0.]}
 G=9.80665
+needs_native=pytest.mark.skipif(native_missing() is not None,reason=native_missing() or '')
 
 
 def wall(x=3.,half=1.,height=2.,step=.02):
@@ -33,6 +34,7 @@ def room(half=3.,height=2.,step=.02):
 def still(pose):return lambda t:pose
 
 
+@needs_native
 def test_rays_without_hit_emit_no_point():
     surface=SurfaceModel.from_points(wall())
     scan=render_scan(surface,HELIOS,UP,columns(still(Pose3(0.,0.,0.,0.,0.,0.))),0,np.random.default_rng(1),noise=QUIET,plane=LEVEL)
@@ -41,6 +43,7 @@ def test_rays_without_hit_emit_no_point():
     assert np.all(np.abs(scan.points[:,0]-3.)<=.06)
 
 
+@needs_native
 def test_point_times_follow_ts_first_point():
     surface=SurfaceModel.from_points(room())
     scan=render_scan(surface,HELIOS,UP,columns(still(Pose3(0.,0.,0.,0.,0.,0.))),5_000_000_000,np.random.default_rng(1),noise=QUIET,plane=LEVEL)
@@ -50,6 +53,7 @@ def test_point_times_follow_ts_first_point():
     assert scan.first_ns==5_000_000_000+round(t.min()*1e9) and scan.last_ns==5_000_000_000+round(t.max()*1e9)
 
 
+@needs_native
 def test_columns_use_their_own_pose():
     surface=SurfaceModel.from_points(wall(half=2.))
     moving=lambda t:Pose3(1.*t*1e-9,0.,0.,0.,0.,0.)          # 1 m/s towards the wall at x = 3
@@ -67,6 +71,7 @@ def test_render_returns_none_without_a_column_pose():
     assert render_scan(surface,HELIOS,UP,columns(gap),0,np.random.default_rng(1),noise=QUIET,plane=LEVEL) is None
 
 
+@needs_native
 def test_xyzitrr_layout_matches_driver():
     surface=SurfaceModel.from_points(wall())
     scan=render_scan(surface,HELIOS,UP,columns(still(Pose3(0.,0.,0.,0.,0.,0.))),0,np.random.default_rng(1),noise=QUIET,plane=LEVEL)
@@ -104,6 +109,7 @@ def test_imu_without_truth_accel_uses_zero_acceleration():
     assert imu_sample(truth,LEVEL,IMU_MOUNT,np.random.default_rng(0),QUIET)['accel_g']==pytest.approx((0.,0.,1.))
 
 
+@needs_native
 def test_obstacle_scan_has_no_floor_hits_on_slope():
     plane=tuple(FIX['map']['floor_plane'])
     a=np.arange(-6.,6.,.03);X,Y=np.meshgrid(a,a);floor=np.c_[X.ravel(),Y.ravel(),plane[0]*X.ravel()+plane[1]*Y.ravel()+plane[2]]
@@ -121,6 +127,7 @@ def test_obstacle_scan_has_no_floor_hits_on_slope():
     assert hit.any() and np.all(np.abs(angles[hit])<math.radians(6)) and np.all(np.abs(ranges[hit]-1.9)<.12)
 
 
+@needs_native
 def test_noise_reproducible_by_seed():
     surface=SurfaceModel.from_points(room())
     def wire(seed):
@@ -203,6 +210,7 @@ def test_render_p99_within_30ms(site_context):          # 30 ms unless NAV_TEST_
     assert sorted(times)[int(.99*len(times))-1]<=budget,(budget,sorted(times)[-5:])
 
 
+@needs_native
 def test_native_cast_matches_numpy_reference():
     a=np.arange(-3.,3.+1e-9,.02);X,Y=np.meshgrid(a,a);flat=np.c_[X.ravel(),Y.ravel()]
     closed=np.vstack([room(),wall(x=1.5,half=.4),np.c_[flat,np.zeros(len(flat))],np.c_[flat,np.full(len(flat),2.)]])

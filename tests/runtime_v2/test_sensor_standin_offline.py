@@ -5,9 +5,10 @@ import numpy as np
 import pytest
 from . import sensor_standin as standin_module
 from . import source_values as v
-from .sensor_render import SurfaceModel,HeliosModel,RenderContext
+from .sensor_render import SurfaceModel,HeliosModel,RenderContext,native_missing
 from .sensor_standin import SensorStandIn
 from .site_map import load_fixture
+needs_native=pytest.mark.skipif(native_missing() is not None,reason=native_missing() or '')
 
 MS=1_000_000
 FIX=load_fixture('p4b-v1')
@@ -57,6 +58,7 @@ def feed(s,clock,start_ns,end_ns,period=10*MS,seq0=1,skip=()):
     return seq
 
 
+@needs_native
 def test_render_only_on_lidar_period_tick(monkeypatch):
     calls=[]
     real=standin_module.render_scan
@@ -72,6 +74,7 @@ def test_render_only_on_lidar_period_tick(monkeypatch):
     assert [p for p,_ in out]==['pointcloud','pointcloud_execution','scan']
 
 
+@needs_native
 def test_truth_gap_emits_invalid_not_extrapolated():
     s,out,clock=make('rslidar')
     feed(s,clock,1000*MS,1200*MS,skip=[(1040*MS,1080*MS)])   # truth missing inside the first scan
@@ -87,6 +90,7 @@ def test_truth_gap_emits_invalid_not_extrapolated():
     assert ports==['pointcloud_execution','pointcloud','pointcloud_execution','scan']
 
 
+@needs_native
 def test_lidar_role_and_envelope():
     s,out,clock=make('rslidar')
     feed(s,clock,1000*MS,1110*MS);clock[0]=1110*MS;s.tick(clock[0])
@@ -167,6 +171,7 @@ def test_imu_sample_is_invalid_when_a_bracketing_truth_is():
     assert [(int(i['source_timestamp']['value_ns'])//MS,i['valid']) for i in imu_out(out)]==[(1000,True),(1010,False),(1020,False),(1030,True)]
 
 
+@needs_native
 def test_silent_trigger_stops_all_outputs_then_resumes(tmp_path):
     trigger=tmp_path/'silent'
     for kind in ('imu','rslidar'):
@@ -186,6 +191,7 @@ def test_silent_trigger_stops_all_outputs_then_resumes(tmp_path):
             assert min(stamps)>=1320*MS
 
 
+@needs_native
 def test_scan_silent_stops_only_scan(tmp_path):
     trigger=tmp_path/'scan_silent';trigger.write_text('1')
     s,out,clock=make('rslidar',scan_silent_trigger=str(trigger))
@@ -207,6 +213,7 @@ def make_recorded(kind,**extra):
     return s,out,clock,events
 
 
+@needs_native
 def test_scan_silent_records_intentional_drop(tmp_path):
     # C1: the P4A evaluator proves scan loss from intentional_scan_drop; the stand-in must record each drop it makes.
     from .evidence import normalized_event
@@ -219,6 +226,7 @@ def test_scan_silent_records_intentional_drop(tmp_path):
     assert list(normalized_event(drops[0],{}))==[drops[0]]
 
 
+@needs_native
 def test_truth_gap_is_recorded_with_its_size():
     # C3: a harness-made invalid frame is recorded with the truth gap that caused it.
     s,out,clock,events=make_recorded('rslidar')
@@ -228,6 +236,7 @@ def test_truth_gap_is_recorded_with_its_size():
     assert gaps==[dict(kind='standin_truth_gap',node='rslidar',source_instance='inst',seq=1,scan_start_ns=1000*MS,max_gap_ns=50*MS,truth_gap_ns=30*MS,at_ns=1200*MS)]
 
 
+@needs_native
 def test_dispatch_does_output_work_only_on_tick(monkeypatch):
     # (d): plant_truth is only stored; rendering and IMU samples happen on Dora tick events (design §19.5).
     calls=[];real=standin_module.render_scan
@@ -243,6 +252,7 @@ def test_dispatch_does_output_work_only_on_tick(monkeypatch):
 
 def test_wire_to_arrow_is_uint8_without_python_lists():
     import time
+    pytest.importorskip('pyarrow')
     a=standin_module.to_arrow(b'\x01\x02\xff');assert a.to_pylist()==[1,2,255] and str(a.type)=='uint8'
     wire=bytes(700_000);start=time.perf_counter();standin_module.to_arrow(wire);assert time.perf_counter()-start<.005
 

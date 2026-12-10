@@ -1,0 +1,95 @@
+# Python tests and static checks: no hardware, no CAN, no ROS, no dora coordinator. Tests that need the native test
+# builds (build-execution-v2, build-sdk-contract), the SDK checkout, a running coordinator, the robot packages or a site
+# map skip and name what to build or set (pytest -rs lists them); the Orin and Xavier run those with tools/sdk/.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  pytest:
+    name: pytest (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11"]
+    steps:
+      # full history without blobs: tools/profile/tests/test_derive.py reads render_configs.py at an older commit
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      # nlohmann-json and GoogleTest: tests/runtime_v2/test_env_paths_offline.py configures tests/execution_v2 (cmake only)
+      - name: Install the test dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends nlohmann-json3-dev libgtest-dev
+          python -m pip install pytest pytest-xdist pyyaml numpy pyarrow
+          python -m pip list | grep -i -E '^(pytest|pytest-xdist|pyyaml|numpy|pyarrow) '
+
+      # -n auto: the suites must not share temp files, ports or state between tests (parallel runs are part of the check)
+      - name: pytest
+        run: python -m pytest --ignore=tools/conformance/templates -q -rfEs -n auto
+
+  checks:
+    name: static checks (L0, core boundary, contract vectors)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      # pytest: L0's static.golden runs the golden render tests
+      - name: Install the tool dependencies
+        run: python -m pip install pytest pyyaml numpy
+
+      - name: Conformance L0 of the in-tree robots
+        run: |
+          for pair in tracer_mini:garage_20261121 hunter_se:area_3p2x4p6_20261127 \
+                      ref_ackermann:sim_box_3p2x4p6 go2_mid360:sim_box_3p2x4p6; do
+            robot=${pair%%:*} site=${pair##*:}
+            echo "::group::L0 $robot @ $site"
+            python3 tools/conformance/run.py check --robot "$robot" --site "$site" --level 0 \
+              --work "$RUNNER_TEMP/l0/$robot"
+            echo "::endgroup::"
+          done
+
+      - name: Core boundary (no robot or vendor names in the core targets)
+        run: python3 tools/conformance/core_boundary.py names
+
+      - name: Execution contract test vectors and their synced copies
+        run: |
+          (cd contracts/test_vectors && sha256sum --check execution_v2.json.sha256)
+          python3 tools/sdk/sync_execution_v2.py --check
+
+      - name: Upload the L0 reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: l0-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/l0/*/report.json
+          retention-days: 14
+          if-no-files-found: ignore

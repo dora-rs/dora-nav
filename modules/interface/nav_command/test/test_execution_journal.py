@@ -146,6 +146,7 @@ def test_cancel_identity_crosses_nav_command_gate_planner_and_tracker():
     commands+=request('cancel',dict(goal_id='B',backend_instance='nav-instance',control_epoch='2'))
     commands.append(dict(event='tick'))
     probe=Path(__file__).resolve().parents[4]/'build-sdk-contract/tools/sdk/execution_chain_probe'
+    if not probe.is_file():pytest.skip('build-sdk-contract/tools/sdk/execution_chain_probe not built (tools/sdk/build_contract_tests.sh)')
     result=subprocess.run([str(probe)],input='\n'.join(map(json.dumps,commands))+'\n',text=True,capture_output=True,timeout=10,check=True)
     outputs=[json.loads(line) for line in result.stdout.splitlines()]
     assert outputs[3]['goal_id']=='B' and outputs[3]['active']
