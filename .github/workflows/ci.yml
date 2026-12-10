@@ -1,6 +1,7 @@
-# Python tests and static checks: no hardware, no CAN, no ROS, no dora coordinator. Tests that need the native test
-# builds (build-execution-v2, build-sdk-contract), the SDK checkout, a running coordinator, the robot packages or a site
-# map skip and name what to build or set (pytest -rs lists them); the Orin and Xavier run those with tools/sdk/.
+# Python tests, static checks and the native core build with its C++ unit tests: no hardware, no CAN, no ROS, no dora
+# coordinator. Tests that need the native test builds (build-execution-v2, build-sdk-contract), the SDK checkout, a
+# running coordinator, the robot packages or a site map skip and name what to build or set (pytest -rs lists them); the
+# Orin and Xavier run those with tools/sdk/.
 name: CI
 
 on:
@@ -91,5 +92,112 @@ jobs:
         with:
           name: l0-reports-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/l0/*/report.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+  native:
+    name: native C++ core build + ctest (Ubuntu 24.04)
+    # pinned rather than ubuntu-latest: the apt versions (PCL, nlohmann-json, GCC) are part of what this job checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      # dora C node API v1.1.0 (docs/INSTALL_x86.md): the release asset holds lib/libdora_node_api_c.a and
+      # include/node_api.h (the same header as apis/c/node/node_api.h at v1.1.0); checksum pinned
+      DORA_C_URL: https://github.com/dora-rs/dora/releases/download/v1.1.0/dora-c-libraries-x86_64-unknown-linux-gnu.tar.gz
+      DORA_C_SHA256: 8873dcd068c59572669cd33f071e30989543679b5e4fdeb647939f042ee66340
+    steps:
+      - uses: actions/checkout@v7
+
+      # the core's system libraries (docs/INTEGRATION.md section 3, core only); no vendor SDK
+      - name: Install the build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ninja-build libeigen3-dev nlohmann-json3-dev \
+            libyaml-cpp-dev libtbb-dev libgoogle-glog-dev libgflags-dev libgtest-dev libgmock-dev libpcl-dev \
+            libboost-system-dev libboost-filesystem-dev
+          dpkg-query -W -f='${Package} ${Version}\n' libpcl-dev nlohmann-json3-dev libgtest-dev libeigen3-dev \
+            libtbb-dev libgoogle-glog-dev libyaml-cpp-dev
+          cmake --version | head -1; g++ --version | head -1
+
+      - name: dora C node API v1.1.0
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/dora-c.tar.gz" "$DORA_C_URL"
+          echo "$DORA_C_SHA256  $RUNNER_TEMP/dora-c.tar.gz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/dora"
+          tar -xzf "$RUNNER_TEMP/dora-c.tar.gz" -C "$RUNNER_TEMP/dora" --strip-components=1
+          rm "$RUNNER_TEMP/dora-c.tar.gz"
+          ls -l "$RUNNER_TEMP/dora/include/node_api.h" "$RUNNER_TEMP/dora/lib/libdora_node_api_c.a"
+
+      # hdl_localization_dora needs ndt_omp (third_party/ndt_omp). Ubuntu 24.04's PCL config loads VTK, whose MPI target
+      # needs find_package(MPI) first: injected after project() rather than editing the vendored CMakeLists.txt.
+      - name: ndt_omp (third_party)
+        run: |
+          printf 'enable_language(C)\nfind_package(MPI COMPONENTS C)\n' > "$RUNNER_TEMP/find_mpi.cmake"
+          cmake -S third_party/ndt_omp -B "$RUNNER_TEMP/build-ndt_omp" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/deps" -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/find_mpi.cmake" -Wno-dev
+          cmake --build "$RUNNER_TEMP/build-ndt_omp" -j "$(nproc)"
+          cmake --install "$RUNNER_TEMP/build-ndt_omp"
+
+      # core only (docs/INTEGRATION.md section 3): no drivers or chassis (vendor SDKs); mapping (g2o) and visualization
+      # (Rerun SDK) need libraries Ubuntu does not package; loc_refine_dora skips itself without small_gicp/KISS-Matcher
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDORA_ROOT="$RUNNER_TEMP/dora" \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/deps" -DBUILD_DRIVER=OFF -DBUILD_CHASSIS=OFF -DBUILD_MAPPING=OFF \
+            -DBUILD_VISUALIZATION=OFF -Wno-dev
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      # each module's tests build only when GTest is found: a test binary that silently stopped building would leave
+      # ctest green, so the expected ones are named here
+      - name: Expected test executables
+        run: |
+          for t in contracts/cpp/test_chassis_contract_hpp contracts/cpp/test_execution_v2_hpp_cxx20 \
+                   modules/interface/goal_resume_dora/test_goal_resume_dora \
+                   modules/localization/hdl_localization_dora/test_hdl_localization_dora \
+                   modules/localization/loc_trust_dora/test_loc_trust_dora \
+                   modules/localization/pose_fuser/test_pose_fuser \
+                   modules/odometry/super_lio_dora/test_super_lio_dora \
+                   modules/planner/global_planner/astar_planner_dora/test_astar_planner_dora \
+                   modules/planner/global_planner/hybrid_astar_dora/test_hybrid_astar_dora \
+                   modules/planner/local_planner/pure_pursuit_dora/test_pure_pursuit_dora \
+                   modules/planner/nav_costmap/test_nav_costmap \
+                   modules/safety/cmd_gate_dora/test_cmd_gate_dora \
+                   modules/simulation/sim2d_dora/test_sim2d_dora; do
+            test -x "build/$t" || { echo "::error::test executable build/$t was not built"; exit 1; }
+          done
+
+      # twice as many jobs as cores, in random order: tests must not share temp files or state (ParamLoader and the rest);
+      # the tests that need the formal site maps skip and say so
+      - name: ctest
+        run: |
+          ctest --test-dir build -j "$(( 2 * $(nproc) ))" --schedule-random --output-on-failure --no-tests=error \
+            --output-junit "$GITHUB_WORKSPACE/build/ctest-junit.xml"
+
+      - name: Core boundary (core binaries link no robot or vendor library)
+        run: python3 tools/conformance/core_boundary.py links build --core-only
+
+      - name: ctest summary
+        if: always()
+        run: |
+          python3 - "$GITHUB_WORKSPACE/build/ctest-junit.xml" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import sys, xml.etree.ElementTree as ET
+          try:
+              s = ET.parse(sys.argv[1]).getroot().attrib
+          except (OSError, ET.ParseError):
+              print("ctest: no JUnit report"); sys.exit()
+          n, f, k = int(s["tests"]), int(s["failures"]), int(s["skipped"])
+          print(f"ctest: {n} tests, {n - f - k} passed, {f} failed, {k} skipped")
+          EOF
+
+      - name: Upload the ctest results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/ctest-junit.xml
+            build/Testing/Temporary/LastTest*.log
           retention-days: 14
           if-no-files-found: ignore

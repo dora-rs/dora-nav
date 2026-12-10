@@ -73,7 +73,8 @@ inline void semantic(const std::string&kind,const Json&v){
   if(kind=="FenceAck"){
     const auto&r=v.at("request");const auto&receipt=v.at("receipt");
     if(r.at("kind")=="retire"){
-      if(!receipt.value("retired",false)||receipt.value("backend_goal_id",std::string())!=r.at("backend_goal_id"))throw std::invalid_argument("retire receipt");
+      // json != json: `std::string != json` does not compile as C++20 with nlohmann_json 3.11
+      if(!receipt.value("retired",false)||Json(receipt.value("backend_goal_id",std::string()))!=r.at("backend_goal_id"))throw std::invalid_argument("retire receipt");
     }else if(!receipt.value("revoked",false))throw std::invalid_argument("revoke receipt");
   }
   if(kind=="FenceContext")semantic("FenceAck",v.at("ack"));
