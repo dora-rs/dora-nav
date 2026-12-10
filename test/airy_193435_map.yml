@@ -1,0 +1,29 @@
+nodes:
+  - id: rslidar_driver
+    path: ../build/bin/dora-replay-node
+    env:
+      DORA_REPLAY_FILE: data/lidar-20261209-193435.drec
+      DORA_REPLAY_NODE: rslidar_driver
+      DORA_REPLAY_SPEED: "1.0"
+    outputs: [pointcloud, imu]
+
+  - id: hdl_localization
+    path: ../build/modules/localization/hdl_localization_dora/hdl_localization_dora_node
+    args: config/hdl_localization_airy.json
+    inputs:
+      pointcloud: rslidar_driver/pointcloud
+      imu: rslidar_driver/imu
+    outputs: [pose]
+
+  - id: pointcloud_transform
+    path: ../build/modules/perception/pointcloud_transform/pointcloud_transform_node
+    args: config/airy_map.json
+    inputs:
+      pointcloud: rslidar_driver/pointcloud
+      pose: hdl_localization/pose
+    outputs: [pointcloud]
+
+  - id: rerun_lidar
+    path: ../build/modules/visualization/rerun_lidar/rerun_lidar
+    inputs:
+      pointcloud: pointcloud_transform/pointcloud

@@ -117,6 +117,10 @@ if(BUILD_GOAL_PUBLISHER)
     add_subdirectory(modules/interface/goal_publisher)
 endif()
 
+if(BUILD_PERCEPTION)
+    add_subdirectory(modules/perception/pointcloud_transform)
+endif()
+
 if(BUILD_SIM2D)
     add_subdirectory(modules/simulation/sim2d_dora)
 endif()

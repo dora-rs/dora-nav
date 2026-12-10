@@ -23,3 +23,58 @@ apps/sim_gen/
 /build-source-provenance/
 
 /build-execution-v2/
+
+# CMake 构建产物
+install/
+devel/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+*.cmake
+!CMakeLists.txt
+*.o
+*.obj
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+third_party/Livox-SDK2/build/
+third_party/ndt_omp/build/
+third_party/serial/build/
+third_party/dora/lib/
+third_party/dora/include/
+
+# 本地地图、运行数据与日志
+maps/pcd/*.pcd
+maps/pgm/*.pgm
+maps/pgm/*.yaml
+*.pgm
+*.pcd
+input/
+output/
+logs/
+*.log
+*.bag
+*.db3
+
+# Python 环境及打包产物
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+.eggs/
+
+# 本地编辑器和系统文件
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

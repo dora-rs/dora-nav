@@ -30,6 +30,7 @@ DORA-NAV 的目标是提供面向软硬件融合场景提供一体化导航整�
 | ---------- | ------------------------------------------- | ------------------------------------------------ |
 | 传感器驱动 | `drivers/livox_driver`                      | Livox MID360 驱动（点云 + IMU）                  |
 |            | `drivers/rslidar_sdk`                       | RoboSense 速腾雷达驱动（点云 + IMU）             |
+| 感知       | `perception/pointcloud_transform`          | 点云坐标转换（`base_link` / `map`）               |
 | 里程计     | `odometry/super_lio_dora`                   | Super-LIO 激光惯性里程计（GPLv3，输入 MID360 点云 + IMU） |
 | 定位       | `localization/hdl_localization_dora`        | 点云 + IMU 融合定位（NDT 配准，带雷达-底盘外参） |
 | 定位       | `localization/pose_fuser`                   | 地图定位位姿 + 里程计 → `map→odom`，按里程计频率输出 `map→base_footprint` |
@@ -88,6 +89,16 @@ python3 tools/nav_ctl.py disarm
 - 上层应用通过导航接口 v1 发目标、取消、查状态（[docs/NAV_API.md](docs/NAV_API.md)）。
 - 早期手写的数据流（`apps/run.yml`、`localization.yml`、`mapping.yml`、`lidar.yml`）还在，用 `dora run apps/xxx.yml` 运行；它们不走档案，节点的工作目录是 `apps/`。
 
+### 点云坐标转换
+
+```shell
+dora run apps/pointcloud_transform.yml
+```
+
+- 示例默认将点云转换到 `map`。HDL 定位节点和坐标转换节点接收同一路 `XYZI` 点云，转换节点按帧时间戳匹配 `pose.header.timestamp`，最多缓存 8 帧待匹配点云。运行前需准备 HDL 定位使用的 PCD 地图。
+- 将 `modules/perception/pointcloud_transform/config/pointcloud_transform.json` 中的 `target_frame` 设为 `base_link`，即可按雷达到车身的外参转换点云并直接发布。外参平移使用米，欧拉角使用弧度。
+- 两种模式都输出 `XYZI` 二进制点云，保留输入的帧时间戳和点数。AIRY 录包、配置及运行步骤见 [回放测试](test/README.md)。
+
 ## 地图工具
 
 `tools/` 下为独立编译的离线工具（在主 CMake 之外单独编译）：
@@ -106,6 +117,7 @@ NavigationFramework/
 ├── apps/               # dora dataflow 编排文件（run/localization/mapping/lidar）
 ├── modules/            # 功能节点（drivers/localization/mapping/planner/chassis/interface/visualization）
 │   ├── drivers/        #   雷达驱动（livox / rslidar）
+│   ├── perception/     #   点云坐标转换
 │   ├── localization/   #   hdl_localization（定位）、pose_fuser（位姿融合）
 │   ├── mapping/        #   hdl_graph_slam / lightning_lm / ndt_mapping（建图）
 │   ├── planner/        #   global(astar) / local(pure_pursuit, dwa)
