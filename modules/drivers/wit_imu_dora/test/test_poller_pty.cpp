@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <cstdio>
@@ -133,4 +134,59 @@ TEST(Poller, ReopensAfterUnplug) {  // Review Focus 4: the device goes away and 
   EXPECT_NEAR(sample->acc[0], 1.0, 1e-9);
   ::unlink(link.c_str());
   ::rmdir(dir.c_str());
+}
+
+// The Hunter SE on 2026-12-10 (hunter-nav log 20261210_160835): after ~15 min idle the CH340 adapter's bulk-in
+// endpoint stalled (kernel: "ch341-uart ttyUSB0: usb_serial_generic_read_bulk_callback - urb stopped: -32"). The
+// device stayed enumerated and writes still went out, but the open file description never received another byte;
+// only a new open() (the dataflow restart) brought the answers back. Modelled here: the old pty stays present and
+// silent, and the path now leads to a sensor that answers; the poller has to leave the old fd by itself.
+TEST(Poller, ReopensAfterStallWhileDevicePresent) {
+  char dir_tmpl[] = "/tmp/wit_pty_XXXXXX";
+  const std::string dir = mkdtemp(dir_tmpl);
+  const std::string link = dir + "/imu";
+  FakeSensor stalled;
+  ASSERT_EQ(::symlink(stalled.slave().c_str(), link.c_str()), 0);
+  wit::Poller p(link, 115200, 0x50, 5, 1.0, 0.2);   // timeout 5 ms, reopen interval 1 s, stall after 0.2 s
+  ASSERT_TRUE(p.pollOnce().has_value());
+
+  stalled.mode = Mode::Silent;                     // the old fd gets nothing back from now on
+  FakeSensor fresh;                                // what a new open() of the same path reaches
+  ::unlink(link.c_str());
+  ASSERT_EQ(::symlink(fresh.slave().c_str(), link.c_str()), 0);
+
+  std::optional<wit::ImuSample> sample;
+  const auto t0 = std::chrono::steady_clock::now();
+  while (!sample && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2)) sample = p.pollOnce();
+  ASSERT_TRUE(sample.has_value()) << "still on the stalled fd after 2 s";
+  const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  EXPECT_GE(took, 0.2);                            // not before the stall time
+  EXPECT_LT(took, 0.9);                            // reopened at once, not after the 1 s unplug interval
+  EXPECT_EQ(p.counters().stall_reopens, 1u);
+  EXPECT_EQ(p.counters().open_failures, 0u);
+  EXPECT_NEAR(sample->acc[0], 1.0, 1e-9);
+  ::unlink(link.c_str());
+  ::rmdir(dir.c_str());
+}
+
+TEST(Poller, ShortSilenceKeepsThePortOpen) {       // a few lost answers are only timeouts, no reopen
+  FakeSensor s;
+  wit::Poller p(s.slave(), 115200, 0x50, 5, 1.0, 0.5);
+  ASSERT_TRUE(p.pollOnce().has_value());
+  s.mode = Mode::Silent;
+  for (int i = 0; i < 10; ++i) EXPECT_FALSE(p.pollOnce().has_value());   // ~50 ms < 0.5 s
+  s.mode = Mode::Valid;
+  ASSERT_TRUE(p.pollOnce().has_value());
+  EXPECT_EQ(p.counters().stall_reopens, 0u);
+  EXPECT_GE(p.counters().timeouts, 10u);
+}
+
+TEST(Poller, StallReopenCanBeTurnedOff) {          // stall_reopen_s <= 0: the old behaviour, stays on the fd
+  FakeSensor s;
+  wit::Poller p(s.slave(), 115200, 0x50, 5, 1.0, 0.0);
+  ASSERT_TRUE(p.pollOnce().has_value());
+  s.mode = Mode::Silent;
+  const auto t0 = std::chrono::steady_clock::now();
+  while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(300)) EXPECT_FALSE(p.pollOnce().has_value());
+  EXPECT_EQ(p.counters().stall_reopens, 0u);
 }

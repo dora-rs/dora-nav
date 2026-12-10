@@ -5,8 +5,9 @@
 //   inputs : tick (dora/timer/millis/5, queue_size 1): one Modbus read of AX..GZ per tick
 //   outputs: imu {"header":{"timestamp","seq","frame_id"},"linear_acceleration" (g),"angular_velocity" (rad/s)}
 // Stamps: host CLOCK_REALTIME when the answer arrived (the lidar driver uses the host clock too). A missing answer or
-// a bad frame sends nothing and is counted; an unplugged device is reopened every second; counters go to stderr
-// every 5 s while they change. No ROS.
+// a bad frame sends nothing and is counted; an unplugged device is reopened every second, and an open port without a
+// valid answer for 0.3 s (a stalled USB-serial read endpoint, wit::Poller) at once; counters go to stderr every 5 s
+// while they change. No ROS.
 #include <csignal>
 #include <cstring>
 #include <fstream>
@@ -37,7 +38,7 @@ int main(int argc, char** argv) {
   source_config=source_bootstrap?std::optional(source_bootstrap->take_leaf_config()):dora_nav::source::source_config_from_env();
   if(source_config&&source_config->frame!=cfg.frame_id)throw std::invalid_argument("IMU source frame differs from driver frame");
   wit::Poller poller(cfg.port, cfg.baud, static_cast<uint8_t>(cfg.slave_id), cfg.timeout_ms);
-  uint64_t seq = 0, sent = 0, last_errors = 0;
+  uint64_t seq = 0, sent = 0, last_errors = 0, last_stall_reopens = 0;
   auto errors = [&] {
     const auto& c = poller.counters();
     return c.timeouts + c.bad_crc + c.bad_slave + c.short_frames + c.open_failures;
@@ -52,7 +53,14 @@ int main(int argc, char** argv) {
       char* id; size_t id_len;
       read_dora_input_id(ev, &id, &id_len);
       if (std::string(id, id_len) == "tick") {
-        if (const auto s = poller.pollOnce()) {
+        const auto s = poller.pollOnce();
+        if (poller.counters().stall_reopens != last_stall_reopens) {
+          last_stall_reopens = poller.counters().stall_reopens;
+          std::cerr << "[wit_imu] no valid answer from " << cfg.port << " for " << poller.stallReopenS()
+                    << " s on an open port: closed it to reopen"
+                    << " (stall reopen " << last_stall_reopens << ")" << std::endl;
+        }
+        if (s) {
           if(seq==UINT64_MAX)throw std::overflow_error("IMU source sequence exhausted");
           ++seq;
           std::string msg=wit::imuToJson(*s,seq,cfg.frame_id);
@@ -71,7 +79,7 @@ int main(int argc, char** argv) {
               const auto& c = poller.counters();
               std::cerr << "[wit_imu] samples " << sent << "; timeouts " << c.timeouts << ", bad CRC " << c.bad_crc
                         << ", wrong slave " << c.bad_slave << ", short frames " << c.short_frames
-                        << ", open failures " << c.open_failures << std::endl;
+                        << ", open failures " << c.open_failures << ", stall reopens " << c.stall_reopens << std::endl;
               last_errors = e;
             }
             last_report = s->t;
