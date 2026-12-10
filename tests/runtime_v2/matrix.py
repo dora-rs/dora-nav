@@ -12,7 +12,7 @@ from .run import RuntimeCase
 def source_hashes(paths,profile='p4a'):
     faults_for(profile)
     n,s,h=(Path(paths[k]) for k in ('nav_root','sdk_root','hunter_root'))
-    roots=[n/'tests/runtime_v2',n/'tests/execution_v2',n/'modules/interface/nav_command',n/'tools/profile',n/'modules/_catalog',n/'contracts',n/'types',n/'robots',n/'sites/sim_box_3p2x4p6',h/'robots',h/'agilex_hunter_node',h/'tests/runtime_v2',s/'services/robot-gateway/robot_gateway',s/'services/robot-gateway/integration/runtime_v2',s/'packages/open-robot-sdk/open_robot_sdk']
+    roots=[n/'tests/runtime_v2',n/'tests/execution_v2',n/'modules/interface/nav_command',n/'tools/profile',n/'modules/_catalog',n/'contracts',n/'types',n/'robots',n/'sites/sim_box_3p2x4p6',h/'robots',h/'agilex_hunter_node',h/'tests/runtime_v2',s/'services/robot-gateway/robot_gateway',s/'services/robot-gateway/integration/runtime_v2',s/'packages/arp-sdk/arp_sdk',s/'packages/open-robot-sdk/open_robot_sdk']
     roots.extend(p for p in (n/'modules').rglob('config') if p.is_dir())
     if profile=='p4b':
         # The Hunter site graph_p4b reads; its map files are pinned by content hash in the p4b fixture.
