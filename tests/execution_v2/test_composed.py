@@ -1,6 +1,11 @@
 """Real relay, C++ gate and Hunter runtime; virtual messages, never devices."""
 import copy
+import os
 import pytest
+# tools/sdk/build_execution_v2_tests.sh (stage 11) builds gate_probe, pins the inputs in a manifest and runs this module
+# with DORA_EXEC_V2_MANIFEST set; a plain pytest run of the tree has none of them (an empty variable counts as unset).
+if not os.environ.get('DORA_EXEC_V2_MANIFEST'):
+    pytest.skip('run by tools/sdk/build_execution_v2_tests.sh --stage 11 (DORA_EXEC_V2_MANIFEST not set)',allow_module_level=True)
 from composed import Composed
 from finalize_manifest import validate
 

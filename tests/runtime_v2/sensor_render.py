@@ -21,6 +21,13 @@ NATIVE=Path(__file__).resolve().parents[2]/'build-execution-v2/libsensor_ray_cas
 _LIB=None
 
 
+def native_missing():
+    """Why the native ray cast cannot run on this host, or None. Its tests skip with this (README: a host without the
+    build-execution-v2 targets skips them and names the target)."""
+    if NATIVE.is_file():return None
+    return 'build-execution-v2/libsensor_ray_cast.so not built (build-execution-v2 target sensor_ray_cast)'
+
+
 def _native():
     global _LIB
     if _LIB is None:
