@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
 #include <variant>
@@ -18,6 +17,12 @@ enum class PointCloudWireFormat {
   XYZI,
   XYZITRR,
   MID360,
+};
+
+enum class TimestampMode {
+  BAG,
+  SHIFTED,
+  REALTIME,
 };
 
 struct TopicInfo {
@@ -107,6 +112,19 @@ struct ImageMsg {
   std::vector<uint8_t> data;
 };
 
+struct LaserScanMsg {
+  HeaderMsg header;
+  float angle_min = 0.0F;
+  float angle_max = 0.0F;
+  float angle_increment = 0.0F;
+  float time_increment = 0.0F;
+  float scan_time = 0.0F;
+  float range_min = 0.0F;
+  float range_max = 0.0F;
+  std::vector<float> ranges;
+  std::vector<float> intensities;
+};
+
 struct OdometryMsg {
   HeaderMsg header;
   std::string child_frame_id;
@@ -133,6 +151,7 @@ using DecodedPayload = std::variant<
     PointCloud2Msg,
     ImuMsg,
     ImageMsg,
+    LaserScanMsg,
     OdometryMsg,
     NavSatFixMsg,
     UnknownMsg>;
@@ -141,6 +160,8 @@ struct ParsedMessage {
   std::string topic;
   std::string msgtype;
   uint64_t timestamp_ns = 0;
+  // Populated by Player according to TimestampMode; <= 0 means fall back to header/bag stamp.
+  double output_timestamp_sec = 0.0;
   size_t raw_bytes = 0;
   DecodedPayload payload;
 };

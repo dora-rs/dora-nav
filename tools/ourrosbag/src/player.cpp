@@ -1,15 +1,37 @@
 #include "ourrosbag/player.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
-#include <thread>
 
 namespace ourrosbag {
+
+namespace {
+
+double currentWallClockSec() {
+  const auto now = std::chrono::system_clock::now();
+  return std::chrono::duration<double>(now.time_since_epoch()).count();
+}
+
+double extractHeaderStampSec(const ParsedMessage& msg) {
+  double s = 0.0;
+  std::visit([&](const auto& item) {
+    using T = std::decay_t<decltype(item)>;
+    if constexpr (!std::is_same_v<T, UnknownMsg>) {
+      s = item.header.stamp_sec;
+    }
+  }, msg.payload);
+  return s;
+}
+
+}  // namespace
 
 Player::Player(const BagConfig& config)
     : speed_(config.playback.speed > 0.0 ? config.playback.speed : 1.0),
       loop_(config.playback.loop),
       start_time_(config.playback.start_time),
-      end_time_(config.playback.end_time) {}
+      end_time_(config.playback.end_time),
+      timestamp_mode_(config.playback.timestamp_mode) {}
 
 bool Player::isPaused() const {
   std::lock_guard<std::mutex> lk(mu_);
@@ -69,19 +91,29 @@ void Player::waitWhilePaused() {
 }
 
 size_t Player::run(const BagReader& reader, MessageDecoder& decoder, const ParsedCallback& on_message) {
+  const double anchor_epoch_sec =
+      fixed_epoch_for_test_.has_value() ? *fixed_epoch_for_test_ : currentWallClockSec();
+  double loop_span_sec = 0.0;
   size_t total = 0;
+
   while (!isStopped()) {
-    total += playOnce(reader, decoder, on_message);
+    total += playOnce(reader, decoder, on_message, anchor_epoch_sec, loop_span_sec);
     if (!loop_ || isStopped()) break;
     std::cout << "[Player] Looping...\n";
   }
   return total;
 }
 
-size_t Player::playOnce(const BagReader& reader, MessageDecoder& decoder, const ParsedCallback& on_message) {
+size_t Player::playOnce(const BagReader& reader,
+                        MessageDecoder& decoder,
+                        const ParsedCallback& on_message,
+                        double anchor_epoch_sec,
+                        double& loop_span_sec) {
   bool clock_synced = false;
   std::chrono::steady_clock::time_point wall_start;
   double bag_start_sec = 0.0;
+  double last_bag_elapsed = 0.0;
+  double last_positive_dt = 0.001;
   size_t published = 0;
 
   reader.readMessages([&](const RawMessage& raw) -> bool {
@@ -107,13 +139,18 @@ size_t Player::playOnce(const BagReader& reader, MessageDecoder& decoder, const 
       clock_synced = true;
     }
 
+    const double bag_elapsed = std::max(0.0, bag_ts_sec - bag_start_sec);
+    if (bag_elapsed > last_bag_elapsed) {
+      last_positive_dt = bag_elapsed - last_bag_elapsed;
+    }
+    last_bag_elapsed = bag_elapsed;
+
     if (!disable_sleep_for_test_) {
       double pause_offset = 0.0;
       {
         std::lock_guard<std::mutex> lk(mu_);
         pause_offset = pause_total_sec_;
       }
-      const double bag_elapsed = bag_ts_sec - bag_start_sec;
       const double wall_elapsed =
           std::chrono::duration<double>(std::chrono::steady_clock::now() - wall_start).count() - pause_offset;
       const double sleep_sec = (bag_elapsed / speed_) - wall_elapsed;
@@ -124,11 +161,30 @@ size_t Player::playOnce(const BagReader& reader, MessageDecoder& decoder, const 
       }
     }
 
-    const ParsedMessage parsed = decoder.decode(raw);
+    ParsedMessage parsed = decoder.decode(raw);
+    switch (timestamp_mode_) {
+      case TimestampMode::BAG: {
+        const double hdr_s = extractHeaderStampSec(parsed);
+        parsed.output_timestamp_sec = (hdr_s > 0.0 && std::isfinite(hdr_s)) ? hdr_s : bag_ts_sec;
+        break;
+      }
+      case TimestampMode::SHIFTED: {
+        parsed.output_timestamp_sec = anchor_epoch_sec + loop_span_sec + bag_elapsed;
+        break;
+      }
+      case TimestampMode::REALTIME: {
+        parsed.output_timestamp_sec = currentWallClockSec();
+        break;
+      }
+    }
+
     ++published;
     return on_message(parsed);
   });
 
+  if (clock_synced) {
+    loop_span_sec += last_bag_elapsed + last_positive_dt;
+  }
   return published;
 }
 

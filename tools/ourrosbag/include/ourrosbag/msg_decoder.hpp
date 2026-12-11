@@ -13,7 +13,7 @@ namespace ourrosbag {
 std::string normalizeMsgType(const std::string& msgtype);
 
 // Extracts points from PointCloud2Msg according to its field descriptors.
-// Supports FLOAT32/FLOAT64 for x/y/z/intensity/time/t/offset_time and UINT16/INT32/UINT8 for ring/line/tag.
+// Supports INT8..FLOAT64 and big-endian or little-endian byte order.
 std::vector<CloudPoint> extractCloudPoints(const PointCloud2Msg& cloud);
 
 class MessageDecoder {

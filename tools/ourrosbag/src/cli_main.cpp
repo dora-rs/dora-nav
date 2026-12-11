@@ -75,13 +75,15 @@ void keyboardLoop(ourrosbag::Player& player, std::atomic<bool>& done) {
 
 void printUsage(const char* prog) {
   std::cout << "Usage: " << prog << " [options]\n"
-            << "  --config <path>     YAML config file (default: configs/default.yml or $OURROSBAG_CONFIG)\n"
-            << "  --bag <path>        Override bag_path from config\n"
-            << "  --format <fmt>      PointCloud wire format: xyzi | xyzitrr | mid360\n"
-            << "  --discover          List topics and message types in the bag and exit\n"
-            << "  --record [dir]      Save serialized wire packets to output directory\n"
-            << "  --quiet             Suppress per-message stdout printing\n"
-            << "  --help              Show this help\n";
+            << "  --config <path>              YAML config file (default: configs/default.yml or $OURROSBAG_CONFIG)\n"
+            << "  --bag <path>                 Override bag_path from config\n"
+            << "  --format <fmt>               PointCloud wire format: xyzi | xyzitrr | mid360\n"
+            << "  --timestamp-mode <mode>      Timestamp mode: shifted | bag | realtime (default: shifted)\n"
+            << "  --no-sleep                   Play as fast as possible without wall-clock pacing\n"
+            << "  --discover                   List topics and message types in the bag and exit\n"
+            << "  --record [dir]               Save serialized wire packets to output directory\n"
+            << "  --quiet                      Suppress per-message stdout printing\n"
+            << "  --help                       Show this help\n";
 }
 
 }  // namespace
@@ -94,6 +96,8 @@ int main(int argc, char** argv) {
 
   std::string bag_override;
   std::string format_override;
+  std::string ts_mode_override;
+  bool no_sleep = false;
   bool discover = false;
   bool record = false;
   bool quiet = false;
@@ -110,6 +114,10 @@ int main(int argc, char** argv) {
       bag_override = argv[++i];
     } else if (arg == "--format" && i + 1 < argc) {
       format_override = argv[++i];
+    } else if (arg == "--timestamp-mode" && i + 1 < argc) {
+      ts_mode_override = argv[++i];
+    } else if (arg == "--no-sleep") {
+      no_sleep = true;
     } else if (arg == "--discover") {
       discover = true;
     } else if (arg == "--quiet") {
@@ -129,7 +137,6 @@ int main(int argc, char** argv) {
   try {
     ourrosbag::BagConfig config;
     if (!bag_override.empty() && config_path == "configs/default.yml") {
-      // Allow running `--bag <path>` without requiring configs/default.yml in CWD.
       try {
         config = ourrosbag::loadConfig(config_path);
       } catch (...) {
@@ -142,6 +149,9 @@ int main(int argc, char** argv) {
     if (!bag_override.empty()) config.bag_path = bag_override;
     if (!format_override.empty()) {
       config.output.pointcloud_format = ourrosbag::parsePointCloudWireFormat(format_override);
+    }
+    if (!ts_mode_override.empty()) {
+      config.playback.timestamp_mode = ourrosbag::parseTimestampMode(ts_mode_override);
     }
 
     ourrosbag::BagReader reader(config);
@@ -163,20 +173,31 @@ int main(int argc, char** argv) {
     ourrosbag::MessageDecoder decoder;
     ourrosbag::WireSerializer serializer(config.output);
     ourrosbag::Player player(config);
+    if (no_sleep) {
+      player.setSleepDisabledForTest(true);
+    }
 
     g_player_for_sig.store(&player);
     std::signal(SIGINT, handleSignal);
 
     std::cout << "[ourrosbag] Bag: " << config.bag_path << "\n";
     std::cout << "[ourrosbag] PointCloud format: "
-              << ourrosbag::pointCloudWireFormatName(config.output.pointcloud_format) << "\n";
-    std::cout << "[ourrosbag] Press 'p' to pause/resume, 'q' or Ctrl+C to stop.\n";
+              << ourrosbag::pointCloudWireFormatName(config.output.pointcloud_format)
+              << ", timestamp_mode: "
+              << ourrosbag::timestampModeName(config.playback.timestamp_mode) << "\n";
+    if (!no_sleep) {
+      std::cout << "[ourrosbag] Press 'p' to pause/resume, 'q' or Ctrl+C to stop.\n";
+    }
 
     std::atomic<bool> kb_done{false};
-    std::thread kb_thread(keyboardLoop, std::ref(player), std::ref(kb_done));
+    std::thread kb_thread;
+    if (!no_sleep) {
+      kb_thread = std::thread(keyboardLoop, std::ref(player), std::ref(kb_done));
+    }
 
+    ourrosbag::WirePacket packet;
     player.run(reader, decoder, [&](const ourrosbag::ParsedMessage& msg) -> bool {
-      const auto packet = serializer.serialize(msg);
+      serializer.serializeInto(msg, packet);
       if (!quiet) {
         std::cout << "[dry-run] [" << packet.output_id << "] "
                   << msg.topic << " (" << packet.bytes.size() << " bytes"

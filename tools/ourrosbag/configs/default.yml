@@ -8,6 +8,8 @@ playback:
   loop: false
   start_time: 0.0
   end_time: null
+  # shifted (monotonic across loops, default) | bag (raw bag timestamps) | realtime (wall clock)
+  timestamp_mode: shifted
 output:
   # PointCloud wire format matching contracts/sensor_formats.md: xyzi | xyzitrr | mid360
   pointcloud_format: xyzi

@@ -13,6 +13,7 @@ struct PlaybackConfig {
   bool loop = false;
   double start_time = 0.0;
   std::optional<double> end_time = std::nullopt;
+  TimestampMode timestamp_mode = TimestampMode::SHIFTED;
 };
 
 struct OutputConfig {
@@ -31,6 +32,9 @@ struct BagConfig {
 
 PointCloudWireFormat parsePointCloudWireFormat(const std::string& name);
 const char* pointCloudWireFormatName(PointCloudWireFormat fmt);
+
+TimestampMode parseTimestampMode(const std::string& name);
+const char* timestampModeName(TimestampMode mode);
 
 // Loads YAML subset (matching configs/default.yml). Throws std::runtime_error on open/parse error.
 BagConfig loadConfig(const std::string& path);

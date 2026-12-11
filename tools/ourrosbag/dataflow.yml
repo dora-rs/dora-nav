@@ -1,5 +1,6 @@
 # Standalone Dora dataflow for ourrosbag_dora_node (C++17, zero ROS).
-# Emits contracts/sensor_formats.md wire payloads (pointcloud: XYZI/XYZITRR/MID360, imu: IMU_JSON).
+# Emits contracts/sensor_formats.md wire payloads
+# (pointcloud: XYZI/XYZITRR/MID360, imu: IMU_JSON, scan: scan.sensor/v1).
 nodes:
   - id: rosbag_player
     path: build/ourrosbag_dora_node
@@ -7,6 +8,7 @@ nodes:
     outputs:
       - pointcloud
       - imu
+      - scan
       - odometry
       - gps
       - image

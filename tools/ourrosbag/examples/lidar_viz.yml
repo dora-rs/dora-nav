@@ -1,0 +1,17 @@
+# Replay a ROSbag directly into Rerun 3D LiDAR viewer.
+# Run from repo root after building both DORA-NAV and tools/ourrosbag:
+#   OURROSBAG_BAG_PATH=/path/to/recording.bag dora run tools/ourrosbag/examples/lidar_viz.yml
+nodes:
+  - id: rosbag_player
+    path: ../build/ourrosbag_dora_node
+    args: ../configs/default.yml
+    env:
+      POINT_CLOUD_FORMAT: XYZI
+    outputs:
+      - pointcloud
+      - imu
+
+  - id: rerun_lidar
+    path: ../../../build/modules/visualization/rerun_lidar/rerun_lidar
+    inputs:
+      pointcloud: rosbag_player/pointcloud

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
-#include <sstream>
 #include <stdexcept>
 
 namespace ourrosbag {
@@ -78,6 +77,26 @@ const char* pointCloudWireFormatName(PointCloudWireFormat fmt) {
   return "XYZI";
 }
 
+TimestampMode parseTimestampMode(const std::string& name) {
+  std::string low = unquote(name);
+  std::transform(low.begin(), low.end(), low.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (low.empty() || low == "shifted") return TimestampMode::SHIFTED;
+  if (low == "bag") return TimestampMode::BAG;
+  if (low == "realtime" || low == "wall") return TimestampMode::REALTIME;
+  throw std::invalid_argument("Unsupported timestamp_mode: " + name +
+                              " (expected shifted, bag, or realtime)");
+}
+
+const char* timestampModeName(TimestampMode mode) {
+  switch (mode) {
+    case TimestampMode::BAG: return "bag";
+    case TimestampMode::SHIFTED: return "shifted";
+    case TimestampMode::REALTIME: return "realtime";
+  }
+  return "shifted";
+}
+
 BagConfig loadConfig(const std::string& path) {
   std::ifstream in(path);
   if (!in.is_open()) {
@@ -140,6 +159,8 @@ BagConfig loadConfig(const std::string& path) {
       } else if (key == "end_time") {
         if (isNullStr(val)) cfg.playback.end_time = std::nullopt;
         else cfg.playback.end_time = std::stod(unquote(val));
+      } else if (key == "timestamp_mode" && !isNullStr(val)) {
+        cfg.playback.timestamp_mode = parseTimestampMode(val);
       }
     } else if (section == "output") {
       if ((key == "pointcloud_format" || key == "format") && !isNullStr(val)) {
