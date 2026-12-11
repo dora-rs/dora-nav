@@ -1,5 +1,9 @@
 # Private execution /2 contract
 
+> **Experimental / 实验性：** `nav-exec/2` (this contract, `execution_v2.schema.json` and its test vectors) is a working draft used by an early ARP (Agentic Robot Protocol) prototype. It may change without notice and is not a published ARP specification.
+>
+> `nav-exec/2`（本契约、`execution_v2.schema.json` 及其测试向量）是 ARP（智能体机器人协议）早期原型所用的工作草案，可能随时变更，不是已发布的 ARP 规范。
+
 This optional contract is independent of the public `robot-exec/1` SDK and the paused AIEP work. Codec availability is **not** driver capability advertisement or hardware validation. Existing `/1` ports remain available only under their explicitly selected legacy profiles. No fallback from `/2` is permitted.
 
 The exact structural schema is [execution_v2.schema.json](execution_v2.schema.json). It uses a deliberately small internal validator vocabulary (`fields`, `optional`, `ref`, `one_of`, `enum`, `map`, scalar `type`, and field comparisons); it is not advertised as JSON Schema. Generated C++ and Python package copies are checked by `tools/sdk/sync_execution_v2.py --check` with explicit `--sdk-root` / `--hunter-root`. The normative vectors and SHA are in `contracts/test_vectors/execution_v2.json{,.sha256}`. Never import code from a neighboring checkout at runtime.
