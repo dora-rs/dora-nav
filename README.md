@@ -31,6 +31,7 @@ DORA-NAV 的目标是提供面向软硬件融合场景提供一体化导航整�
 | 传感器驱动 | `drivers/livox_driver`                      | Livox MID360 驱动（点云 + IMU）                  |
 |            | `drivers/rslidar_sdk`                       | RoboSense 速腾雷达驱动（点云 + IMU）             |
 | 里程计     | `odometry/super_lio_dora`                   | Super-LIO 激光惯性里程计（GPLv3，输入 MID360 点云 + IMU） |
+|            | `odometry/fast_lio_dora`                    | 可选 Rust FAST-LIO，支持 MID360 / XYZITRR；建图或接入现有 HDL 定位链（默认不编译，见[模块说明](modules/odometry/fast_lio_dora/README.md)与[来源记录](modules/odometry/fast_lio_dora/PROVENANCE.md)） |
 | 定位       | `localization/hdl_localization_dora`        | 点云 + IMU 融合定位（NDT 配准，带雷达-底盘外参） |
 | 定位       | `localization/pose_fuser`                   | 地图定位位姿 + 里程计 → `map→odom`，按里程计频率输出 `map→base_footprint` |
 | 建图       | `mapping/hdl_graph_slam_dora`               | 移植自 hdl_graph_slam 的图优化 SLAM              |
@@ -68,6 +69,10 @@ cd ..
 ```
 
 子模块可通过 CMake 开关独立控制，如 `-DBUILD_MAPPING=OFF` 关闭建图节点（见 `CMakeLists.txt` 顶部）。
+
+FAST-LIO 通过 `-DBUILD_FAST_LIO=ON` 编译（Rust ≥ 1.87、同版本 Dora C API）。机器人档案显式选择
+`pipeline: {localization: fast_lio_hdl, mapper: fast_lio_map}` 后参与运行；已有档案和默认 Super-LIO 流程保持原样。
+构建、移除旧 `modules.super_lio` 调参、建图导出和验证范围见 [FAST-LIO 模块说明](modules/odometry/fast_lio_dora/README.md)。
 
 ### 3. 运行（按机器人档案）
 
