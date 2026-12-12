@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = ["core/fast-lio"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Rust port of FAST-LIO: fast LiDAR-inertial odometry"
+repository = "https://github.com/DoraCN/FAST-LIO"
+
+[workspace.dependencies]
+nalgebra = "0.33"
+
+[package]
+name = "fast-lio-dora"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+license = "GPL-2.0-only"
+description = "Optional FAST-LIO node for Dora Nav; see PROVENANCE.md for source licensing"
+
+[dependencies]
+fast-lio = { path = "core/fast-lio" }
+nalgebra.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+default = []
+dora-node = []
+
+[[bin]]
+name = "fast_lio_dora_node"
+path = "src/main.rs"
+required-features = ["dora-node"]

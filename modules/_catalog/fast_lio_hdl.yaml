@@ -1,0 +1,206 @@
+# Optional FAST-LIO LIO + existing map-localization chain; legacy /1 only.
+module: fast_lio_hdl
+role: localization
+contract:
+  localization: 1
+flows:
+- nav
+- localization
+requires:
+  slots:
+  - lidar3d
+  - imu
+  site:
+  - pcd
+  - grid_yaml
+provides:
+  localization.pose:
+    from: pose_fuser/map_base
+    type: pose.map_base/v1
+  localization.trust:
+    from: loc_trust/status
+    type: loc.trust/v1
+  localization.state:
+    from: loc_refine/state
+    type: loc.state/v1
+  localization.map_odom:
+    from: pose_fuser/map_odom
+    type: pose.map_odom/v1
+  odom.lio:
+    from: fast_lio/odom
+    type: odom.lio/v1
+  cloud.body:
+    from: fast_lio/cloud_body
+    type: cloud.XYZI/v1
+  viz.cloud:
+    from: fast_lio/cloud_body
+    type: cloud.XYZI/v1
+observe:
+  refine_state: localization.state
+  refine_initialpose: loc_refine/initialpose
+  trust: localization.trust
+  map_base: localization.pose
+  hdl_pose: hdl/pose
+  lio_odom: fast_lio/odom
+nodes:
+- id: fast_lio
+  path: ../../build/modules/odometry/fast_lio_dora/fast_lio_dora_node
+  args: '@GEN@/fast_lio.json'
+  inputs:
+    pointcloud:
+      port: sensor.lidar3d.cloud
+      accepts:
+      - cloud.MID360/v1
+      - cloud.XYZITRR/v1
+      queue_size: 4
+    imu:
+      port: sensor.imu.imu
+      accepts:
+      - imu/v1
+      queue_size: 400
+  outputs:
+  - odom
+  - cloud_body
+  - cloud_world
+- id: hdl
+  path: ../../build/modules/localization/hdl_localization_dora/hdl_localization_dora_node
+  args: '@GEN@/hdl.json'
+  inputs:
+    pointcloud:
+      port: sensor.lidar3d.cloud
+      accepts:
+      - cloud.MID360/v1
+      - cloud.XYZITRR/v1
+      - cloud.XYZI/v1
+      queue_size: 4
+    imu:
+      port: sensor.imu.imu
+      accepts:
+      - imu/v1
+      queue_size: 400
+    initialpose: loc_refine/initialpose
+    manual_initialpose:
+      port: task.initialpose
+      accepts:
+      - initialpose/v1
+  outputs:
+  - pose
+- id: pose_fuser
+  path: ../../build/modules/localization/pose_fuser/pose_fuser_node
+  inputs:
+    odom:
+      source: fast_lio/odom
+      queue_size: 100
+    map_pose:
+      source: hdl/pose
+      queue_size: 10
+  outputs:
+  - map_odom
+  - map_base
+- id: loc_refine
+  path: ../../build/modules/localization/loc_refine_dora/loc_refine_dora_node
+  args: '@GEN@/loc_refine.yaml'
+  env:
+    MAP_PCD: '@MAP_PCD@'
+  inputs:
+    cloud_body:
+      source: fast_lio/cloud_body
+      queue_size: 10
+    odom:
+      source: fast_lio/odom
+      queue_size: 100
+    trust: loc_trust/status
+    map_pose: hdl/pose
+    manual_initialpose:
+      port: task.initialpose
+      accepts:
+      - initialpose/v1
+  outputs:
+  - initialpose
+  - state
+  - result
+- id: loc_trust
+  path: ../../build/modules/localization/loc_trust_dora/loc_trust_dora_node
+  args: '@GEN@/loc_trust.json'
+  inputs:
+    initialpose: loc_refine/initialpose
+    manual_initialpose:
+      port: task.initialpose
+      accepts:
+      - initialpose/v1
+    odom:
+      source: fast_lio/odom
+      queue_size: 100
+    cloud:
+      source: fast_lio/cloud_body
+      queue_size: 10
+    map_pose:
+      source: hdl/pose
+      queue_size: 10
+    map_odom:
+      source: pose_fuser/map_odom
+      queue_size: 10
+  outputs:
+  - status
+config:
+  hdl:
+    node: hdl
+    gen: hdl.json
+    default: modules/localization/hdl_localization_dora/config/hdl_default.json
+    derive:
+    - map_pcd:
+        key:
+        - map
+        - pcd_file
+    - lidar_initial_pose:
+        key:
+        - initial_pose
+        slot: lidar3d
+    - lidar_to_base:
+        key:
+        - transform
+        - lidar_to_base_link
+        slot: lidar3d
+    - imu_accel_unit:
+        key:
+        - imu
+        - acceleration_unit
+        slot: imu
+    - point_format:
+        key:
+        - scan_matching
+        - input_format
+        slot: lidar3d
+  fast_lio:
+    node: fast_lio
+    gen: fast_lio.json
+    default: modules/odometry/fast_lio_dora/config/fast_lio_default.json
+    derive:
+    - lio_imu_extrinsics:
+        lidar_imu_key:
+        - lidar_imu
+        odom_robo_key:
+        - imu_in_base
+        lidar_slot: lidar3d
+        imu_slot: imu
+    - point_format:
+        key:
+        - point_format
+        slot: lidar3d
+    - imu_accel_unit:
+        key:
+        - imu_accel_unit
+        slot: imu
+  loc_refine:
+    node: loc_refine
+    gen: loc_refine.yaml
+    default: modules/localization/loc_refine_dora/config/loc_refine_default.yaml
+    derive:
+    - owned:
+        key:
+        - map_pcd
+        field: the site's map.pcd (the dataflow passes it in env MAP_PCD)
+  loc_trust:
+    node: loc_trust
+    gen: loc_trust.json
+    default: modules/localization/loc_trust_dora/config/loc_trust_default.json

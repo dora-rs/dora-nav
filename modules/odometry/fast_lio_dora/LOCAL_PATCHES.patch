@@ -1,0 +1,438 @@
+--- a/src/imu_processing.rs
++++ b/src/imu_processing.rs
+@@ -119,11 +119,16 @@
+     /// Process a measurement group: first ~10 frames perform IMU init, then
+     /// undistortion. Writes the undistorted point cloud into `pcl_un`.
+     pub fn process(&mut self, meas: &MeasureGroup, kf_state: &mut EseKf, pcl_un: &mut PointCloud) {
++        // An initialization or empty group must never retain a previous frame.
++        pcl_un.clear();
+         if meas.imu.is_empty() {
+             return;
+         }
+         if self.imu_need_init {
+             self.imu_init(meas, kf_state);
++            // The stationary initialized state belongs to this consumed scan's
++            // end, not time zero (sensor stamps may be Unix epoch seconds).
++            self.last_lidar_end_time = meas.lidar_end_time;
+             // dead assignment kept for C++ fidelity
+             self.imu_need_init = true;
+             self.last_imu = meas.imu.last().copied();
+@@ -218,7 +223,7 @@
+         let mut imu_state = kf_state.get_x().clone();
+         self.imu_pose.clear();
+         self.imu_pose.push(Pose6D {
+-            offset_time: 0.0,
++            offset_time: self.last_lidar_end_time - pcl_beg_time,
+             acc: self.acc_s_last,
+             gyr: self.angvel_last,
+             vel: imu_state.vel,
+@@ -283,7 +288,7 @@
+         }
+ 
+         // backward undistortion
+-        let mut it_pcl = pcl_out.len() - 1;
++        let mut remaining = pcl_out.len();
+         for kp in (1..self.imu_pose.len()).rev() {
+             let head = self.imu_pose[kp - 1];
+             let tail = self.imu_pose[kp];
+@@ -293,7 +298,8 @@
+             let acc_imu = tail.acc;
+             let angvel_avr = tail.gyr;
+ 
+-            while (pcl_out[it_pcl].curvature as f64 / 1000.0) > head.offset_time {
++            while remaining > 0 && (pcl_out[remaining - 1].curvature as f64 / 1000.0) >= head.offset_time {
++                let it_pcl = remaining - 1;
+                 let dt = pcl_out[it_pcl].curvature as f64 / 1000.0 - head.offset_time;
+                 let r_i = r_imu * exp_scaled(&angvel_avr, dt);
+                 let p_i = V3D::new(pcl_out[it_pcl].x as f64, pcl_out[it_pcl].y as f64, pcl_out[it_pcl].z as f64);
+@@ -303,10 +309,10 @@
+                 pcl_out[it_pcl].x = p_compensate[0] as f32;
+                 pcl_out[it_pcl].y = p_compensate[1] as f32;
+                 pcl_out[it_pcl].z = p_compensate[2] as f32;
+-                if it_pcl == 0 {
+-                    break;
+-                }
+-                it_pcl -= 1;
++                remaining -= 1;
++            }
++            if remaining == 0 {
++                break;
+             }
+         }
+     }
+@@ -317,3 +323,91 @@
+ fn time_less(a: &PointType, b: &PointType) -> bool {
+     a.curvature < b.curvature
+ }
++
++#[cfg(test)]
++mod output_regressions {
++    use super::*;
++    use crate::math::manifold::StateIkfom;
++    #[test]
++    fn empty_imu_group_clears_previous_cloud() {
++        let mut imu = ImuProcess::new();
++        let mut kf = EseKf::new(StateIkfom::default(), Cov::identity());
++        let mut cloud = vec![PointType::new(1.0, 2.0, 3.0)];
++        imu.process(&MeasureGroup::default(), &mut kf, &mut cloud);
++        assert!(cloud.is_empty(), "an empty group must not publish last frame's cloud");
++    }
++
++    fn initialized_motion(velocity: V3D, yaw_rate: f64) -> (ImuProcess, EseKf) {
++        let mut imu = ImuProcess::new();
++        let mut kf = EseKf::new(StateIkfom::default(), Cov::identity());
++        let samples = (0..=20).map(|i| crate::types::ImuRaw {
++            stamp: 9.9 + i as f64 * 0.005, acc: [0.0, 0.0, G_M_S2], gyr: [0.0; 3],
++        }).collect();
++        let init = MeasureGroup { lidar_beg_time: 9.9, lidar_end_time: 10.0,
++            lidar: Vec::new(), imu: samples };
++        imu.process(&init, &mut kf, &mut Vec::new());
++        assert!(!imu.imu_need_init);
++        // Give the initialized estimator a known physical state at t=10.
++        kf.x.vel = velocity;
++        // Isolate deskew from the input port's separate 9.81 / S2 9.809
++        // normalization convention: this fixture has exactly zero net force.
++        kf.x.grav.vec = V3D::new(0.0, 0.0, -G_M_S2);
++        imu.last_imu = Some(crate::types::ImuRaw {
++            stamp: 10.0, acc: [0.0, 0.0, G_M_S2], gyr: [0.0, 0.0, yaw_rate],
++        });
++        imu.angvel_last = V3D::new(0.0, 0.0, yaw_rate);
++        (imu, kf)
++    }
++
++    #[test]
++    fn translation_deskews_zero_and_earliest_points_once_across_scan_gaps() {
++        for (begin, offsets) in [(10.0, vec![0.0, 0.5, 1.0]),
++                                 (10.0, vec![0.2, 0.5, 1.0]),
++                                 (10.2, vec![0.0, 0.3, 0.8])] {
++            let (mut imu, mut kf) = initialized_motion(V3D::new(1.0, 0.0, 0.0), 0.0);
++            let points = offsets.into_iter().map(|offset| {
++                let mut p = PointType::new((5.0 - (begin - 10.0) - offset) as f32, 1.0, 0.5);
++                p.curvature = (offset * 1000.0) as f32;
++                p
++            }).collect();
++            let samples = [10.3, 10.6, 11.0].into_iter().map(|stamp| crate::types::ImuRaw {
++                stamp, acc: [0.0, 0.0, G_M_S2], gyr: [0.0; 3],
++            }).collect();
++            let meas = MeasureGroup { lidar_beg_time: begin, lidar_end_time: 11.0,
++                lidar: points, imu: samples };
++            let mut cloud = Vec::new();
++            imu.process(&meas, &mut kf, &mut cloud);
++            assert!((kf.x.pos.x - 1.0).abs() < 1e-10);
++            for (i, p) in cloud.iter().enumerate() {
++                assert!((p.x - 4.0).abs() < 1e-5 && (p.y - 1.0).abs() < 1e-5,
++                        "all observations of fixed world x=5 must be x=4 at t=11: begin={begin}, point={i}, {p:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn yaw_deskews_scan_start_and_gap_points_to_the_same_end_pose() {
++        let omega = std::f64::consts::FRAC_PI_2;
++        for begin in [10.0, 10.2] {
++            let (mut imu, mut kf) = initialized_motion(V3D::zeros(), omega);
++            let duration = 11.0 - begin;
++            let points = [0.0, duration * 0.25, duration].into_iter().map(|offset| {
++                let angle = omega * (begin - 10.0 + offset);
++                let mut p = PointType::new((2.0 * angle.cos()) as f32, (-2.0 * angle.sin()) as f32, 0.5);
++                p.curvature = (offset * 1000.0) as f32;
++                p
++            }).collect();
++            let samples = [10.3, 10.6, 11.0].into_iter().map(|stamp| crate::types::ImuRaw {
++                stamp, acc: [0.0, 0.0, G_M_S2], gyr: [0.0, 0.0, omega],
++            }).collect();
++            let meas = MeasureGroup { lidar_beg_time: begin, lidar_end_time: 11.0,
++                lidar: points, imu: samples };
++            let mut cloud = Vec::new();
++            imu.process(&meas, &mut kf, &mut cloud);
++            for p in cloud {
++                assert!(p.x.abs() < 1e-5 && (p.y + 2.0).abs() < 1e-5 && (p.z - 0.5).abs() < 1e-5,
++                        "fixed world point (2,0,.5) must be (0,-2,.5) after 90 degrees: {p:?}");
++            }
++        }
++    }
++}
+--- a/src/laser_mapping.rs
++++ b/src/laser_mapping.rs
+@@ -95,6 +95,13 @@
+     pub res_mean: f64,
+ }
+ 
++/// Borrowed current-frame data, valid only after a successful processing call.
++pub struct ProcessedFrame<'a> {
++    pub begin_time: f64,
++    pub end_time: f64,
++    pub points: &'a PointCloud,
++}
++
+ /// The full laser-inertial mapping front-end.
+ pub struct LaserMapping {
+     pub preprocess: Preprocess,
+@@ -113,6 +120,7 @@
+     // buffers
+     time_buffer: VecDeque<f64>,
+     lidar_buffer: VecDeque<PointCloud>,
++    explicit_end_buffer: VecDeque<Option<f64>>,
+     imu_buffer: VecDeque<ImuRaw>,
+     /// Persistent measurement group reused by `sync_packages` (matches the
+     /// C++ global `MeasureGroup Measures`).
+@@ -147,6 +155,7 @@
+     effct_feat_num: usize,
+     total_residual: f64,
+     res_mean_last: f64,
++    last_frame_valid: bool,
+ }
+ 
+ impl LaserMapping {
+@@ -158,7 +167,7 @@
+             cfg.blind,
+             cfg.point_filter_num,
+         );
+-        preprocess.n_scans = cfg.n_scans;
++        preprocess.set_n_scans(cfg.n_scans);
+         preprocess.scan_rate = cfg.scan_rate;
+         preprocess.time_unit = cfg.timestamp_unit;
+ 
+@@ -191,6 +200,7 @@
+             lidar_type: cfg.lidar_type,
+             time_buffer: VecDeque::new(),
+             lidar_buffer: VecDeque::new(),
++            explicit_end_buffer: VecDeque::new(),
+             imu_buffer: VecDeque::new(),
+             meas: MeasureGroup::default(),
+             last_timestamp_lidar: 0.0,
+@@ -217,6 +227,7 @@
+             effct_feat_num: 0,
+             total_residual: 0.0,
+             res_mean_last: 0.05,
++            last_frame_valid: false,
+         }
+     }
+ 
+@@ -242,11 +253,14 @@
+         if msg.stamp < self.last_timestamp_lidar {
+             self.lidar_buffer.clear();
+             self.time_buffer.clear();
++            self.explicit_end_buffer.clear();
++            self.lidar_pushed = false;
+         }
+         self.last_timestamp_lidar = msg.stamp;
+         let cloud = self.preprocess.process_avia(msg);
+         self.lidar_buffer.push_back(cloud);
+         self.time_buffer.push_back(msg.stamp);
++        self.explicit_end_buffer.push_back(None);
+     }
+ 
+     /// Feed one standard (velodyne / ouster / marsim) frame.
+@@ -254,11 +268,44 @@
+         if msg.stamp < self.last_timestamp_lidar {
+             self.lidar_buffer.clear();
+             self.time_buffer.clear();
++            self.explicit_end_buffer.clear();
++            self.lidar_pushed = false;
+         }
+         self.last_timestamp_lidar = msg.stamp;
+         let cloud = self.preprocess.process_standard(msg);
+         self.lidar_buffer.push_back(cloud);
+         self.time_buffer.push_back(msg.stamp);
++        self.explicit_end_buffer.push_back(None);
++    }
++
++    /// Preserve a packet's real endpoint even if preprocessing drops its last point.
++    pub fn add_lidar_avia_with_end(&mut self, msg: &AviaMsg, end: f64) -> Result<(), &'static str> {
++        if !msg.stamp.is_finite() || !end.is_finite() || end < msg.stamp {
++            return Err("invalid explicit lidar end time");
++        }
++        self.add_lidar_avia(msg);
++        *self.explicit_end_buffer.back_mut().unwrap() = Some(end);
++        Ok(())
++    }
++
++    pub fn add_lidar_standard_with_end(&mut self, msg: &StandardMsg, end: f64) -> Result<(), &'static str> {
++        if !msg.stamp.is_finite() || !end.is_finite() || end < msg.stamp {
++            return Err("invalid explicit lidar end time");
++        }
++        self.add_lidar_standard(msg);
++        *self.explicit_end_buffer.back_mut().unwrap() = Some(end);
++        Ok(())
++    }
++
++    pub fn pending_scans(&self) -> usize { self.lidar_buffer.len() }
++    pub fn pending_imus(&self) -> usize { self.imu_buffer.len() }
++
++    pub fn last_processed_frame(&self) -> Option<ProcessedFrame<'_>> {
++        self.last_frame_valid.then_some(ProcessedFrame {
++            begin_time: self.meas.lidar_beg_time,
++            end_time: self.meas.lidar_end_time,
++            points: &self.feats_undistort,
++        })
+     }
+ 
+     /// True when a synchronized measurement group is ready.
+@@ -268,6 +315,7 @@
+ 
+     /// Process one synchronized frame. Returns `Some(result)` on success.
+     pub fn run_once(&mut self) -> Option<LioResult> {
++        self.last_frame_valid = false;
+         if !self.sync_packages() {
+             return None;
+         }
+@@ -381,6 +429,7 @@
+         self.map_incremental();
+ 
+         // build result
++        self.last_frame_valid = true;
+         let q = state_point.rot.as_ref();
+         Some(LioResult {
+             time: meas.lidar_beg_time,
+@@ -423,6 +472,9 @@
+             if self.lidar_type == LidarType::Marsim {
+                 self.lidar_end_time = self.meas.lidar_beg_time;
+             }
++            if let Some(Some(end)) = self.explicit_end_buffer.front() {
++                self.lidar_end_time = *end;
++            }
+             self.meas.lidar_end_time = self.lidar_end_time;
+             self.lidar_pushed = true;
+         }
+@@ -439,6 +491,7 @@
+         }
+         self.lidar_buffer.pop_front();
+         self.time_buffer.pop_front();
++        self.explicit_end_buffer.pop_front();
+         self.lidar_pushed = false;
+         true
+     }
+@@ -794,6 +847,116 @@
+     use super::*;
+ 
+     #[test]
++    fn default_avia_scan_uses_all_configured_line_buffers() {
++        let mut mapping = LaserMapping::new(&LioConfig::default());
++        let points = (0..32).map(|i| crate::types::AviaPointMsg {
++            x: 1.0 + i as f32 * 0.01, y: 0.0, z: 0.0, reflectivity: 42,
++            tag: 0, line: 15, offset_time: i * 1_000_000,
++        }).collect();
++        mapping.add_lidar_avia(&AviaMsg { stamp: 1.0, points });
++        assert!(!mapping.lidar_buffer.front().unwrap().is_empty());
++    }
++
++    #[test]
++    fn explicit_scan_end_waits_for_imu_past_filtered_last_point() {
++        let cfg = LioConfig { lidar_type: LidarType::Oust64, timestamp_unit: TimeUnit::Ms,
++            point_filter_num: 2, ..Default::default() };
++        let mut mapping = LaserMapping::new(&cfg);
++        let points = (0..10).map(|i| crate::types::StdPointMsg {
++            x: 2.0 + i as f32 * 0.1, y: 1.0, z: 0.5, intensity: 42.0, time: i as f32, ring: 0,
++        }).collect();
++        mapping.add_lidar_standard_with_end(&StandardMsg { stamp: 1.0, points }, 1.009).unwrap();
++        mapping.add_imu(&ImuRaw { stamp: 1.0085, acc: [0.0, 0.0, 9.809], gyr: [0.0; 3] });
++        assert!(mapping.run_once().is_none());
++        assert_eq!(mapping.pending_scans(), 1, "filtered 8ms endpoint must not consume a 9ms frame");
++        assert_eq!(mapping.pending_imus(), 1);
++        mapping.add_imu(&ImuRaw { stamp: 1.010, acc: [0.0, 0.0, 9.809], gyr: [0.0; 3] });
++        assert!(mapping.run_once().is_none(), "initialization may consume without output");
++        assert_eq!(mapping.pending_scans(), 0);
++        assert_eq!(mapping.pending_imus(), 1);
++        assert!(mapping.last_processed_frame().is_none());
++    }
++
++    #[test]
++    fn invalid_explicit_end_does_not_enqueue_a_scan() {
++        let mut mapping = LaserMapping::new(&LioConfig::default());
++        let msg = AviaMsg { stamp: 1.0, points: Vec::new() };
++        for end in [f64::NAN, f64::INFINITY, 0.9] {
++            assert!(mapping.add_lidar_avia_with_end(&msg, end).is_err());
++            assert_eq!(mapping.pending_scans(), 0);
++        }
++    }
++
++    #[test]
++    fn timestamp_rollback_replaces_a_staged_scan_in_both_input_formats() {
++        for avia in [false, true] {
++            let cfg = LioConfig { lidar_type: if avia { LidarType::Avia } else { LidarType::Oust64 },
++                timestamp_unit: TimeUnit::Ms, point_filter_num: 1, ..Default::default() };
++            let mut mapping = LaserMapping::new(&cfg);
++            let add = |mapping: &mut LaserMapping, stamp: f64| {
++                if avia {
++                    let points = (0..12).map(|i| crate::types::AviaPointMsg {
++                        x: 1.0 + i as f32 * 0.1, y: 1.0, z: 0.5, reflectivity: 42,
++                        tag: 0, line: 0, offset_time: i * 1_000_000,
++                    }).collect();
++                    mapping.add_lidar_avia_with_end(&AviaMsg { stamp, points }, stamp + 0.1).unwrap();
++                } else {
++                    let points = (0..12).map(|i| crate::types::StdPointMsg {
++                        x: 1.0 + i as f32 * 0.1, y: 1.0, z: 0.5, intensity: 42.0, time: i as f32, ring: 0,
++                    }).collect();
++                    mapping.add_lidar_standard_with_end(&StandardMsg { stamp, points }, stamp + 0.1).unwrap();
++                }
++            };
++            add(&mut mapping, 2.0);
++            mapping.add_imu(&ImuRaw { stamp: 1.99, acc: [0.0, 0.0, 9.809], gyr: [0.0; 3] });
++            assert!(mapping.run_once().is_none());
++            assert!(mapping.lidar_pushed);
++            add(&mut mapping, 1.0);
++            mapping.add_imu(&ImuRaw { stamp: 1.1, acc: [0.0, 0.0, 9.809], gyr: [0.0; 3] });
++            assert!(mapping.run_once().is_none());
++            assert_eq!(mapping.pending_scans(), 0, "the replacement scan must be consumed, avia={avia}");
++            assert_eq!(mapping.meas.lidar_beg_time, 1.0);
++        }
++    }
++
++    #[test]
++    fn successful_frame_exposes_matching_deskewed_points_and_end_time() {
++        use crate::data_source::{DataSource, SimParams, SimSource};
++        use crate::types::SensorData;
++        let cfg = LioConfig { lidar_type: LidarType::Oust64, timestamp_unit: TimeUnit::Ms,
++            point_filter_num: 1, ..Default::default() };
++        let mut mapping = LaserMapping::new(&cfg);
++        let mut source = SimSource::new(&SimParams { duration: 2.0, acc_noise: 0.0,
++            gyr_noise: 0.0, ..Default::default() });
++        let mut ends = std::collections::HashMap::new();
++        let mut emitted = 0;
++        while let Some(sample) = source.next() {
++            match sample {
++                SensorData::Imu(v) => mapping.add_imu(&v),
++                SensorData::LidarStandard(v) => {
++                    let end = v.stamp + v.points.iter().map(|p| p.time as f64 / 1000.0).fold(0.0, f64::max);
++                    ends.insert(v.stamp.to_bits(), end);
++                    mapping.add_lidar_standard_with_end(&v, end).unwrap();
++                }
++                _ => unreachable!(),
++            }
++            if let Some(result) = mapping.run_once() {
++                let frame = mapping.last_processed_frame().expect("a success exposes its frame");
++                assert_eq!(frame.begin_time, result.time);
++                assert_eq!(frame.end_time, ends[&result.time.to_bits()]);
++                assert!(frame.end_time > frame.begin_time);
++                assert!(frame.points.len() > 100);
++                assert!(frame.points.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()));
++                emitted += 1;
++                // There is no next complete frame at this point in the stream.
++                assert!(mapping.run_once().is_none());
++                assert!(mapping.last_processed_frame().is_none(), "waiting must clear the old frame view");
++            }
++        }
++        assert!(emitted > 3, "exercise actual IMU initialization, map creation and matching");
++    }
++
++    #[test]
+     fn voxel_downsample_reduces() {
+         let mut pts = Vec::new();
+         for i in 0..100 {
+--- a/src/preprocess.rs
++++ b/src/preprocess.rs
+@@ -84,6 +84,13 @@
+         s
+     }
+ 
++    /// Keep private per-line storage consistent with a configured scan count.
++    pub fn set_n_scans(&mut self, n_scans: usize) {
++        self.n_scans = n_scans;
++        self.pl_buff.resize_with(n_scans, Vec::new);
++        self.typess.resize_with(n_scans, Vec::new);
++    }
++
+     pub fn set(&mut self, feat_en: bool, lid_type: LidarType, bld: f64, pfilt_num: i32) {
+         self.feature_enabled = feat_en;
+         self.lidar_type = lid_type;
