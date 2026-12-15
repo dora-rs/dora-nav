@@ -64,13 +64,13 @@ int main() {
           if (bad++ % 100 == 0) std::cerr << "[pose_fuser] bad odom JSON (" << len << " bytes), skipped\n";
         } else {
           ++n_odom;
-          auto out = fuser.onOdom(t,T,basis);
+          auto out = fuser.onOdom(t,T,basis,source?std::nullopt:dora_nav::OdomSession::parse(dora_nav::source::parse_json_strict(msg)));
           if(source)fuser.validateOutput(out,dora_nav::source::clock_ns(CLOCK_MONOTONIC));
           if (out.reset && resets++ % 10 == 0)
-            std::cerr << "[pose_fuser] odom clock jumped back or odom restarted (gap > 0.5 s): map->odom cleared until "
+            std::cerr << "[pose_fuser] odom session changed, clock jumped back or odom gap exceeded 0.5 s: map->odom cleared until "
                          "the next map pose\n";
-          if (out.map_odom) send(ctx,"map_odom",out.map_odom_basis?pose_fuser::mapOdomWithBasis(t,seq_mo++,*out.map_odom,*out.map_odom_basis).dump():pose_fuser::mapOdomToJson(t,seq_mo++,*out.map_odom));
-          if (out.map_base) send(ctx,"map_base",out.map_base_basis?pose_fuser::mapBaseWithBasis(t,seq_mb++,*out.map_base,lin,ang,*out.map_base_basis).dump():pose_fuser::mapBaseToJson(t,seq_mb++,*out.map_base,lin,ang));
+          if (out.map_odom) send(ctx,"map_odom",out.map_odom_basis?pose_fuser::mapOdomWithBasis(t,seq_mo++,*out.map_odom,*out.map_odom_basis).dump():pose_fuser::mapOdomToJson(t,seq_mo++,*out.map_odom,fuser.odomSession()));
+          if (out.map_base) send(ctx,"map_base",out.map_base_basis?pose_fuser::mapBaseWithBasis(t,seq_mb++,*out.map_base,lin,ang,*out.map_base_basis).dump():pose_fuser::mapBaseToJson(t,seq_mb++,*out.map_base,lin,ang,fuser.odomSession()));
           else if(out.map_base_basis){dora_nav::source::Json v={{"frame","map"}};dora_nav::source::attach_basis(v,*out.map_base_basis);send(ctx,"map_base",v.dump());}
         }
       } else if (id == "map_pose") {
@@ -87,7 +87,7 @@ int main() {
           auto out = fuser.onMapPose(t,T,basis,status);
           if(source)fuser.validateOutput(out,dora_nav::source::clock_ns(CLOCK_MONOTONIC));
           if(out.map_base_basis){dora_nav::source::Json v={{"frame","map"}};dora_nav::source::attach_basis(v,*out.map_base_basis);send(ctx,"map_base",v.dump());}
-          if (out.map_odom) send(ctx,"map_odom",out.map_odom_basis?pose_fuser::mapOdomWithBasis(t,seq_mo++,*out.map_odom,*out.map_odom_basis).dump():pose_fuser::mapOdomToJson(t,seq_mo++,*out.map_odom));
+          if (out.map_odom) send(ctx,"map_odom",out.map_odom_basis?pose_fuser::mapOdomWithBasis(t,seq_mo++,*out.map_odom,*out.map_odom_basis).dump():pose_fuser::mapOdomToJson(t,seq_mo++,*out.map_odom,fuser.odomSession()));
         }
       }
       }catch(const std::exception&){

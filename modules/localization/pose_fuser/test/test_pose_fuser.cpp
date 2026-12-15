@@ -126,3 +126,35 @@ TEST(PoseFuser, OdomGapResets) {                    // final review I1: Super-LI
   const auto b = f.onOdom(11.3, P(0.01, 0, 0));
   ASSERT_TRUE(b.map_base); expectPose(*b.map_base, 5.03, 0, 0);
 }
+
+
+TEST(PoseFuser, FastSessionRestartClearsAlignmentAndPendingCorrections) {
+  PoseFuser f;
+  f.onOdom(10.0, P(5, 0, 0), {}, "process-a");
+  ASSERT_TRUE(f.onMapPose(10.0, P(8, 0, 0)).map_odom);
+  EXPECT_FALSE(f.onMapPose(10.15, P(99, 0, 0)).map_odom);  // pending old-origin correction
+  const auto restarted = f.onOdom(10.1, P(0, 0, 0), {}, "process-b");
+  EXPECT_TRUE(restarted.reset);
+  EXPECT_FALSE(restarted.map_base);
+  EXPECT_FALSE(f.onOdom(10.2, P(.1, 0, 0), {}, "process-b").map_base);
+  EXPECT_FALSE(f.onMapPose(10.0, P(8, 0, 0)).map_odom); // queued pre-restart correction
+  ASSERT_TRUE(f.onMapPose(10.2, P(8.1, 0, 0)).map_odom);
+  const auto out = f.onOdom(10.3, P(.2, 0, 0), {}, "process-b");
+  ASSERT_TRUE(out.map_base); expectPose(*out.map_base, 8.2, 0, 0);
+}
+
+TEST(PoseFuser, TaggedSessionCannotBeBypassedByUntaggedOdom) {
+  PoseFuser f;
+  f.onOdom(1, P(0,0,0), {}, "process-a");
+  ASSERT_TRUE(f.onMapPose(1, P(5,0,0)).map_odom);
+  EXPECT_FALSE(f.onOdom(1.1, P(100,0,0)).map_base);
+  const auto out=f.onOdom(1.2, P(.2,0,0), {}, "process-a");
+  ASSERT_TRUE(out.map_base); expectPose(*out.map_base,5.2,0,0);
+}
+
+TEST(PoseFuserJson, SessionIsPreservedOnBothDerivedPoses) {
+  auto mo=nlohmann::json::parse(pose_fuser::mapOdomToJson(1,0,P(0,0,0),"process-a"));
+  auto mb=nlohmann::json::parse(pose_fuser::mapBaseToJson(1,0,P(0,0,0),Eigen::Vector3d::Zero(),Eigen::Vector3d::Zero(),"process-a"));
+  EXPECT_EQ(mo.at("odom_session"),"process-a");EXPECT_EQ(mb.at("odom_session"),"process-a");
+  EXPECT_FALSE(nlohmann::json::parse(pose_fuser::mapOdomToJson(1,0,P(0,0,0))).contains("odom_session"));
+}

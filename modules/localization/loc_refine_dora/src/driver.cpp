@@ -1,5 +1,6 @@
 #include "driver.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <sstream>
@@ -25,6 +26,7 @@ std::optional<uint64_t> odomGeneration(const std::string& odom_json) {
 void LocRefineDriver::resetForRestart() {
   odom_.clear();
   acc_.clear();
+  clearPendingClouds();
   trust_.reset();
   map_pose_.reset();
   t_first_scan_.reset();
@@ -33,31 +35,69 @@ void LocRefineDriver::resetForRestart() {
   ++restarts_;
 }
 
-void LocRefineDriver::onOdom(double t, const Eigen::Isometry3d& odom_base, std::optional<uint64_t> generation) {
+bool LocRefineDriver::onOdom(double t, const Eigen::Isometry3d& odom_base, std::optional<uint64_t> generation,
+                             std::optional<std::string> session) {
+  const auto decision=generation?dora_nav::OdomSession::Decision::accepted:odom_session_.observe(session);
+  if(decision==dora_nav::OdomSession::Decision::rejected)return false;
   // a new source generation is a Super-LIO restart even without a gap: loc_trust resets on it and waits for an
   // initial pose, which only the boot path publishes (P4B shakedown 4 pause_hdl)
-  const bool restarted = generation && generation_ && *generation != *generation_;
+  const bool restarted = decision==dora_nav::OdomSession::Decision::changed || (generation && generation_ && *generation != *generation_);
   if (restarted || (last_t_ && (t < *last_t_ || t - *last_t_ > kRestartGapS))) resetForRestart();
   if (generation) generation_ = generation;
   last_t_ = t;
   odom_.emplace_back(t, odom_base);
   while (odom_.size() > 2 && odom_.front().first < t - 2.0) odom_.pop_front();
+  drainPendingClouds(t, odom_base);
+  return true;
+}
+
+void LocRefineDriver::clearPendingClouds() {
+  dropped_clouds_ += pending_clouds_.size();
+  pending_clouds_.clear();
+  pending_cloud_storage_ = 0;
+}
+
+void LocRefineDriver::drainPendingClouds(double t, const Eigen::Isometry3d& odom_base) {
+  for (auto it = pending_clouds_.begin(); it != pending_clouds_.end();) {
+    const bool matched = std::abs(it->t - t) < kCloudStampToleranceS;
+    if (!matched && it->t >= t - kCloudStampToleranceS) { ++it; continue; }
+    if (matched) acc_.add(it->t, odom_base, it->points);
+    else ++dropped_clouds_;   // the ordered odom stream has passed this missing stamp
+    pending_cloud_storage_ -= it->points.capacity();
+    it = pending_clouds_.erase(it);
+  }
 }
 
 void LocRefineDriver::onCloudBody(double t, const std::vector<Eigen::Vector3f>& pts) {
+  if (!std::isfinite(t)) { ++dropped_clouds_; return; }
   if (!t_first_scan_) t_first_scan_ = t;
   const Eigen::Isometry3d* T = nullptr;   // cloud_body carries the odometry's stamp exactly
   for (auto it = odom_.rbegin(); it != odom_.rend(); ++it)
-    if (std::abs(it->first - t) < 1e-6) { T = &it->second; break; }
-  if (!T) { ++dropped_clouds_; return; }
+    if (std::abs(it->first - t) < kCloudStampToleranceS) { T = &it->second; break; }
+  if (!T && last_t_ && t < *last_t_ - kCloudStampToleranceS) { ++dropped_clouds_; return; }
   std::vector<Eigen::Vector3f> kept;
-  kept.reserve(pts.size());
+  kept.reserve(T ? pts.size() : std::min(pts.size(), kMaxPendingCloudPoints));
   for (const auto& p : pts)
-    if (p.allFinite() && p.head<2>().norm() >= cfg_.min_range) kept.push_back(p);
-  acc_.add(t, *T, kept);
+    if (p.allFinite() && p.head<2>().norm() >= cfg_.min_range) {
+      if (!T && kept.size() == kMaxPendingCloudPoints) { ++dropped_clouds_; return; }
+      kept.push_back(p);
+    }
+  if (T) { acc_.add(t, *T, kept); return; }
+  if (kept.capacity() > kMaxPendingCloudPoints) { ++dropped_clouds_; return; }
+  while (!pending_clouds_.empty() &&
+         (pending_clouds_.size() >= kMaxPendingClouds || pending_cloud_storage_ > kMaxPendingCloudPoints - kept.capacity())) {
+    pending_cloud_storage_ -= pending_clouds_.front().points.capacity();
+    pending_clouds_.pop_front();
+    ++dropped_clouds_;
+  }
+  pending_cloud_storage_ += kept.capacity();
+  pending_clouds_.push_back({t, std::move(kept)});
 }
 
-void LocRefineDriver::onTrust(double t, bool ok) { trust_ = std::make_pair(t, ok); }
+void LocRefineDriver::onTrust(double t, bool ok, std::optional<std::string> session) {
+  if(!odom_session_.matches(session))return;
+  trust_ = std::make_pair(t, ok);
+}
 
 void LocRefineDriver::onMapPose(double t, double x, double y, double yaw) {
   map_pose_ = std::make_pair(t, std::array<double, 3>{x, y, yaw});
@@ -66,7 +106,7 @@ void LocRefineDriver::onMapPose(double t, double x, double y, double yaw) {
 void LocRefineDriver::onExecutionReset(std::optional<dora_nav::source::ResetRef> ref) {
   if(ref&&reset_ref_&&dora_nav::source::same_reset(*ref,*reset_ref_))return;
   if(solving_)discard_result_=true;
-  reset_ref_=std::move(ref);acc_.clear();map_pose_.reset();trust_.reset();
+  reset_ref_=std::move(ref);acc_.clear();clearPendingClouds();map_pose_.reset();trust_.reset();
 }
 void LocRefineDriver::onManualInitialPose(double t) { fsm_.on_manual_initialpose(last_t_ ? *last_t_ : t); }
 
@@ -121,7 +161,7 @@ std::optional<Publish> LocRefineDriver::tick(double t) {
 }
 
 void LocRefineDriver::act(const FsmAction& a, double t, std::optional<Publish>& out) {
-  if (a.publish) { out = Publish{t, a.x, a.y, a.yaw,solve_reset_ref_}; t_published_ = t; }
+  if (a.publish) { out = Publish{t, a.x, a.y, a.yaw,solve_reset_ref_,odom_session_.value()}; t_published_ = t; }
   if (!a.start_solve) return;
   if (solving_ || !solve_ || !scanFresh(t)) { fsm_.on_start_refused(t); return; }   // a start we cannot honour
   solve_tag_ = fsm_.current_solve_id();

@@ -14,9 +14,9 @@ namespace pose_fuser {
 // header.timestamp and pose{position, orientation} are required; twist is optional (zero when absent)
 bool parseOdom(const std::string& s, double& t, Eigen::Isometry3d& T, Eigen::Vector3d& lin, Eigen::Vector3d& ang);
 bool parseMapPose(const std::string& s, double& t, Eigen::Isometry3d& T, bool& corrected);
-std::string mapOdomToJson(double t, uint32_t seq, const Eigen::Isometry3d& T);   // frame map, child odom
+std::string mapOdomToJson(double t, uint32_t seq, const Eigen::Isometry3d& T, std::optional<std::string> session={});   // frame map, child odom
 std::string mapBaseToJson(double t, uint32_t seq, const Eigen::Isometry3d& T, const Eigen::Vector3d& lin,
-                          const Eigen::Vector3d& ang);                             // frame map, child base_footprint
+                          const Eigen::Vector3d& ang, std::optional<std::string> session={});                             // frame map, child base_footprint
 
 dora_nav::source::Basis parseSourcePose(const dora_nav::source::Json&,const std::string& frame);
 dora_nav::source::Json mapBaseWithBasis(double t,uint32_t seq,const Eigen::Isometry3d& T,const Eigen::Vector3d& lin,

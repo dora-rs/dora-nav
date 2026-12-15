@@ -1,0 +1,11 @@
+[package]
+name = "fast-lio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[dependencies]
+nalgebra.workspace = true

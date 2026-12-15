@@ -56,14 +56,17 @@ bool parseMapPose(const std::string& s, double& t, Eigen::Isometry3d& T, bool& c
   }
 }
 
-std::string mapOdomToJson(double t, uint32_t seq, const Eigen::Isometry3d& T) {
-  return poseJson(t, seq, "odom", T).dump();
+std::string mapOdomToJson(double t, uint32_t seq, const Eigen::Isometry3d& T, std::optional<std::string> session) {
+  auto j=poseJson(t, seq, "odom", T);
+  if(session)j["odom_session"]=*session;
+  return j.dump();
 }
 
 std::string mapBaseToJson(double t, uint32_t seq, const Eigen::Isometry3d& T, const Eigen::Vector3d& lin,
-                          const Eigen::Vector3d& ang) {
+                          const Eigen::Vector3d& ang, std::optional<std::string> session) {
   json j = poseJson(t, seq, "base_footprint", T);
   j["twist"] = {{"linear", xyz(lin)}, {"angular", xyz(ang)}};
+  if(session)j["odom_session"]=*session;
   return j.dump();
 }
 

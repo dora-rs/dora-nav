@@ -56,8 +56,13 @@ void PoseFuser::resolvePending(FuserOutput& out) {
     pending_.pop_front();
   }
 }
-FuserOutput PoseFuser::onOdom(double t,const Eigen::Isometry3d& pose,std::optional<Basis> basis) {
+FuserOutput PoseFuser::onOdom(double t,const Eigen::Isometry3d& pose,std::optional<Basis> basis,std::optional<std::string> session) {
   FuserOutput out;
+  if(!source_) {
+    const auto decision=odom_session_.observe(session);
+    if(decision==dora_nav::OdomSession::Decision::rejected)return out;
+    if(decision==dora_nav::OdomSession::Decision::changed){reset();out.reset=true;}
+  }
   if(source_) {
     if(!finite(t,pose)){out.map_base_basis=invalidateSource("invalid_odometry");return out;}
     auto decision=inputs_->observe("odom",basis,identity(t,pose));

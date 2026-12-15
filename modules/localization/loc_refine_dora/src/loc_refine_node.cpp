@@ -83,6 +83,7 @@ std::string initialPoseJson(const loc_refine_dora::Publish& p) {
   j["pose"] = {{"position", {{"x", p.x}, {"y", p.y}, {"z", 0.0}}},
                {"orientation", {{"x", 0.0}, {"y", 0.0}, {"z", std::sin(p.yaw / 2)}, {"w", std::cos(p.yaw / 2)}}}};
   j["source"] = "loc_refine";
+  if(p.odom_session)j["odom_session"]=*p.odom_session;
   return j.dump();
 }
 }  // namespace
@@ -156,7 +157,13 @@ int main(int argc, char** argv) {
         else if (bad++ % 100 == 0) std::cerr << "[loc_refine_dora] bad cloud_body (" << len << " bytes)\n";
       } else if (id == "odom") {
         if (parsePose(std::string(data, len), t, T)) {
-          driver.onOdom(t, T, source ? loc_refine_dora::odomGeneration(std::string(data, len)) : std::nullopt);
+          std::optional<std::string> session;
+          try { if(!source)session=dora_nav::OdomSession::parse(nlohmann::json::parse(std::string(data,len))); }
+          catch(const std::exception&) {
+            if(bad++%100==0)std::cerr << "[loc_refine_dora] bad odom_session\n";
+            free_dora_event(event);continue;
+          }
+          if(!driver.onOdom(t, T, source ? loc_refine_dora::odomGeneration(std::string(data, len)) : std::nullopt,session)){free_dora_event(event);continue;}
           if (const auto p = driver.tick(t)) {
             auto proposal=dora_nav::source::parse_json_strict(initialPoseJson(*p));
             if(source) {
@@ -172,6 +179,7 @@ int main(int argc, char** argv) {
           const std::string st = to_string(driver.state()) + " " + driver.reason();
           if (t - last_state_t >= 0.5 || st != last_state) {
             nlohmann::json j = {{"timestamp", t}, {"state", to_string(driver.state())}, {"reason", driver.reason()}};
+            if(!source&&driver.odomSession())j["odom_session"]=*driver.odomSession();
             send(ctx, "state", j.dump());
             if (st != last_state) std::cout << "[loc_refine_dora] state " << st << std::endl;
             last_state_t = t; last_state = st;
@@ -182,7 +190,7 @@ int main(int argc, char** argv) {
       } else if (id == "trust") {
         try {
           const auto j = nlohmann::json::parse(std::string(data, len));
-          driver.onTrust(j.at("timestamp").get<double>(), j.at("status").get<int>() == 0);
+          driver.onTrust(j.at("timestamp").get<double>(), j.at("status").get<int>() == 0,source?std::nullopt:dora_nav::OdomSession::parse(j));
         } catch (const std::exception&) {
           if (bad++ % 100 == 0) std::cerr << "[loc_refine_dora] bad trust JSON\n";
         }

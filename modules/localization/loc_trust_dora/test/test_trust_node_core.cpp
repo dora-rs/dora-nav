@@ -65,3 +65,78 @@ TEST(TrustNodeCore, PollRateLimited) {   // at most one status per 0.05 s of dat
   f.c.onCloud(1.01);
   EXPECT_FALSE(f.c.poll());
 }
+
+
+TEST(TrustNodeCore, FastSessionRestartWaitsForNewAutomaticInitialPose) {
+  Feed f;
+  f.c.onOdom(0,{0,0,0},{},"process-a");
+  f.c.onInitialPose(0,"process-a");
+  double t=0;
+  for(;t<3;t+=.1){f.c.onOdom(t,{0,0,0},{},"process-a");f.c.onCloud(t);f.c.onMapPose(t,"CORRECTED",.01,.4,4);f.c.onMapOdom(t,{.3,.2,.05},{},"process-a");}
+  ASSERT_EQ(f.c.poll(0)->status,0);
+  f.c.onOdom(t,{0,0,0},{},"process-b");
+  EXPECT_EQ(f.c.restarts(),1u);
+  ASSERT_EQ(f.c.poll(0)->reason,"no_initialpose");
+  f.c.onInitialPose(t,"process-a");   // queued automatic pose from the old solve
+  EXPECT_EQ(f.c.poll(0)->reason,"no_initialpose");
+  f.c.onInitialPose(t);                // missing token cannot bypass a tagged stream
+  EXPECT_EQ(f.c.poll(0)->reason,"no_initialpose");
+  f.c.onInitialPose(t,{},true);         // a person can always provide a new map pose
+  EXPECT_NE(f.c.poll(0)->reason,"no_initialpose");
+}
+
+TEST(TrustNodeCore, StaleOrUntaggedTransformCannotRestoreNewSessionTrust) {
+  Feed f;f.c.onOdom(0,{0,0,0},{},"process-b");f.c.onInitialPose(0,"process-b");
+  double t=0;
+  for(;t<3;t+=.1){
+    f.c.onOdom(t,{0,0,0},{},"process-b");f.c.onCloud(t);f.c.onMapPose(t,"CORRECTED",.01,.4,4);
+    f.c.onMapOdom(t,{999,0,0},{},"process-a");f.c.onMapOdom(t,{999,0,0});
+  }
+  ASSERT_TRUE(f.c.poll(0));EXPECT_EQ(f.c.poll(0)->reason,"stale");
+  for(int k=0;k<30;++k,t+=.1){f.c.onOdom(t,{0,0,0},{},"process-b");f.c.onCloud(t);f.c.onMapPose(t,"CORRECTED",.01,.4,4);f.c.onMapOdom(t,{.3,.2,.05},{},"process-b");}
+  EXPECT_EQ(f.c.poll(0)->status,0);
+}
+
+namespace {
+void feedSession(TrustNodeCore& c, double start, const std::string& session) {
+  for(int i=0;i<40;++i) {
+    const double t=start+i*.1;
+    c.onOdom(t,{0,0,0},{},session);c.onCloud(t);
+    c.onMapPose(t,"CORRECTED",.01,.4,4);
+    c.onMapOdom(t,{.3,.2,.05},{},session);
+  }
+}
+}
+TEST(TrustNodeCore, FutureAutomaticInitialPoseBeforeFirstOdomWaitsForItsSession) {
+  Feed f;
+  f.c.onInitialPose(1.0,"process-a");
+  EXPECT_FALSE(f.c.poll(0));
+  feedSession(f.c,1.0,"process-a");
+  ASSERT_TRUE(f.c.poll(0));EXPECT_EQ(f.c.poll(0)->status,0);
+}
+TEST(TrustNodeCore, FutureAutomaticInitialPoseSurvivesRestartInputReordering) {
+  Feed f;f.c.onOdom(0,{0,0,0},{},"process-a");f.c.onInitialPose(0,"process-a");
+  feedSession(f.c,0,"process-a");ASSERT_EQ(f.c.poll(0)->status,0);
+  // Different Dora inputs can deliver loc_refine's one-shot pose before new odom.
+  f.c.onInitialPose(4.0,"process-b");
+  f.c.onOdom(4.0,{0,0,0},{},"process-b");
+  ASSERT_TRUE(f.c.poll(0));EXPECT_NE(f.c.poll(0)->reason,"no_initialpose");
+  feedSession(f.c,4.0,"process-b");
+  EXPECT_EQ(f.c.restarts(),1u);EXPECT_EQ(f.c.poll(0)->status,0);
+}
+TEST(TrustNodeCore, LateOldAutomaticInitialPoseNeverInitializesNewSession) {
+  Feed f;f.c.onOdom(0,{0,0,0},{},"process-a");f.c.onInitialPose(0,"process-a");
+  f.c.onOdom(.1,{0,0,0},{},"process-b");
+  f.c.onInitialPose(.1,"process-a");f.c.onInitialPose(.1);
+  feedSession(f.c,.1,"process-b");
+  ASSERT_TRUE(f.c.poll(0));EXPECT_EQ(f.c.poll(0)->reason,"no_initialpose");
+}
+TEST(TrustNodeCore, ManualInitialPoseCancelsHeldAutomaticPose) {
+  Feed f;f.c.onOdom(0,{0,0,0},{},"process-a");
+  f.c.onInitialPose(.1,"process-b");
+  f.c.onInitialPose(.1,{},true);
+  f.c.onOdom(.1,{0,0,0},{},"process-b");
+  EXPECT_EQ(f.c.poll(0)->reason,"no_initialpose");
+  f.c.onInitialPose(.1,{},true);
+  EXPECT_NE(f.c.poll(0)->reason,"no_initialpose");
+}

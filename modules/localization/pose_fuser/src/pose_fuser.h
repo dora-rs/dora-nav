@@ -10,6 +10,7 @@
 #include <utility>
 #include <memory>
 #include <dora_nav/source_inputs.hpp>
+#include <dora_nav/odom_session.hpp>
 
 #include <Eigen/Geometry>
 
@@ -25,11 +26,11 @@ struct FuserOutput {
 class PoseFuser {
  public:
   // history_s: odometry kept for matching late map poses; max_gap_s: largest odometry gap that is interpolated;
-  // restart_gap_s: an odometry gap longer than this means the odometry restarted (Super-LIO needs >= 0.8 s to
-  // initialise after a crash-restart on a monotonic clock), so its new frame must not get the old map->odom
+  // An optional legacy odom_session change also resets the origin, including a restart with no timestamp gap.
+  // restart_gap_s remains the compatibility fallback for producers without a session identity.
   explicit PoseFuser(double history_s = 2.0, double max_gap_s = 0.2, double restart_gap_s = 0.5);
 
-  FuserOutput onOdom(double t,const Eigen::Isometry3d& odom_base,std::optional<dora_nav::source::Basis> basis={});
+  FuserOutput onOdom(double t,const Eigen::Isometry3d& odom_base,std::optional<dora_nav::source::Basis> basis={}, std::optional<std::string> session={});
   FuserOutput onMapPose(double t,const Eigen::Isometry3d& map_base,std::optional<dora_nav::source::Basis> basis={},const std::string& status="CORRECTED");
   void validateOutput(FuserOutput&,uint64_t now_ns) const;
   void configureSource(dora_nav::source::SourceContext context);
@@ -37,6 +38,7 @@ class PoseFuser {
   dora_nav::source::Basis rejectSourcePacket(const std::string& slot,std::string_view packet);
   dora_nav::source::Basis invalidateSource(const std::string& reason);
   void reset();
+  const std::optional<std::string>& odomSession() const { return odom_session_.value(); }
 
   size_t dropped() const { return dropped_; }   // map poses that could not be matched to odometry
 
@@ -47,6 +49,7 @@ class PoseFuser {
   Match odomAt(double t,OdomMatch& out) const;   // interpolated odom->base at t
   void resolvePending(FuserOutput& out);
 
+  dora_nav::OdomSession odom_session_;
   double history_s_, max_gap_s_, restart_gap_s_;
   std::deque<StampedPose> odom_;      // ascending stamps
   std::deque<StampedPose> pending_;   // map poses newer than the newest odometry

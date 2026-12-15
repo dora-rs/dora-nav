@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 #include <dora_nav/reset_ref.hpp>
+#include <dora_nav/odom_session.hpp>
 
 #include <Eigen/Geometry>
 
@@ -29,7 +30,7 @@ namespace loc_refine_dora {
 // The basis generation of a source-mode odometry message; nullopt when it has no parsable basis (legacy odom).
 std::optional<uint64_t> odomGeneration(const std::string& odom_json);
 
-struct Publish { double t, x, y, yaw; std::optional<dora_nav::source::ResetRef> base_reset_ref; };   // initial pose to send (base_footprint in the map)
+struct Publish { double t, x, y, yaw; std::optional<dora_nav::source::ResetRef> base_reset_ref; std::optional<std::string> odom_session; };   // initial pose to send (base_footprint in the map)
 
 class LocRefineDriver {
  public:
@@ -39,9 +40,11 @@ class LocRefineDriver {
   void setSolveFn(SolveFn solve) { solve_ = std::move(solve); }
 
   // generation: the odometry source's basis generation (source mode); a change is a Super-LIO restart, like a gap
-  void onOdom(double t, const Eigen::Isometry3d& odom_base, std::optional<uint64_t> generation = std::nullopt);
-  void onCloudBody(double t, const std::vector<Eigen::Vector3f>& pts_in_base);   // dropped without odom at t
-  void onTrust(double t, bool ok);
+  bool onOdom(double t, const Eigen::Isometry3d& odom_base, std::optional<uint64_t> generation = std::nullopt,
+              std::optional<std::string> session = {});
+  void onCloudBody(double t, const std::vector<Eigen::Vector3f>& pts_in_base);   // future stamps wait for matching odom
+  void onTrust(double t, bool ok, std::optional<std::string> session = {});
+  const std::optional<std::string>& odomSession() const { return odom_session_.value(); }
   void onMapPose(double t, double x, double y, double yaw);
   // t is ignored when odometry has been seen: the FSM runs on the data clock, whatever clock stamped the message
   void onManualInitialPose(double t);
@@ -62,16 +65,27 @@ class LocRefineDriver {
   void act(const superlio_loc_refine::FsmAction& a, double t, std::optional<Publish>& out);
   void report(const superlio_loc_refine::RelocResult& r, const superlio_loc_refine::FsmAction& a, double t);
   void resetForRestart();
+  void clearPendingClouds();
+  void drainPendingClouds(double t, const Eigen::Isometry3d& odom_base);
 
   // an odometry stamp going back (bag loop, sensor clock reset) or a gap longer than this (Super-LIO restarted in a
   // new odom frame; it needs >= 0.8 s to initialise) resets everything -- as pose_fuser does
   static constexpr double kRestartGapS = 0.5;
 
+  dora_nav::OdomSession odom_session_;
   DriverConfig cfg_;
   SolveFn solve_;
   bool async_;
   superlio_loc_refine::RelocFsm fsm_;
   superlio_loc_refine::ScanAccumulator acc_;
+  // Dora can deliver cloud_body before the odometry sent ahead of it. Bound both
+  // waiting scans and their combined vector capacity (one million point slots,
+  // about 12 MiB), including slots left unused by point filtering.
+  static constexpr size_t kMaxPendingClouds = 10, kMaxPendingCloudPoints = 1000000;
+  static constexpr double kCloudStampToleranceS = 1e-6;
+  struct PendingCloud { double t; std::vector<Eigen::Vector3f> points; };
+  std::deque<PendingCloud> pending_clouds_;
+  size_t pending_cloud_storage_ = 0;   // vector capacity, including filtered-out point slots
   std::deque<std::pair<double, Eigen::Isometry3d>> odom_;   // last ~2 s
   std::optional<std::pair<double, bool>> trust_;
   std::optional<std::pair<double, std::array<double, 3>>> map_pose_;

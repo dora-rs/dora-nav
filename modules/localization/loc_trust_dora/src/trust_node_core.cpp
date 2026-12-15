@@ -64,13 +64,21 @@ void TrustNodeCore::advance(double t) {
   if (!now_ || t > *now_) now_ = t;
 }
 
-void TrustNodeCore::onInitialPose(double t) {
+void TrustNodeCore::onInitialPose(double t,std::optional<std::string> session,bool manual) {
+  if(!source_&&!manual&&!odom_session_.matches(session)) {
+    if(session)pending_initial_pose_=PendingInitialPose{t,*session};
+    return;
+  }
+  // A manual choice supersedes an automatic proposal still in transit.
+  if(manual)pending_initial_pose_.reset();
   lt_->on_initialpose(now_ ? *now_ : t);   // the data clock, whatever clock stamped the message
 }
 
-void TrustNodeCore::onOdom(double t, const Pose2& p,std::optional<Basis> basis) {
+void TrustNodeCore::onOdom(double t, const Pose2& p,std::optional<Basis> basis,std::optional<std::string> session) {
+  const auto decision=source_?dora_nav::OdomSession::Decision::accepted:odom_session_.observe(session);
+  if(decision==dora_nav::OdomSession::Decision::rejected)return;
   if(!observe("odom",basis,pose_identity(t,p),finite_pose2(t,p)))return;
-  if ((source_&&odom_generation_&&basis&&*odom_generation_!=basis->generation) || (last_odom_t_ && (t < *last_odom_t_ || t - *last_odom_t_ > kRestartGapS))) {
+  if (decision==dora_nav::OdomSession::Decision::changed || (source_&&odom_generation_&&basis&&*odom_generation_!=basis->generation) || (last_odom_t_ && (t < *last_odom_t_ || t - *last_odom_t_ > kRestartGapS))) {
     reset();
     now_ = t;   // a clock jump back moves the data clock back too
     ++restarts_;
@@ -81,6 +89,11 @@ void TrustNodeCore::onOdom(double t, const Pose2& p,std::optional<Basis> basis) 
   odom_.push_back({t,p,basis});
   while (odom_.size() > 2 && odom_.front().first < t - 2.0) odom_.pop_front();
   lio_->on_odom(t, p.x, p.y, p.yaw);
+  if(!source_&&pending_initial_pose_&&odom_session_.matches(pending_initial_pose_->session)) {
+    const auto pending=std::move(*pending_initial_pose_);
+    pending_initial_pose_.reset();
+    onInitialPose(pending.t,pending.session);
+  }
   settleHeldTransform(t,t);
 }
 
@@ -120,7 +133,8 @@ void TrustNodeCore::onMapPose(double t, const std::string& status, std::optional
   lt_->on_pose(t, hdl_->std_xy(), hdl_->std_xy(), hdl_->std_yaw_rad());
 }
 
-void TrustNodeCore::onMapOdom(double t, const Pose2& mo,std::optional<Basis> basis) {
+void TrustNodeCore::onMapOdom(double t, const Pose2& mo,std::optional<Basis> basis,std::optional<std::string> session) {
+  if(!source_&&!odom_session_.matches(session))return;
   if(held_transform_){auto held=std::move(*held_transform_);held_transform_.reset();applyMapOdom(held.t,held.map_odom,std::move(held.basis));}
   if(source_&&std::isfinite(t)) {
     // Only a transform observe() would accept may wait for its odom. Anything it would

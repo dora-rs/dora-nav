@@ -1,0 +1,11 @@
+[package]
+name = "fast-lio-long-run"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+license = "GPL-2.0-only"
+build = "build.rs"
+[workspace]
+[dependencies]
+fast-lio-dora = { path = "../.." }
+serde_json = "1"

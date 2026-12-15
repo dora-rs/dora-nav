@@ -14,6 +14,7 @@
 #include <string>
 #include <utility>
 #include <dora_nav/source_inputs.hpp>
+#include <dora_nav/odom_session.hpp>
 
 #include "hdl_signals.h"
 #include "lio_health.h"
@@ -32,11 +33,14 @@ struct TrustStatus {
 class TrustNodeCore {
  public:
   TrustNodeCore(TrustParams tp, LioParams lp, HdlSignalParams hp);
-  void onInitialPose(double t);
-  void onOdom(double t, const Pose2& odom_base,std::optional<dora_nav::source::Basis> basis={});
+  void onInitialPose(double t, std::optional<std::string> session={}, bool manual=false);
+  void onOdom(double t, const Pose2& odom_base,std::optional<dora_nav::source::Basis> basis={},
+              std::optional<std::string> session={});
   void onCloud(double t,std::optional<dora_nav::source::Basis> basis={});
   void onMapPose(double t, const std::string& status, std::optional<double> fitness, double std_xy, double std_yaw_deg,std::optional<dora_nav::source::Basis> basis={});
-  void onMapOdom(double t,const Pose2& map_odom,std::optional<dora_nav::source::Basis> basis={});
+  void onMapOdom(double t,const Pose2& map_odom,std::optional<dora_nav::source::Basis> basis={},
+                 std::optional<std::string> session={});
+  const std::optional<std::string>& odomSession() const { return odom_session_.value(); }
   void configureSource(dora_nav::source::SourceContext context);
   void onExecutionReset(const dora_nav::source::ResetRef&);
   void onTick(uint64_t now_ns);
@@ -50,6 +54,11 @@ class TrustNodeCore {
   static constexpr double kRestartGapS = 0.5;   // as pose_fuser and loc_refine_dora
 
  private:
+  dora_nav::OdomSession odom_session_;
+  // A one-shot automatic initial pose can overtake its odometry on a different
+  // Dora input. It cannot establish the origin; hold at most one until it matches.
+  struct PendingInitialPose { double t; std::string session; };
+  std::optional<PendingInitialPose> pending_initial_pose_;
   void advance(double t);
   void reset();
   // Source mode: Dora does not order different inputs, so the transform pose_fuser built
