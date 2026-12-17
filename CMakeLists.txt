@@ -99,7 +99,7 @@ if(BUILD_MAPPING)
     add_subdirectory(modules/mapping/hdl_graph_slam_dora)
 endif()
 
-if(BUILD_GLOBAL_PLANNER OR BUILD_LOCAL_PLANNER OR BUILD_SIM2D)   # shared by the planner, controller and 2D sim
+if(BUILD_GLOBAL_PLANNER OR BUILD_LOCAL_PLANNER OR BUILD_SIM2D OR BUILD_SAFETY)   # shared by planner, controller, 2D sim and safety collision_monitor
     add_subdirectory(modules/planner/nav_costmap)
 endif()
 
@@ -123,6 +123,7 @@ endif()
 
 if(BUILD_SAFETY)   # after localization: the gate's pair tests link loc_trust_lib when it is built
     add_subdirectory(modules/safety/velocity_smoother)
+    add_subdirectory(modules/safety/collision_monitor)
     add_subdirectory(modules/safety/cmd_gate_dora)
     add_subdirectory(modules/interface/goal_resume_dora)
 endif()
