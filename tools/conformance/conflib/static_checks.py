@@ -142,19 +142,43 @@ def _check_model(bridge):
     return _r(cid, "PASS", "%s, %d bytes" % (os.path.basename(path), size))
 
 
-def _check_rpp(pp):
+def _gate_has_stop_zone(cmd_gate):
+    if not isinstance(cmd_gate, dict):
+        return False
+    cm = cmd_gate.get("collision_monitor")
+    if not isinstance(cm, dict) or not cm.get("enabled"):
+        return False
+    zones = cm.get("zones")
+    if not isinstance(zones, list):
+        return False
+    return any(isinstance(z, dict) and z.get("action") == "stop" for z in zones)
+
+
+def _check_rpp(pp, cmd_gate=None):
     cid = "static.rpp_safety"
     bad = []
-    if not pp.get("use_collision_detection"):
-        bad.append("use_collision_detection is not true")
-    zone = pp.get("stop_zone")
-    if not isinstance(zone, list) or len(zone) < STOP_ZONE_MIN_POINTS:
-        bad.append("stop_zone needs at least %d points" % STOP_ZONE_MIN_POINTS)
-    for k in ("path_timeout_s", "scan_timeout_s", "pose_timeout_s"):
+    gate_stop = _gate_has_stop_zone(cmd_gate)
+    if gate_stop:
+        cm_to = (cmd_gate.get("collision_monitor") or {}).get("scan_timeout_s")
+        if isinstance(cm_to, bool) or not isinstance(cm_to, (int, float)) or not cm_to > 0:
+            bad.append("cmd_gate collision_monitor.scan_timeout_s must be > 0 (is %r)" % (cm_to,))
+        required_timeouts = ("path_timeout_s", "pose_timeout_s")
+    else:
+        if not pp.get("use_collision_detection"):
+            bad.append("use_collision_detection is not true")
+        zone = pp.get("stop_zone")
+        if not isinstance(zone, list) or len(zone) < STOP_ZONE_MIN_POINTS:
+            bad.append("stop_zone needs at least %d points" % STOP_ZONE_MIN_POINTS)
+        required_timeouts = ("path_timeout_s", "scan_timeout_s", "pose_timeout_s")
+    for k in required_timeouts:
         v = pp.get(k)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not v > 0:
             bad.append("%s must be > 0 (is %r)" % (k, v))
-    return _r(cid, "FAIL", "; ".join(bad)) if bad else _r(cid, "PASS", "collision detection on, stop zone and timeouts set")
+    if bad:
+        return _r(cid, "FAIL", "; ".join(bad))
+    detail = ("cmd_gate collision_monitor stop active and timeouts set" if gate_stop
+              else "collision detection on, stop zone and timeouts set")
+    return _r(cid, "PASS", detail)
 
 
 def _check_golden(repo, robot):
@@ -422,7 +446,10 @@ def run_static(repo, robot, site, work):
                 return fn(_load_json(os.path.join(gen, "bridge.json")))
             return _guard(cid, go)
         results.append(with_bridge("static.model", _check_model))
-        results.append(_guard("static.rpp_safety", lambda: _check_rpp(_load_json(os.path.join(gen, "pure_pursuit.json")))))
+        gate_path = os.path.join(gen, "cmd_gate.json")
+        results.append(_guard("static.rpp_safety", lambda: _check_rpp(
+            _load_json(os.path.join(gen, "pure_pursuit.json")),
+            _load_json(gate_path) if os.path.isfile(gate_path) else None)))
         results.append(with_bridge("static.bridge_identity", lambda b: _check_bridge_identity(b, robot_d)))
     else:
         for cid in ("static.model", "static.rpp_safety", "static.bridge_identity"):
