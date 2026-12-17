@@ -209,3 +209,44 @@ def test_sim2d_spec_validates_boxes():
     # Reject w <= 0
     with pytest.raises(ProfileError, match="w"):
         validate_sim2d({"boxes": [{"x": 1.0, "y": 0.0, "w": 0.0, "h": 0.4, "t_on": 1.0, "t_off": 5.0}]}, fail)
+
+
+def test_schema_rejects_tiny_approach_step_and_asymmetric_zero_accel_decel(tmp_path):
+    # Tiny simulation_time_step_s (< 1e-3) or excessive step count (> 1000)
+    raw = _load_raw(TRACER_YAML)
+    raw["safety"] = {
+        "collision_monitor": {
+            "enabled": True,
+            "zones": [
+                {"name": "approach", "action": "approach",
+                 "time_before_collision_s": 1.0, "simulation_time_step_s": 1e-5},
+            ],
+        }
+    }
+    with pytest.raises(ProfileError, match="simulation_time_step_s"):
+        load_robot(_write_robot(tmp_path, raw))
+
+    raw_many = _load_raw(TRACER_YAML)
+    raw_many["safety"] = {
+        "collision_monitor": {
+            "enabled": True,
+            "zones": [
+                {"name": "approach", "action": "approach",
+                 "time_before_collision_s": 20.0, "simulation_time_step_s": 0.01},
+            ],
+        }
+    }
+    with pytest.raises(ProfileError, match="steps"):
+        load_robot(_write_robot(tmp_path, raw_many))
+
+    # Asymmetric zero accel/decel (max_accel[0] > 0 with max_decel[0] == 0)
+    raw_asym = _load_raw(TRACER_YAML)
+    raw_asym["safety"] = {
+        "velocity_smoother": {
+            "enabled": True,
+            "max_accel": [0.5, 0.0, 1.5],
+            "max_decel": [0.0, 0.0, -2.0],
+        }
+    }
+    with pytest.raises(ProfileError, match="max_decel"):
+        load_robot(_write_robot(tmp_path, raw_asym))

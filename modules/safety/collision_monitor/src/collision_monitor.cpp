@@ -114,15 +114,22 @@ bool validateParams(const MonitorParams& p, std::string& err) {
       }
     } else if (z.action == ZoneAction::Approach) {
       if (!std::isfinite(z.time_before_collision_s) ||
-          z.time_before_collision_s <= 0.0) {
+          z.time_before_collision_s < 1e-3) {
         err = "collision_monitor.zones[" + z.name +
-              "].time_before_collision_s must be > 0";
+              "].time_before_collision_s must be >= 0.001";
         return false;
       }
       if (!std::isfinite(z.simulation_time_step_s) ||
-          z.simulation_time_step_s <= 0.0) {
+          z.simulation_time_step_s < 1e-3) {
         err = "collision_monitor.zones[" + z.name +
-              "].simulation_time_step_s must be > 0";
+              "].simulation_time_step_s must be >= 0.001";
+        return false;
+      }
+      if (std::ceil(z.time_before_collision_s / z.simulation_time_step_s) >
+          1000.0) {
+        err = "collision_monitor.zones[" + z.name +
+              "] approach simulation steps (time_before_collision_s / "
+              "simulation_time_step_s) must be <= 1000";
         return false;
       }
     }
@@ -146,7 +153,9 @@ CollisionMonitor::CollisionMonitor(MonitorParams p) : p_(std::move(p)) {
 }
 
 void CollisionMonitor::onScan(double t, const nav_costmap::LaserScan& scan) {
-  if (!std::isfinite(t)) {
+  if (!std::isfinite(t) || !std::isfinite(scan.angle_min) ||
+      !std::isfinite(scan.angle_increment) || !std::isfinite(scan.range_min) ||
+      !std::isfinite(scan.range_max) || scan.range_min > scan.range_max) {
     return;
   }
   const auto raw = nav_costmap::scanToPoints(scan);
@@ -156,8 +165,11 @@ void CollisionMonitor::onScan(double t, const nav_costmap::LaserScan& scan) {
   const double max_r2 = p_.max_range_m * p_.max_range_m;
 
   for (const auto& pt : raw) {
+    if (!std::isfinite(pt[0]) || !std::isfinite(pt[1])) {
+      continue;
+    }
     const double r2 = pt[0] * pt[0] + pt[1] * pt[1];
-    if (r2 < min_r2 || r2 > max_r2) {
+    if (!std::isfinite(r2) || r2 < min_r2 || r2 > max_r2) {
       continue;
     }
     if (self_filter_.has_value() && self_filter_->containsLocal(pt[0], pt[1])) {
@@ -256,7 +268,9 @@ MonitorResult CollisionMonitor::evaluate(double t, double vx, double vy,
       double t_sim = 0.0;
       const double T = cfg.time_before_collision_s;
       const double dt = cfg.simulation_time_step_s;
-      while (t_sim < T - 1e-9) {
+      constexpr int kMaxApproachSteps = 1000;
+      int step_count = 0;
+      while (t_sim < T - 1e-9 && dt > 0.0 && step_count++ < kMaxApproachSteps) {
         const double step_dt = std::min(dt, T - t_sim);
         const double theta_mid = theta + 0.5 * wz * step_dt;
         const double c = std::cos(theta_mid);

@@ -110,6 +110,12 @@ bool validateParams(const SmootherParams& p, std::string& err) {
             " must be <= 0";
       return false;
     }
+    if ((max_a[i] == 0.0) != (max_d[i] == 0.0)) {
+      err = std::string("velocity_smoother.max_accel.") + kAxisNames[i] +
+            " and max_decel." + kAxisNames[i] +
+            " must either both be 0 (unconstrained) or both be non-zero";
+      return false;
+    }
     if (dead[i] < 0.0) {
       err = std::string("velocity_smoother.deadband_velocity.") +
             kAxisNames[i] + " must be >= 0";

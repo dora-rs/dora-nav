@@ -385,4 +385,59 @@ TEST(CollisionMonitor, ValidateRejectsMalformedZones) {
     EXPECT_FALSE(validateParams(p, err));
     EXPECT_FALSE(err.empty());
   }
+  // Tiny simulation_time_step_s / excessive step count (> 1000) rejected
+  {
+    auto p = valid;
+    p.zones[0].action = ZoneAction::Approach;
+    p.zones[0].time_before_collision_s = 1.0;
+    p.zones[0].simulation_time_step_s = 1e-4;
+    err.clear();
+    EXPECT_FALSE(validateParams(p, err));
+    EXPECT_FALSE(err.empty());
+  }
+  {
+    auto p = valid;
+    p.zones[0].action = ZoneAction::Approach;
+    p.zones[0].time_before_collision_s = 20.0;
+    p.zones[0].simulation_time_step_s = 0.01;  // 2000 steps > 1000
+    err.clear();
+    EXPECT_FALSE(validateParams(p, err));
+    EXPECT_FALSE(err.empty());
+  }
+}
+
+TEST(CollisionMonitor, CorruptScanHeaderDoesNotWipePointsOrResetWatchdog) {
+  MonitorParams p;
+  p.enabled = true;
+  p.scan_timeout_s = 1.0;
+  ZoneConfig stop;
+  stop.name = "stop";
+  stop.action = ZoneAction::Stop;
+  stop.shape = ShapeType::Polygon;
+  stop.polygon = rectPoly(-0.4, 0.5, -0.35, 0.35);
+  stop.min_points = 4;
+  p.zones.push_back(stop);
+
+  CollisionMonitor mon(p);
+  // Valid scan at t=1.0 puts 4 points inside stop zone
+  mon.onScan(1.0, makeScanFromPoints(
+                      {{0.40, -0.15}, {0.40, -0.05}, {0.40, 0.05}, {0.40, 0.15}}));
+  ASSERT_TRUE(mon.evaluate(1.2, 0.3, 0.0, 0.0).stopped);
+
+  // Corrupt scan with NaN angle_min at t=1.5 must be ignored:
+  // 1) must NOT wipe existing obstacle points
+  // 2) must NOT refresh last_scan_t_
+  nav_costmap::LaserScan corrupt = makeScanFromPoints({});
+  corrupt.angle_min = std::numeric_limits<float>::quiet_NaN();
+  mon.onScan(1.5, corrupt);
+
+  auto r_mid = mon.evaluate(1.8, 0.3, 0.0, 0.0);
+  EXPECT_TRUE(r_mid.stopped);
+  EXPECT_EQ(r_mid.reason, "collision_stop:stop");
+
+  // At t=2.2 (1.2s after last VALID scan at t=1.0, only 0.7s after corrupt scan),
+  // watchdog must still expire with stale_scan!
+  auto r_stale = mon.evaluate(2.2, 0.3, 0.0, 0.0);
+  EXPECT_TRUE(r_stale.stopped);
+  EXPECT_EQ(r_stale.reason, "stale_scan");
 }

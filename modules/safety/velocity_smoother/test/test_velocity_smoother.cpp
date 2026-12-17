@@ -212,4 +212,21 @@ TEST(VelocitySmoother, ValidateRejectsInvalidParams) {
     EXPECT_FALSE(validateParams(p, err));
     EXPECT_FALSE(err.empty());
   }
+  // Asymmetric zero accel/decel on the same axis (e.g., max_accel > 0 with max_decel == 0) must be rejected
+  {
+    auto p = makeBaseParams();
+    p.max_accel.vx = 1.0;
+    p.max_decel.vx = 0.0;
+    err.clear();
+    EXPECT_FALSE(validateParams(p, err));
+    EXPECT_FALSE(err.empty());
+  }
+  {
+    auto p = makeBaseParams();
+    p.max_accel.wz = 0.0;
+    p.max_decel.wz = -2.0;
+    err.clear();
+    EXPECT_FALSE(validateParams(p, err));
+    EXPECT_FALSE(err.empty());
+  }
 }

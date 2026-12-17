@@ -401,9 +401,14 @@ def _collision_zones(v):
         elif action == "approach":
             for fld, default in (("time_before_collision_s", 1.0), ("simulation_time_step_s", 0.1)):
                 try:
-                    item[fld] = _positive(z[fld]) if fld in z else default
+                    val = _positive(z[fld]) if fld in z else default
                 except _Fail as e:
                     raise _Fail(e.reason, "%s.%s" % (sub, fld))
+                if val < 1e-3:
+                    raise _Fail("expected >= 0.001, got %g" % val, "%s.%s" % (sub, fld))
+                item[fld] = val
+            if math.ceil(item["time_before_collision_s"] / item["simulation_time_step_s"]) > 1000:
+                raise _Fail("approach simulation steps (time_before_collision_s / simulation_time_step_s) must be <= 1000", sub)
         out.append(item)
     return out
 
@@ -918,9 +923,14 @@ def load_robot(path):
                     fail("safety.collision_monitor.zones[%d].margin_m" % i,
                          "expected margin_m > obstacles.self_filter_margin (%g m), got %g" % (sf, z["margin_m"]))
         vs = safety.get("velocity_smoother")
-        if vs is not None and "default_dt_s" in vs and "max_dt_s" in vs and vs["default_dt_s"] > vs["max_dt_s"]:
-            fail("safety.velocity_smoother.default_dt_s",
-                 "expected default_dt_s <= max_dt_s (%g), got %g" % (vs["max_dt_s"], vs["default_dt_s"]))
+        if vs is not None:
+            for i in range(3):
+                if (vs["max_accel"][i] == 0.0) != (vs["max_decel"][i] == 0.0):
+                    fail("safety.velocity_smoother.max_decel[%d]" % i,
+                         "max_accel[%d] and max_decel[%d] must either both be 0 or both be non-zero" % (i, i))
+            if "default_dt_s" in vs and "max_dt_s" in vs and vs["default_dt_s"] > vs["max_dt_s"]:
+                fail("safety.velocity_smoother.default_dt_s",
+                     "expected default_dt_s <= max_dt_s (%g), got %g" % (vs["max_dt_s"], vs["default_dt_s"]))
     for name, validate in NOT_MODULE_TUNINGS.items():
         if name in p["modules"]:
             def sfail(field, reason, name=name):
