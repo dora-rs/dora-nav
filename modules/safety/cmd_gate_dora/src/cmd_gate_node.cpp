@@ -18,6 +18,7 @@
 //                   "chassis:<chassis reason>" (once per armed -> disarmed transition), "user" (a cancel_request;
 //                   with its "goal_id" when it named one: the consumers then cancel only that goal or its resends)
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -34,31 +35,6 @@ using namespace cmd_gate_dora;
 using nlohmann::json;
 
 namespace {
-bool loadParams(const std::string& path, GateParams& p, double& chassis_arm_grace_s,json& execution_config) {
-  std::ifstream f(path);
-  if (!f) return false;
-  json j;
-  try { f >> j; } catch (const std::exception&) { return false; }
-  execution_config=j.value("execution",json());
-  p.stale_cmd_s = j.value("stale_cmd_s", p.stale_cmd_s);
-  p.stale_status_s = j.value("stale_status_s", p.stale_status_s);
-  p.cancel_after_s = j.value("cancel_after_s", p.cancel_after_s);
-  chassis_arm_grace_s = j.value("chassis_arm_grace_s", chassis_arm_grace_s);
-  for (const char* k : {"max_vx", "max_wz"}) {
-    std::optional<double>& cap = std::strcmp(k, "max_vx") == 0 ? p.max_vx : p.max_wz;
-    if (j.contains(k) && j[k].is_number() && j[k].get<double>() > 0) cap = j[k].get<double>();
-  }
-  if (j.contains("min_vx") && j["min_vx"].is_number() && j["min_vx"].get<double>() <= 0) p.min_vx = j["min_vx"].get<double>();
-  if (j.contains("max_vy")) {           // absent: 0 (vy forced to 0); a bad value is a config error, not a silent 0
-    if (!j["max_vy"].is_number() || j["max_vy"].get<double>() < 0) {
-      std::cerr << "[cmd_gate_dora] " << path << ": max_vy must be a number >= 0\n";
-      return false;
-    }
-    p.max_vy = j["max_vy"].get<double>();
-  }
-  return true;
-}
-
 double wall() {
   return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
@@ -79,14 +55,16 @@ void send(void* ctx, const char* id, const std::string& s) {
 int main(int argc, char** argv) {
   const std::string cfg = argc > 1 ? argv[1] : std::string(CMD_GATE_DORA_DIR) + "/config/cmd_gate_default.json";
   GateParams params;
+  SafetyPipelineConfig safety;
   json execution_config;
   double chassis_arm_grace_s = 0.5;
-  if (!loadParams(cfg, params, chassis_arm_grace_s,execution_config)) {
-    std::cerr << "[cmd_gate_dora] cannot read parameters " << cfg << "\n";
+  std::string cfg_err;
+  if (!loadGateConfig(cfg, params, chassis_arm_grace_s, safety, execution_config, cfg_err)) {
+    std::cerr << "[cmd_gate_dora] invalid config " << cfg << ": " << cfg_err << "\n";
     return 2;
   }
-  std::cout << startupLine(cfg, params) << std::endl;
-  GateNodeCore core(params, chassis_arm_grace_s);
+  std::cout << startupLine(cfg, params, safety) << std::endl;
+  GateNodeCore core(params, chassis_arm_grace_s, safety);
   const bool v2=execution_config.is_object()&&execution_config.value("protocol",std::string())=="nav-exec/2";
   if(!execution_config.is_null()&&!v2) {
     std::ifstream boot_file("/proc/sys/kernel/random/boot_id");std::string boot;std::getline(boot_file,boot);
@@ -140,10 +118,19 @@ int main(int argc, char** argv) {
         const auto k = core.tick(t,mono_ns);
         if(!v2)send(ctx, "cmd_vel", json{{"linear", {{"x", k.cmd.vx}, {"y", k.cmd.vy}, {"z", 0.0}}},
                                   {"angular", {{"x", 0.0}, {"y", 0.0}, {"z", k.cmd.wz}}}}.dump());
-        const std::string st = k.reason + (k.armed ? "|a" : "|d") + (k.estop ? "|e" : "")+core.execution_state().dump();
+        std::string st = k.reason + (k.armed ? "|a" : "|d") + (k.estop ? "|e" : "") + core.execution_state().dump();
+        if (k.safety_active) {
+          st += "|s:" + k.collision_reason + ":" + std::to_string(std::lround(k.speed_scale * 100.0)) +
+                (k.smoothed ? ":1" : ":0");
+        }
         if (st != last_state || t - last_state_t >= state_period_s) {
           json state={{"timestamp", wall()}, {"reason", k.reason}, {"armed", k.armed}, {"estop", k.estop}};
           if(!core.execution_state().is_null())state["execution"]=core.execution_state();
+          if (k.safety_active) {
+            state["safety"] = {{"collision", k.collision_reason},
+                               {"speed_scale", k.speed_scale},
+                               {"smoothed", k.smoothed}};
+          }
           send(ctx,"state",state.dump());
           if (st != last_state) std::cout << "[cmd_gate_dora] " << k.reason << (k.armed ? " (armed)" : " (disarmed)") << std::endl;
           last_state = st; last_state_t = t;
@@ -159,6 +146,13 @@ int main(int argc, char** argv) {
             std::cout << "[cmd_gate_dora] " << (k.cancel_reason == "user" ? "user cancel" + (k.cancel_goal_id.empty() ? std::string() : " of " + k.cancel_goal_id) : "disarmed (" + k.cancel_reason + ")") << ": goal cancelled" << std::endl;
         }
       } else if(v2){core.on_execution_raw(id,std::string(data,len),t,mono_ns);
+      } else if (id == "scan") {
+        nav_costmap::LaserScan scan;
+        if (len > 0 && nav_costmap::parseScan(reinterpret_cast<const uint8_t*>(data), len, scan)) {
+          core.on_scan(t, scan);
+        } else if (bad++ % 100 == 0) {
+          std::cerr << "[cmd_gate_dora] bad 'scan' message: invalid binary LaserScan (" << len << " bytes)\n";
+        }
       } else if (len > 0) {
         const json j = json::parse(data, data + len);
         if (id == "cmd_vel") {
