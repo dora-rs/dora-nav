@@ -1,0 +1,5 @@
+kit_version: 1
+robot: safety_diff
+stack: lio3d_hdl
+claims: 2
+exceptions: []

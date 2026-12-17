@@ -1,0 +1,87 @@
+# Test fixture robot for Phase A safety pipeline (cmd_gate collision_monitor + velocity_smoother).
+# Uses in-tree drivers so no hardware/ROS dependencies are needed in simulation.
+robot: safety_diff
+robot_id: safety_diff
+apps_dir: safety_diff
+dataflow_name: safety-diff-nav
+base:
+  footprint:
+    - [0.20, 0.18]
+    - [0.20, -0.18]
+    - [-0.20, -0.18]
+    - [-0.20, 0.18]
+  base_link:
+    xyz: [0.0, 0.0, 0.065]
+    rpy: [0.0, 0.0, 0.0]
+  stop_zone_margin: 0.15
+kinematics:
+  type: differential
+  max_linear: 0.30
+  max_angular: 0.80
+  min_linear: 0.0
+  rotate_to_heading:
+    min_angle: 0.785
+  final_heading:
+    min_angular_vel: 0.15
+    gain: 1.5
+chassis:
+  driver: tracer_agilex
+  node_id: tracer
+  params:
+    port: can_usb
+sensors:
+  lidar:
+    driver: livox_mid360
+    mount:
+      xyz: [0.08, 0.0, 0.20]
+      rpy: [0.0, 0.0, 0.0]
+obstacles:
+  z_band: [0.10, 0.60]
+  range: [0.15, 8.0]
+safety:
+  collision_monitor:
+    enabled: true
+    scan_timeout_s: 1.0
+    zones:
+      - name: stop
+        action: stop
+        margin_m: 0.15
+        min_points: 3
+      - name: slowdown
+        action: slowdown
+        margin_m: 0.65
+        min_points: 3
+        slowdown_ratio: 0.5
+      - name: approach
+        action: approach
+        min_points: 3
+        time_before_collision_s: 1.2
+        simulation_time_step_s: 0.1
+  velocity_smoother:
+    enabled: true
+    scale_velocities: true
+    max_accel: [0.5, 0.0, 1.5]
+    max_decel: [-0.8, 0.0, -2.0]
+    deadband_velocity: [0.02, 0.0, 0.02]
+modules:
+  pure_pursuit:
+    lookahead_dist: 0.5
+    min_lookahead_dist: 0.35
+    max_lookahead_dist: 0.9
+    regulated_linear_scaling_min_speed: 0.1
+    min_approach_linear_velocity: 0.1
+    use_collision_detection: false
+    xy_goal_tolerance: 0.10
+    yaw_goal_tolerance: 0.20
+    progress_movement_time_allowance: 25.0
+    path_timeout_s: 2.5
+    scan_timeout_s: 1.0
+    pose_timeout_s: 0.5
+  astar_planner:
+    inflation_radius: 0.45
+    goal_tolerance: 0.25
+    replan_period_s: 1.0
+    resample_m: 0.1
+    unknown_is_lethal: true
+    clearance_radius: 0.30
+    clearance_penalty: 1000

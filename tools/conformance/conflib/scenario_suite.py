@@ -240,6 +240,39 @@ def slip_rms_deg(poses, min_step=0.01):
     return round(math.sqrt(acc / n), 1) if n else None
 
 
+def safety_events(recs, t_goal, t_end):
+    """Aggregate optional cmd_gate/state safety telemetry within [t_goal, t_end + FLUSH_S].
+    Returns None when no gate_state message carries a `safety` object (legacy robots unchanged)."""
+    slowdown = approach = stop = 0
+    min_scale = None
+    seen = False
+    for r in recs:
+        if r.get("id") != "gate_state" or not isinstance(r.get("msg"), dict):
+            continue
+        t = r.get("t")
+        if t is None or not (t_goal <= t <= t_end + FLUSH_S):
+            continue
+        s = r["msg"].get("safety")
+        if not isinstance(s, dict):
+            continue
+        seen = True
+        col = str(s.get("collision") or "")
+        if col.startswith("collision_slow:"):
+            slowdown += 1
+        elif col.startswith("collision_approach:"):
+            approach += 1
+        elif col.startswith("collision_stop:") or col in ("no_scan", "stale_scan"):
+            stop += 1
+        scale = s.get("speed_scale")
+        if isinstance(scale, (int, float)) and not isinstance(scale, bool) and math.isfinite(scale):
+            val = round(float(scale), 4)
+            min_scale = val if min_scale is None else min(min_scale, val)
+    if not seen:
+        return None
+    return {"slowdown": slowdown, "approach": approach, "stop": stop,
+            "min_speed_scale": 1.0 if min_scale is None else min_scale}
+
+
 def analyze(recs, pp_records, goal, gid, t_goal, t_end, state, reason, plan_stats, wait_s):
     """One run's result dict from the recorder lines, pure_pursuit's log and the run's marks."""
     truth = [r for r in recs if r.get("id") == "sim_state" and isinstance(r.get("msg"), dict)]
@@ -260,6 +293,9 @@ def analyze(recs, pp_records, goal, gid, t_goal, t_end, state, reason, plan_stat
            "plan": plan_stats, "paths": len(paths), "plans": distinct, "phases": ph,
            "cusp_stops": sum(1 for w in seq if w == "cusp_stop"), "slip_rms_deg": slip_rms_deg(meas),
            "replans": replans(pp_records, gid, t_goal, t_end)}
+    se = safety_events(recs, t_goal, t_end)
+    if se is not None:
+        out["safety_events"] = se
     if final:
         gyaw = goal.get("yaw_deg", 0.0)
         out["final"] = {"x": round(final["x"], 3), "y": round(final["y"], 3),
@@ -290,6 +326,14 @@ def combine(legs, n_goals):
     out["slip_rms_deg"] = round(sum(slips) / len(slips), 1) if slips else None
     if legs and legs[-1].get("final"):
         out["final"] = legs[-1]["final"]
+    leg_se = [l["safety_events"] for l in legs if l.get("safety_events")]
+    if leg_se:
+        out["safety_events"] = {
+            "slowdown": sum(s["slowdown"] for s in leg_se),
+            "approach": sum(s["approach"] for s in leg_se),
+            "stop": sum(s["stop"] for s in leg_se),
+            "min_speed_scale": min(s["min_speed_scale"] for s in leg_se),
+        }
     return out
 
 
@@ -420,7 +464,7 @@ def run_dataflow(dora_nav, repo, gen, rundir, robot_d, sim2d_json):
                   "env": {"RECORDER_LOG": os.path.join(rundir, "recorder.jsonl")},
                   "inputs": {"sim_state": "sim2d/sim_state", "map_base": "sim2d/map_base",
                              "path": "astar_planner/path", "goal_status": "pure_pursuit/goal_status",
-                             "gate_cmd": "cmd_gate/cmd_vel"}})
+                             "gate_cmd": "cmd_gate/cmd_vel", "gate_state": "cmd_gate/state"}})
     return {"nodes": nodes}
 
 
@@ -437,11 +481,11 @@ def run_one(k, sc, goals, robot_d, dora_nav, repo, gen, work, base_sim2d, ideal)
     shutil.rmtree(rundir, ignore_errors=True)
     os.makedirs(rundir)
     doc = json.loads(json.dumps(base_sim2d))
-    for g in ("actuator", "pose_error", "self_points"):
+    for g in ("actuator", "pose_error", "self_points", "boxes"):
         doc.pop(g, None)
     if not ideal:
         for g, keys in sc["sim2d"].items():
-            doc[g] = dict(keys)
+            doc[g] = json.loads(json.dumps(keys)) if isinstance(keys, list) else dict(keys)
         if "pose_error" in doc:
             doc["pose_error"]["seed"] = k
     st = run_start(sc, k)
