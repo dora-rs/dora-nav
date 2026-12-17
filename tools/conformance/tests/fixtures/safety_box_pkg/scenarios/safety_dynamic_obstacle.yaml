@@ -13,10 +13,10 @@ wait:
   no_path_s: 15.0
 sim2d:
   boxes:
-    - x: 2.2
-      y: 1.7
+    - x: 2.0
+      y: 1.6
       w: 0.25
-      h: 2.6
+      h: 3.0
       t_on: 0.0
-      t_off: 11.0
-      trigger_dist: 1.0
+      t_off: 13.0
+      trigger_dist: 0.95

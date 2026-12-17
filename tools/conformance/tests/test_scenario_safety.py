@@ -38,7 +38,7 @@ def test_sim_dataflow_wires_scan_on_cmd_gate_only_when_collision_monitor_enabled
 def test_scenario_suite_passes_sim2d_boxes_and_records_gate_state(tmp_path, monkeypatch):
     sc = ss.load_scenario(SCENARIO_YAML)
     assert len(sc["sim2d"]["boxes"]) == 1
-    assert sc["sim2d"]["boxes"][0]["t_off"] == 11.0
+    assert sc["sim2d"]["boxes"][0]["t_off"] == 13.0
 
     safety_robot = load_robot(SAFETY_ROBOT_YAML)
     flow = ss.run_dataflow(REPO, REPO, "/gen", str(tmp_path), safety_robot, "/run/sim2d.json")
@@ -107,3 +107,24 @@ def test_scenario_suite_aggregates_gate_state_safety_events():
     ]
     res_legacy = ss.analyze(legacy_recs, [], goal, "B_1", 10.0, 18.0, "SUCCEEDED", "", None, 40.0)
     assert "safety_events" not in res_legacy
+
+
+def test_max_temp_tolerates_none_read_from_sysfs(tmp_path, monkeypatch):
+    good = tmp_path / "z0"
+    good.write_text("45000\n")
+    bad = tmp_path / "z1"
+    bad.write_text("0\n")
+
+    real_open = open
+
+    class _NoneReader:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self):
+            return None
+
+    monkeypatch.setattr(ss.glob, "glob", lambda pat: [str(good), str(bad)])
+    monkeypatch.setattr("builtins.open", lambda p, *a, **k: _NoneReader() if str(p) == str(bad) else real_open(p, *a, **k))
+    assert ss._max_temp() == 45000

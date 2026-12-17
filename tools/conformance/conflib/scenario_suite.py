@@ -395,9 +395,11 @@ def _max_temp():
     vals = []
     for p in glob.glob(THERMAL_GLOB):
         try:
-            with open(p) as f:
-                vals.append(int(f.read().strip()))
-        except (OSError, ValueError):
+            with open(p, "rb") as f:
+                raw = f.read()
+            if raw:
+                vals.append(int(raw.strip()))
+        except (OSError, ValueError, TypeError):
             pass
     return max(vals) if vals else None
 
