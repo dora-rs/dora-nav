@@ -282,6 +282,192 @@ class _SensorsTable:
         self.named, self.generic = named, generic
 
 
+def _nonneg(v):
+    v = _num(v)
+    if v < 0:
+        raise _Fail("expected a number >= 0, got %g" % v)
+    return v
+
+
+def _positive(v):
+    v = _num(v)
+    if v <= 0:
+        raise _Fail("expected a number > 0, got %g" % v)
+    return v
+
+
+def _probability(v):
+    v = _num(v)
+    if not 0 <= v < 1:
+        raise _Fail("expected a probability 0 <= p < 1, got %g" % v)
+    return v
+
+
+def _point_list(v):
+    return points(v, min_len=1)
+
+
+def _seed(v):
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v < 2 ** 32:
+        raise _Fail("expected an integer 0 .. 2^32-1, got %r" % (v,))
+    return v
+
+
+def _positive_int(v):
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise _Fail("expected an integer >= 1, got %r" % (v,))
+    return v
+
+
+COLLISION_ACTIONS = ("stop", "slowdown", "approach")
+
+
+def _nonneg_vec3(v):
+    vals = num_list(3)(v)
+    for i, x in enumerate(vals):
+        if x < 0:
+            raise _Fail("expected a number >= 0, got %g" % x, "[%d]" % i)
+    return vals
+
+
+def _nonpos_vec3(v):
+    vals = num_list(3)(v)
+    for i, x in enumerate(vals):
+        if x > 0:
+            raise _Fail("expected a number <= 0, got %g" % x, "[%d]" % i)
+    return vals
+
+
+def _collision_zones(v):
+    if not isinstance(v, list):
+        raise _Fail("expected a list of collision zone mappings, got %r" % (v,))
+    out, seen = [], set()
+    allowed_base = {"name", "action", "margin_m", "radius", "min_points"}
+    allowed_by_action = {
+        "stop": allowed_base,
+        "slowdown": allowed_base | {"slowdown_ratio"},
+        "approach": allowed_base | {"time_before_collision_s", "simulation_time_step_s"},
+    }
+    for i, z in enumerate(v):
+        sub = "[%d]" % i
+        if not isinstance(z, dict):
+            raise _Fail("expected a mapping, got %r" % (z,), sub)
+        if "name" not in z:
+            raise _Fail("missing required field", sub + ".name")
+        try:
+            name = string(z["name"])
+        except _Fail as e:
+            raise _Fail(e.reason, sub + ".name")
+        if name in seen:
+            raise _Fail("duplicate zone name %r" % name, sub + ".name")
+        seen.add(name)
+        if "action" not in z:
+            raise _Fail("missing required field", sub + ".action")
+        try:
+            action = _one_of(z["action"], COLLISION_ACTIONS)
+        except _Fail as e:
+            raise _Fail(e.reason, sub + ".action")
+        for k in z:
+            if k not in allowed_by_action[action]:
+                raise _Fail("unknown field for action %r" % action, "%s.%s" % (sub, k))
+        has_margin, has_radius = "margin_m" in z, "radius" in z
+        if has_margin and has_radius:
+            raise _Fail("specify either margin_m or radius, not both", sub)
+        if action in ("stop", "slowdown") and not (has_margin or has_radius):
+            raise _Fail("expected margin_m (polygon) or radius (circle)", sub)
+        item = {"name": name, "action": action}
+        if has_margin:
+            try:
+                item["margin_m"] = _nonneg(z["margin_m"])
+            except _Fail as e:
+                raise _Fail(e.reason, sub + ".margin_m")
+        if has_radius:
+            try:
+                item["radius"] = _positive(z["radius"])
+            except _Fail as e:
+                raise _Fail(e.reason, sub + ".radius")
+        try:
+            item["min_points"] = _positive_int(z["min_points"]) if "min_points" in z else 4
+        except _Fail as e:
+            raise _Fail(e.reason, sub + ".min_points")
+        if action == "slowdown":
+            try:
+                ratio = _num(z["slowdown_ratio"]) if "slowdown_ratio" in z else 0.5
+            except _Fail as e:
+                raise _Fail(e.reason, sub + ".slowdown_ratio")
+            if not 0.0 < ratio < 1.0:
+                raise _Fail("expected 0 < slowdown_ratio < 1, got %g" % ratio, sub + ".slowdown_ratio")
+            item["slowdown_ratio"] = ratio
+        elif action == "approach":
+            for fld, default in (("time_before_collision_s", 1.0), ("simulation_time_step_s", 0.1)):
+                try:
+                    val = _positive(z[fld]) if fld in z else default
+                except _Fail as e:
+                    raise _Fail(e.reason, "%s.%s" % (sub, fld))
+                if val < 1e-3:
+                    raise _Fail("expected >= 0.001, got %g" % val, "%s.%s" % (sub, fld))
+                item[fld] = val
+            if math.ceil(item["time_before_collision_s"] / item["simulation_time_step_s"]) > 1000:
+                raise _Fail("approach simulation steps (time_before_collision_s / simulation_time_step_s) must be <= 1000", sub)
+        out.append(item)
+    return out
+
+
+def _sim2d_boxes(v):
+    if not isinstance(v, list):
+        raise _Fail("expected a list of dynamic box mappings, got %r" % (v,))
+    allowed = {"x", "y", "w", "h", "yaw_deg", "t_on", "t_off", "trigger_dist"}
+    out = []
+    for i, b in enumerate(v):
+        sub = "[%d]" % i
+        if not isinstance(b, dict):
+            raise _Fail("expected a mapping, got %r" % (b,), sub)
+        for k in b:
+            if k not in allowed:
+                raise _Fail("unknown field", "%s.%s" % (sub, k))
+        for k in ("x", "y", "w", "h"):
+            if k not in b:
+                raise _Fail("missing required field", "%s.%s" % (sub, k))
+        item = {}
+        for k in ("x", "y"):
+            try:
+                item[k] = _num(b[k])
+            except _Fail as e:
+                raise _Fail(e.reason, "%s.%s" % (sub, k))
+        for k in ("w", "h"):
+            try:
+                item[k] = _positive(b[k])
+            except _Fail as e:
+                raise _Fail(e.reason, "%s.%s" % (sub, k))
+        if "yaw_deg" in b:
+            try:
+                item["yaw_deg"] = _num(b["yaw_deg"])
+            except _Fail as e:
+                raise _Fail(e.reason, sub + ".yaw_deg")
+        t_on = 0.0
+        if "t_on" in b:
+            try:
+                t_on = _nonneg(b["t_on"])
+            except _Fail as e:
+                raise _Fail(e.reason, sub + ".t_on")
+            item["t_on"] = t_on
+        if "t_off" in b:
+            try:
+                t_off = _num(b["t_off"])
+            except _Fail as e:
+                raise _Fail(e.reason, sub + ".t_off")
+            if t_off <= t_on:
+                raise _Fail("expected t_off > t_on (%g), got %g" % (t_on, t_off), sub + ".t_off")
+            item["t_off"] = t_off
+        if "trigger_dist" in b:
+            try:
+                item["trigger_dist"] = _nonneg(b["trigger_dist"])
+            except _Fail as e:
+                raise _Fail(e.reason, sub + ".trigger_dist")
+        out.append(item)
+    return out
+
+
 ROBOT_SPEC = {
     "robot": Field(string, required=True),
     "robot_id": Field(string, required=True),
@@ -384,44 +570,24 @@ ROBOT_SPEC = {
         # B: zenoh's real-time tx queue; renders gen/zenoh-overlay.json5 for the Dora daemon (bringup.env ZENOH_OVERLAY)
         "zenoh_real_time_queue": Field(_real_time_queue, default=None),
     }),
+    # Spine-level safety pipeline (robot_profile 1.6, docs/ROBOT_PROFILE.md "safety"); left out: disabled
+    "safety": _Optional({
+        "collision_monitor": _Optional({
+            "enabled": Field(boolean, default=False),
+            "scan_timeout_s": Field(_nonneg, default=1.0),
+            "zones": Field(_collision_zones, default=[]),
+        }),
+        "velocity_smoother": _Optional({
+            "enabled": Field(boolean, default=False),
+            "scale_velocities": Field(boolean, default=False),
+            "default_dt_s": Field(_positive, default=_MISSING),
+            "max_dt_s": Field(_positive, default=_MISSING),
+            "max_accel": Field(_nonneg_vec3, default=[1.0, 0.0, 2.0]),
+            "max_decel": Field(_nonpos_vec3, default=[-1.0, 0.0, -2.0]),
+            "deadband_velocity": Field(_nonneg_vec3, default=[0.0, 0.0, 0.0]),
+        }),
+    }),
 }
-
-def _nonneg(v):
-    v = _num(v)
-    if v < 0:
-        raise _Fail("expected a number >= 0, got %g" % v)
-    return v
-
-
-def _positive(v):
-    v = _num(v)
-    if v <= 0:
-        raise _Fail("expected a number > 0, got %g" % v)
-    return v
-
-
-def _probability(v):
-    v = _num(v)
-    if not 0 <= v < 1:
-        raise _Fail("expected a probability 0 <= p < 1, got %g" % v)
-    return v
-
-
-def _point_list(v):
-    return points(v, min_len=1)
-
-
-def _seed(v):
-    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v < 2 ** 32:
-        raise _Fail("expected an integer 0 .. 2^32-1, got %r" % (v,))
-    return v
-
-
-def _positive_int(v):
-    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
-        raise _Fail("expected an integer >= 1, got %r" % (v,))
-    return v
-
 
 SIM2D_TUNING = "sim2d"      # modules.sim2d: the simulator's realism (SIM2D_SPEC), read by render_configs._render_sim2d
 
@@ -469,6 +635,8 @@ SIM2D_SPEC = {
         "sigma_w": Field(_nonneg, default=_MISSING),         # rad/s
         "seed": Field(_seed, default=_MISSING),
     }),
+    # Dynamic obstacle boxes (robot_profile 1.6; sim2d.h): [{x, y, w, h, yaw_deg?, t_on?, t_off?, trigger_dist?}]
+    "boxes": Field(_sim2d_boxes, default=_MISSING),
 }
 
 
@@ -745,6 +913,24 @@ def load_robot(path):
             # real obstacle next to the body still stops the robot
             fail("obstacles.self_filter_margin", "expected 0 <= self_filter_margin < base.stop_zone_margin (%g m), got %g"
                  % (zone, m))
+    safety = p.get("safety")
+    if safety is not None:
+        cm = safety.get("collision_monitor")
+        if cm is not None and "self_filter_margin" in o:
+            sf = o["self_filter_margin"]
+            for i, z in enumerate(cm["zones"]):
+                if z["action"] in ("stop", "slowdown") and "margin_m" in z and z["margin_m"] <= sf:
+                    fail("safety.collision_monitor.zones[%d].margin_m" % i,
+                         "expected margin_m > obstacles.self_filter_margin (%g m), got %g" % (sf, z["margin_m"]))
+        vs = safety.get("velocity_smoother")
+        if vs is not None:
+            for i in range(3):
+                if (vs["max_accel"][i] == 0.0) != (vs["max_decel"][i] == 0.0):
+                    fail("safety.velocity_smoother.max_decel[%d]" % i,
+                         "max_accel[%d] and max_decel[%d] must either both be 0 or both be non-zero" % (i, i))
+            if "default_dt_s" in vs and "max_dt_s" in vs and vs["default_dt_s"] > vs["max_dt_s"]:
+                fail("safety.velocity_smoother.default_dt_s",
+                     "expected default_dt_s <= max_dt_s (%g), got %g" % (vs["max_dt_s"], vs["default_dt_s"]))
     for name, validate in NOT_MODULE_TUNINGS.items():
         if name in p["modules"]:
             def sfail(field, reason, name=name):

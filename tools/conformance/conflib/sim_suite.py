@@ -187,6 +187,8 @@ def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSIO
     ackermann = ((robot or {}).get("kinematics") or {}).get("type") == "ackermann"
     replan_in = {"replan": "pure_pursuit/replan"} if ackermann else {}
     pp_out = ["replan", "phase"] if ackermann else []
+    from profile_lib.assemble import gate_needs_scan
+    gate_scan_in = {"scan": "sim2d/scan"} if (robot and gate_needs_scan(robot)) else {}
     return {"nodes": [
         {"id": "sim2d", "path": b("sim2d"), "args": g("sim2d.json"),
          "inputs": {"cmd_vel": "cmd_gate/cmd_vel", "tick": t50},
@@ -217,7 +219,8 @@ def sim_dataflow(dora_nav, src, gen, work, bridge_bin, nav_port, scenario=MISSIO
          "outputs": ["cmd_vel", "goal_status"] + pp_out},
         {"id": "cmd_gate", "path": b("cmd_gate"), "args": g("cmd_gate.json"),
          "inputs": {"cmd_vel": "pure_pursuit/cmd_vel", "status": "sim_mission/trust", "estop": "nav_command/estop",
-                    "arm": "nav_command/arm", "cancel_request": "nav_command/cancel_request", "tick": t50},
+                    "arm": "nav_command/arm", "cancel_request": "nav_command/cancel_request", "tick": t50,
+                    **gate_scan_in},
          "outputs": ["cmd_vel", "state", "cancel"]},
         {"id": BRIDGE_NODE, "path": bridge_bin, "args": os.path.join(work, "bridge_conf.json"),
          "inputs": {k: {"source": v, "queue_size": 2} for k, v in BRIDGE_SOURCES.items()}},

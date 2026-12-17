@@ -2,6 +2,16 @@
 
 规则见 `contracts/README.md`。每次升版本在最上面加一节：日期、接口和新版本、改了什么、属于小版本还是大版本、对车型包的影响。
 
+## robot_profile 1.6（2026-12-16，骨干安全管线 `safety` 与仿真动态障碍 `boxes`）
+
+- `robot_profile` 1.6（小）：机器人档案增加可选的 `safety:` 块和 `modules.sim2d.boxes`：
+  - `safety.collision_monitor`：`enabled`、`scan_timeout_s`、`zones`（`stop` / `slowdown` / `approach`，支持从 `base.footprint` 按 `margin_m` 外扩派生多边形或 `radius` 圆形，与 `obstacles.self_filter_margin` 校验 `margin_m > self_filter_margin`，`min_range_m` / `max_range_m` 从 `obstacles.range` 派生）。启用时在 `nav` 流程为 `spine.gate`（`cmd_gate`）自动连线 `obstacle.scan`（`scan.base/v1`）并派生写入 `gen/cmd_gate.json` 的 `collision_monitor` 块。
+  - `safety.velocity_smoother`：`enabled`、`scale_velocities`、`max_accel`、`max_decel`、`deadband_velocity`（可选 `default_dt_s` / `max_dt_s`），速度上下限由 `kinematics` 自动派生，写入 `gen/cmd_gate.json` 的 `velocity_smoother` 块，且纳入派生键保护（禁止在 `modules.cmd_gate` 中手写覆盖）。
+  - `modules.sim2d.boxes`：支持仿真动态障碍盒列表 `[{x, y, w, h, yaw_deg?, t_on?, t_off?, trigger_dist?}]`，校验正尺寸与 `t_off > t_on`。
+- 不写 `safety:` 和 `modules.sim2d.boxes` 的存量档案生成的数据流与配置逐字节不变；树内 `robots/` 全部保持不变。
+- **对车型包的影响：** 使用 `safety:` 或 `modules.sim2d.boxes` 的包声明 `robot_profile: ">=1.6,<2"`；其余包无需改动。
+- **不变：** `module_description` 保持 `1.2`（指纹不变）及所有其余接口的版本和指纹。
+
 ## robot_profile 1.5（2026-12-08，P4B 的 Dora 修复 A、B 进生产渲染）
 
 - `robot_profile` 1.5（小）：机器人档案多一个可选的 `dora:` 块，是 P4B 验收时用户定下的两项 Dora 投递设置（2026-12-06），以前只在 `tests/runtime_v2/graph_p4b.py` 里：

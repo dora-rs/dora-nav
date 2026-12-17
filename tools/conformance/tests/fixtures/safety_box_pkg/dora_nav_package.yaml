@@ -1,0 +1,9 @@
+manifest_version: "1.1"
+package: safety-box-test
+requires:
+  robot_profile: ">=1.6,<2"
+  driver_description: ">=1.0,<2"
+  chassis_contract: ">=1.0,<2"
+  sensor_formats: [MID360]
+provides:
+  robots: [safety_diff]

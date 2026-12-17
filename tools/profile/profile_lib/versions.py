@@ -240,6 +240,7 @@ def field_tables():
     rp.append("site.replay module: " + schema.MODULE_KEY_RE.pattern)
     rp.append("dora: shared_memory_pool_size MiB %d-%d, zenoh_real_time_queue %d-%d"
               % (schema.DORA_POOL_MIB + schema.DORA_QUEUE))
+    rp.append("safety.collision_monitor.action: " + ",".join(schema.COLLISION_ACTIONS))
     tables["robot_profile"] = rp
     dd = _spec_lines(schema.DRIVER_SPEC, "driver", [])
     dd.append("keys: " + ",".join(render_dataflow.DRIVER_KEYS))
