@@ -1,0 +1,19 @@
+bag_path: "data/sample.bag"
+topics:
+  - /livox/lidar
+  - /livox/imu
+  - /odom
+playback:
+  speed: 1.0
+  loop: false
+  start_time: 0.0
+  end_time: null
+  # shifted (monotonic across loops, default) | bag (raw bag timestamps) | realtime (wall clock)
+  timestamp_mode: shifted
+output:
+  # PointCloud wire format matching contracts/sensor_formats.md: xyzi | xyzitrr | mid360
+  pointcloud_format: xyzi
+  # ROS IMU linear_acceleration is m/s^2; default scale converts to g for IMU_JSON consumers
+  imu_accel_unit: g
+  lidar_id: 0
+  prefix: rosbag
