@@ -18,6 +18,7 @@
  */
 
 #include <cstdint>
+#include <hdl_localization/localization_status.hpp>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -47,6 +48,7 @@ binaryToPointCloud(const char* data, size_t len, double& timestamp)
 
     // --- timestamp (8 bytes) ---
     std::memcpy(&timestamp, data, sizeof(double));
+    if (!sampleNs(timestamp)) return nullptr;
     const char* ptr = data + sizeof(double);
 
     // --- num_points (4 bytes) ---
@@ -56,13 +58,13 @@ binaryToPointCloud(const char* data, size_t len, double& timestamp)
 
     // Sanity check: remaining bytes must fit exactly N * 16
     constexpr size_t POINT_SIZE = 4 * sizeof(float); // x y z intensity
-    if (len - HEADER_SIZE < static_cast<size_t>(num_points) * POINT_SIZE) {
+    if (len - HEADER_SIZE != static_cast<size_t>(num_points) * POINT_SIZE) {
         return nullptr;
     }
 
     auto cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZI>>();
-    cloud->points.resize(num_points);
-    cloud->width    = num_points;
+    cloud->points.reserve(num_points);
+
     cloud->height   = 1;
     cloud->is_dense = true;
     cloud->header.stamp = static_cast<uint64_t>(timestamp * 1e6); // µs for PCL
@@ -72,12 +74,10 @@ binaryToPointCloud(const char* data, size_t len, double& timestamp)
         std::memcpy(vals, ptr, POINT_SIZE);
         ptr += POINT_SIZE;
 
-        cloud->points[i].x         = vals[0];
-        cloud->points[i].y         = vals[1];
-        cloud->points[i].z         = vals[2];
-        cloud->points[i].intensity = vals[3];
+        if (std::isfinite(vals[0]) && std::isfinite(vals[1]) && std::isfinite(vals[2]))
+            cloud->points.emplace_back(vals[0], vals[1], vals[2], vals[3]);
     }
-
+    cloud->width = cloud->points.size();
     return cloud;
 }
 
@@ -96,7 +96,7 @@ mid360ToPointCloud(const char* data, size_t len, double& timestamp)
     for (size_t i : {4u, 5u, 6u, 7u, 17u, 18u, 19u})
         if (data[i] != 0) return nullptr;
     std::memcpy(&timestamp, data + 8, sizeof(double));
-    if (!std::isfinite(timestamp) || timestamp < 0) return nullptr;  // the u64 stamp cast below needs a sane value
+    if (!sampleNs(timestamp)) return nullptr;  // the u64 stamp cast below needs a sane value
     const size_t n = (len - HEADER) / POINT;
     auto cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZI>>();
     cloud->points.reserve(n);
@@ -132,7 +132,7 @@ xyzitrrToPointCloud(const char* data, size_t len, double& timestamp)
     if (header_size != HEADER || stride != POINT || static_cast<uint64_t>(count) * POINT != payload ||
         len != HEADER + static_cast<size_t>(payload)) return nullptr;
     std::memcpy(&timestamp, data + 16, sizeof(double));
-    if (!std::isfinite(timestamp) || timestamp < 0) return nullptr;  // the u64 stamp cast below needs a sane value
+    if (!sampleNs(timestamp)) return nullptr;  // the u64 stamp cast below needs a sane value
     auto cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZI>>();
     cloud->points.reserve(count);
     cloud->header.stamp = static_cast<uint64_t>(timestamp * 1e6);

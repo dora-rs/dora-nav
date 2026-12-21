@@ -152,7 +152,7 @@ bool JsonSerializer::initialPoseFromJson(const nlohmann::json& j, double& timest
         const auto& p = j.at("pose").at("position");
         const auto& o = j.at("pose").at("orientation");
         Eigen::Quaternionf q(o.at("w").get<float>(), o.at("x").get<float>(), o.at("y").get<float>(), o.at("z").get<float>());
-        if (q.norm() < 1e-6f) return false;
+        if (!std::isfinite(q.norm()) || q.norm() < 1e-6f) return false;
         map_base = Eigen::Matrix4f::Identity();
         map_base.block<3, 3>(0, 0) = q.normalized().toRotationMatrix();
         map_base(0, 3) = p.at("x").get<float>(); map_base(1, 3) = p.at("y").get<float>(); map_base(2, 3) = p.at("z").get<float>();

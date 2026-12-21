@@ -1,6 +1,7 @@
 #include <hdl_localization/pose_estimator.hpp>
 
 #include <cmath>
+#include <hdl_localization/pose_check.hpp>
 #include <limits>
 #include <pcl/filters/voxel_grid.h>
 #include <hdl_localization/pose_system.hpp>
@@ -241,27 +242,21 @@ pcl::PointCloud<PoseEstimator::PointT>::Ptr PoseEstimator::correct(double timest
   }
 
   pcl::PointCloud<PointT>::Ptr aligned(new pcl::PointCloud<PointT>());
+  if (!healthy() || !validTransform(init_guess)) {
+    match_ = Match{};
+    match_.reason = "non_finite_pose";
+    return aligned;
+  }
   registration->setInputSource(cloud);
   registration->align(*aligned, init_guess);
-
-  // Reject bad scan matching results to prevent UKF state corruption
-  if (!registration->hasConverged()) {
-    last_fitness_ = std::numeric_limits<double>::infinity();
-    last_status_ = CorrectionStatus::NotConverged;
+  const Eigen::Matrix4f trans = registration->getFinalTransformation();
+  match_ = assessMatch(registration->hasConverged(), validTransform(trans), aligned->empty(),
+                       max_fitness_score, [this] { return registration->getFitnessScore(); });
+  if (match_.correction != CorrectionStatus::Corrected) {
     last_observation = init_guess;
     return aligned;
   }
 
-  double fitness = registration->getFitnessScore();
-  last_fitness_ = fitness;
-  if (fitness > max_fitness_score) {
-    last_status_ = CorrectionStatus::SkippedHighFitness;
-    last_observation = init_guess;
-    return aligned;
-  }
-  last_status_ = CorrectionStatus::Corrected;
-
-  Eigen::Matrix4f trans = registration->getFinalTransformation();
   Eigen::Vector3f p = trans.block<3, 1>(0, 3);
   Eigen::Quaternionf q(trans.block<3, 3>(0, 0));
 
@@ -302,6 +297,11 @@ pcl::PointCloud<PoseEstimator::PointT>::Ptr PoseEstimator::correct(double timest
   }
 
   return aligned;
+}
+
+bool PoseEstimator::healthy() const {
+  return ukf->mean.allFinite() && ukf->cov.allFinite() &&
+         validQuaternion(Eigen::Quaternionf(ukf->mean[6], ukf->mean[7], ukf->mean[8], ukf->mean[9]));
 }
 
 /* getters */

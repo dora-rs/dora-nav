@@ -57,6 +57,8 @@ public:
     double getNdtTransformationEpsilon() const;
     int getNdtMaxIterations() const;
     int getNdtNumThreads() const;
+    bool shouldPublishStatus() const;
+    int lockLossStreak() const;
     double getNdtMaxFitnessScore() const;
 
     // Scan matching configuration

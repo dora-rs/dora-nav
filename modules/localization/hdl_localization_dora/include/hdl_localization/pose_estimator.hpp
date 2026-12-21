@@ -2,6 +2,7 @@
 #define POSE_ESTIMATOR_HPP
 
 #include <memory>
+#include <hdl_localization/localization_status.hpp>
 #include <vector>
 #include <boost/optional.hpp>
 
@@ -32,12 +33,10 @@ public:
   /**
    * @brief outcome of the last scan-matching correction attempt
    */
-  enum class CorrectionStatus {
-    None,                // no correction attempted yet
-    Corrected,           // NDT accepted, UKF updated
-    SkippedHighFitness,  // NDT converged but fitness above threshold
-    NotConverged         // NDT failed to converge
-  };
+  using CorrectionStatus = hdl_localization::CorrectionStatus;
+  const Match& match() const { return match_; }
+  bool healthy() const;
+
 
   /**
    * @brief constructor
@@ -78,8 +77,8 @@ public:
 
   /* getters */
   double last_correction_time() const;
-  double last_fitness() const { return last_fitness_; }
-  CorrectionStatus last_status() const { return last_status_; }
+  double last_fitness() const { return match_.fitness; }
+  CorrectionStatus last_status() const { return match_.correction; }
   // Env-gated test trace only (filter_trace.hpp): record the covariance around each correction; no filter change.
   void enable_diagnostics(bool on) { diagnostics_ = on; }
   const CorrectionDiagnostics& last_diagnostics() const { return last_diag_; }
@@ -105,8 +104,8 @@ private:
   double last_correction_stamp;  // when the estimator performed the correction step
   double cool_time_duration;
   double max_fitness_score;      // reject NDT correction if fitness score exceeds this
-  double last_fitness_ = 0.0;                                  // fitness score of the last correction attempt
-  CorrectionStatus last_status_ = CorrectionStatus::None;      // outcome of the last correction attempt
+  Match match_;
+
   bool diagnostics_ = false;                // test trace only
   CorrectionDiagnostics diag_, last_diag_;  // the cycle being recorded, and the last finished one
 

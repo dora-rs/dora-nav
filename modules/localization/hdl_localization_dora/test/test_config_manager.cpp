@@ -90,3 +90,28 @@ TEST(ConfigManager, InputFormatUnknownThrows) {   // an unknown name is an error
   ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"scan_matching": {"input_format": "XYZ"}})")));
   EXPECT_THROW(c.getScanInputFormat(), std::runtime_error);
 }
+
+TEST(ConfigManager, StatusContract) {
+  auto& c = hdl_localization::ConfigManager::getInstance();
+  ASSERT_TRUE(c.loadFromFile(writeConfig("{}")));
+  EXPECT_FALSE(c.shouldPublishStatus());
+  EXPECT_EQ(c.lockLossStreak(), 5);
+  EXPECT_EQ(c.getNdtMaxFitnessScore(), 2.);
+  for (auto v : {"true","0","-1","1.1","null","[]","\"1\"","2147483648","18446744073709551615"}) {
+    ASSERT_TRUE(c.loadFromFile(writeConfig(std::string("{\"ndt\":{\"lock_loss_streak\":")+v+"}}")));
+    EXPECT_THROW(c.lockLossStreak(), std::invalid_argument);
+  }
+  for (auto v : {"true","-1","null","[]","\"2\""}) {
+    ASSERT_TRUE(c.loadFromFile(writeConfig(std::string("{\"ndt\":{\"max_fitness_score\":")+v+"}}")));
+    EXPECT_THROW(c.getNdtMaxFitnessScore(), std::invalid_argument);
+  }
+  for (auto v : {"1","null","\"true\"","true,\"pose_topic\":\"status\"",
+                 "true,\"publish_aligned_points\":true,\"aligned_points_topic\":\"status\""}) {
+    ASSERT_TRUE(c.loadFromFile(writeConfig(std::string("{\"output\":{\"publish_status\":")+v+"}}")));
+    EXPECT_THROW(c.shouldPublishStatus(), std::invalid_argument);
+  }
+  ASSERT_TRUE(c.loadFromFile(writeConfig(R"({"output":{"publish_status":true},"ndt":{"lock_loss_streak":2147483647,"max_fitness_score":0}})")));
+  EXPECT_TRUE(c.shouldPublishStatus());
+  EXPECT_EQ(c.lockLossStreak(), INT_MAX);
+  EXPECT_EQ(c.getNdtMaxFitnessScore(), 0.);
+}
