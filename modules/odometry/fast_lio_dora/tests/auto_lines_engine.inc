@@ -92,14 +92,16 @@ fn auto_line_growth_preserves_running_estimator_reference_and_maps_exactly() {
             Config::from_json(format!(r#"{{"point_format":"{format}"}}"#).as_bytes()).unwrap(),
         )
         .unwrap();
-        let mut state = StateIkfom::default();
-        state.pos = Vector3::new(11.0, -7.0, 0.3);
-        state.rot = UnitQuaternion::from_euler_angles(0.1, -0.2, 0.7);
-        state.offset_r_l_i = UnitQuaternion::from_euler_angles(0.2, 0.3, -0.1);
-        state.offset_t_l_i = Vector3::new(0.1, -0.04, 0.08);
-        state.vel = Vector3::new(0.4, -0.3, 0.2);
-        state.bg = Vector3::new(0.01, -0.02, 0.03);
-        state.ba = Vector3::new(-0.03, 0.02, 0.01);
+        let mut state = StateIkfom {
+            pos: Vector3::new(11.0, -7.0, 0.3),
+            rot: UnitQuaternion::from_euler_angles(0.1, -0.2, 0.7),
+            offset_r_l_i: UnitQuaternion::from_euler_angles(0.2, 0.3, -0.1),
+            offset_t_l_i: Vector3::new(0.1, -0.04, 0.08),
+            vel: Vector3::new(0.4, -0.3, 0.2),
+            bg: Vector3::new(0.01, -0.02, 0.03),
+            ba: Vector3::new(-0.03, 0.02, 0.01),
+            ..StateIkfom::default()
+        };
         state.grav.vec = state.rot * state.grav.vec;
         engine.core.kf.change_x(state.clone());
         let mut covariance = *engine.core.kf.get_p();

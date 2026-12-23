@@ -56,10 +56,25 @@ bool parseXyzi(const char* d, size_t len, double& t, std::vector<Eigen::Vector3f
   return true;
 }
 
-// header.timestamp + pose{position, orientation}; status (if any) must be CORRECTED for map poses
-bool parsePose(const std::string& s, double& t, Eigen::Isometry3d& T, bool require_corrected = false) {
+struct OdomMetadata {
+  std::optional<std::string> session;
+  std::optional<uint64_t> checksum;
+};
+
+// Legacy odometry uses one strict parse for both pose and session metadata.
+// Map poses, manual poses and source-mode odometry retain their usual parser.
+bool parsePose(std::string_view s, double& t, Eigen::Isometry3d& T, bool require_corrected = false,
+               OdomMetadata* odom = nullptr) {
   try {
-    const auto j = nlohmann::json::parse(s);
+    const auto j = odom ? dora_nav::source::parse_json_strict(s) : nlohmann::json::parse(s);
+    if (odom) {
+      odom->session = dora_nav::OdomSession::parse(j);
+      if (odom->session && j.contains("cloud_body_fnv1a64")) {
+        const auto& hash = j.at("cloud_body_fnv1a64");
+        if (!hash.is_number_unsigned()) return false;
+        odom->checksum = hash.get<uint64_t>();
+      }
+    }
     if (require_corrected && j.contains("status") && j["status"] != "CORRECTED") return false;
     t = j.at("header").at("timestamp").get<double>();
     const auto& p = j.at("pose").at("position");
@@ -153,17 +168,19 @@ int main(int argc, char** argv) {
       }
       double t; Eigen::Isometry3d T;
       if (id == "cloud_body") {
-        if (parseXyzi(data, len, t, pts)) driver.onCloudBody(t, pts);
-        else if (bad++ % 100 == 0) std::cerr << "[loc_refine_dora] bad cloud_body (" << len << " bytes)\n";
+        if (parseXyzi(data, len, t, pts)) {
+          std::optional<uint64_t> checksum;
+          if (!source) checksum = driver.cloudBodyChecksum(t, std::string_view(data, len));
+          driver.onCloudBody(t, pts, checksum);
+        } else if (bad++ % 100 == 0) std::cerr << "[loc_refine_dora] bad cloud_body (" << len << " bytes)\n";
       } else if (id == "odom") {
-        if (parsePose(std::string(data, len), t, T)) {
-          std::optional<std::string> session;
-          try { if(!source)session=dora_nav::OdomSession::parse(nlohmann::json::parse(std::string(data,len))); }
-          catch(const std::exception&) {
-            if(bad++%100==0)std::cerr << "[loc_refine_dora] bad odom_session\n";
-            free_dora_event(event);continue;
+        OdomMetadata odom;
+        if (parsePose(std::string_view(data, len), t, T, false, source ? nullptr : &odom)) {
+          const auto generation = source ? loc_refine_dora::odomGeneration(std::string(data, len)) : std::nullopt;
+          if (!driver.onOdom(t, T, generation, odom.session, odom.checksum)) {
+            free_dora_event(event);
+            continue;
           }
-          if(!driver.onOdom(t, T, source ? loc_refine_dora::odomGeneration(std::string(data, len)) : std::nullopt,session)){free_dora_event(event);continue;}
           if (const auto p = driver.tick(t)) {
             auto proposal=dora_nav::source::parse_json_strict(initialPoseJson(*p));
             if(source) {
@@ -185,7 +202,7 @@ int main(int argc, char** argv) {
             last_state_t = t; last_state = st;
           }
         } else if (bad++ % 100 == 0) {
-          std::cerr << "[loc_refine_dora] bad odom JSON\n";
+          std::cerr << "[loc_refine_dora] bad odom JSON, odom_session or cloud checksum\n";
         }
       } else if (id == "trust") {
         try {

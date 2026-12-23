@@ -45,12 +45,10 @@ def sdk(tmp_path_factory):
     return sdk
 
 
-@pytest.fixture(scope="session")
-def node(tmp_path_factory, sdk):
-    target = tmp_path_factory.mktemp("cargo")
+def cargo_node(command, target, sdk):
     subprocess.run(
         [
-            "cargo", "build", "--locked", "--features", "dora-node", "--bin",
+            "cargo", command, "--locked", "--features", "dora-node", "--bin",
             "fast_lio_dora_node", "--target-dir", str(target),
         ],
         cwd=ROOT,
@@ -61,7 +59,18 @@ def node(tmp_path_factory, sdk):
         },
         check=True,
     )
+
+
+@pytest.fixture(scope="session")
+def node(tmp_path_factory, sdk):
+    target = tmp_path_factory.mktemp("cargo")
+    cargo_node("build", target, sdk)
     return target / "debug" / "fast_lio_dora_node"
+
+
+def test_runtime_unit_tests_with_sdk_stub(node, sdk):
+    # The default workspace test does not build the feature-gated binary.
+    cargo_node("test", node.parent.parent, sdk)
 
 
 def test_cmake_bundle_relocates_and_recovers_a_deleted_api_library(sdk, tmp_path):
@@ -262,7 +271,13 @@ def test_routes_both_sensors_and_emits_each_frame_in_order(run_node, tmp_path, p
     for start in range(0, len(outputs), 3):
         odom, body, world = outputs[start : start + 3]
         assert [odom[0], body[0], world[0]] == ["odom", "cloud_body", "cloud_world"]
-        header = json.loads(odom[1])["header"]
+        packet = json.loads(odom[1])
+        # Bind the optional odometry field to the exact existing XYZI bytes.
+        checksum = 0xcbf29ce484222325
+        for byte in body[1]:
+            checksum = ((checksum ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+        assert packet["cloud_body_fnv1a64"] == checksum
+        header = packet["header"]
         assert header["frame_id"] == "odom"
         assert header["child_frame_id"] == "base_footprint"
         timestamp = header["timestamp"]
@@ -322,8 +337,14 @@ def test_mapping_failure_keeps_existing_pcd(run_node, tmp_path, tail, extra_env,
     original = b"previous map"
     path.write_bytes(original)
 
+    # Make the final scan contribute a new voxel even on a perfectly stationary run.
+    events = list(stationary_sensor_events())
+    last = max(i for i, (port, _) in enumerate(events) if port == b"P")
+    scan = bytearray(events[last][1])
+    struct.pack_into("<fff", scan, len(scan) - 24, 8.0, 8.0, 1.0)
+    events[last] = (b"P", scan)
     result, outputs, calls = run_node(
-        [*stationary_sensor_events(), *tail], config='{"point_filter_num":1}',
+        [*events, *tail], config='{"point_filter_num":1,"map_voxel_size":0.1}',
         mapping=True, env=extra_env,
     )
     assert result.returncode != 0
@@ -341,6 +362,22 @@ def test_mapping_failure_keeps_existing_pcd(run_node, tmp_path, tail, extra_env,
     if extra_env:
         assert len(outputs) == 1
         assert calls.endswith("FOOC")
+    else:
+        # A stale first checkpoint is a valid PCD too. Compare against every
+        # published frame to prove recovery included the latest voxels.
+        expected = {}
+        first_count = None
+        for port, packet in outputs:
+            if port != "cloud_world":
+                continue
+            for point in struct.iter_unpack("<ffff", packet[12:]):
+                cell = tuple(math.floor(coord / 0.1) for coord in point[:3])
+                expected.setdefault(cell, point)
+            if first_count is None:
+                first_count = len(expected)
+        assert first_count is not None and len(expected) > first_count
+        assert count == len(expected)
+        assert set(struct.iter_unpack("<ffff", body)) == set(expected.values())
 
 
 def test_mapping_error_before_any_points_preserves_both_old_artifacts(run_node, tmp_path):
@@ -352,13 +389,80 @@ def test_mapping_error_before_any_points_preserves_both_old_artifacts(run_node, 
         assert (tmp_path / name).read_text() == "previous " + name
 
 
-def test_mapping_capacity_error_recovers_without_marking_complete(run_node, tmp_path):
+@pytest.mark.parametrize("second_bad_scan", [5, 6])
+def test_empty_and_sparse_scans_share_the_tracking_limit(run_node, tmp_path, second_bad_scan):
+    events = []
+    for code, payload in stationary_sensor_events():
+        if code == b"P":
+            scan = struct.unpack_from("<I", payload)[0]
+            if scan == 4:  # All points inside the blind zone.
+                payload = bytearray(payload)
+                for offset in range(20, len(payload), 24):
+                    struct.pack_into("<fff", payload, offset, 0., 0., 0.)
+            elif scan == second_bad_scan:  # Keep the endpoint but fewer than five points.
+                payload = payload[:20 + 3 * 24] + payload[-24:]
+        events.append((code, payload))
+    result, outputs, _ = run_node(
+        [*events, (b"S", b"")], mapping=True,
+        config='{"point_filter_num":1,"max_consecutive_unmatched_scans":2}',
+    )
+    seq = [json.loads(data)["header"]["seq"] for port, data in outputs if port == "odom"]
+    if second_bad_scan == 5:
+        assert result.returncode != 0 and "2 consecutive scans" in result.stderr
+        assert seq == [0]
+        assert (tmp_path / "map.partial.pcd").is_file()
+        assert not (tmp_path / "map.pcd").exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert seq == [0, 1, 2]
+        assert result.stderr.count("consecutive 1/2") == 2
+        assert (tmp_path / "map.pcd").is_file()
+
+
+def test_undersized_imu_buffer_reports_stalled_warmup(run_node):
+    result, outputs, _ = run_node(
+        [*stationary_sensor_events(), (b"S", b"")],
+        config='{"point_filter_num":1,"max_buffered_imu":8,"max_warmup_gap_s":0.25}',
+    )
+    assert result.returncode == 0, result.stderr
+    assert not outputs
+    assert result.stderr.count("max_buffered_imu") == 1
+
+
+def test_mapping_capacity_warning_preserves_odom_and_marks_partial(run_node, tmp_path):
     result, outputs, _ = run_node(
         [*stationary_sensor_events(), (b"S", b"")], mapping=True,
         config='{"point_filter_num":1,"max_map_voxels":1}',
     )
-    assert result.returncode != 0 and "voxel limit exceeded" in result.stderr
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.count("voxel limit") == 1
+    assert "map.pcd was not updated" in result.stderr
+    assert len([port for port, _ in outputs if port == "odom"]) == 5
     assert not (tmp_path / "map.pcd").exists()
+    assert b"POINTS 1\nDATA binary\n" in (tmp_path / "map.partial.pcd").read_bytes()
+
+
+def test_checkpoint_write_failure_still_publishes_and_saves_at_stop(run_node, tmp_path):
+    (tmp_path / "map.partial.pcd").mkdir()
+    result, outputs, calls = run_node(
+        [*stationary_sensor_events(), (b"S", b"")], mapping=True,
+        config='{"point_filter_num":1}',
+    )
+    assert result.returncode == 0, result.stderr
+    assert "checkpoint" in result.stderr and "cannot save map" in result.stderr
+    assert len([port for port, _ in outputs if port == "odom"]) == 5
+    assert calls.endswith("FC") and (tmp_path / "map.pcd").is_file()
+
+
+def test_failed_final_write_keeps_latest_partial_and_fails(run_node, tmp_path):
+    (tmp_path / "map.pcd").mkdir()
+    result, outputs, _ = run_node(
+        [*stationary_sensor_events(), (b"S", b"")], mapping=True,
+        config='{"point_filter_num":1}',
+    )
+    assert result.returncode != 0 and "recovered incomplete map" in result.stderr
+    assert len([port for port, _ in outputs if port == "odom"]) == 5
+    assert (tmp_path / "map.partial.pcd").is_file()
 
 
 @pytest.mark.parametrize("burst", ["pointcloud", "imu"])

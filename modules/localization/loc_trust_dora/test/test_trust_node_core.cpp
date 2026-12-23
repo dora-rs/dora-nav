@@ -140,3 +140,28 @@ TEST(TrustNodeCore, ManualInitialPoseCancelsHeldAutomaticPose) {
   f.c.onInitialPose(.1,{},true);
   EXPECT_NE(f.c.poll(0)->reason,"no_initialpose");
 }
+
+TEST(TrustNodeCore, SameSessionDropoutStillReportsStaleButKeepsInitialPose) {
+  Feed f;
+  f.c.onInitialPose(0, "a");
+  feedSession(f.c, 0, "a");
+  ASSERT_EQ(f.c.poll(0)->status, 0);
+  f.c.onMapPose(4.45, "CORRECTED", .01, .4, 4);
+  const auto stale = f.c.poll(0);
+  ASSERT_TRUE(stale);
+  EXPECT_EQ(stale->lio_reason, "stale");
+  EXPECT_NE(stale->status, 0);
+  for (double t : {4.5, 5.5, 6.55}) {
+    f.c.onOdom(t, {}, {}, "a");
+    f.c.onCloud(t);
+    f.c.onMapPose(t, "CORRECTED", .01, .4, 4);
+    f.c.onMapOdom(t, {.3, .2, .05}, {}, "a");
+    EXPECT_EQ(f.c.restarts(), 0u);
+    EXPECT_EQ(f.c.poll(0)->status, 0);
+  }
+  f.c.onOdom(8., {}, {}, "a");
+  EXPECT_EQ(f.c.restarts(), 1u);
+  EXPECT_EQ(f.c.poll(0)->reason, "no_initialpose");
+  f.c.onOdom(7.9, {}, {}, "a");
+  EXPECT_EQ(f.c.restarts(), 2u);
+}

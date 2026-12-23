@@ -147,6 +147,7 @@ fn config_rejects_ambiguous_or_unusable_values() {
         r#"{"gyr_cov":1e400}"#,
         r#"{"imu_time_offset_s":NaN}"#,
         r#"{"max_buffered_imu":0}"#,
+        r#"{"max_buffered_imu":1}"#,
         r#"{"map_voxel_size":0}"#,
         r#"{"imu_topic":"ignored"}"#,
         r#"{"fov_deg":90}"#,
@@ -381,12 +382,12 @@ fn mapping_pcd_uses_odom_origin_and_preserves_recovery_on_invalid_input() {
         close(a, b, 2e-4);
     }
     assert!(!dir.join("map.pcd").exists());
-    assert!(dir.join("map.partial.pcd").exists());
 
     fs::create_dir_all(&dir).unwrap();
     let destination = dir.join("map.pcd");
     fs::write(&destination, "old map").unwrap();
     assert_eq!(engine.save_map().unwrap(), Some(destination.clone()));
+    assert!(dir.join("map.partial.pcd").exists());
     let pcd = fs::read_to_string(&destination).unwrap();
     assert!(pcd.contains("FIELDS x y z intensity\n"));
     assert!(pcd.contains("POINTS 64\n"));

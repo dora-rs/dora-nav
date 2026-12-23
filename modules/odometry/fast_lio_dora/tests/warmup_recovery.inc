@@ -279,6 +279,69 @@ fn warmup_recapture_does_not_weaken_published_mapping_limits() {
                 .unwrap_err()
                 .contains("stopped after failure")
         );
+        drop(engine); // Wait for the asynchronous checkpoint before deleting its target.
         fs::remove_dir_all(directory).unwrap();
     }
+}
+
+#[test]
+fn warmup_detects_silent_imu_before_and_after_first_sync() {
+    for synced in [false, true] {
+        let (mut engine, _) = warmup_engine("stalled-imu", json!({}));
+        if synced {
+            warmup_first_group(&mut engine);
+        } else {
+            engine.input_imu(&imu(10.0, [0., 0., 1.], [0.; 3])).unwrap();
+        }
+        for i in 1..=50 {
+            let scan = mid360(10.0 + f64::from(i) * 0.1, &points());
+            assert!(engine.input_cloud(&scan).unwrap().is_empty());
+        }
+        let error = engine.input_cloud(&mid360(15.1, &points())).unwrap_err();
+        assert!(error.contains("IMU stream stopped"), "{error}");
+    }
+}
+
+#[test]
+fn warmup_detects_silent_lidar_before_and_after_first_sync() {
+    let sample = |t| imu(t, [0., 0., 1.], [0.; 3]);
+    for synced in [false, true] {
+        let (mut engine, _) = warmup_engine("stalled-lidar", json!({}));
+        if synced {
+            warmup_first_group(&mut engine);
+        } else {
+            engine.input_cloud(&mid360(10.0, &points())).unwrap();
+        }
+        // The first scan ends at 10.063. A later IMU cannot cover its prefix.
+        for i in 1..=50 {
+            assert!(
+                engine
+                    .input_imu(&sample(10.0 + f64::from(i) * 0.1))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let error = engine.input_imu(&sample(15.1)).unwrap_err();
+        assert!(error.contains("LiDAR stream stopped"), "{error}");
+    }
+}
+
+#[test]
+fn warmup_gap_uses_corrected_imu_time_and_accepts_late_sensor_start() {
+    assert!(Config::from_json(br#"{"max_warmup_gap_s":0}"#).is_err());
+    let cfg = config(json!({"max_warmup_gap_s":0.5,"imu_time_offset_s":1.0}));
+    let mut engine = Engine::new(cfg).unwrap();
+    for i in 0..80 {
+        let scan = mid360(2.0 + f64::from(i) * 0.1, &points());
+        assert!(engine.input_cloud(&scan).unwrap().is_empty());
+    }
+    engine.input_imu(&imu(9.0, [0., 0., 1.], [0.; 3])).unwrap();
+    assert!(
+        engine
+            .input_cloud(&mid360(10.5, &points()))
+            .unwrap()
+            .is_empty()
+    );
+    let error = engine.input_cloud(&mid360(10.6, &points())).unwrap_err();
+    assert!(error.contains("IMU stream stopped"), "{error}");
 }

@@ -71,7 +71,10 @@ FuserOutput PoseFuser::onOdom(double t,const Eigen::Isometry3d& pose,std::option
     if(odom_generation_&&*odom_generation_!=basis->generation){reset();out.reset=true;}
     odom_generation_=basis->generation;
   }
-  if(!odom_.empty()&&(t<odom_.back().t||t-odom_.back().t>restart_gap_s_)){reset();out.reset=true;}
+  if (!odom_.empty() && dora_nav::OdomSession::timeDiscontinuity(odom_.back().t, t, !source_ && session, restart_gap_s_)) {
+    reset();
+    out.reset = true;
+  }
   if(!odom_.empty()&&t==odom_.back().t)odom_.back()={t,pose,basis};else odom_.push_back({t,pose,basis});
   while(odom_.size()>2&&odom_.front().t<t-history_s_)odom_.pop_front();
   resolvePending(out);

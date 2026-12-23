@@ -30,6 +30,8 @@ pub struct Engine {
     last_seen_scan: Option<(f64, f64)>,
     last_seen_imu: Option<f64>,
     startup: Option<Startup>,
+    warmup_start: Option<f64>,
+    warmup_warned: bool,
     fault: Option<String>,
     unmatched_scans: usize,
     scan_ends: VecDeque<f64>,
@@ -52,6 +54,8 @@ impl Engine {
             last_scan: None,
             last_seen_scan: None,
             last_seen_imu: None,
+            warmup_start: None,
+            warmup_warned: false,
             fault: None,
             unmatched_scans: 0,
             scan_ends: VecDeque::new(),
@@ -129,6 +133,8 @@ impl Engine {
         self.last_seen_scan = None;
         self.last_seen_imu = None;
         self.startup = Some(Startup::new(self.config.max_buffered_imu));
+        self.warmup_start = None;
+        self.warmup_warned = false;
         self.fault = None;
         self.unmatched_scans = 0;
         self.scan_ends.clear();
@@ -143,8 +149,7 @@ impl Engine {
             return false;
         }
         // No frame has been accepted yet, so this estimator's origin is still
-        // private and the external map is empty. If the first map insertion's
-        // checkpoint failed, fail() latched fault before any further input.
+        // private and the external map is empty.
         // Keep input timestamp checks and a bounded IMU history across retries.
         let mut startup = Startup::new(self.config.max_buffered_imu);
         for imu in self.imu_samples.drain(..) {
@@ -157,6 +162,37 @@ impl Engine {
         self.unmatched_scans = 0;
         self.startup = Some(startup);
         true
+    }
+
+    // Wait freely for the other sensor's first packet. Once seen, its last
+    // input time survives recapture so a stalled stream cannot wait forever.
+    fn check_warmup_gap(&self, peer: &str, lead: Option<f64>) -> Result<(), String> {
+        let limit = self.config.max_warmup_gap_s;
+        if self.sequence == 0 && lead.is_some_and(|gap| gap > limit) {
+            return Err(format!(
+                "{peer} stream stopped during warmup (gap exceeded {limit} seconds)"
+            ));
+        }
+        Ok(())
+    }
+
+    // Track the slower input across synchronization retries. A short burst
+    // on only one input must neither start the timer nor cause a false alarm.
+    fn warn_stalled_warmup(&mut self) {
+        if self.sequence != 0 || self.warmup_warned {
+            return;
+        }
+        let (Some((_, end)), Some(imu)) = (self.last_seen_scan, self.last_seen_imu) else {
+            return;
+        };
+        let now = end.min(imu);
+        if now - *self.warmup_start.get_or_insert(now) > self.config.max_warmup_gap_s {
+            self.warmup_warned = true;
+            eprintln!(
+                "fast_lio_dora_node: both sensors active but no initial odometry; check scan coverage, timestamps and max_buffered_imu ({})",
+                self.config.max_buffered_imu
+            );
+        }
     }
 
     fn accept_cloud(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -173,6 +209,10 @@ impl Engine {
                 return Err("LiDAR scan-end timestamp did not advance".into());
             }
         }
+        self.check_warmup_gap(
+            "IMU",
+            self.last_seen_imu.map(|stamp| scan.raw_begin - stamp),
+        )?;
         self.last_seen_scan = Some((scan.raw_begin, scan.end));
         if let Some(startup) = &mut self.startup {
             startup.push_cloud(scan);
@@ -237,6 +277,7 @@ impl Engine {
         if let Some(previous) = self.last_seen_imu {
             check_progress("IMU", previous, imu.stamp, self.config.max_sensor_gap_s)?;
         }
+        self.check_warmup_gap("LiDAR", self.last_seen_scan.map(|(_, end)| imu.stamp - end))?;
         self.last_seen_imu = Some(imu.stamp);
         if let Some(startup) = &mut self.startup {
             startup.push_imu(imu);
@@ -283,6 +324,7 @@ impl Engine {
                 break;
             }
             let pending = self.core.pending_scans();
+            let tracking = self.reference.is_some();
             let result = self.core.run_once();
             if self.core.pending_scans() == pending {
                 break;
@@ -313,7 +355,17 @@ impl Engine {
                     origin,
                 )?);
             }
-            let Some(result) = result else { continue };
+            let Some(result) = result else {
+                // After map seeding, empty or undersized scans also consume a
+                // synchronized group, but the core returns no LiDAR update.
+                if tracking {
+                    record_unmatched(
+                        &mut self.unmatched_scans,
+                        self.config.max_consecutive_unmatched_scans,
+                    )?;
+                }
+                continue;
+            };
             if !accept_matches(
                 result.effct_feat_num,
                 result.res_mean,
@@ -361,12 +413,12 @@ impl Engine {
                     self.config.map_voxel_size,
                     self.config.max_map_voxels,
                 )?;
-                if self.sequence % self.config.map_checkpoint_frames == 0 {
-                    if let Some(path) = self.save_recovery_map()? {
-                        eprintln!(
-                            "fast_lio_dora_node: checkpointed incomplete map {}",
-                            path.display()
-                        );
+                if self
+                    .sequence
+                    .is_multiple_of(self.config.map_checkpoint_frames)
+                {
+                    if let Some(directory) = &self.config.map_out {
+                        self.map.checkpoint(directory);
                     }
                 }
             }
@@ -377,6 +429,7 @@ impl Engine {
             });
             self.sequence += 1;
         }
+        self.warn_stalled_warmup();
         Ok(frames)
     }
 }
@@ -396,6 +449,11 @@ fn accept_matches(
         *streak = 0;
         return Ok(true);
     }
+    record_unmatched(streak, limit)?;
+    Ok(false)
+}
+
+fn record_unmatched(streak: &mut usize, limit: usize) -> Result<(), String> {
     *streak += 1;
     if *streak >= limit {
         return Err(format!(
@@ -405,7 +463,7 @@ fn accept_matches(
     if streak.is_power_of_two() {
         eprintln!("fast_lio_dora_node: skipping unmatched scan (consecutive {streak}/{limit})");
     }
-    Ok(false)
+    Ok(())
 }
 
 fn check_progress(sensor: &str, previous: f64, current: f64, limit: f64) -> Result<(), String> {
@@ -581,8 +639,7 @@ mod tests {
         engine.core.kf.change_p(covariance);
         let error = engine
             .drain()
-            .err()
-            .expect("initialization is not permission to retain a corrupt covariance");
+            .expect_err("initialization is not permission to retain a corrupt covariance");
         assert!(error.contains("covariance"), "{error}");
         assert_eq!(engine.core.pending_scans(), 0);
     }
