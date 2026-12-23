@@ -56,8 +56,13 @@ void PoseFuser::resolvePending(FuserOutput& out) {
     pending_.pop_front();
   }
 }
-FuserOutput PoseFuser::onOdom(double t,const Eigen::Isometry3d& pose,std::optional<Basis> basis) {
+FuserOutput PoseFuser::onOdom(double t,const Eigen::Isometry3d& pose,std::optional<Basis> basis,std::optional<std::string> session) {
   FuserOutput out;
+  if(!source_) {
+    const auto decision=odom_session_.observe(session);
+    if(decision==dora_nav::OdomSession::Decision::rejected)return out;
+    if(decision==dora_nav::OdomSession::Decision::changed){reset();out.reset=true;}
+  }
   if(source_) {
     if(!finite(t,pose)){out.map_base_basis=invalidateSource("invalid_odometry");return out;}
     auto decision=inputs_->observe("odom",basis,identity(t,pose));
@@ -66,7 +71,10 @@ FuserOutput PoseFuser::onOdom(double t,const Eigen::Isometry3d& pose,std::option
     if(odom_generation_&&*odom_generation_!=basis->generation){reset();out.reset=true;}
     odom_generation_=basis->generation;
   }
-  if(!odom_.empty()&&(t<odom_.back().t||t-odom_.back().t>restart_gap_s_)){reset();out.reset=true;}
+  if (!odom_.empty() && dora_nav::OdomSession::timeDiscontinuity(odom_.back().t, t, !source_ && session, restart_gap_s_)) {
+    reset();
+    out.reset = true;
+  }
   if(!odom_.empty()&&t==odom_.back().t)odom_.back()={t,pose,basis};else odom_.push_back({t,pose,basis});
   while(odom_.size()>2&&odom_.front().t<t-history_s_)odom_.pop_front();
   resolvePending(out);
