@@ -1,68 +1,70 @@
 #pragma once
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
+#include <cmath>
 #include <cstring>
-#include <iostream>
+#include <vector>
 
 namespace hdl_graph_slam_dora {
+using Cloud = pcl::PointCloud<pcl::PointXYZI>;
+constexpr size_t headerBytes = 12;
+constexpr size_t pointBytes = 16;
+static_assert(sizeof(double) == 8 && sizeof(float) == 4 && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
+              "cloud.XYZI/v1 requires little-endian f64/f32");
 
-/**
- * 解析点云二进制数据（与 hdl_localization_dora 相同格式）
- * Wire format (little-endian):
- *   [0..7]   double   timestamp (秒)
- *   [8..11]  uint32_t num_points
- *   [12..]   N × 16 bytes per point (x, y, z, intensity 各 4 字节 float)
- */
-inline pcl::PointCloud<pcl::PointXYZI>::Ptr parsePointCloudBinary(
-    const char* data,
-    size_t len,
-    double& timestamp
-) {
-    constexpr size_t HEADER_SIZE = sizeof(double) + sizeof(uint32_t);
-    constexpr size_t POINT_SIZE = 4 * sizeof(float);
-
-    if (!data || len < HEADER_SIZE) {
-        std::cerr << "[BinaryParser] Buffer too small: " << len << " bytes" << std::endl;
-        return nullptr;
+inline Cloud::Ptr parsePointCloudBinary(const char *data, size_t len, double &stamp, size_t limit,
+                                        const char *&reason) {
+    reason = "bad_length";
+    if (!data || len < headerBytes) return {};
+    if (!std::memcmp(data, "FLIO", 4) || !std::memcmp(data, "DNAVSRC1", 8)) {
+        reason = "wrong_format";
+        return {};
     }
-
-    // 解析时间戳
-    std::memcpy(&timestamp, data, sizeof(double));
-    const char* ptr = data + sizeof(double);
-
-    // 解析点数量
-    uint32_t num_points = 0;
-    std::memcpy(&num_points, ptr, sizeof(uint32_t));
-    ptr += sizeof(uint32_t);
-
-    // 验证数据完整性
-    size_t expected_size = HEADER_SIZE + num_points * POINT_SIZE;
-    if (len != expected_size) {
-        std::cerr << "[BinaryParser] Size mismatch. Expected: " << expected_size
-                  << ", Got: " << len << std::endl;
-        return nullptr;
+    std::memcpy(&stamp, data, 8);
+    uint32_t n;
+    std::memcpy(&n, data + 8, 4);
+    if (!std::isnormal(stamp) || stamp <= 0) {
+        reason = "bad_timestamp";
+        return {};
     }
-
-    // 创建点云
-    auto cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZI>>();
-    cloud->points.resize(num_points);
-    cloud->width = num_points;
-    cloud->height = 1;
-    cloud->is_dense = false;
-
-    // 解析点数据
-    for (uint32_t i = 0; i < num_points; ++i) {
-        float vals[4];
-        std::memcpy(vals, ptr, POINT_SIZE);
-        ptr += POINT_SIZE;
-
-        cloud->points[i].x = vals[0];
-        cloud->points[i].y = vals[1];
-        cloud->points[i].z = vals[2];
-        cloud->points[i].intensity = vals[3];
+    if (!n || n > limit) {
+        reason = n ? "input_limit" : "empty_cloud";
+        return {};
     }
-
+    if ((len - headerBytes) % pointBytes || n != (len - headerBytes) / pointBytes) return {};
+    auto cloud = pcl::make_shared<Cloud>();
+    cloud->reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        float v[4];
+        std::memcpy(v, data + headerBytes + i * pointBytes, pointBytes);
+        // Keep even intermediate voxel indices and squared distances representable.
+        for (float value : v) {
+            if (!std::isfinite(value) || std::abs(value) > 1e6f) {
+                reason = "invalid_point";
+                return {};
+            }
+        }
+        pcl::PointXYZI p;
+        p.x = v[0];
+        p.y = v[1];
+        p.z = v[2];
+        p.intensity = v[3];
+        cloud->push_back(p);
+    }
     return cloud;
 }
 
+inline std::vector<char> serializeCloud(const Cloud &cloud, double stamp) {
+    uint32_t n = cloud.size();
+    std::vector<char> bytes(headerBytes + n * pointBytes);
+    std::memcpy(bytes.data(), &stamp, 8);
+    std::memcpy(bytes.data() + 8, &n, 4);
+    char *dest = bytes.data() + headerBytes;
+    for (const auto &p : cloud) {
+        const float v[] = {p.x, p.y, p.z, p.intensity};
+        std::memcpy(dest, v, pointBytes);
+        dest += pointBytes;
+    }
+    return bytes;
+}
 } // namespace hdl_graph_slam_dora

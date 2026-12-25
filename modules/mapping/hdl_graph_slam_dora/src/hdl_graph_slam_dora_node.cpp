@@ -1,326 +1,317 @@
-#include <iostream>
+#include <chrono>
 #include <csignal>
-#include <atomic>
-#include <thread>
-#include <queue>
-#include <deque>
-#include <mutex>
-#include <condition_variable>
-#include <limits>
+#include <iostream>
+#include <memory>
+#include <string_view>
 
 extern "C" {
 #include "node_api.h"
 }
 
 #include "hdl_graph_slam_dora/config_manager.h"
-#include "hdl_graph_slam_dora/binary_serialization.h"
+#include "hdl_graph_slam_dora/graph_slam_module.h"
 #include "hdl_graph_slam_dora/imu_parser.h"
+#include "hdl_graph_slam_dora/map_saver.h"
 #include "hdl_graph_slam_dora/prefiltering_module.h"
 #include "hdl_graph_slam_dora/scan_matching_odometry_module.h"
-#include "hdl_graph_slam_dora/graph_slam_module.h"
-#include "hdl_graph_slam_dora/map_saver.h"
 
+namespace {
 using namespace hdl_graph_slam_dora;
+using Json = nlohmann::json;
+using Clock = std::chrono::steady_clock;
+volatile std::sig_atomic_t interrupted = 0;
 
-std::atomic<bool> g_shutdown_requested(false);
-
-struct PointCloudData {
-    pcl::PointCloud<pcl::PointXYZI>::Ptr cloud;
-    double timestamp;
+struct Snapshot {
+    size_t version = 0;
+    double stamp = 0;
+    size_t points = 0;
+    size_t keyframes = 0;
+    double last_keyframe_stamp = 0;
 };
 
-class HdlGraphSlamDoraNode {
+class Mapper {
 public:
-    HdlGraphSlamDoraNode(void* dora_context, const ConfigManager& config)
-        : dora_context_(dora_context)
-        , cloud_count_(0)
-        , imu_count_(0)
-        , keyframe_count_(0)
-        , imu_buffer_duration_(2.0)
-    {
-        std::cout << "[Constructor] Initializing modules..." << std::endl;
-        // 初始化模块
-        std::cout << "[Constructor] Loading prefiltering config..." << std::endl;
-        prefiltering_.loadConfig(config.getNode("prefiltering"));
-        std::cout << "[Constructor] Loading odometry config..." << std::endl;
-        odometry_.loadConfig(config.getNode("scan_matching_odometry"));
-        std::cout << "[Constructor] Loading graph_slam config..." << std::endl;
-        graph_slam_.loadConfig(config.getNode("graph_slam"),
-                               config.getNode("loop_closure"),
-                               config.getNode("constraints"));
-
-        // 加载 IMU 时间偏移
-        if (config.getNode("constraints") && config.getNode("constraints")["imu"]) {
-            imu_time_offset_ = config.getNode("constraints")["imu"]["time_offset"].as<double>(0.0);
-        } else {
-            imu_time_offset_ = 0.0;
+    explicit Mapper(const ConfigManager &config) {
+        const auto graph = config.getNode("graph_slam");
+        const auto odom = config.getNode("scan_matching_odometry");
+        const auto loop = config.getNode("loop_closure");
+        const auto constraints = config.getNode("constraints");
+        const auto online = config.getNode("online");
+        if (online) {
+            publish_pose_ = online["pose"].as<bool>(false);
+            publish_status_ = online["status"].as<bool>(false);
+            publish_map_ = online["map"].as<bool>(false);
+            min_points_ = online["min_points"].as<int>(32);
+            input_limit_ = online["max_input_points"].as<int>(1000000);
+            point_limit_ = online["max_map_points"].as<int>(2000000);
+            byte_limit_ = online["max_map_bytes"].as<int>(33554432);
         }
-
-        std::cout << "[Constructor] Loading map_saver config..." << std::endl;
-        map_saver_.loadConfig(config.getNode("map_saving"));
-        std::cout << "[Constructor] All modules initialized successfully" << std::endl;
-        std::cout << "[Constructor] IMU time offset: " << imu_time_offset_ << "s" << std::endl;
+        // GICP computes a neighbourhood covariance for every point.
+        for (const auto &reg : {odom, loop}) {
+            if (reg &&
+                reg["registration_method"].as<std::string>("FAST_GICP").find("GICP") != std::string::npos)
+                min_points_ = std::max(min_points_, reg["reg_correspondence_randomness"].as<size_t>(20));
+        }
+        if (min_points_ > input_limit_)
+            throw std::invalid_argument(
+                "online.max_input_points must cover min_points and reg_correspondence_randomness");
+        if (constraints && constraints["imu"]) {
+            const auto imu = constraints["imu"];
+            imu_.offset = imu["time_offset"].as<double>(0);
+            if (imu["acceleration_unit"].as<std::string>("g") == "m/s^2") imu_.scale = 1;
+        }
+        interval_ = graph["map_cloud_update_interval"].as<double>(10);
+        filter_.loadConfig(config.getNode("prefiltering"));
+        odom_.loadConfig(odom);
+        graph_.loadConfig(graph, loop, constraints);
+        saver_.loadConfig(config.getNode("map_saving"));
     }
 
-    void run() {
-        std::cout << "[Main] HDL Graph SLAM Dora Node started" << std::endl;
-        std::cout << "[Main] Waiting for point cloud data..." << std::endl;
-
-        while (!g_shutdown_requested.load()) {
-            void* event = dora_next_event(dora_context_);
-
-            // dora_next_event 返回 null 可能是因为 Ctrl+C 或其他终止信号
-            if (!event) {
-                std::cout << "[Main] dora_next_event returned null, exiting loop" << std::endl;
-                break;
-            }
-
-            DoraEventType event_type = read_dora_event_type(event);
-
-            if (event_type == DoraEventType_Stop) {
-                std::cout << "[Main] Received Stop event" << std::endl;
-                free_dora_event(event);
-                break;
-            }
-
-            if (event_type == DoraEventType_Input) {
-                char* data;
-                size_t data_len;
-                char* id;
-                size_t id_len;
-                read_dora_input_data(event, &data, &data_len);
-                read_dora_input_id(event, &id, &id_len);
-
-                std::string topic_id(id, id_len);
-
-                if (topic_id == "pointcloud") {
-                    handlePointCloudInput(data, data_len);
-                } else if (topic_id == "imu") {
-                    handleImuInput(data, data_len);
-                }
-            }
-
-            free_dora_event(event);
+    bool run(void *context) {
+        context_ = context;
+        try {
+            receive(context);
+        } catch (const std::exception &error) {
+            std::cerr << "Mapping stopped: " << error.what() << std::endl;
+            failed_ = true;
         }
-
-        std::cout << "[Main] Event loop exited" << std::endl;
-    }
-
-    void shutdown() {
-        std::cout << "[Shutdown] Shutting down gracefully..." << std::endl;
-
-        // 最后一次优化
-        graph_slam_.optimize();
-
-        // 保存地图
-        std::cout << "[Shutdown] Saving map..." << std::endl;
-        auto keyframes = graph_slam_.getKeyFrames();
-        if (map_saver_.saveMap(keyframes)) {
-            std::cout << "[Shutdown] Map saved successfully. Total keyframes: " << keyframes.size() << std::endl;
-        } else {
-            std::cerr << "[Shutdown] Failed to save map!" << std::endl;
-        }
-
-        // 打印统计信息
-        std::cout << "[Shutdown] Statistics:" << std::endl;
-        std::cout << "  Received clouds:  " << cloud_count_ << std::endl;
-        std::cout << "  Processed clouds: " << cloud_count_ << std::endl;
-        std::cout << "  Keyframes:        " << keyframe_count_ << std::endl;
-        std::cout << "  IMU messages:     " << imu_count_ << std::endl;
-
-        std::cout << "[Shutdown] Shutdown complete." << std::endl;
+        graph_.optimize();
+        std::cout << "clouds=" << seq_ << " keyframes=" << graph_.getKeyFrames().size()
+                  << " final_optimization=" << graph_.optimization() << std::endl;
+        return saver_.saveMap(graph_.getKeyFrames()) && !failed_ && graph_.optimization() != "failed";
     }
 
 private:
-    void handlePointCloudInput(const char* data, size_t len) {
-        double timestamp;
-        auto cloud = parsePointCloudBinary(data, len, timestamp);
-        if (!cloud) {
-            std::cerr << "[Main] Failed to parse point cloud" << std::endl;
-            return;
-        }
-
-        cloud_count_++;
-
-        // 预处理
-        auto filtered = prefiltering_.process(cloud);
-        if (!filtered || filtered->empty()) {
-            std::cerr << "[Main] Prefiltering failed or empty cloud" << std::endl;
-            return;
-        }
-
-        // 扫描匹配里程计
-        KeyFrame::Ptr keyframe;
-        bool is_keyframe = odometry_.processFrame(filtered, timestamp, keyframe);
-
-        if (cloud_count_ % 10 == 0) {
-            auto pose = odometry_.getCurrentPose();
-            Eigen::Vector3d trans = pose.translation();
-            std::cout << "[Main] Processed cloud #" << cloud_count_
-                      << " | Input: " << cloud->size()
-                      << " | Filtered: " << filtered->size()
-                      << " | Pose: [" << trans.x() << ", " << trans.y() << ", " << trans.z() << "]"
-                      << " | Keyframe: " << (is_keyframe ? "YES" : "NO") << std::endl;
-        }
-
-        // 如果是关键帧，添加到图
-        if (is_keyframe) {
-            keyframe_count_++;
-
-            // 关联 IMU 数据到关键帧
-            associateImuToKeyframe(keyframe);
-
-            graph_slam_.addKeyFrame(keyframe);
-        }
-    }
-
-    void handleImuInput(const char* data, size_t len) {
-        ImuData imu_data;
-        if (!parseImuJson(data, len, imu_data)) {
-            return;
-        }
-
-        // 应用时间偏移
-        imu_data.timestamp += imu_time_offset_;
-
-        imu_count_++;
-
-        // 添加到 IMU 缓冲区
-        {
-            std::lock_guard<std::mutex> lock(imu_buffer_mutex_);
-            imu_buffer_.push_back(imu_data);
-
-            // 清理旧数据（保留最近2秒）
-            while (!imu_buffer_.empty() &&
-                   (imu_data.timestamp - imu_buffer_.front().timestamp) > imu_buffer_duration_) {
-                imu_buffer_.pop_front();
-            }
-        }
-
-        if (imu_count_ % 100 == 0) {
-            std::lock_guard<std::mutex> lock(imu_buffer_mutex_);
-            std::cout << "[Main] Received IMU #" << imu_count_
-                      << " | Timestamp: " << std::fixed << imu_data.timestamp
-                      << " | Buffer size: " << imu_buffer_.size() << std::endl;
-        }
-    }
-
-    void associateImuToKeyframe(KeyFrame::Ptr& keyframe) {
-        std::lock_guard<std::mutex> lock(imu_buffer_mutex_);
-
-        if (imu_buffer_.empty()) {
-            return;  // 没有 IMU 数据
-        }
-
-        // 查找最接近关键帧时间戳的 IMU 数据
-        double kf_timestamp = keyframe->timestamp;
-
-        // 检查时间戳是否在 IMU 数据范围内
-        if (kf_timestamp < imu_buffer_.front().timestamp ||
-            kf_timestamp > imu_buffer_.back().timestamp) {
-            return;  // 关键帧时间戳不在 IMU 缓冲区范围内
-        }
-
-        // 找到最接近的 IMU 数据
-        const ImuData* closest_imu = nullptr;
-        double min_dt = std::numeric_limits<double>::max();
-
-        for (const auto& imu : imu_buffer_) {
-            double dt = std::abs(imu.timestamp - kf_timestamp);
-            if (dt < min_dt) {
-                min_dt = dt;
-                closest_imu = &imu;
-            }
-
-            // 如果时间差开始增大，说明已经过了最接近的点
-            if (imu.timestamp > kf_timestamp && dt > min_dt) {
+    void receive(void *context) {
+        while (!interrupted) {
+            std::unique_ptr<void, decltype(&free_dora_event)> event(dora_next_event(context),
+                                                                    free_dora_event);
+            if (!event) break;
+            const auto type = read_dora_event_type(event.get());
+            if (type == DoraEventType_Stop) break;
+            if (type == DoraEventType_Error) {
+                failed_ = true;
                 break;
             }
+            // InputClosed applies to just one port. Drain the other until EOF.
+            if (type != DoraEventType_Input) continue;
+            char *id = nullptr, *data = nullptr;
+            size_t id_len = 0, len = 0;
+            read_dora_input_id(event.get(), &id, &id_len);
+            read_dora_input_data(event.get(), &data, &len);
+            const std::string_view port(id, id_len);
+            if (port == "pointcloud")
+                handleCloud(data, len);
+            else if (port == "imu")
+                imu_.push(data, len);
         }
+    }
 
-        // 检查时间差是否在阈值内（0.2秒）
-        const double TIME_THRESHOLD = 0.2;
-        if (closest_imu && min_dt < TIME_THRESHOLD) {
-            // 关联 IMU 数据到关键帧
-            keyframe->acceleration = closest_imu->linear_acceleration;
-            keyframe->orientation = closest_imu->orientation;
+    bool send(std::string_view port, const char *data, size_t size) {
+        if (dora_send_output(context_, port.data(), port.size(), data, size) == 0) return true;
+        std::cerr << "Failed to send " << port << std::endl;
+        failed_ = true;
+        return false;
+    }
 
-            // 确保四元数 w 为正
-            if (keyframe->orientation->w() < 0.0) {
-                keyframe->orientation->coeffs() = -keyframe->orientation->coeffs();
+    bool sendJson(std::string_view port, const Json &message) {
+        const auto bytes = message.dump();
+        return send(port, bytes.data(), bytes.size());
+    }
+
+    FrameResult track(const char *data, size_t len, double &stamp) {
+        FrameResult result;
+        auto cloud = parsePointCloudBinary(data, len, stamp, input_limit_, result.reason);
+        if (!cloud) return result;
+        if (stamp <= last_stamp_) {
+            result.reason = "cloud_out_of_order";
+            return result;
+        }
+        last_stamp_ = stamp;
+        if (cloud->size() >= min_points_) cloud = filter_.process(cloud);
+        if (!cloud || cloud->size() < min_points_) {
+            result.reason = "too_few_points";
+            return result;
+        }
+        return odom_.processFrame(cloud, stamp);
+    }
+
+    std::string associate(const ImuData *sample, const KeyFrame::Ptr &keyframe) {
+        if (!sample) return imu_.received == imu_.rejected ? "imu_missing" : "imu_timeout";
+        const bool acceleration = sample->linear_acceleration.norm() > 1e-6;
+        if (keyframe) {
+            if (acceleration) keyframe->acceleration = sample->linear_acceleration;
+            keyframe->orientation = sample->orientation;
+        }
+        if (graph_.needsOrientation() && !sample->orientation) return "orientation_missing";
+        if (graph_.needsAcceleration() && !acceleration) return "zero_acceleration";
+        return "matched";
+    }
+
+    void updateMap(double stamp) {
+        const auto &frames = graph_.getKeyFrames();
+        // Every online solve runs inside addKeyFrame, hence count identifies
+        // the graph revision. A throttled revision stays pending.
+        if (!publish_map_ || frames.size() == snapshot_.keyframes ||
+            (last_attempt_ && stamp - last_attempt_ < interval_))
+            return;
+        last_attempt_ = stamp;
+        const size_t byte_points = (byte_limit_ - headerBytes) / pointBytes;
+        auto cloud = saver_.build(frames, std::min(point_limit_, byte_points));
+        if (!cloud) {
+            map_error_ = point_limit_ <= byte_points ? "map_point_limit" : "map_byte_limit";
+        } else if (cloud->empty()) {
+            map_error_ = "empty_snapshot";
+        } else {
+            const auto bytes = serializeCloud(*cloud, stamp);
+            if (send("map", bytes.data(), bytes.size())) {
+                snapshot_ = {snapshot_.version + 1, stamp, cloud->size(), frames.size(),
+                             frames.back()->timestamp};
+                map_error_.clear();
+                return;
             }
-
-            std::cout << "[IMU Association] Keyframe #" << keyframe_count_
-                      << " associated with IMU data (dt=" << std::fixed << min_dt << "s)"
-                      << " | acc: [" << keyframe->acceleration->transpose() << "]"
-                      << " | quat: [" << keyframe->orientation->w() << ", "
-                      << keyframe->orientation->x() << ", "
-                      << keyframe->orientation->y() << ", "
-                      << keyframe->orientation->z() << "]" << std::endl;
+            map_error_ = "map_send_failed";
         }
+        std::cerr << map_error_ << std::endl;
     }
 
-    void* dora_context_;
-    int cloud_count_;
-    int imu_count_;
-    int keyframe_count_;
+    std::string quality(bool degraded, bool stale) const {
+        if (graph_.getKeyFrames().empty()) return "empty";
+        if (publish_map_ && !snapshot_.points) return "invalid";
+        if (!map_error_.empty() || stale || graph_.optimization() == "failed" || degraded ||
+            rejected_window_ != 0)
+            return "degraded";
+        if (!graph_.optimizations() || (publish_map_ && snapshot_.keyframes < 2)) return "building";
+        return "good";
+    }
 
-    // IMU 相关
-    double imu_time_offset_;
-    double imu_buffer_duration_;
-    std::mutex imu_buffer_mutex_;
-    std::deque<ImuData> imu_buffer_;
+    void handleCloud(const char *data, size_t len) {
+        const auto start = Clock::now();
+        ++seq_;
+        double stamp = 0;
+        const auto result = track(data, len, stamp);
+        const bool valid_time = std::isnormal(stamp) && stamp > 0;
+        const auto *sample = valid_time ? imu_.nearest(stamp) : nullptr;
+        const auto imu_reason = associate(sample, result.keyframe);
+        const bool imu_degraded =
+            (graph_.needsAcceleration() || graph_.needsOrientation()) && imu_reason != "matched";
+        const auto edges = graph_.imuEdges();
+        if (result.keyframe) graph_.addKeyFrame(result.keyframe);
+        rejected_window_ = ((rejected_window_ << 1) | !result.accepted) & 0xf;
+        const bool degraded = imu_degraded || graph_.optimization() == "failed";
+        const char *state = odom_.lost()         ? "lost"
+                            : !result.accepted   ? "degraded"
+                            : result.initialized ? "initializing"
+                            : degraded           ? "degraded"
+                                                 : "tracking";
+        const std::string reason = result.accepted && imu_degraded ? imu_reason
+                                   : result.accepted && graph_.optimization() == "failed"
+                                       ? "optimization_failed"
+                                       : result.reason;
+        if (!publish_status_ && !result.accepted)
+            std::cerr << "Rejected cloud " << seq_ << ": " << reason << std::endl;
+        if (!publish_status_ && !publish_pose_ && !publish_map_) return;
+        Json header = {{"frame_id", "map"},
+                       {"source", "hdl_graph_slam"},
+                       {"header_seq", seq_},
+                       {"timestamp", valid_time ? Json(stamp) : Json(nullptr)}};
+        bool pose_sent = false;
+        if (result.accepted) {
+            if (publish_pose_) {
+                const Eigen::Isometry3d pose = graph_.mapFromOdom() * odom_.getCurrentPose();
+                const auto p = pose.translation();
+                const auto q = Eigen::Quaterniond(pose.linear()).normalized();
+                Json body = {{"position", {{"x", p.x()}, {"y", p.y()}, {"z", p.z()}}},
+                             {"orientation", {{"x", q.x()}, {"y", q.y()}, {"z", q.z()}, {"w", q.w()}}}};
+                pose_sent = sendJson("pose", {{"schema_version", "hdl.mapping_pose/v1"},
+                                              {"header", header},
+                                              {"child_frame_id", "lidar"},
+                                              {"pose", body},
+                                              {"pose_valid", true},
+                                              {"initializing", result.initialized}});
+            }
+            updateMap(stamp);
+        }
+        if (!publish_status_) return;
+        const size_t count = graph_.getKeyFrames().size();
+        const bool stale =
+            publish_map_ && snapshot_.keyframes < count && last_stamp_ - snapshot_.stamp >= interval_;
+        Json map = {{"enabled", publish_map_},
+                    {"version", snapshot_.version},
+                    {"timestamp", snapshot_.version ? Json(snapshot_.stamp) : Json(nullptr)},
+                    {"last_keyframe_timestamp",
+                     snapshot_.version ? Json(snapshot_.last_keyframe_stamp) : Json(nullptr)},
+                    {"points", snapshot_.points},
+                    {"keyframes", snapshot_.keyframes},
+                    {"resolution_m", saver_.resolution()},
+                    {"stale", stale},
+                    {"error", map_error_}};
+        Json imu = {{"received", imu_.received},
+                    {"rejected", imu_.rejected},
+                    {"last_input", imu_.last_input},
+                    {"matched", sample != nullptr},
+                    {"reason", imu_reason},
+                    {"dt_s", sample ? Json(sample->timestamp - stamp) : Json(nullptr)},
+                    {"orientation_valid", sample && bool(sample->orientation)},
+                    {"orientation_enabled", graph_.needsOrientation()},
+                    {"acceleration_enabled", graph_.needsAcceleration()},
+                    {"edges_added", graph_.imuEdges() - edges},
+                    {"edges", graph_.imuEdges()},
+                    {"optimized_edges", graph_.optimizedImuEdges()}};
+        sendJson("status", {{"schema_version", "hdl.mapping_status/v1"},
+                            {"header", header},
+                            {"tracking_state", state},
+                            {"reason", reason},
+                            {"pose_valid", result.accepted},
+                            {"pose_sent", pose_sent},
+                            {"match_attempted", result.attempted},
+                            {"converged", result.converged},
+                            {"accepted", result.accepted},
+                            {"fitness", result.fitness ? Json(*result.fitness) : Json(nullptr)},
+                            {"fallback", result.attempted && !result.accepted},
+                            {"consecutive_failures", odom_.failures()},
+                            {"reanchored", result.reanchored},
+                            {"keyframe", bool(result.keyframe)},
+                            {"keyframes", count},
+                            {"imu", imu},
+                            {"optimization", graph_.optimization()},
+                            {"optimizations", graph_.optimizations()},
+                            {"map_quality", quality(degraded, stale)},
+                            {"map", map},
+                            {"processing_ms",
+                             std::chrono::duration<double, std::milli>(Clock::now() - start).count()}});
+    }
 
-    PrefilteringModule prefiltering_;
-    ScanMatchingOdometryModule odometry_;
-    HdlGraphSlamModule graph_slam_;
-    MapSaver map_saver_;
+    void *context_ = nullptr;
+    bool failed_ = false, publish_pose_ = false, publish_status_ = false, publish_map_ = false;
+    size_t seq_ = 0, min_points_ = 32, input_limit_ = 1000000;
+    size_t point_limit_ = 2000000, byte_limit_ = 33554432;
+    unsigned rejected_window_ = 0;
+    double interval_, last_stamp_ = 0, last_attempt_ = 0;
+    ImuBuffer imu_;
+    PrefilteringModule filter_;
+    ScanMatchingOdometryModule odom_;
+    HdlGraphSlamModule graph_;
+    MapSaver saver_;
+    Snapshot snapshot_;
+    std::string map_error_;
 };
+} // namespace
 
-HdlGraphSlamDoraNode* g_node_instance = nullptr;
-
-void signalHandler(int signal) {
-    if (signal == SIGINT) {
-        std::cout << "\n[Signal] Received SIGINT (Ctrl+C), setting shutdown flag..." << std::endl;
-        g_shutdown_requested.store(true);
-        // 不在这里调用 shutdown，让 main 函数统一处理
-    }
-}
-
-int main(int argc, char** argv) {
-    
-    std::signal(SIGINT, signalHandler);
-
-    // 加载配置
-    std::string config_path = "../modules/mapping/hdl_graph_slam_dora/config/hdl_slam_config.yaml";
-    if (argc > 1) {
-        config_path = argv[1];
-    }
-
-    ConfigManager config;
-    if (!config.loadFromFile(config_path)) {
-        std::cerr << "[Main] Failed to load config from: " << config_path << std::endl;
+int main(int argc, char **argv) {
+    std::signal(SIGINT, [](int) { interrupted = 1; });
+    try {
+        ConfigManager config;
+        if (!config.loadFromFile(
+                argc > 1 ? argv[1] : "../modules/mapping/hdl_graph_slam_dora/config/hdl_slam_config.yaml"))
+            return 1;
+        config.validate();
+        Mapper mapper(config);
+        std::unique_ptr<void, decltype(&free_dora_context)> context(init_dora_context_from_env(),
+                                                                    free_dora_context);
+        return context && mapper.run(context.get()) ? 0 : 1;
+    } catch (const std::exception &e) {
+        std::cerr << "HDL mapping: " << e.what() << std::endl;
         return 1;
     }
-
-    // 初始化 Dora
-    void* dora_context = init_dora_context_from_env();
-    if (!dora_context) {
-        std::cerr << "[Main] Failed to init Dora context" << std::endl;
-        return 1;
-    }
-
-    // 创建节点
-    HdlGraphSlamDoraNode node(dora_context, config);
-    g_node_instance = &node;
-
-    // 运行
-    node.run();
-
-    // 总是执行 shutdown 以确保地图保存
-    std::cout << "[Main] Calling shutdown..." << std::endl;
-    node.shutdown();
-
-    free_dora_context(dora_context);
-    return 0;
 }

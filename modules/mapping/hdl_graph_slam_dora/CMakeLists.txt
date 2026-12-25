@@ -93,3 +93,9 @@ target_compile_options(hdl_graph_slam_dora_node PRIVATE
     # -march=native  # 注释掉以避免指令集不兼容问题
     -Wall
 )
+
+# Optional finite source and receiver for apps/hdl_online_mapping.
+add_executable(hdl_mapping_demo EXCLUDE_FROM_ALL
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../apps/hdl_online_mapping/demo.cpp)
+target_link_libraries(hdl_mapping_demo PRIVATE
+    ${DORA_NODE_API_LIB} nlohmann_json::nlohmann_json Threads::Threads)
