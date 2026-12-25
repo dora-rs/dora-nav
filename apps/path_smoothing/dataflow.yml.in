@@ -1,0 +1,14 @@
+nodes:
+  - id: demo
+    path: @DEMO@
+    inputs:
+      pulse: dora/timer/millis/50
+      result: smoother/smoothed_path
+      status: smoother/smooth_status
+    outputs: [path]
+  - id: smoother
+    path: @SMOOTHER@
+    args: config.json
+    inputs:
+      path: demo/path
+    outputs: [smoothed_path, smooth_status]

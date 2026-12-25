@@ -1,0 +1,9 @@
+{
+  "map_yaml": "map.yaml",
+  "clearance_m": 0.15,
+  "corner_trim_m": 0.8,
+  "sample_step_m": 0.05,
+  "max_backtracks": 8,
+  "max_input_points": 10000,
+  "max_output_points": 50000
+}

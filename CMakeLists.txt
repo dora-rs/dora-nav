@@ -110,6 +110,7 @@ endif()
 
 if(BUILD_LOCAL_PLANNER)
     add_subdirectory(modules/planner/local_planner/pure_pursuit_dora)
+    add_subdirectory(modules/planner/local_planner/path_smoother_dora)
     # add_subdirectory(modules/planner/local_planner/dwa_planner_dora)
 endif()
 
