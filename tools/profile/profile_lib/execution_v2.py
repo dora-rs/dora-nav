@@ -4,6 +4,8 @@ import hashlib
 import json
 import math
 import re
+from pathlib import Path
+import yaml
 from .geometry import ackermann_inner_angle
 from .schema import ProfileError
 
@@ -78,6 +80,20 @@ def _render(p,robot,drivers,modules):
     both={'pointcloud_execution','imu_execution'}
     if not shared and any(both<=set(drivers[slot]['execution']['outputs']) for slot in ('imu','lidar')):
         fail('a lidar with a built-in IMU is bound as both the lidar and the IMU')
+    grid=robot['kinematics']['type']=='differential'
+    if grid:
+        # Some overlay callers pass only the original source participants.
+        # Resolve the selected grid module's declaration from the same catalog.
+        planners=[m for m in modules if m.get('module')=='astar_planner']
+        if not planners:
+            path=Path(__file__).resolve().parents[3]/'modules/_catalog/astar_planner.yaml'
+            planners=[yaml.safe_load(path.read_text())]
+            modules=[*modules,*planners]
+        if len(planners)!=1 or planners[0].get('execution')!=dict(
+                protocol='nav-source/1',nodes=['astar_planner'],
+                inputs=dict(source_control='source.binding/v1',initialpose='initialpose/v1'),
+                outputs=dict(source_reply='source.binding/v1')):
+            fail('grid planner source declaration')
     supported=set(binding[k] for k in ('driver','imu','lidar'))
     for module in modules:
         declaration(module.get('execution'))
@@ -87,6 +103,19 @@ def _render(p,robot,drivers,modules):
     templates=p['source_templates']
     required={*binding.values(),'super_lio','hdl','pose_fuser','loc_trust','loc_refine'}
     if set(templates)!=required or not required<=supported:fail('complete implemented provenance chain required')
+    if grid:
+        # Keep the exact external template set. Derive a separate consumer
+        # before checking alias uniqueness, null bindings and config digests.
+        tracker=templates[binding['tracker']]['config']
+        policy=copy.deepcopy(tracker['policy'])
+        for producer in ('pose_fuser',binding['backend']):
+            if templates[producer]['config']['source_id'] not in policy['bindings']:
+                fail('missing planner source binding')
+        cfg=dict(source_id='astar_planner',frame='map',simulated=True,policy=policy,
+                 config_revision=tracker['config_revision'],tick_timeout_ns=tracker['tick_timeout_ns'])
+        templates['astar_planner']=dict(source_ids=['astar_planner'],config=cfg)
+        required.add('astar_planner')
+        if not required<=supported:fail('missing grid planner')
     aliases=set();manifest_nodes={};configs={}
     for node,entry in templates.items():
         exact(entry,'source_ids config');cfg=entry['config']
@@ -197,6 +226,7 @@ def _render(p,robot,drivers,modules):
     if type(tick) is not int or tick<=0 or tick%1000000:fail('millisecond tick required')
     if tick>=min(duration(gate['tick_timeout_ns']),nav['tick_timeout_ns'],duration(gate['command_max_age_ns'])):fail('tick exceeds supervision budget')
     if authority['command_max_age_ns']!=int(gate['command_max_age_ns']) or authority['health_max_ttl_ns']<int(gate['health_max_ttl_ns']):fail('driver deadline bounds')
+    if grid and tick>=duration(configs['astar_planner']['tick_timeout_ns']):fail('planner tick timeout')
     startup=duration(p['startup_timeout_ns'])
     if startup!=nav['startup_timeout_ns']:fail('startup timeout mismatch')
     edges=[dict(source=binding['backend']+'/source_control',target=node+'/source_control',type='source.binding/v1') for node in templates if node!=binding['backend']]
@@ -211,6 +241,7 @@ def _render(p,robot,drivers,modules):
     gateway['execution']=dict(manifest_sha256=digest(manifest),capabilities=sorted(CAPABILITIES),gate_source=nav['gate_source'],driver_source=nav['driver_source'],backend_source=gate['backend_source'],health_ttl_ns=int(gate['health_max_ttl_ns']),rearm_budgets_ns=budgets,
         window=dict(window_ns=int(window['window_ns']),stop_linear=window['stop_linear'],stop_angular=window['stop_angular'],sources={r:dict(source, max_age_ns=int(source['max_age_ns']),max_gap_ns=int(source['max_gap_ns'])) for r,source in window['sources'].items()}))
     files={'cmd_gate.json':dict(execution=gate),'nav_execution.json':nav,'chassis.json':dict(execution=driver),'gateway_execution.json':gateway,'source_manifest.json':manifest,'goal_resume.json':p['goal_resume']}
+    if grid:files['astar_planner.json']=dict(require_source_binding=True)
     for name,cfg in configs.items():
         files['source.'+name+'.json']=cfg
         files['binding.'+name+'.json']=dict(manifest=manifest,node_id=name)

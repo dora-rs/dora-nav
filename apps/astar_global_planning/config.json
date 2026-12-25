@@ -1,0 +1,22 @@
+{
+  "interface_version": 2,
+  "map_set": "maps/two_passages",
+  "robot_radius": 0.2,
+  "unknown_is_lethal": true,
+  "cost_scaling": 3.0,
+  "planning": {
+    "inflation_radius_m": 0.4,
+    "free_cell_search_radius_m": 0.0,
+    "replan": "on_goal_and_blocked"
+  },
+  "smoothing": {
+    "enabled": true,
+    "resample_interval_m": 0.15
+  },
+  "debug": {
+    "write_path_files": false
+  },
+  "require_loc_status": true,
+  "publish_pose_ready": true,
+  "publish_costmap": true
+}

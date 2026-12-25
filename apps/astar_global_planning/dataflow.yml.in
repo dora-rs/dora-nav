@@ -1,0 +1,21 @@
+nodes:
+  - id: demo
+    path: @DEMO@
+    inputs:
+      pulse: dora/timer/millis/50
+      pose_ready: planner/pose_ready
+      path: planner/path
+      plan_status: planner/plan_status
+      costmap: planner/costmap
+    outputs: [pose, loc_status, goal, constraints, cancel, goal_status]
+  - id: planner
+    path: @PLANNER@
+    args: config.json
+    inputs:
+      pose: demo/pose
+      goal: demo/goal
+      loc_status: demo/loc_status
+      constraints: demo/constraints
+      cancel: demo/cancel
+      goal_status: demo/goal_status
+    outputs: [path, plan_status, costmap, pose_ready]

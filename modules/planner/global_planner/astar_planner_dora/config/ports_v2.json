@@ -1,0 +1,23 @@
+{
+  "interface_version": 2,
+  "encoding": "UTF-8 JSON bytes unless specified",
+  "inputs": {
+    "pose": "pose.map_base/v1 or HDL JSON",
+    "goal": "goal/v1",
+    "loc_status": "hdl.localization_status/v1 when require_loc_status",
+    "constraints": "optional astar.constraints/v1",
+    "scan": "optional scan.base/v1 binary",
+    "tick": "timer required for runtime binding, otherwise optional",
+    "source_control": "source.binding/v1 from navcmd in runtime mode",
+    "initialpose": "initialpose/v1 with canonical reset_ref in runtime mode",
+    "cancel": "optional gate.cancel/v1",
+    "goal_status": "optional goal_status/v1"
+  },
+  "outputs": {
+    "source_reply": "source.binding/v1 to navcmd in runtime mode",
+    "path": "path/v1 with key_waypoints, success only",
+    "plan_status": "astar.plan_status/v1",
+    "pose_ready": "pose header when publish_pose_ready",
+    "costmap": "grid.costmap/v1 binary when publish_costmap"
+  }
+}
