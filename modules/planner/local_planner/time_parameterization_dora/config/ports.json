@@ -1,0 +1,43 @@
+{
+  "node": "time_parameterization_dora_node",
+  "encoding": "UTF-8 JSON",
+  "version_scope": "module-local",
+  "trigger": "one timing_status per path, trajectory only on success, unordered",
+  "inputs": {"path": "Path v1"},
+  "outputs": {"trajectory": "time_parameterization.trajectory/v1", "timing_status": "time_parameterization.status/v1"},
+  "types": {
+    "Path v1": {
+      "header": {"timestamp": "nonnegative source seconds", "seq": "uint64", "frame_id": "map"},
+      "goal_id": "nonempty string, <=256 bytes",
+      "poses": [{"x": "m", "y": "m"}],
+      "error": "boolean",
+      "optional": {"version": "Path v1", "reason": "string <=1024 bytes", "execution": "dora_nav::execution::valid(execution, goal_id)"}
+    },
+    "time_parameterization.trajectory/v1": {
+      "version": "time_parameterization.trajectory/v1",
+      "header": "unchanged Path v1 header",
+      "goal_id": "unchanged string",
+      "optional": {"execution": "unchanged execution"},
+      "duration_s": "s from trajectory start",
+      "limits": {"v_max_mps":"m/s", "a_max_mps2":"m/s²", "d_max_mps2":"m/s² magnitude", "w_max_rad_s":"rad/s", "a_lat_max_mps2":"m/s²"},
+      "points": [{"x":"map m","y":"map m","s_m":"cumulative m","yaw_rad":"CCW rad [-pi,pi]","curvature_inv_m":"signed 1/m","v_mps":"forward m/s","a_mps2":"next interval m/s², last zero","time_from_start_s":"relative s"}]
+    },
+    "time_parameterization.status/v1": {
+      "version": "time_parameterization.status/v1",
+      "goal_id": "string|null", "seq": "uint64|null",
+      "success": "boolean", "reason": "code", "compute_ms": "steady clock ms",
+      "input_points": "count|null", "output_points": "count",
+      "optional": {"execution": "valid execution", "upstream_reason": "string"},
+      "on_success": {"length_m":"m","duration_s":"s","peak_v_mps":"m/s","peak_a_mps2":"m/s²","peak_d_mps2":"m/s² magnitude"}
+    }
+  },
+  "constraints": "forward XY only, |coordinate| <= 1e6 m, turn <= pi/2, <=50000 input and <=100000 output points, 8 MiB input, 32 MiB trajectory, depth <=12, <=32 keys per object",
+  "recovery": {
+    "ok": "match goal_id, seq and optional execution on both ports before use",
+    "parse, duplicate_key, protocol, unsupported_version, unsupported_field, frame, execution, coordinate": "discard old trajectory and fix Path v1",
+    "upstream_error": "inspect upstream_reason and replan",
+    "message_budget, input_budget, output_budget": "reduce payload or adjust sampling within hard caps",
+    "degenerate, sharp_turn, infeasible, precision, execution_limit": "check geometry, smooth or obtain feasible limits",
+    "timeout": "consumer must invalidate old trajectory on timeout, error or request change"
+  }
+}
