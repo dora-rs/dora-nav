@@ -135,7 +135,7 @@ bool roundCorner(Path& out, Point a, Point b, Point c, const Settings& cfg,
   return false;
 }
 
-void compute(const Settings& cfg, const Path& input, Result& result) {
+void compute(const Settings& cfg, const Path& input, Result& result, bool preserve) {
   if (input.size() > cfg.max_input) {
     result.reason = "too_many_points";
     return;
@@ -157,6 +157,14 @@ void compute(const Settings& cfg, const Path& input, Result& result) {
   Checker check{cfg.map, cfg.clearance + pad};
   if (!check.safe(raw)) {
     result.reason = "unsafe_input";
+    return;
+  }
+
+  if (preserve) {
+    if (input.size() > cfg.max_output) throw BudgetExceeded{};
+    result.after = result.before;
+    result.path = input;
+    result.reason = "validated";
     return;
   }
 
@@ -201,10 +209,10 @@ void compute(const Settings& cfg, const Path& input, Result& result) {
 }
 }  // namespace
 
-Result smooth(const Settings& cfg, const Path& input) {
+Result smooth(const Settings& cfg, const Path& input, bool preserve) {
   Result result;
   try {
-    compute(cfg, input, result);
+    compute(cfg, input, result, preserve);
   } catch (const BudgetExceeded&) {
     result.reason = "budget_exceeded";
   }

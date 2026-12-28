@@ -4,7 +4,7 @@
 #include <set>
 #include <stdexcept>
 
-#include "dora_nav/execution_contract.hpp"
+#include "dora_nav/astar_path.hpp"
 
 namespace smoothing {
 
@@ -81,7 +81,8 @@ void handle(const Settings& cfg, std::string_view bytes, Reply& reply) {
                                  id.get_ref<const std::string&>());
   if (valid_execution) s["execution"] = j.at("execution");
 
-  if (!ordinary(j)) {
+  const bool v2 = j.contains("interface_version");
+  if (v2 ? !dora_nav::astar::path(j) : !ordinary(j)) {
     s["reason"] = "unsupported_path";
     return;
   }
@@ -89,7 +90,8 @@ void handle(const Settings& cfg, std::string_view bytes, Reply& reply) {
       !h["timestamp"].is_number() || h["timestamp"].get<double>() < 0 ||
       !h["frame_id"].is_string())
     return;
-  if (h.size() != 3) {
+  if (v2) dora_nav::astar::copyPlan(j, s);
+  if (!v2 && h.size() != 3) {
     s["reason"] = "unsupported_path";
     return;
   }
@@ -106,7 +108,7 @@ void handle(const Settings& cfg, std::string_view bytes, Reply& reply) {
                    {"error", true},
                    {"poses", Json::array()}};
   if (valid_execution) envelope["execution"] = j.at("execution");
-  reply.path = std::move(envelope);
+  if (!v2) reply.path = std::move(envelope);
   if (!j["error"].is_boolean() ||
       (j.contains("reason") && !j["reason"].is_string()))
     return;
@@ -129,7 +131,9 @@ void handle(const Settings& cfg, std::string_view bytes, Reply& reply) {
     }
     input.push_back({p["x"].get<double>(), p["y"].get<double>()});
   }
-  auto r = smooth(cfg, input);
+  // The static map cannot certify shortcuts across live scan obstacles or
+  // keep-out zones. Preserve the planner's checked polyline and key indices.
+  auto r = smooth(cfg, input, v2);
   s["reason"] = r.reason;
   s["kept_points"] = r.kept;
   metrics(s, "input_", r.before);
@@ -138,6 +142,10 @@ void handle(const Settings& cfg, std::string_view bytes, Reply& reply) {
   s["success"] = true;
   s["changed"] = r.changed;
   s["points"] = r.path.size();
+  if (v2) {
+    reply.path = std::move(j);
+    return;
+  }
   auto& out = *reply.path;
   out["error"] = false;
   for (auto p : r.path) out["poses"].push_back({{"x", p.x}, {"y", p.y}});

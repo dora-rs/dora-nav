@@ -164,6 +164,7 @@ jobs:
                    modules/planner/local_planner/pure_pursuit_dora/test_pure_pursuit_dora \
                    modules/planner/local_planner/time_parameterization_dora/test_time_parameterization_dora \
                    modules/planner/nav_costmap/test_nav_costmap \
+                   tests/nav_pipeline/test_nav_pipeline \
                    modules/safety/cmd_gate_dora/test_cmd_gate_dora \
                    modules/simulation/sim2d_dora/test_sim2d_dora; do
             test -x "build/$t" || { echo "::error::test executable build/$t was not built"; exit 1; }

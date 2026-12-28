@@ -8,9 +8,13 @@
 
 | 方向、端口 | 类型 | 语义 |
 |---|---|---|
-| 输入 `path` | Path v1 | 主线 A* 的扁平坐标数组，顺序线性连接 |
-| 输出 `smoothed_path` | Path v1 | 成功保留原始 header、目标、执行上下文和首尾坐标。失败行为见下表 |
+| 输入 `path` | Path v1 或 A* v2 | 主线 A* 的扁平坐标数组，顺序线性连接 |
+| 输出 `smoothed_path` | 与输入相同 | 成功保留原始 header、目标、执行上下文和首尾坐标。失败行为见下表 |
 | 输出 `smooth_status` | path_smoother.status/v1 | `version`、可识别的目标和序号、可用的执行上下文、`success`、`changed`、`reason`、统计量 |
+
+A* v2 仅接受 `interface_version=2`、`schema=path/v1` 的成功路径。节点校验完整 header、plan_id、revision 与 key_waypoints，并在静态图上复核净空。静态地图无法表示全部动态禁行区，因此保留原始折线和索引，成功时返回 `validated` 和 `changed=false`。失败只发状态。状态保留通过校验的规划身份。见[闭环接线与测试](../../../../tests/nav_pipeline/README.md)。
+
+下例及普通错误信封适用于 Path v1。
 
 ```json
 {"header":{"timestamp":1.25,"seq":1,"frame_id":"map"},"goal_id":"turn-L","poses":[{"x":1,"y":1},{"x":3,"y":1},{"x":3,"y":7}],"error":false}
@@ -25,7 +29,7 @@
 | `smoothed` | 成功，有圆角，转角平方和下降且最大角不增加（容差 10⁻⁸ rad） |
 | `already_straight` | 安全的两点或直线路径，可能加密，changed 为 false |
 | `invalid_json`、`message_too_large` | 仅状态。检查 JSON、重复键、深度（≤16）、解析事件数（≤100000）及载荷（≤1 MiB） |
-| `unsupported_path` | 仅状态。拒绝 yaw、dir、换向、replan_seq、start_escape、约束、关键点、v2 等扩展。请选择支持相应协议的处理链 |
+| `unsupported_path` | 仅状态。拒绝 yaw、dir、换向、replan_seq、start_escape、未知约束和不匹配的版本字段。请选择支持相应协议的处理链 |
 | `wrong_frame` | 普通请求的帧名为字符串但不是 `map`，仅发状态。请上游先转换坐标。含不支持的协议扩展时优先报 `unsupported_path` |
 | `invalid_path`、`invalid_point` | 检查必填字段、类型、身份、执行上下文和数值。帧缺失或类型错误、身份或执行上下文无效时仅发状态，原因是 `invalid_path` |
 | `upstream_error` 或上游原始原因 | 上游已报错，优先传递非空原因。待上游重新规划 |
@@ -54,7 +58,7 @@ Pure Pursuit 对匹配目标与上下文的普通错误路径会终止目标，�
 | max_input_points | 10000 | 整数 [2,10000]，输入点数上限 |
 | max_output_points | 50000 | 整数 [2,50000]，输出点数上限 |
 
-与规划器使用同一份静态栅格。配置及 YAML 分别限 64 KiB。map_server 子集每行一项，支持空行和整行注释。仅接受未加引号的 image 路径（相对 YAML 解析）、resolution（0.001 至 10 m/格）、origin（JSON 数组 [x,y,0]，米制原点各分量绝对值 ≤10⁶，yaw 必须为零）、negate（0 或 1）、free_thresh 和 occupied_thresh（0 ≤ free < occupied ≤ 1）。使用二进制 P5，每边 1 至 65536 格，总计 ≤16777216 格，头部 ≤64 KiB，最大灰度 255 后紧接 LF 和精确数量的单字节像素。启动时保持文件不变。
+与规划器使用同一份静态栅格。配置及 YAML 分别限 64 KiB。map_server 子集每行一项，支持空行和整行注释。仅接受未加引号的 image 路径（相对 YAML 解析）、resolution（0.001 至 10 m/格）、origin（JSON 数组 [x,y,0]，米制原点各分量绝对值 ≤10⁶，yaw 必须为零）、negate（0 或 1）、free_thresh 和 occupied_thresh（0 ≤ free < occupied ≤ 1）。可选 `mode` 只接受 `trinary`。使用二进制 P5，每边 1 至 65536 格，总计 ≤16777216 格，头部 ≤64 KiB，最大灰度 255 后紧接 LF 和精确数量的单字节像素。启动时保持文件不变。
 
 预检后由 `nav_costmap::loadMapYaml` 翻转图像行序，使栅格第 0 行对应最小 y。negate 为 0 时占据概率为 (255−灰度)/255，为 1 时为灰度/255。仅低于 free_thresh 的自由格（0）可通行。占用（100）、未知（−1）和图外均禁止。不接收二进制动态代价地图。
 

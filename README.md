@@ -49,6 +49,8 @@ DORA-NAV 的目标是提供面向软硬件融合场景提供一体化导航整�
 
 > **按机器人档案运行、接入一台新车**：见 [docs/INTEGRATION.md](docs/INTEGRATION.md)。档案生成数据流（`tools/profile/render.py`），一致性工具 L0–L4 检查（`tools/conformance/`）。两台真车是例子：Tracer Mini（差速、Livox MID360、Orin）和 Hunter SE（阿克曼、RoboSense Helios-16P + WitMotion IMU、Xavier）。dora 版本以 INTEGRATION.md 为准（1.1.0）。
 
+[运行 A* v2 闭环回归](tests/nav_pipeline/README.md)，可在 Sim2D 中验证路径、时间参数化和定位失联后的停车与恢复。
+
 ### 1. 环境安装
 
 按目标平台选择安装文档：
@@ -107,6 +109,8 @@ GitHub Actions（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在每
 有些测试的前提这台机器上没有：本机构建产物（`build-execution-v2`、`build-sdk-contract`）、SDK 检出、dora 协调器、机器人包、场地地图。这些测试会跳过，并写明缺什么（`-rs` 会列出）。Orin / Xavier 上照旧用 `tools/sdk/` 的脚本构建后运行它们（[tests/runtime_v2/README.md](tests/runtime_v2/README.md)）。
 
 ## 地图工具
+
+[导出 A* v2 地图集](tools/map/README.md)使用最终点云和配套关键帧。建图输入可从 [HDL 在线建图示例](apps/hdl_online_mapping/README.md)获得。
 
 `tools/` 下为独立编译的离线工具（在主 CMake 之外单独编译）：
 

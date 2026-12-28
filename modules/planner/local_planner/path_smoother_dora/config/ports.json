@@ -2,12 +2,19 @@
   "node": "path_smoother_dora_node",
   "encoding": "UTF-8 JSON",
   "version_scope": "local interface identifiers, not wire discriminators",
-  "inputs": {"path": "Path v1"},
+  "inputs": {"path": "Path v1 or A* v2"},
   "outputs": {
-    "smoothed_path": "Path v1",
+    "smoothed_path": "same as input, A* v2 validation only",
     "smooth_status": "path_smoother.status/v1"
   },
   "types": {
+    "A* v2": {
+      "schema": "path/v1", "interface_version": 2, "error": false,
+      "base": "forward x,y poses, goal_id and optional execution",
+      "header": "A* map header with seq and header_seq equal to plan_id",
+      "key_waypoints": "strictly increasing pose indices including first and last",
+      "correlation": "copy interface_version, plan_id (positive uint64), revision (uint64) to outputs"
+    },
     "Path v1": {
       "header": {"frame_id": "map", "seq": "uint64", "timestamp": "source seconds"},
       "goal_id": "nonempty string",

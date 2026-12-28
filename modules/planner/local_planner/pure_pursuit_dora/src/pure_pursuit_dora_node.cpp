@@ -7,6 +7,8 @@
 //            used with allow_reversing), pose (pose_fuser map_base / hdl pose JSON; twist.linear.x
 //            when present is the measured speed), cancel {"reason"?,"goal_id"?} (cmd_gate; with goal_id: only that goal or its resends), scan (LaserScan binary, base frame),
 //            tick (timer, 50 ms); legacy: timer (= tick), Odometry (twist.linear.x)
+//   v2 modes also require plan_status. timed_v2 uses trajectory, smooth_status and timing_status instead of
+//   path. When require_loc_status is enabled, wire the same HDL loc_status and pose pair as the planner.
 //   outputs: cmd_vel {"linear":{"x"},"angular":{"z"}} every tick (zeros when idle / stopped),
 //            goal_status {"timestamp","id","state":"ACTIVE"|"SUCCEEDED"|"ABORTED"|"CANCELED","reason"} on changes,
 //            replan {"timestamp","goal_id","seq","reason":"cusp"|"final_heading"} (Ackermann, only with replan_at_cusp
@@ -47,6 +49,7 @@ int main(int argc, char** argv) {
                                         std::to_string(p.max_curvature) + " 1/m"
                                   : std::string()) << std::endl;
   RppController ctl(p);
+  const bool v2 = p.plan_input != "legacy";
   void* ctx = init_dora_context_from_env();
   if (!ctx) { std::cerr << "[pure_pursuit] no dora context\n"; return 1; }
   auto source_bootstrap=dora_nav::source::bootstrap_dora_from_env(ctx);
@@ -65,14 +68,29 @@ int main(int argc, char** argv) {
     if (!ev) break;
     const auto ty = read_dora_event_type(ev);
     if (ty == DoraEventType_Stop) { free_dora_event(ev); break; }
-    if (ty != DoraEventType_Input) { free_dora_event(ev); continue; }
+    if (ty != DoraEventType_Input) {
+      free_dora_event(ev);
+      if (v2 && (ty == DoraEventType_InputClosed || ty == DoraEventType_Error)) {
+        send(ctx, "cmd_vel", R"({"linear":{"x":0,"y":0,"z":0},"angular":{"x":0,"y":0,"z":0}})");
+        break;
+      }
+      continue;
+    }
     char* id_ptr; size_t id_len; read_dora_input_id(ev, &id_ptr, &id_len);
     const std::string id(id_ptr, id_len);
     char* data; size_t len; read_dora_input_data(ev, &data, &len);
     const double t = now();
+    const bool plan_port = id == "path" || id == "trajectory" || id == "plan_status" ||
+                           id == "loc_status" || id == "smooth_status" || id == "timing_status";
     try {
       if(source_pose&&len==0&&(id=="pose"||id=="initialpose"))source_pose->invalidate("empty_input");
-      if (id == "tick" || id == "timer") {
+      if (v2 && plan_port) {
+        const size_t limit = id == "trajectory" ? 32u << 20 : 8u << 20;
+        if (!len || std::memchr(data, 0, len)) throw std::invalid_argument("empty or truncated plan input");
+        ctl.onPlan(t, id, dora_nav::source::parse_json_strict({data, len}, limit));
+      } else if (v2 && !len && (id == "pose" || id == "initialpose" || id == "goal" || id == "cancel")) {
+        throw std::invalid_argument("empty control input");
+      } else if (id == "tick" || id == "timer") {
         RppController::Output o;
         if(source_pose&&!ctl.executionContext().empty())o=updateScoped(ctl,*source_pose,t,dora_nav::source::clock_ns(CLOCK_MONOTONIC));
         else if (pose) o = ctl.update(t, *pose, v_meas, pose_t);
@@ -114,9 +132,19 @@ int main(int argc, char** argv) {
         nav_costmap::LaserScan s;
         if (nav_costmap::parseScan(reinterpret_cast<const uint8_t*>(data), len, s)) ctl.onScan(t, s);
       } else if (len > 0) {
-        const json j = source_pose?dora_nav::source::parse_json_strict(std::string_view(data,len)):json::parse(data, data + len);
+        const json j = (source_pose || v2)?dora_nav::source::parse_json_strict(std::string_view(data,len)):json::parse(data, data + len);
+        if (v2 && id == "initialpose") { ctl.loseLocalization(); pose.reset(); }
         if(id=="initialpose"&&source_pose){source_pose->onExecutionReset(dora_nav::source::parse_reset_ref(j.at("reset_ref")));}
         else if (id == "pose") {
+          if (v2 && (!dora_nav::source::finite_pose(j) || !j.value("valid", true) ||
+                     j.value("status", "CORRECTED") != "CORRECTED" ||
+                     j.at("header").value("validity", "ok") != "ok" ||
+                     j.at("header").value("frame_id", "map") != "map"))
+            throw std::invalid_argument("invalid control pose");
+          if (p.require_loc_status && !ctl.acceptPose(j.at("header"))) {
+            free_dora_event(ev);
+            continue;
+          }
           if(source_pose)source_pose->observe(j,dora_nav::source::clock_ns(CLOCK_MONOTONIC));
           const auto& q = j.at("pose").at("orientation");
           const double qx = q.at("x"), qy = q.at("y"), qz = q.at("z"), qw = q.at("w");
@@ -135,6 +163,11 @@ int main(int argc, char** argv) {
           if (j.contains("yaw") && j["yaw"].is_number()) yaw = j["yaw"].get<double>();
           ctl.setGoal(t, gid, j.at("x").get<double>(), j.at("y").get<double>(), yaw, j.value("execution",json()));
         } else if (id == "path") {
+          if (j.contains("interface_version") && j.at("interface_version") != 1) {
+            // A path-only consumer cannot observe a v2 failure.
+            ctl.cancel(t, "requires_plan_status", ctl.goalId(), ctl.executionContext());
+            throw std::invalid_argument("configure plan_input and wire plan_status for A* v2");
+          }
           std::vector<std::array<double, 2>> poses;
           std::vector<int> dirs;  // optional per pose (hybrid_astar: -1 reverse); none = forward (astar_planner)
           for (const auto& q : j.value("poses", json::array())) {
@@ -151,6 +184,11 @@ int main(int argc, char** argv) {
         }
       }
     } catch (const std::exception& e) {
+      if (v2 && (plan_port || id == "pose" || id == "initialpose" || id == "goal" || id == "cancel")) {
+        if (id == "loc_status" || id == "pose" || id == "initialpose") ctl.loseLocalization();
+        else ctl.invalidatePlan();
+        if (id == "pose" || id == "initialpose") pose.reset();
+      }
       if(source_pose&&(id=="pose"||id=="initialpose"))source_pose->invalidate("malformed_input");
       if (bad++ % 100 == 0) std::cerr << "[pure_pursuit] bad '" << id << "' message: " << e.what() << "\n";
     }

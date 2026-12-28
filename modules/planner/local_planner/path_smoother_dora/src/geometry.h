@@ -30,5 +30,5 @@ struct Result {
 };
 
 // Requires settings validated by loadSettings.
-Result smooth(const Settings& cfg, const Path& input);
+Result smooth(const Settings& cfg, const Path& input, bool preserve = false);
 }  // namespace smoothing

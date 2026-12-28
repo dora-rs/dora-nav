@@ -37,6 +37,8 @@
 
 ### 地图和参数
 
+可用[地图导出工具](../../../../tools/map/README.md)从点云和同一版本的关键帧生成地图集。
+
 `map_set` 相对于配置目录，也可为绝对路径。四个文件都必须存在。`map_set.yml` 采用本模块的清单约定，包含非空 source、正整数 keyframes、正整数 stamp_ns、frame_id 为 map，另有 `map.yaml`、`map.pgm`、`map.pcd` 三个同名键且值为对应文件名。地图和清单各不超过 64 KiB。`map.pcd` 不超过 512 MiB，要求 PCD 0.7、前三字段为浮点 x y z、正宽高、POINTS 等于宽高乘积且至多五千万、DATA 有载荷。仅核对基本头与文件引用，未验证点云和栅格的空间配准。二维搜索只用 PGM。
 
 `map.yaml` 必填 image 指向同目录 map.pgm，resolution 为每格 0.001 到 10 m，origin 为 [x,y,0]，平移绝对值不超过一百万米。negate 为 0 或 1，0 ≤ free_thresh < occupied_thresh ≤ 1。P5、maxval 255，像素长度精确匹配，行序翻转，左下为最小 y。宽高分别为 1 到 65536，总格数至多 4194304。膨胀半径至多 128 格，静态障碍格数乘膨胀核方格数至多五亿，搜索半径至多 1024 格。无效配置或地图启动退出码 2。
@@ -98,6 +100,8 @@ navcmd 通过 source_control 广播挑战、安装实例表并激活。A* 的 so
 ```json
 {"schema":"astar.constraints/v1","header":{"frame_id":"map","stamp_ns":2000000000,"header_seq":2},"revision":2,"keepout":[{"xmin":5.5,"ymin":0,"xmax":6.5,"ymax":2.2}],"cost_zones":[]}
 ```
+
+开启 require_loc_status 且有配对位姿时，plan_status.localization 携带实际使用的 generation 和 header_seq。与 Pure Pursuit 的 v2 模式配合可排除失联前的延迟结果。见[闭环接线与测试](../../../../tests/nav_pipeline/README.md)。
 
 每次尝试发一条 `astar.plan_status/v1`。成功时另发一条 `path/v1`，error 为 false，poses 为非空 [{x,y},…]，key_waypoints 为含首尾的递增零基索引。两端口共享 interface_version 2、goal_id、进程内递增 plan_id、revision 和适用的 execution。端口间无顺序保证。路径发送失败报 path_send_failed，状态或同步发送失败退出码 3。
 

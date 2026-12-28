@@ -12,6 +12,7 @@ bool loadControllerParams(const std::string& path, ControllerParams& p, std::str
   try {
     nlohmann::json j; f >> j;
 #define GET(k) p.k = j.value(#k, p.k)
+    GET(plan_input); GET(require_loc_status);
     GET(desired_linear_vel); GET(lookahead_dist); GET(min_lookahead_dist); GET(max_lookahead_dist); GET(lookahead_time);
     GET(use_velocity_scaled_lookahead_dist); GET(use_rotate_to_heading); GET(rotate_to_heading_min_angle);
     GET(rotate_to_heading_angular_vel); GET(use_regulated_linear_velocity_scaling); GET(regulated_linear_scaling_min_radius);
@@ -32,6 +33,15 @@ bool loadControllerParams(const std::string& path, ControllerParams& p, std::str
       for (const auto& v : j[k]) dst.push_back({v.at(0).get<double>(), v.at(1).get<double>()});
     }
   } catch (const std::exception& e) { err = path + ": " + e.what(); return false; }
+  if (p.plan_input != "legacy" && p.plan_input != "astar_v2" && p.plan_input != "timed_v2") {
+    err = path + ": unknown plan_input";
+    return false;
+  }
+  if (p.plan_input == "legacy" ? p.require_loc_status
+                               : (p.allow_reversing || !(p.pose_timeout_s > 0 && p.path_timeout_s > 0))) {
+    err = path + ": loc_status requires v2 and v2 requires forward mode and positive pose/path timeouts";
+    return false;
+  }
   if (!(p.cusp_standstill_vel >= 0 && p.standstill_timeout_s >= 0 && p.progress_heading_rad >= 0 &&
         p.replan_timeout_s > 0 && p.replan_min_move_m >= 0 && p.final_heading_replans >= 0)) {
     err = path + ": cusp_standstill_vel, standstill_timeout_s, progress_heading_rad, replan_min_move_m and "

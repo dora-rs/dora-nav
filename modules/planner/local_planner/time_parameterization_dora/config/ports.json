@@ -3,9 +3,16 @@
   "encoding": "UTF-8 JSON",
   "version_scope": "module-local",
   "trigger": "one timing_status per path, trajectory only on success, unordered",
-  "inputs": {"path": "Path v1"},
+  "inputs": {"path": "Path v1 or A* v2"},
   "outputs": {"trajectory": "time_parameterization.trajectory/v1", "timing_status": "time_parameterization.status/v1"},
   "types": {
+    "A* v2": {
+      "schema": "path/v1", "interface_version": 2, "error": false,
+      "base": "forward x,y poses, goal_id and optional execution",
+      "header": "A* map header with seq and header_seq equal to plan_id",
+      "key_waypoints": "strictly increasing pose indices including first and last",
+      "correlation": "copy interface_version, plan_id (positive uint64), revision (uint64) to outputs"
+    },
     "Path v1": {
       "header": {"timestamp": "nonnegative source seconds", "seq": "uint64", "frame_id": "map"},
       "goal_id": "nonempty string, <=256 bytes",
@@ -15,7 +22,7 @@
     },
     "time_parameterization.trajectory/v1": {
       "version": "time_parameterization.trajectory/v1",
-      "header": "unchanged Path v1 header",
+      "header": "unchanged path header",
       "goal_id": "unchanged string",
       "optional": {"execution": "unchanged execution"},
       "duration_s": "s from trajectory start",
@@ -34,7 +41,7 @@
   "constraints": "forward XY only, |coordinate| <= 1e6 m, turn <= pi/2, <=50000 input and <=100000 output points, 8 MiB input, 32 MiB trajectory, depth <=12, <=32 keys per object",
   "recovery": {
     "ok": "match goal_id, seq and optional execution on both ports before use",
-    "parse, duplicate_key, protocol, unsupported_version, unsupported_field, frame, execution, coordinate": "discard old trajectory and fix Path v1",
+    "parse, duplicate_key, protocol, unsupported_path, unsupported_version, unsupported_field, frame, execution, coordinate": "discard old trajectory and fix input path",
     "upstream_error": "inspect upstream_reason and replan",
     "message_budget, input_budget, output_budget": "reduce payload or adjust sampling within hard caps",
     "degenerate, sharp_turn, infeasible, precision, execution_limit": "check geometry, smooth or obtain feasible limits",
