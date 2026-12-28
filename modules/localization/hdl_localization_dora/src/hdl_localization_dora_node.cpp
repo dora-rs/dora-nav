@@ -3,7 +3,8 @@
 #include <atomic>
 #include "execution_basis.hpp"
 #include <dora_nav/source_ingress.hpp>
-#include "output_queue.hpp"
+#include <hdl_localization/delivery.hpp>
+#include <hdl_localization/pose_check.hpp>
 #include <dora_nav/source_packet.hpp>
 #include <optional>
 #include <iostream>
@@ -39,6 +40,7 @@ using namespace hdl_localization;
 struct CloudTask {
     pcl::PointCloud<pcl::PointXYZI>::Ptr cloud;
     double timestamp;
+    Frame frame;
     uint64_t generation=0;
     std::optional<hdl_execution::HdlWorkBasis> work;
 };
@@ -54,11 +56,8 @@ public:
           imu_accel_scale_(config_.imuAccelerationScale()),  // main() validated imu.acceleration_unit already
           last_pointcloud_time_(0.0),
           pose_seq_(0),
-          dropped_frame_count_(0),
-          processed_count_(0),
-          corrected_count_(0),
-          consecutive_skips_(0),
-          ever_corrected_(false),
+          publish_status_(config_.shouldPublishStatus()),
+          tracker_(config_.lockLossStreak()),
           scan_min_range_(0.0),
           scan_max_range_(0.0),
           initialized_(false),
@@ -117,6 +116,8 @@ public:
                   << (scan_max_range_ > 0.0 ? std::to_string(scan_max_range_) : std::string("inf"))
                   << "] m, downsample=" << downsample_resolution << "m" << std::endl;
 
+        std::cout << "output.publish_status=" << publish_status_
+                  << " ndt.lock_loss_streak=" << config_.lockLossStreak() << std::endl;
         // Start NDT worker thread
         stop_worker_ = false;
         worker_thread_ = std::thread(&HdlLocalizationDoraNode::workerLoop, this);
@@ -142,7 +143,7 @@ public:
         while (true) {
             void* event = dora_nav::source::next_source_event(dora_context_,source_bootstrap_.get());
             if (!event) {
-                std::cerr << "Unexpected end of event" << std::endl;
+                std::cout << "Event stream closed" << std::endl;
                 break;
             }
 
@@ -184,7 +185,11 @@ public:
         }
 
         stopWorker();
-        std::cout << "Event loop finished" << std::endl;
+        std::cout << "HDL_SUMMARY " << nlohmann::json({
+            {"accepted", accepted_}, {"processed", tracker_.processed()}, {"input_rejected", rejected_},
+            {"overwritten", overwritten_}, {"fenced", fenced_.load()}, {"overflow", output_queue_.dropped()},
+            {"cancelled", output_queue_.cancelled() + cancelled_.load()}, {"send_errors", send_errors_}
+        }).dump() << std::endl;
     }
 
 private:
@@ -198,6 +203,16 @@ private:
             return false;
         }
 
+        if (globalmap_->empty()) {
+            std::cerr << "map.pcd_file is empty" << std::endl;
+            return false;
+        }
+        for (const auto& point : *globalmap_) {
+            if (!point.getVector3fMap().allFinite()) {
+                std::cerr << "map.pcd_file contains non-finite coordinates" << std::endl;
+                return false;
+            }
+        }
         std::cout << "Loaded map with " << globalmap_->points.size() << " points" << std::endl;
 
         // Downsample map
@@ -212,6 +227,7 @@ private:
 
             std::cout << "Downsampled map: " << globalmap_->points.size()
                       << " -> " << filtered->points.size() << " points" << std::endl;
+            if (filtered->empty()) return false;
             globalmap_ = filtered;
         }
 
@@ -284,36 +300,31 @@ private:
             invalidateInput("invalid_cloud");return;
         }
 
-        // Validate timestamp
-        if (timestamp <= 0.0 || !std::isfinite(timestamp)) {
-            std::cerr << "Invalid timestamp: " << timestamp << std::endl;
-            invalidateInput("invalid_cloud");return;
-        }
-        // the scan is matched at about mid-scan: shift its stamp once, here, so IMU prediction, correction and the
-        // published pose all use the same time (scan_matching.time_offset, default 0)
-        timestamp += scan_time_offset_;
-
-        // Check for at least one finite point
-        bool has_valid_points = false;
-        for (const auto& pt : cloud->points) {
-            if (std::isfinite(pt.x) && std::isfinite(pt.y) && std::isfinite(pt.z)) {
-                has_valid_points = true;
-                break;
+        Frame frame;
+        frame.stamp_ns = sampleNs(timestamp);
+        if (work && work->cloud.source_timestamp) {
+            const auto& stamp = *work->cloud.source_timestamp;
+            if (!stamp.value_ns || stamp.value_ns > INT64_MAX) {
+                invalidateInput("invalid_cloud_time");
+                return;
             }
+            frame.stamp_ns = static_cast<int64_t>(stamp.value_ns);
+            frame.clock = stamp.clock_domain;
         }
-
-        if (!has_valid_points) {
-            std::cerr << "Point cloud contains no valid points (all NaN/Inf)" << std::endl;
-            invalidateInput("invalid_cloud");return;
+        timestamp += scan_time_offset_;
+        if (!sampleNs(timestamp)) {
+            invalidateInput("invalid_cloud_time");
+            return;
         }
+        ++accepted_;
 
         // Enqueue for async NDT processing.
         // Keep only the latest frame pending: when the worker is still busy, older
         // frames are stale for localization, so drop them to minimize latency.
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
-            cloud_queue_.push({cloud, timestamp, currentGeneration(),std::move(work)});
-            dropped_frame_count_=cloud_queue_.dropped();
+            cloud_queue_.push({cloud, timestamp, frame, currentGeneration(),std::move(work)});
+            overwritten_=cloud_queue_.dropped();
         }
         queue_cv_.notify_one();
     }
@@ -335,13 +346,42 @@ private:
                 task = std::move(cloud_queue_.front());
                 cloud_queue_.pop();
             }
-            applyPendingInitialPose(task.timestamp);
-            if(task.generation!=currentGeneration())continue;
-            if (wait_for_initialpose_ && !have_initialpose_) {   // boot without an initial pose: no matching yet
-                if (waiting_logged_++ % 100 == 0) std::cout << "[HDL] waiting for an initialpose input" << std::endl;
+            if (task.generation != currentGeneration()) {
+                ++fenced_;
                 continue;
             }
-            if(!processPointCloud(task))publishInvalidWork(task);
+            applyPendingInitialPose(task.timestamp, task.generation);
+            hdl_execution::OwnedResult result;
+            result.generation = task.generation;
+            result.port = config_.getPoseTopic();
+            result.algorithm_timestamp = task.timestamp;
+            const auto start = std::chrono::steady_clock::now();
+            if (wait_for_initialpose_ && !have_initialpose_) {
+                task.frame.match.reason = "waiting_initialpose";
+            } else if (!pose_estimator_->healthy()) {
+                task.frame.match.reason = "non_finite_pose";
+            } else {
+                processPointCloud(task, result);
+            }
+            task.frame.processing_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start).count();
+            result.frame = task.frame;
+            result.status = task.frame.match.name(true);
+            if (task.work) {
+                result.basis = source_state_->finish(*task.work, result.status, result.pose);
+                if (!result.basis) {
+                    ++fenced_;
+                    continue;
+                }
+            }
+            if (publish_status_) {
+                if (!output_queue_.submit(std::move(result))) {
+                    if (task.generation != currentGeneration()) ++fenced_;
+                    else ++cancelled_;
+                }
+            } else {
+                output_queue_.push(std::move(result));
+            }
         }
         std::cout << "NDT worker thread exited" << std::endl;
     }
@@ -354,7 +394,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
             stop_worker_ = true;
-            while(!cloud_queue_.empty())cloud_queue_.pop();
+            if (!cloud_queue_.empty()) { cloud_queue_.pop(); ++cancelled_; }
         }
         queue_cv_.notify_one();
         if (worker_thread_.joinable()) {
@@ -422,11 +462,8 @@ private:
         }
     }
 
-    bool processPointCloud(CloudTask& task) {
+    void processPointCloud(CloudTask& task, hdl_execution::OwnedResult& result) {
         const auto& cloud=task.cloud;const auto timestamp=task.timestamp;
-        using Clock = std::chrono::steady_clock;
-        using Ms = std::chrono::duration<double, std::milli>;
-
         // Range crop: drop points too far (sparse in map → inflate fitness) or too near
         pcl::PointCloud<pcl::PointXYZI>::Ptr cropped;
         if (scan_max_range_ > 0.0 || scan_min_range_ > 0.0) {
@@ -457,7 +494,8 @@ private:
         if (filtered->empty()) {
             std::cerr << "Filtered cloud is empty (raw=" << cloud->size()
                       << ", cropped=" << cropped->size() << ")" << std::endl;
-            return false;
+            task.frame.match.reason = "empty_filtered_cloud";
+            return;
         }
 
         // Predict with IMU data
@@ -478,6 +516,10 @@ private:
                 const auto& imu=sample.data;
                 if (imu.timestamp > last_pointcloud_time_) {
                     pose_estimator_->predict(imu.timestamp, imu.acc, imu.gyro);
+                    if (!pose_estimator_->healthy()) {
+                        task.frame.match.reason = "non_finite_pose";
+                        return;
+                    }
                     imu_count++;
                     if(task.work) {
                         if(sample.basis)task.work->consumed_imu.push_back(*sample.basis);
@@ -496,99 +538,28 @@ private:
         // Predict to current timestamp
         pose_estimator_->predict(timestamp);
 
-        // Correction with scan matching (timed)
-        const auto t_ndt0 = Clock::now();
         auto aligned = pose_estimator_->correct(timestamp, filtered);
-        const double ndt_ms = Ms(Clock::now() - t_ndt0).count();
+        auto& match = task.frame.match;
+        match = pose_estimator_->match();
         if (std::getenv("NAV_TEST_TRACE_PATH")) {
             // P4B cusp large_std investigation (user decision 2026-12-05): the filter around this correction
             auto event = to_json(pose_estimator_->last_diagnostics());
             event["kind"] = "hdl_filter";event["scan_stamp"] = timestamp;event["generation"] = std::to_string(task.generation);
-            event["status"] = statusStr(pose_estimator_->last_status());event["fitness"] = pose_estimator_->last_fitness();
+            event["status"] = match.name(true);event["fitness"] = pose_estimator_->last_fitness();
             dora_nav::runtime_test::runtime_trace(std::move(event), dora_nav::source::source_now());
         }
 
-        if (!aligned || aligned->empty()) {
-            std::cerr << "Scan matching failed or returned empty cloud" << std::endl;
-            return false;
+        auto base = checkedBase(pose_estimator_->healthy(), pose_estimator_->matrix(), lidarToBase());
+        if (!base) {
+            match.reason = "non_finite_pose";
+            return;
         }
+        if (match.reason == "non_finite_pose" || !aligned || aligned->empty()) return;
 
-        // Get estimated pose
-        Eigen::Matrix4f pose = pose_estimator_->matrix();
-
-        // --- Localization status logging ---
-        logLocalizationStatus(timestamp, ndt_ms, filtered->size(), cloud->size());
-
-        // Check for NaN
-        if (!pose.allFinite()) {
-            std::cerr << "ERROR: Pose contains NaN or Inf values!" << std::endl;
-            std::cerr << "Pose matrix:\n" << pose << std::endl;
-            return false;
-        }
-
-        // Publish results
-        publishPose(pose, timestamp,task);
-
-        if (config_.shouldPublishAlignedPoints() && aligned) {
-            publishAlignedPoints(aligned, timestamp,task.generation);
-        }
-
+        result.pose = serializePose(*base, timestamp, match);
+        if (config_.shouldPublishAlignedPoints())
+            result.aligned = JsonSerializer::pointCloudToJson(aligned, timestamp).dump();
         last_pointcloud_time_ = timestamp;
-        return true;
-    }
-
-    static const char* statusStr(PoseEstimator::CorrectionStatus s) {
-        switch (s) {
-            case PoseEstimator::CorrectionStatus::Corrected:          return "CORRECTED";
-            case PoseEstimator::CorrectionStatus::SkippedHighFitness: return "SKIP_FITNESS";
-            case PoseEstimator::CorrectionStatus::NotConverged:       return "NOT_CONVERGED";
-            default:                                                  return "NONE";
-        }
-    }
-
-    /**
-     * @brief Emit human-readable localization status: pose, fitness, accept/reject,
-     *        point counts, NDT timing, and lock-loss transitions.
-     */
-    void logLocalizationStatus(double timestamp, double ndt_ms, size_t src_pts, size_t raw_pts) {
-        const auto status = pose_estimator_->last_status();
-        const double fitness = pose_estimator_->last_fitness();
-        const Eigen::Vector3f p = pose_estimator_->pos();
-
-        ++processed_count_;
-        const bool corrected = (status == PoseEstimator::CorrectionStatus::Corrected);
-        if (corrected) {
-            ++corrected_count_;
-            if (!ever_corrected_) {
-                ever_corrected_ = true;
-                std::cout << "[HDL] first successful correction @#" << processed_count_
-                          << " fitness=" << fitness
-                          << " pos=(" << p.x() << ", " << p.y() << ")" << std::endl;
-            }
-            consecutive_skips_ = 0;
-        } else {
-            ++consecutive_skips_;
-            // Flag the moment localization starts losing lock (once per lost streak)
-            if (consecutive_skips_ == kLockLossStreak && ever_corrected_) {
-                std::cerr << "[WARN] localization losing lock @#" << processed_count_
-                          << " after " << corrected_count_ << " good frames"
-                          << " | status=" << statusStr(status)
-                          << " fitness=" << fitness
-                          << " pos=(" << p.x() << ", " << p.y() << ")" << std::endl;
-            }
-        }
-
-        // Periodic heartbeat so the log always shows what the estimator is doing
-        if (processed_count_ % kStatusLogEvery == 0) {
-            std::cout << "[HDL] #" << processed_count_
-                      << " pos=(" << p.x() << ", " << p.y() << ", " << p.z() << ")"
-                      << " fitness=" << fitness
-                      << " " << statusStr(status)
-                      << " src=" << src_pts << "/" << raw_pts
-                      << " ndt=" << ndt_ms << "ms"
-                      << " ok=" << corrected_count_ << "/" << processed_count_
-                      << " dropped=" << dropped_frame_count_ << std::endl;
-        }
     }
 
     // lidar -> base_link transform from the config (translation + roll/pitch/yaw)
@@ -606,38 +577,53 @@ private:
     // "initialpose" input (base_footprint in the map, e.g. from loc_refine_dora): handed to the worker thread, which
     // rebuilds the pose estimator at the lidar pose before its next scan (no locking against scan matching)
     void handleInitialPose(const char* data, size_t len) {
-        double t = 0.0; Eigen::Matrix4f map_base;
+        double t = 0.0; Eigen::Matrix4f map_base, lidar;
         try {
             const auto value=source_state_?dora_nav::source::parse_json_strict(std::string_view(data,len)):nlohmann::json::parse(data,data+len);
             if (!JsonSerializer::initialPoseFromJson(value, t, map_base)||(source_state_&&(!dora_nav::source::finite_pose(value)||value.at("header").at("frame_id")!="map"))) {
                 std::cerr << "[HDL] bad initialpose JSON (" << len << " bytes), ignored" << std::endl;
                 invalidateInput("bad_reset");return;
             }
+            lidar = JsonSerializer::baseToLidarPose(map_base, lidarToBase());
+            if (!sampleNs(t) || !validTransform(lidar) || value.at("header").value("frame_id", "map") != "map") {
+                invalidateInput("bad_reset");
+                return;
+            }
             if(source_state_) {
                 const auto ref=dora_nav::source::parse_reset_ref(value.at("reset_ref"));
                 const auto before=source_state_->generation();
                 const auto after=source_state_->beginReset(ref);
                 if(after==before){if(value.dump()!=last_reset_json_)invalidateInput("conflicting_reset");return;}
-                last_reset_json_=value.dump();
-                queueInvalid("localization_reset");
-            } else ++legacy_generation_;
+            } else {
+                if (last_reset_json_ == value.dump()) return;
+                ++legacy_generation_;
+            }
+            last_reset_json_ = value.dump();
         } catch (const std::exception&) {
             std::cerr << "[HDL] initialpose is not JSON (" << len << " bytes), ignored" << std::endl;
             invalidateInput("bad_reset");return;
         }
-        const Eigen::Matrix4f lidar = JsonSerializer::baseToLidarPose(map_base, lidarToBase());
-        std::lock_guard<std::mutex> lock(queue_mutex_);
-        pending_initialpose_ = std::make_pair(t, lidar);
+        fenceGeneration();
+        if (source_state_) sendInvalid(source_state_->resetNotice());
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            pending_initialpose_ = std::make_pair(t, lidar);
+        }
+        Frame reset;
+        reset.stamp_ns = sampleNs(t);
+        reset.clock = "reset_message";
+        auto status = tracker_.record(reset, currentGeneration(), overwritten_, false, {}, true);
+        if (publish_status_) send("status", status.dump());
     }
 
     // worker thread: apply a pending initial pose (rebuild the estimator, drop IMU from before it). `now` is the stamp of
     // the scan about to be matched: the message's own stamp may come from another clock (a bridge's wall clock) and is
     // only logged -- ROS hdl_localization ignores it too (final review M3 I3)
-    void applyPendingInitialPose(double now) {
+    void applyPendingInitialPose(double now, uint64_t generation) {
         std::optional<std::pair<double, Eigen::Matrix4f>> p;
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
-            p.swap(pending_initialpose_);
+            if (generation == currentGeneration()) p.swap(pending_initialpose_);
         }
         if (!p) return;
         const Eigen::Vector3f pos = p->second.block<3, 1>(0, 3);
@@ -654,94 +640,72 @@ private:
                   << ", " << pos.z() << ")" << std::endl;
     }
 
-    void publishPose(const Eigen::Matrix4f& pose, double timestamp,const CloudTask& task) {
-        // 将雷达坐标系的pose转换到base_link坐标系
-        // base_link在地图坐标系下的位姿 = 雷达在地图坐标系下的位姿 * 雷达到base_link的变换
-        Eigen::Matrix4f lidar_to_base = Eigen::Matrix4f::Identity();
-
-        // 获取平移量
-        Eigen::Vector3f translation = config_.getLidarToBaseLinkTranslation();
-        lidar_to_base(0, 3) = translation.x();
-        lidar_to_base(1, 3) = translation.y();
-        lidar_to_base(2, 3) = translation.z();
-
-        // 获取旋转量（欧拉角）并转换为旋转矩阵
-        Eigen::Vector3f rotation = config_.getLidarToBaseLinkRotation();
-        Eigen::AngleAxisf rollAngle(rotation.x(), Eigen::Vector3f::UnitX());
-        Eigen::AngleAxisf pitchAngle(rotation.y(), Eigen::Vector3f::UnitY());
-        Eigen::AngleAxisf yawAngle(rotation.z(), Eigen::Vector3f::UnitZ());
-        Eigen::Matrix3f rotation_matrix = (yawAngle * pitchAngle * rollAngle).toRotationMatrix();
-        lidar_to_base.block<3, 3>(0, 0) = rotation_matrix;
-
-        // 计算base_link在地图坐标系下的位姿
-        Eigen::Matrix4f base_link_pose = pose * lidar_to_base;
-
+    nlohmann::json serializePose(const Eigen::Matrix4f& base_link_pose, double timestamp, const Match& match) {
         // UKF standard deviations (state: pos 0-2, vel 3-5, quat w,x,y,z 6-9): position and yaw
         const Eigen::MatrixXf P = pose_estimator_->cov();
         const Eigen::Quaternionf q = pose_estimator_->quat();
         const double std_xy = std::sqrt(std::max(0.0f, std::max(P(0, 0), P(1, 1))));
         const double std_yaw_deg = JsonSerializer::yawStdFromQuatCov(q.w(), q.z(), P(6, 6), P(9, 9), P(6, 9)) * 180.0 / M_PI;
-        nlohmann::json json_data = JsonSerializer::poseToJson(base_link_pose, timestamp, pose_seq_++,
-                                                               statusStr(pose_estimator_->last_status()),
-                                                               pose_estimator_->last_fitness(), std_xy, std_yaw_deg);
-        hdl_execution::OwnedResult result;result.generation=task.generation;result.pose=json_data;
-        result.port=config_.getPoseTopic();result.algorithm_timestamp=timestamp;
-        result.status=statusStr(pose_estimator_->last_status());
-        if(source_state_&&task.work) {
-            result.basis=source_state_->finish(*task.work,result.status,json_data);
-            if(!result.basis)return;
-        }
-        output_queue_.push(std::move(result));
+        return JsonSerializer::poseToJson(base_link_pose, timestamp, pose_seq_++, match.name(true),
+                                          match.fitness, std_xy, std_yaw_deg);
     }
 
-    void publishAlignedPoints(const pcl::PointCloud<pcl::PointXYZI>::Ptr& cloud,double timestamp,uint64_t generation) {
-        hdl_execution::OwnedResult result;result.generation=generation;
-        result.port=config_.getAlignedPointsTopic();result.payload=JsonSerializer::pointCloudToJson(cloud,timestamp).dump();
-        output_queue_.push(std::move(result));
-    }
     uint64_t currentGeneration() const {return source_state_?source_state_->generation():legacy_generation_.load();}
     bool admitSource(const std::string& slot,const dora_nav::source::Basis& basis,const std::string& bytes) {
         const auto decision=source_inputs_->observe(slot,basis,bytes);
-        if(decision==dora_nav::source::ObservationDecision::duplicate)return false;
+        if (decision == dora_nav::source::ObservationDecision::duplicate) { ++rejected_; return false; }
         if(decision!=dora_nav::source::ObservationDecision::accepted){invalidateInput("source_order");return false;}
         return true;
     }
-    void queueInvalid(const std::string& reason) {
-        if(!source_state_)return;
-        hdl_execution::OwnedResult result;result.basis=source_state_->invalidate(reason);
-        result.generation=result.basis->generation;result.port=config_.getPoseTopic();
-        result.pose={{"status","INVALID"},{"frame","map"}};output_queue_.push(std::move(result));
-    }
-    void invalidateInput(const std::string& reason){
-        queueInvalid(reason);
-        if(source_state_) {
-            {std::lock_guard<std::mutex> lock(queue_mutex_);cloud_queue_.pop();}
-            {std::lock_guard<std::mutex> lock(imu_mutex_);imu_buffer_.clear();}
+    void fenceGeneration() {
+        fenced_ += output_queue_.fence(currentGeneration());
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        if (!cloud_queue_.empty()) {
+            ++fenced_;
+            cloud_queue_.pop();
         }
     }
-    void publishInvalidWork(const CloudTask& task) {
-        if(!source_state_||!task.work)return;
-        hdl_execution::OwnedResult result;result.generation=task.generation;
-        result.basis=source_state_->finish(*task.work,"INVALID",dora_nav::source::Json{});
-        if(!result.basis)return;
-        result.port=config_.getPoseTopic();result.pose={{"status","INVALID"},{"frame","map"}};
-        output_queue_.push(std::move(result));
+
+    void send(const std::string& port, const std::string& payload) {
+        if (dora_send_output(dora_context_, port.data(), port.size(), payload.data(), payload.size()) != 0) {
+            ++send_errors_;
+            std::cerr << "Failed to publish " << port << std::endl;
+        }
     }
+
+    void sendInvalid(const dora_nav::source::Basis& basis) {
+        nlohmann::json message = {{"status","INVALID"},{"frame","map"}};
+        dora_nav::source::attach_basis(message, basis);
+        send(config_.getPoseTopic(), message.dump());
+    }
+
+    void invalidateInput(const std::string& reason) {
+        ++rejected_;
+        if (source_state_) {
+            auto basis = source_state_->invalidate(reason);
+            fenceGeneration();
+            sendInvalid(basis);
+            std::lock_guard<std::mutex> lock(imu_mutex_);
+            imu_buffer_.clear();
+        }
+    }
+
     void drainResults() {
-        const auto now=dora_nav::source::clock_ns(CLOCK_MONOTONIC);
-        for(auto& result:output_queue_.drain()) {
-            if(result.generation!=currentGeneration())continue;
-            if(!result.pose.is_null()) {
-                if(result.basis) {
-                    if(result.basis->valid&&!source_state_->publishable(*result.basis,now)) {
-                        result.basis->valid=false;result.basis->reason="stale_or_no_tick";
-                    }
-                    result.pose["frame"]="map";dora_nav::source::attach_basis(result.pose,*result.basis);
-                }
-                result.payload=result.pose.dump();
+        for (auto& result : output_queue_.drain()) {
+            if (result.generation != currentGeneration()) {
+                ++fenced_;
+                continue;
             }
-            if(dora_send_output(dora_context_,result.port.c_str(),result.port.size(),result.payload.data(),result.payload.size())!=0)
-                std::cerr<<"Failed to publish "<<result.port<<std::endl;
+            if (result.basis && result.basis->valid &&
+                !source_state_->publishable(*result.basis, dora_nav::source::clock_ns(CLOCK_MONOTONIC))) {
+                result.basis->valid = false;
+                result.basis->reason = "stale_or_no_tick";
+            }
+            const auto status = hdl_execution::deliver(result, tracker_, overwritten_, publish_status_,
+                config_.getAlignedPointsTopic(), [this](const auto& port, const auto& bytes) { send(port, bytes); });
+            if (status["state"] != previous_state_ || tracker_.processed() % 10 == 0)
+                std::cout << "[HDL] " << status.dump() << std::endl;
+            previous_state_ = status["state"].get<std::string>();
         }
     }
 
@@ -784,16 +748,11 @@ private:
     double last_pointcloud_time_;
     uint32_t pose_seq_;
 
-    // Count of point cloud frames dropped because the NDT worker fell behind
-    std::atomic<uint64_t> dropped_frame_count_;
-
-    // Localization status tracking (for logging)
-    uint64_t processed_count_;
-    uint64_t corrected_count_;
-    int consecutive_skips_;
-    bool ever_corrected_;
-    static constexpr uint64_t kStatusLogEvery = 10;
-    static constexpr int kLockLossStreak = 5;
+    bool publish_status_;
+    LocalizationStatus tracker_;
+    std::string previous_state_;
+    uint64_t accepted_ = 0, rejected_ = 0, overwritten_ = 0, send_errors_ = 0;
+    std::atomic<uint64_t> fenced_{0}, cancelled_{0};
 
     // Scan range crop bounds in meters (0 = disabled)
     double scan_min_range_;
@@ -802,7 +761,6 @@ private:
     std::string input_format_ = "XYZI";   // scan_matching.input_format: XYZI, MID360 (livox) or XYZITRR (rslidar)
     bool wait_for_initialpose_ = false;
     bool have_initialpose_ = false;              // worker thread only
-    size_t waiting_logged_ = 0;
     std::optional<std::pair<double, Eigen::Matrix4f>> pending_initialpose_;   // guarded by queue_mutex_
 
     bool initialized_;
@@ -839,6 +797,13 @@ int main(int argc, char** argv) {
     }
 
     try {
+        config.shouldPublishStatus();
+        config.lockLossStreak();
+        config.getNdtMaxFitnessScore();
+        if (!config.getInitialPosition().allFinite() || !validQuaternion(config.getInitialOrientation()))
+            throw std::invalid_argument("initial_pose requires a finite position and nonzero quaternion");
+        if (!std::isfinite(config.getScanMatchingTimeOffset()))
+            throw std::invalid_argument("scan_matching.time_offset must be finite");
         config.imuAccelerationScale();
         config.getScanInputFormat();      // an unknown input_format is an error, not a silent XYZI
     } catch (const std::exception& e) {

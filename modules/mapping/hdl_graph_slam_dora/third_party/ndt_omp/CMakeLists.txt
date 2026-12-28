@@ -16,7 +16,7 @@ target_link_libraries(ndt_omp_static
     OpenMP::OpenMP_CXX
 )
 
+# Keep Eigen alignment identical to the calling HDL core and PCL.
 target_compile_options(ndt_omp_static PRIVATE
     -O3
-    -march=native
 )

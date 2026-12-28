@@ -63,8 +63,7 @@ GraphSLAM::GraphSLAM(const std::string& solver_type) {
     std::cerr << "error : failed to allocate solver!!" << std::endl;
     solver_factory->listSolvers(std::cerr);
     std::cerr << "-------------" << std::endl;
-    std::cin.ignore(1);
-    return;
+    throw std::invalid_argument("graph_slam.g2o_solver_type must be a registered solver: " + solver_type);
   }
   std::cout << "done" << std::endl;
 
@@ -92,8 +91,7 @@ void GraphSLAM::set_solver(const std::string& solver_type) {
     std::cerr << "error : failed to allocate solver!!" << std::endl;
     solver_factory->listSolvers(std::cerr);
     std::cerr << "-------------" << std::endl;
-    std::cin.ignore(1);
-    return;
+    throw std::invalid_argument("graph_slam.g2o_solver_type must be a registered solver: " + solver_type);
   }
   std::cout << "done" << std::endl;
 }
@@ -302,8 +300,8 @@ int GraphSLAM::optimize(int num_iterations) {
   std::cout << "optimizing... " << std::flush;
 
   std::cout << "init" << std::endl;
-  graph->initializeOptimization();
-  graph->setVerbose(true);
+  if (!graph->initializeOptimization()) return 0;
+  graph->computeActiveErrors();
 
   std::cout << "chi2" << std::endl;
   double chi2 = graph->chi2();
@@ -319,7 +317,8 @@ int GraphSLAM::optimize(int num_iterations) {
   double elapsed_sec = std::chrono::duration<double>(t2 - t1).count();
   std::cout << "time: " << boost::format("%.3f") % elapsed_sec << "[sec]" << std::endl;
 
-  return iterations;
+  graph->computeActiveErrors();
+  return std::isfinite(graph->activeChi2()) ? iterations : 0;
 }
 
 void GraphSLAM::save(const std::string& filename) {

@@ -1,0 +1,16 @@
+nodes:
+  - id: demo
+    path: @DEMO@
+    inputs:
+      tick: dora/timer/millis/100
+      pose: mapper/pose
+      status: mapper/status
+      map: mapper/map
+    outputs: [pointcloud, imu]
+  - id: mapper
+    path: @MAPPER@
+    args: mapping.yaml
+    inputs:
+      imu: {source: demo/imu, queue_size: 32}
+      pointcloud: {source: demo/pointcloud, queue_size: 4}
+    outputs: [pose, status, map]

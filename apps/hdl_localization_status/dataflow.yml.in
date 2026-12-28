@@ -1,0 +1,19 @@
+nodes:
+  - id: replay
+    path: "@REPLAY@"
+    inputs:
+      tick: dora/timer/millis/50
+    outputs: [pointcloud, pulse, initialpose]
+  - id: hdl
+    path: "@HDL_BIN@"
+    args: config.json
+    inputs:
+      pointcloud: replay/pointcloud
+      tick: replay/pulse
+      initialpose: replay/initialpose
+    outputs: [pose, status]
+  - id: check
+    path: "@CHECK@"
+    inputs:
+      pose: hdl/pose
+      status: hdl/status

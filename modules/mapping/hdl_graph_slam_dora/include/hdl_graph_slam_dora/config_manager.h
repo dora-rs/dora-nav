@@ -18,7 +18,12 @@ public:
         }
     }
 
+    void validate() const;
+
     YAML::Node getNode(const std::string& key) const {
+        if (!config_[key] && (key == "prefiltering" || key == "scan_matching_odometry" ||
+                              key == "map_saving" || key == "graph_slam"))
+            return YAML::Node(YAML::NodeType::Map);
         return config_[key];
     }
 

@@ -39,15 +39,31 @@ void PlannerCore::onGoalEnded(double, const std::string& id, const nlohmann::jso
   if (execution==execution_ && id==goal_id_) active_=false;
 }
 
-void PlannerCore::onPose(double, const nav_costmap::Pose2D& pose) { pose_ = pose; }
+void PlannerCore::onPose(double, const nav_costmap::Pose2D& pose) {
+  pose_.emplace().pose = pose;
+}
+
+const nav_costmap::Pose2D* PlannerCore::currentPose() {
+  if (pose_ && !pose_->fresh()) invalidatePose();
+  return pose_ ? &pose_->pose : nullptr;
+}
+
+// An expired attempt must not consume a one-shot goal or start a new period.
+bool PlannerCore::confirmPlan() {
+  if (currentPose()) return true;
+  planned_ = false;
+  return false;
+}
 
 std::optional<std::string> PlannerCore::tick(double t) {
-  if (!active_ || !pose_) return std::nullopt;
+  if (!active_ || !currentPose()) return std::nullopt;
   if (planned_ && (period_ <= 0 || t - last_plan_t_ < period_ - 1e-9)) return std::nullopt;
-  PlanResult r = planner_.plan(*pose_, gx_, gy_);
+  PlanResult r = planner_.plan(pose_->pose, gx_, gy_);
   if (!r.ok && (r.reason == "no_path" || r.reason == "goal_blocked" || r.reason == "start_in_lethal")) {
+    if (!confirmPlan()) return std::nullopt;
     planner_.clearObstacles();  // Nav2's recovery: clear the costmap's obstacle marks, replan once
-    r = planner_.plan(*pose_, gx_, gy_);
+    if (!confirmPlan()) return std::nullopt;
+    r = planner_.plan(pose_->pose, gx_, gy_);
   }
   planned_ = true; last_plan_t_ = t;
   nlohmann::json j = {{"header", {{"timestamp", t}, {"seq", ++seq_}, {"frame_id", "map"}}}, {"goal_id", goal_id_},

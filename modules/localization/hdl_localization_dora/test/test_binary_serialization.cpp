@@ -118,3 +118,24 @@ TEST(BinarySerialization, XyzitrrDropsNaN) {   // Review Focus 1
   ASSERT_TRUE(cloud);
   EXPECT_EQ(cloud->size(), 2u);
 }
+
+TEST(BinarySerialization, XyziRejectsBadStampAndDropsNonfinitePoints) {
+  using namespace hdl_localization;
+  double t = 0;
+  EXPECT_FALSE(binaryToPointCloud(nullptr, 0, t));
+  for (double stamp : {0., -1., double(NAN), double(INFINITY), 1e10, 1.25}) {
+    std::string b;
+    put(b, stamp);
+    put<uint32_t>(b, 1);
+    for (float v : {NAN, 2.f, 3.f, 4.f}) put(b, v);
+    EXPECT_FALSE(binaryToPointCloud(b.data(), b.size()-1, t));
+    auto c = binaryToPointCloud(b.data(), b.size(), t);
+    if (stamp == 1.25) {
+      ASSERT_TRUE(c);
+      EXPECT_TRUE(c->empty());
+      EXPECT_EQ(sampleNs(t), 1250000000);
+    } else {
+      EXPECT_FALSE(c);
+    }
+  }
+}

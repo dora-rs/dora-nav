@@ -2,13 +2,12 @@
 #include "hdl_graph_slam_dora/scan_matching_odometry_module.h"
 #include <hdl_graph_slam/registrations.hpp>
 #include <iostream>
-#include <chrono>
 #include <cmath>
 
 namespace hdl_graph_slam_dora {
 
 HdlGraphSlamModule::HdlGraphSlamModule()
-    : g2o_solver_type_("lm_var_cholmod")
+    : g2o_solver_type_("lm_pcg")
     , g2o_solver_num_iterations_(512)
     , graph_update_interval_(3.0)
     , last_optimization_time_(0.0)
@@ -40,7 +39,7 @@ void HdlGraphSlamModule::loadConfig(const YAML::Node& graph_slam_config,
     // ============================================================
 
     // g2o求解器参数
-    g2o_solver_type_ = graph_slam_config["g2o_solver_type"].as<std::string>("lm_var_cholmod");
+    g2o_solver_type_ = graph_slam_config["g2o_solver_type"].as<std::string>("lm_pcg");
     g2o_solver_num_iterations_ = graph_slam_config["g2o_solver_num_iterations"].as<int>(512);
 
     // 图优化参数
@@ -109,6 +108,7 @@ void HdlGraphSlamModule::loadConfig(const YAML::Node& graph_slam_config,
     } else {
         std::cout << "[HdlGraphSlamModule] Warning: constraints.imu config not found, IMU disabled" << std::endl;
     }
+    initializeGraph();  // Fail fast on an unavailable solver.
 }
 
 void HdlGraphSlamModule::initializeGraph() {
@@ -125,10 +125,7 @@ void HdlGraphSlamModule::initializeGraph() {
 }
 
 void HdlGraphSlamModule::addKeyFrame(const std::shared_ptr<KeyFrame>& keyframe) {
-    // 初始化图（延迟初始化）
-    if (!graph_slam_) {
-        initializeGraph();
-    }
+    keyframe->pose = mapFromOdom() * keyframe->odom_pose;
 
     // 添加关键帧到列表
     keyframes_.push_back(keyframe);
@@ -152,13 +149,13 @@ void HdlGraphSlamModule::addKeyFrame(const std::shared_ptr<KeyFrame>& keyframe) 
         addOdometryEdge(current_idx - 1, current_idx);
     }
 
-    // 添加 IMU 约束边
-    if (keyframe->acceleration && enable_imu_acceleration_) {
-        addImuAccelerationEdge(current_idx);
+    // Unary priors on a fixed vertex cannot participate in optimization.
+    const auto before = graph_slam_->num_edges();
+    if (!keyframe->node->fixed()) {
+        if (keyframe->acceleration && enable_imu_acceleration_) addImuAccelerationEdge(current_idx);
+        if (keyframe->orientation && enable_imu_orientation_) addImuOrientationEdge(current_idx);
     }
-    if (keyframe->orientation && enable_imu_orientation_) {
-        addImuOrientationEdge(current_idx);
-    }
+    imu_edges_ += graph_slam_->num_edges() - before;
 
     // 回环检测：每个关键帧都检查。
     // "定期触发"会漏掉走回起点的关键帧恰好落在两次触发空档的情况(实测始终不闭合)。
@@ -179,7 +176,7 @@ void HdlGraphSlamModule::addOdometryEdge(int from_idx, int to_idx) {
     auto& kf_to = keyframes_[to_idx];
 
     // 计算相对位姿
-    Eigen::Isometry3d relative_pose = kf_from->pose.inverse() * kf_to->pose;
+    Eigen::Isometry3d relative_pose = kf_from->odom_pose.inverse() * kf_to->odom_pose;
 
     // 计算信息矩阵（简化版，使用常量矩阵）
     Eigen::MatrixXd information = Eigen::MatrixXd::Identity(6, 6);
@@ -281,14 +278,16 @@ void HdlGraphSlamModule::performLoopDetection(int new_keyframe_idx) {
             continue;
         }
 
+        const Eigen::Matrix4d transform = loop_registration_->getFinalTransformation().cast<double>();
+        const auto rotation = transform.topLeftCorner<3, 3>();
+        if (!transform.allFinite() || !rotation.isUnitary(1e-3) || rotation.determinant() < 0) continue;
         double fitness_score = loop_registration_->getFitnessScore();
 
         // 检查适应度得分
         if (fitness_score < loop_fitness_score_thresh_) {
             // 找到有效回环！
-            Eigen::Matrix4f result_matrix = loop_registration_->getFinalTransformation();
-            Eigen::Isometry3d relative_pose = Eigen::Isometry3d::Identity();
-            relative_pose.matrix() = result_matrix.cast<double>();
+            Eigen::Isometry3d relative_pose(transform);
+            relative_pose.linear() = Eigen::Quaterniond(rotation).normalized().toRotationMatrix();
 
             std::cout << "[LoopDetector] Loop detected! KF#" << new_keyframe_idx
                       << " <-> KF#" << i
@@ -298,9 +297,9 @@ void HdlGraphSlamModule::performLoopDetection(int new_keyframe_idx) {
             addLoopClosureEdge(i, new_keyframe_idx, relative_pose);
             last_loop_edge_idx_ = new_keyframe_idx;  // 记录闭环点,抑制后续几帧重复闭环
 
-            // 找到一个回环后立即优化
             optimize();
-            break;  // 每次只添加一个回环边
+            last_optimization_time_ = new_kf->timestamp;
+            return;  // 每次只添加一个回环边
         }
     }
 
@@ -310,36 +309,34 @@ void HdlGraphSlamModule::performLoopDetection(int new_keyframe_idx) {
     }
 }
 
-void HdlGraphSlamModule::optimize() {
-    if (!graph_slam_ || keyframes_.size() < 2) {
-        return;
-    }
-
-    std::cout << "[HdlGraphSlamModule] Optimizing graph ("
-              << graph_slam_->num_vertices() << " nodes, "
-              << graph_slam_->num_edges() << " edges)..." << std::endl;
-
-    auto start = std::chrono::steady_clock::now();
-
-    // 执行g2o优化
-    int iterations = graph_slam_->optimize(g2o_solver_num_iterations_);
-
-    auto end = std::chrono::steady_clock::now();
-    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
-
-    std::cout << "[HdlGraphSlamModule] Optimization completed in " << elapsed << "ms"
-              << " (" << iterations << " iterations)" << std::endl;
-
-    // 更新所有关键帧的优化后位姿
-    for (size_t i = 0; i < keyframes_.size(); ++i) {
-        if (keyframes_[i]->node) {
-            keyframes_[i]->pose = keyframes_[i]->node->estimate();
-        }
-    }
+Eigen::Isometry3d HdlGraphSlamModule::mapFromOdom() const {
+    if (keyframes_.empty()) return Eigen::Isometry3d::Identity();
+    const auto& anchor = *keyframes_.back();
+    return anchor.pose * anchor.odom_pose.inverse();
 }
 
-std::vector<std::shared_ptr<KeyFrame>> HdlGraphSlamModule::getKeyFrames() const {
-    return keyframes_;
+void HdlGraphSlamModule::optimize() {
+    if (!graph_slam_ || graph_slam_->num_edges() < 10) {
+        optimization_ = "skipped";
+        return;
+    }
+    const int iterations = graph_slam_->optimize(g2o_solver_num_iterations_);
+    bool valid = iterations > 0;
+    for (const auto& kf : keyframes_) {
+        const auto& pose = kf->node->estimate();
+        valid = valid && pose.matrix().allFinite() && pose.linear().isUnitary(1e-5)
+                && pose.linear().determinant() > 0;
+    }
+    // Commit only a complete revision, or restore all pre-solve estimates.
+    for (const auto& kf : keyframes_) {
+        if (valid) kf->pose = kf->node->estimate();
+        else kf->node->setEstimate(kf->pose);
+    }
+    optimization_ = valid ? "success" : "failed";
+    if (valid) {
+        ++optimizations_;
+        optimized_imu_edges_ = imu_edges_;
+    }
 }
 
 void HdlGraphSlamModule::addImuAccelerationEdge(int keyframe_idx) {
@@ -349,10 +346,8 @@ void HdlGraphSlamModule::addImuAccelerationEdge(int keyframe_idx) {
         return;  // 没有加速度数据
     }
 
-    // 加速度约束：重力向量应该指向 -Z 方向
-    // direction: -Z 轴（世界坐标系中的重力方向）
-    // measurement: IMU 测量的加速度（已转换到 base_link 坐标系）
-    Eigen::Vector3d direction = -Eigen::Vector3d::UnitZ();
+    // Specific force of a stationary, Z-up sensor points up.
+    Eigen::Vector3d direction = Eigen::Vector3d::UnitZ();
     Eigen::Vector3d measurement = keyframe->acceleration.get();
 
     // 信息矩阵（基于标准差）

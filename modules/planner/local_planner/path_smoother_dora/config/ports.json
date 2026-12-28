@@ -1,0 +1,38 @@
+{
+  "node": "path_smoother_dora_node",
+  "encoding": "UTF-8 JSON",
+  "version_scope": "local interface identifiers, not wire discriminators",
+  "inputs": {"path": "Path v1"},
+  "outputs": {
+    "smoothed_path": "Path v1",
+    "smooth_status": "path_smoother.status/v1"
+  },
+  "types": {
+    "Path v1": {
+      "header": {"frame_id": "map", "seq": "uint64", "timestamp": "source seconds"},
+      "goal_id": "nonempty string",
+      "poses": [{"x": "m", "y": "m"}],
+      "error": "boolean",
+      "optional": {"reason": "string", "execution": "dora_nav::execution::valid"}
+    },
+    "path_smoother.status/v1": {
+      "version": "path_smoother.status/v1",
+      "seq": "uint64|null",
+      "goal_id": "string|null",
+      "optional": {"execution": "unchanged execution object"},
+      "success": "boolean",
+      "changed": "boolean",
+      "reason": "string",
+      "input_points": "count|null",
+      "points": "count",
+      "kept_points": "count of distinct blocked vertices",
+      "input_length_m": "m|null",
+      "length_m": "m|null",
+      "input_max_turn_rad": "rad|null",
+      "max_turn_rad": "rad|null",
+      "input_sum_turn_sq_rad2": "rad^2|null",
+      "sum_turn_sq_rad2": "rad^2|null",
+      "duration_s": "steady clock seconds"
+    }
+  }
+}

@@ -24,6 +24,10 @@ class HdlBasisState {
     std::lock_guard<std::mutex> lock(mutex_);return {std::move(cloud),{},generation_,reset_,true};
   }
   uint64_t generation() const {std::lock_guard<std::mutex> lock(mutex_);return generation_;}
+  Basis resetNotice() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return invalid("localization_reset");
+  }
   Basis invalidate(const std::string& reason) {
     std::lock_guard<std::mutex> lock(mutex_);advance();return invalid(reason);
   }
@@ -35,7 +39,8 @@ class HdlBasisState {
     auto result=derive_basis(context_.output,next(),generation_,deps,policy,reset_);
     if(!reset_||!work.reset_ref||!same_reset(*reset_,*work.reset_ref)||status!="CORRECTED"||!finite_pose(pose)||
         (imu_required_&&work.consumed_imu.empty())||!work.offset_proven) {
-      result.valid=false;result.reason="uncorrected_or_incomplete";
+      result.valid=false;
+      if (result.reason.empty()) result.reason="uncorrected_or_incomplete";
     }
     return result;
   }

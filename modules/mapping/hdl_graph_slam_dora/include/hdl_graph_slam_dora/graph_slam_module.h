@@ -25,7 +25,14 @@ public:
                     const YAML::Node& constraints_config);
     void addKeyFrame(const std::shared_ptr<KeyFrame>& keyframe);
     void optimize();
-    std::vector<std::shared_ptr<KeyFrame>> getKeyFrames() const;
+    const auto& getKeyFrames() const { return keyframes_; }
+    Eigen::Isometry3d mapFromOdom() const;
+    const std::string& optimization() const { return optimization_; }
+    size_t optimizations() const { return optimizations_; }
+    size_t imuEdges() const { return imu_edges_; }
+    size_t optimizedImuEdges() const { return optimized_imu_edges_; }
+    bool needsAcceleration() const { return enable_imu_acceleration_; }
+    bool needsOrientation() const { return enable_imu_orientation_; }
 
 private:
     // 内部方法
@@ -81,6 +88,10 @@ private:
 
     // 统计
     int loop_closure_count_;
+    std::string optimization_ = "skipped";
+    size_t optimizations_ = 0;
+    size_t imu_edges_ = 0;
+    size_t optimized_imu_edges_ = 0;
 };
 
 } // namespace hdl_graph_slam_dora

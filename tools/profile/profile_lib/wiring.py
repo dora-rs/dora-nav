@@ -243,6 +243,11 @@ def _wire_v2(nodes,roles,chassis_id,ports,execution):
     for node in ('hdl','loc_trust','loc_refine','pose_fuser',b['tracker']):
         by[node]['inputs'].pop('manual_initialpose',None)
         by[node]['inputs']['initialpose']=b['backend']+'/initialpose'
+    if 'astar_planner' in manifest['nodes']:
+        planner=by['astar_planner']
+        if _src(planner['inputs'].get('pose'))!='pose_fuser/map_base':
+            raise ProfileError('grid planner requires pose_fuser/map_base')
+        planner['inputs']['initialpose']=b['backend']+'/initialpose'
     nav['inputs']['localization_reset_request']='loc_refine/initialpose'
     gate['inputs'].pop('arm',None)  # Positive /2 prepare only through execution_control.
     registered.update({'navcmd.execution_control':Port(b['backend']+'/execution_control','nav.execution_control/v2','execution'),

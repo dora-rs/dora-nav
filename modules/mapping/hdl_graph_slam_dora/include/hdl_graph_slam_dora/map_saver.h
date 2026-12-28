@@ -1,22 +1,23 @@
 #pragma once
-#include <vector>
+#include "hdl_graph_slam_dora/binary_serialization.h"
+#include <yaml-cpp/yaml.h>
 #include <memory>
 #include <string>
-#include <yaml-cpp/yaml.h>
 
 namespace hdl_graph_slam_dora {
-
 struct KeyFrame;
+using KeyFrames = std::vector<std::shared_ptr<KeyFrame>>;
 
 class MapSaver {
 public:
-    MapSaver();
-    void loadConfig(const YAML::Node& config);
-    bool saveMap(const std::vector<std::shared_ptr<KeyFrame>>& keyframes);
+    void loadConfig(const YAML::Node &config);
+    Cloud::Ptr build(const KeyFrames &frames, size_t point_limit) const;
+    bool saveMap(const KeyFrames &frames) const;
+    double resolution() const { return resolution_; }
 
 private:
-    std::string destination_path_;
-    double map_cloud_resolution_;
+    bool save_on_exit_;
+    std::string destination_;
+    double resolution_;
 };
-
 } // namespace hdl_graph_slam_dora

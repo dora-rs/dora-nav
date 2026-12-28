@@ -27,3 +27,13 @@ config:
       - grid_yaml: {key: [map_yaml]}
       - footprint: {key: [footprint]}
       - remove: {key: [robot_radius], field: base.footprint}
+
+# Only the execution overlay adds these edges. The path contract stays v1.
+execution:
+  protocol: nav-source/1
+  nodes: [astar_planner]
+  inputs:
+    source_control: source.binding/v1
+    initialpose: initialpose/v1
+  outputs:
+    source_reply: source.binding/v1

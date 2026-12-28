@@ -1,5 +1,7 @@
 #include "config_manager.h"
 #include <fstream>
+#include <climits>
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 
@@ -109,8 +111,34 @@ int ConfigManager::getNdtNumThreads() const {
     return config_.value("ndt", nlohmann::json::object()).value("num_threads", 4);
 }
 
+bool ConfigManager::shouldPublishStatus() const {
+    const auto output = config_.value("output", nlohmann::json::object());
+    if (!output.is_object() || (output.contains("publish_status") && !output.at("publish_status").is_boolean()))
+        throw std::invalid_argument("output.publish_status must be boolean");
+    const bool enabled = output.value("publish_status", false);
+    if (enabled && (getPoseTopic() == "status" ||
+                    (shouldPublishAlignedPoints() && getAlignedPointsTopic() == "status")))
+        throw std::invalid_argument("output.publish_status conflicts with an enabled status port");
+    return enabled;
+}
+
+int ConfigManager::lockLossStreak() const {
+    const auto ndt = config_.value("ndt", nlohmann::json::object());
+    if (!ndt.is_object()) throw std::invalid_argument("ndt must be an object");
+    if (!ndt.contains("lock_loss_streak")) return 5;
+    const auto& n = ndt.at("lock_loss_streak");
+    if (!n.is_number_integer() || n < 1 || n.get<uint64_t>() > INT_MAX)
+        throw std::invalid_argument("ndt.lock_loss_streak must be an integer in [1, INT_MAX]");
+    return n.get<int>();
+}
+
 double ConfigManager::getNdtMaxFitnessScore() const {
-    return config_.value("ndt", nlohmann::json::object()).value("max_fitness_score", 2.0);
+    const auto ndt = config_.value("ndt", nlohmann::json::object());
+    if (!ndt.contains("max_fitness_score")) return 2.0;
+    const auto& value = ndt.at("max_fitness_score");
+    if (!value.is_number() || !std::isfinite(value.get<double>()) || value.get<double>() < 0)
+        throw std::invalid_argument("ndt.max_fitness_score must be finite and non-negative");
+    return value.get<double>();
 }
 
 // Scan matching configuration
