@@ -1,0 +1,14 @@
+nodes:
+  - id: demo
+    path: @DEMO@
+    inputs:
+      pulse: dora/timer/millis/50
+      trajectory: timing/trajectory
+      status: timing/timing_status
+    outputs: [path]
+  - id: timing
+    path: @TIMING@
+    args: config.json
+    inputs:
+      path: demo/path
+    outputs: [trajectory, timing_status]

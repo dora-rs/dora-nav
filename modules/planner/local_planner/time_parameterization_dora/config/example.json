@@ -1,0 +1,12 @@
+{
+  "limits": {
+    "v_max_mps": 1.0,
+    "a_max_mps2": 0.5,
+    "d_max_mps2": 0.5,
+    "w_max_rad_s": 1.0,
+    "a_lat_max_mps2": 0.5
+  },
+  "sample_step_m": 0.05,
+  "max_input_points": 50000,
+  "max_output_points": 100000
+}

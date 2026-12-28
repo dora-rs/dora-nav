@@ -111,6 +111,7 @@ endif()
 if(BUILD_LOCAL_PLANNER)
     add_subdirectory(modules/planner/local_planner/pure_pursuit_dora)
     add_subdirectory(modules/planner/local_planner/path_smoother_dora)
+    add_subdirectory(modules/planner/local_planner/time_parameterization_dora)
     # add_subdirectory(modules/planner/local_planner/dwa_planner_dora)
 endif()
 
@@ -120,6 +121,9 @@ endif()
 
 if(BUILD_SIM2D)
     add_subdirectory(modules/simulation/sim2d_dora)
+    if(BUILD_LOCAL_PLANNER)
+        add_subdirectory(apps/time_parameterization)
+    endif()
 endif()
 
 if(BUILD_SAFETY)   # after localization: the gate's pair tests link loc_trust_lib when it is built
