@@ -28,7 +28,8 @@ class PoseFuser {
   // history_s: odometry kept for matching late map poses; max_gap_s: largest odometry gap that is interpolated;
   // An optional legacy odom_session change also resets the origin, including a restart with no timestamp gap.
   // restart_gap_s remains the compatibility fallback for producers without a session identity.
-  explicit PoseFuser(double history_s = 2.0, double max_gap_s = 0.2, double restart_gap_s = 0.5);
+  explicit PoseFuser(double history_s = 2.0, double max_gap_s = 0.2,
+                     double restart_gap_s = dora_nav::OdomSession::kRestartGapS);
 
   FuserOutput onOdom(double t,const Eigen::Isometry3d& odom_base,std::optional<dora_nav::source::Basis> basis={}, std::optional<std::string> session={});
   FuserOutput onMapPose(double t,const Eigen::Isometry3d& map_base,std::optional<dora_nav::source::Basis> basis={},const std::string& status="CORRECTED");

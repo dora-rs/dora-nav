@@ -3,6 +3,7 @@
 use fast_lio_dora::{Engine, Frame};
 use std::ffi::{c_char, c_int, c_void};
 use std::io::Read;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
 use std::slice;
 
@@ -73,6 +74,19 @@ impl Context {
         let session = serde_json::value::to_raw_value(&self.1)
             .map_err(|e| format!("cannot encode odometry session: {e}"))?;
         odom.insert("odom_session".into(), session);
+        // XYZI/v1 has no session field. Let loc_refine verify an early cloud
+        // against this exact frame before retaining it across a restart.
+        let checksum = frame
+            .cloud_body
+            .iter()
+            .fold(0xcbf29ce484222325_u64, |h, &b| {
+                (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+            });
+        odom.insert(
+            "cloud_body_fnv1a64".into(),
+            serde_json::value::to_raw_value(&checksum)
+                .map_err(|e| format!("cannot encode body cloud checksum: {e}"))?,
+        );
         let odom = serde_json::to_vec(&odom)
             .map_err(|e| format!("cannot serialize odometry session: {e}"))?;
         for (id, bytes) in [
@@ -165,8 +179,25 @@ impl Drop for Event {
     }
 }
 
-pub fn run(mut engine: Engine) -> Result<(), String> {
-    match run_loop(&mut engine) {
+pub fn run(engine: Engine) -> Result<(), String> {
+    run_with_recovery(engine, run_loop)
+}
+
+fn run_with_recovery(
+    mut engine: Engine,
+    process: impl FnOnce(&mut Engine) -> Result<(), String>,
+) -> Result<(), String> {
+    // After an unwind, never resume the estimator. Only the separately
+    // accumulated map is used, after any older checkpoint has finished.
+    let result = catch_unwind(AssertUnwindSafe(|| process(&mut engine))).unwrap_or_else(|panic| {
+        let reason = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown cause");
+        Err(format!("FAST-LIO runtime panicked: {reason}"))
+    });
+    match result {
         Ok(()) => Ok(()),
         Err(error) => match engine.save_recovery_map() {
             Ok(Some(path)) => Err(format!(
@@ -187,7 +218,14 @@ fn run_loop(engine: &mut Engine) -> Result<(), String> {
         let frames = match context.next()?.into_message()? {
             Message::Stop => {
                 if let Some(path) = engine.save_map()? {
-                    eprintln!("fast_lio_dora_node: saved {}", path.display());
+                    if path.ends_with("map.partial.pcd") {
+                        eprintln!(
+                            "fast_lio_dora_node: saved incomplete map only at {}, map.pcd was not updated",
+                            path.display()
+                        );
+                    } else {
+                        eprintln!("fast_lio_dora_node: saved {}", path.display());
+                    }
                 }
                 return Ok(());
             }
@@ -202,4 +240,17 @@ fn run_loop(engine: &mut Engine) -> Result<(), String> {
             context.send_frame(frame)?;
         }
     }
+}
+
+#[cfg(all(test, panic = "unwind"))]
+#[test]
+fn panic_exits_through_the_mapping_recovery_path() {
+    let mut config = fast_lio_dora::Config::default();
+    config.apply_mapping_env("/unused", "0,0,0").unwrap();
+    let result = run_with_recovery(Engine::new(config).unwrap(), |_| panic!("P/R singular"));
+    let error = result.unwrap_err();
+    assert!(
+        error.contains("P/R singular") && error.contains("no map points"),
+        "{error}"
+    );
 }

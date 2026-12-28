@@ -9,6 +9,16 @@ namespace dora_nav {
 class OdomSession {
  public:
   enum class Decision { accepted, changed, rejected };
+  static constexpr double kRestartGapS = 0.5;
+  // The default 10 Hz FAST-LIO can skip nine unmatched scans. Allow the 1 s
+  // between valid outputs plus one scan of jitter only within a tagged session.
+  // This governs origin continuity, never pose freshness or interpolation.
+  static constexpr double kSameSessionGapS = 1.1;
+  static bool timeDiscontinuity(double previous, double t, bool same_session,
+                               double fallback_gap_s = kRestartGapS) {
+    return t < previous || t > previous + (same_session ? kSameSessionGapS : fallback_gap_s);
+  }
+
   static std::optional<std::string> parse(const nlohmann::json& packet) {
     if (!packet.contains("odom_session")) return {};
     const auto& value = packet.at("odom_session");

@@ -34,7 +34,13 @@ TEST(LocRefineRestart, HundredMillisecondRestartDiscardsReadySolveAndReboots){
 }
 TEST(LocRefineRestart, AsyncOldSolveCannotPublishAfterSessionChange){
   std::promise<void> entered,release;auto gate=release.get_future().share();
-  LocRefineDriver d(config(),[&](const auto&){entered.set_value();gate.wait();return solved();},true);
+  int solves = 0;  // solves are serialized by the driver
+  LocRefineDriver d(config(), [&](const auto&) {
+    if (++solves == 1) { entered.set_value(); gate.wait(); }
+    auto r = solved();
+    r.x = solves;
+    return r;
+  }, true);
   frame(d,0,"a");d.tick(0);frame(d,.1,"a");d.tick(.1);
   const auto ready=entered.get_future().wait_for(std::chrono::seconds(2));
   // A failed assertion still destroys the driver, whose async future waits.
@@ -42,8 +48,20 @@ TEST(LocRefineRestart, AsyncOldSolveCannotPublishAfterSessionChange){
   if(ready!=std::future_status::ready)release.set_value();
   ASSERT_EQ(ready,std::future_status::ready);
   frame(d,.2,"b");release.set_value();
-  for(int i=0;i<500;++i){EXPECT_FALSE(d.tick(.2));std::this_thread::yield();}
-  EXPECT_EQ(d.state(),RelocState::WAIT_DATA);EXPECT_EQ(d.restarts(),1u);
+  EXPECT_FALSE(d.tick(.2));
+  EXPECT_EQ(d.state(), RelocState::WAIT_DATA);
+  EXPECT_EQ(d.restarts(), 1u);
+  frame(d, .3, "b");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  std::optional<Publish> pose;
+  while (!pose && std::chrono::steady_clock::now() < deadline) {
+    pose = d.tick(.3);
+    std::this_thread::yield();
+  }
+  ASSERT_TRUE(pose);
+  EXPECT_EQ(pose->odom_session, std::optional<std::string>("b"));
+  EXPECT_DOUBLE_EQ(pose->x, 2.);
+  EXPECT_EQ(d.takeResults().size(), 1u);
 }
 TEST(LocRefineRestart, OldPositiveTrustCannotCompleteNewConvergence){
   LocRefineDriver d(config(),[](const auto&){return solved();},false);
@@ -170,4 +188,141 @@ TEST(LocRefineCloudOrder, InOrderCloudsStillBootWithoutDrops) {
   bool published=false;
   for(int i=0;i<5;++i){double t=i*.1;frame(d,t,"a");published|=d.tick(t).has_value();}
   EXPECT_TRUE(published);EXPECT_EQ(d.droppedClouds(),0u);
+}
+
+TEST(LocRefineRestart, OnlySameTaggedSessionBridgesBriefDropout) {
+  LocRefineDriver d(config(), {}, false);
+  frame(d, 0, "a");
+  d.onManualInitialPose(0);
+  for (double t : {.6, 1.6, 2.65}) {
+    frame(d, t, "a");
+    EXPECT_EQ(d.restarts(), 0u);
+    EXPECT_EQ(d.state(), RelocState::CONVERGING);
+  }
+  frame(d, 4., "a");
+  EXPECT_EQ(d.restarts(), 1u);
+  EXPECT_EQ(d.state(), RelocState::WAIT_DATA);
+  frame(d, 3.9, "a");
+  EXPECT_EQ(d.restarts(), 2u);
+
+  for (const auto generation : {std::optional<uint64_t>{}, std::optional<uint64_t>{1}}) {
+    LocRefineDriver legacy(config(), {}, false);
+    legacy.onOdom(0, Eigen::Isometry3d::Identity(), generation);
+    legacy.onOdom(.6, Eigen::Isometry3d::Identity(), generation);
+    EXPECT_EQ(legacy.restarts(), 1u);
+  }
+}
+
+TEST(LocRefineCloudOrder, RestartReclaimsOnlyCloudsBoundToNewOdom) {
+  for (double old_t : {0., 3.}) {
+    std::vector<float> seen;
+    LocRefineDriver d(config(), [&](const auto& points) {
+      for (const auto& p : points) seen.push_back(p.x());
+      return solved();
+    }, false);
+    frame(d, old_t, "a");
+    d.onCloudBody(.1, {{99,1,1}}, 123);  // stale, even though its stamp collides
+    d.onCloudBody(.1, {{1,1,1}}, 456);
+    d.onCloudBody(.2, {{2,1,1}}, 789);
+    d.onOdom(.1, Eigen::Isometry3d::Identity(), {}, "b", 456);
+    d.tick(.1);
+    d.onOdom(.2, Eigen::Isometry3d::Identity(), {}, "b", 789);
+    d.tick(.2);
+    EXPECT_EQ(d.restarts(), 1u);
+    EXPECT_EQ(d.droppedClouds(), 1u);
+    std::sort(seen.begin(), seen.end());
+    EXPECT_EQ(seen, (std::vector<float>{1, 2}));
+  }
+}
+
+TEST(LocRefineCloudOrder, UntaggedOdomSkipsChecksumOnlyForKnownClouds) {
+  LocRefineDriver d(config(), {}, false);
+  const auto pose = Eigen::Isometry3d::Identity();
+  d.onOdom(1., pose);
+  EXPECT_FALSE(d.cloudBodyChecksum(1., "legacy"));
+  EXPECT_TRUE(d.cloudBodyChecksum(1.1, "early"));
+  d.onOdom(1.1, pose, {}, "b", 123);
+  EXPECT_TRUE(d.cloudBodyChecksum(1.1, "tagged"));
+}
+
+TEST(LocRefineCloudOrder, ChecksumUsesAllBytesAndRejectsOldInOrderCloud) {
+  LocRefineDriver d(config(), {}, false);
+  EXPECT_EQ(d.cloudBodyChecksum(1., "hello"), 0xa430d84680aabd0bULL);
+  d.onOdom(1., Eigen::Isometry3d::Identity(), {}, "a", 123);
+  d.onCloudBody(1., {{99,1,1}}, 456);
+  d.onOdom(1.1, Eigen::Isometry3d::Identity(), {}, "a", 789);
+  EXPECT_EQ(d.droppedClouds(), 1u);
+}
+
+TEST(LocRefineCloudOrder, RollbackCloudSurvivesLastOldOdomBeforeNewSession) {
+  LocRefineDriver d(config(), {}, false);
+  const auto pose = Eigen::Isometry3d::Identity();
+  d.onOdom(3., pose, {}, "a", 123);
+  d.onCloudBody(3.1, {{4,1,1}}, 234);
+  d.onCloudBody(.1, {{1,1,1}}, 456);
+  d.onOdom(3.1, pose, {}, "a", 234);
+  d.onOdom(.1, pose, {}, "b", 456);
+  EXPECT_EQ(d.restarts(), 1u);
+  EXPECT_EQ(d.droppedClouds(), 0u);
+}
+
+TEST(LocRefineCloudOrder, AlreadyPairedReplayStampCanBelongToRestart) {
+  int solves = 0;
+  LocRefineDriver d(config(), [&](const auto&) { ++solves; return solved(); }, false);
+  const auto pose = Eigen::Isometry3d::Identity();
+  d.onOdom(.1, pose, {}, "a", 123);
+  d.onCloudBody(.1, {{1,1,1}}, 123);
+  d.onCloudBody(.1, {{1,1,1}}, 123);  // first identical packet of next replay
+  d.onOdom(.1, pose, {}, "b", 123);
+  d.tick(.1);
+  d.onCloudBody(.2, {{2,1,1}}, 456);
+  d.onOdom(.2, pose, {}, "b", 456);
+  d.tick(.2);
+  EXPECT_EQ(solves, 1);
+}
+
+TEST(LocRefineCloudOrder, LateOldOdomPreservesNextSessionCloudInSameQueue) {
+  for (double first : {.05, .1}) {
+    for (bool identical : {false, true}) {
+      int solves = 0;
+      LocRefineDriver d(config(), [&](const auto&) { ++solves; return solved(); }, false);
+      const auto pose = Eigen::Isometry3d::Identity();
+      d.onOdom(0., pose, {}, "a", 111);
+      d.onCloudBody(0., {{1,1,1}}, 111);
+      // Each input is ordered, but both clouds arrive before the last old odom.
+      d.onCloudBody(.1, {{2,1,1}}, 222);
+      d.onCloudBody(first, {{identical ? 2.f : 3.f,1,1}}, identical ? 222 : 333);
+      d.onOdom(.1, pose, {}, "a", 222);
+      d.onOdom(first, pose, {}, "b", identical ? 222 : 333);
+      d.tick(first);
+      d.onCloudBody(first + .1, {{4,1,1}}, 444);
+      d.onOdom(first + .1, pose, {}, "b", 444);
+      d.tick(first + .1);
+      EXPECT_EQ(d.droppedClouds(), 0u);
+      EXPECT_EQ(solves, 1);
+    }
+  }
+}
+
+TEST(LocRefineCloudOrder, LostLastOldCloudDoesNotCostTheFirstNewCloud) {
+  const auto pose = Eigen::Isometry3d::Identity();
+  for (double first : {.05, .1}) {
+    std::vector<float> seen;
+    LocRefineDriver d(config(), [&](const auto& points) {
+      for (const auto& p : points) seen.push_back(p.x());
+      return solved();
+    }, false);
+    d.onOdom(0., pose, {}, "a", 111);
+    d.onCloudBody(0., {{1,1,1}}, 111);
+    d.onCloudBody(first, {{3,1,1}}, 333);
+    d.onOdom(.1, pose, {}, "a", 222);  // Its cloud was lost during shutdown.
+    d.onOdom(first, pose, {}, "b", 333);
+    d.tick(first);
+    d.onOdom(first + .1, pose, {}, "b", 444);
+    d.onCloudBody(first + .1, {{4,1,1}}, 444);
+    d.tick(first + .1);
+    std::sort(seen.begin(), seen.end());
+    EXPECT_EQ(seen, (std::vector<float>{3, 4}));
+    EXPECT_EQ(d.droppedClouds(), 0u);
+  }
 }

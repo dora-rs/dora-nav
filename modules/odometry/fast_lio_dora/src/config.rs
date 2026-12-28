@@ -65,6 +65,7 @@ pub struct Config {
     pub(crate) max_buffered_imu: usize,
     pub(crate) max_buffered_scans: usize,
     pub(crate) max_sensor_gap_s: f64,
+    pub(crate) max_warmup_gap_s: f64,
     pub(crate) map_voxel_size: f64,
     pub(crate) max_map_voxels: usize,
     pub(crate) map_checkpoint_frames: u64,
@@ -101,8 +102,9 @@ impl Default for Config {
             max_buffered_imu: 4_000,
             max_buffered_scans: 16,
             max_sensor_gap_s: 2.0,
+            max_warmup_gap_s: 5.0,
             map_voxel_size: 0.1,
-            max_map_voxels: 1_000_000,
+            max_map_voxels: 2_000_000,
             map_checkpoint_frames: 100,
             max_consecutive_unmatched_scans: 10,
         }
@@ -149,6 +151,7 @@ impl Config {
             ("b_gyr_cov", self.b_gyr_cov),
             ("b_acc_cov", self.b_acc_cov),
             ("max_sensor_gap_s", self.max_sensor_gap_s),
+            ("max_warmup_gap_s", self.max_warmup_gap_s),
             ("map_voxel_size", self.map_voxel_size),
         ] {
             if !value.is_finite() || value <= 0.0 {
@@ -163,11 +166,13 @@ impl Config {
                 "fov_deg must be 180; the core does not apply a configurable field of view".into(),
             );
         }
+        if self.max_buffered_imu < 2 {
+            return Err("max_buffered_imu must be at least 2 to cover both scan endpoints".into());
+        }
         if self.n_scans.is_some_and(|n| !(1..=256).contains(&n))
             || self.scan_rate <= 0
             || self.point_filter_num <= 0
             || !(1..=100).contains(&self.max_iteration)
-            || self.max_buffered_imu == 0
             || self.max_buffered_scans == 0
             || self.max_map_voxels == 0
             || self.map_checkpoint_frames == 0

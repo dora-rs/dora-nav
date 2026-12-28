@@ -26,12 +26,11 @@ fn points(n: usize) -> Vec<[f32; 4]> {
         .map(|i| {
             let a = (i / 3 % side) as f32 * 0.2 - 4.73;
             let b = (i / 3 / side) as f32 * 0.2 - 3.17;
-            let p = match i % 3 {
+            match i % 3 {
                 0 => [a, b, -1.13, 42.0],
                 1 => [8.17, a, b, 73.0],
                 _ => [a, 7.43, b, 106.0],
-            };
-            p
+            }
         })
         .collect()
 }
@@ -137,7 +136,11 @@ fn run() -> Result<(), String> {
     let mut cloud = packet(fmt, &points(n));
     let mut csv =
         BufWriter::new(fs::File::create(dir.join("samples.csv")).map_err(|e| e.to_string())?);
-    writeln!(csv,"frame,sensor_seconds,wall_seconds,service_ms,rss_bytes,peak_rss_bytes,modeled_queue_delay_ms,outputs").map_err(|e|e.to_string())?;
+    writeln!(
+        csv,
+        "frame,sensor_seconds,wall_seconds,service_ms,rss_bytes,peak_rss_bytes,modeled_queue_delay_ms,outputs"
+    )
+    .map_err(|e| e.to_string())?;
     let start = Instant::now();
     let mut last = None;
     let mut count = 0;
@@ -158,14 +161,16 @@ fn run() -> Result<(), String> {
         let off = if fmt == "MID360" { 8 } else { 16 };
         cloud[off..off + 8].copy_from_slice(&stamp.to_le_bytes());
         // Input generation is outside the service timer; decoding/estimation/output
-        // encoding and synchronous checkpoints are inside it. Frames are discarded,
+        // encoding and scheduling asynchronous checkpoints are inside it. Frames are discarded,
         // never accumulated by the benchmark.
         let imus: Vec<_> = (0..20)
             .map(|tick| {
                 serde_json::to_vec(&json!({
-   "header":{"timestamp":stamp+tick as f64*0.005,"frame_id":"imu"},
-   "linear_acceleration":{"x":0.0,"y":0.0,"z":1.0},"angular_velocity":{"x":0.0,"y":0.0,"z":0.0}
-  })).unwrap()
+                    "header": {"timestamp": stamp + tick as f64 * 0.005, "frame_id": "imu"},
+                    "linear_acceleration": {"x": 0.0, "y": 0.0, "z": 1.0},
+                    "angular_velocity": {"x": 0.0, "y": 0.0, "z": 0.0}
+                }))
+                .unwrap()
             })
             .collect();
         let begin = Instant::now();
@@ -223,11 +228,45 @@ fn run() -> Result<(), String> {
     }
     let misses = service.iter().filter(|&&x| x > 100.0).count();
     let total: f64 = service.iter().sum();
+    // The slowest frame may fall between the 100-frame RSS samples.
+    let slowest_frame = service
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(index, _)| index);
     service.sort_by(f64::total_cmp);
-    let summary = json!({"format":fmt,"mode":a[4],"pacing":a[6],"input_frames":frames,"raw_points_per_frame":n,"sensor_seconds":frames as f64*0.1,"wall_seconds":wall,"outputs":count,"output_bytes_discarded":outbytes,
-  "service_ms":{"mean":total/frames as f64,"p50":quantile(&service,0.5),"p95":quantile(&service,0.95),"p99":quantile(&service,0.99),"max":*service.last().unwrap()},"period_ms":100,"deadline_misses":misses,"modeled_max_queue_delay_ms":maxqueue,"paced_max_lateness_ms":lateness,"final_save_ms":save_ms,
-  "rss_bytes":{"first":memory.first().unwrap().1,"last":memory.last().unwrap().1,"peak":peak(),"samples":memory},"checkpoint_frames":checkpoint,
-  "scope":"synthetic stationary three-plane scene; Engine/wire/output/map path; SDK/coordinator/drivers excluded; arrivals modelled at10Hz"});
+    let summary = json!({
+        "format": fmt,
+        "mode": a[4],
+        "pacing": a[6],
+        "input_frames": frames,
+        "raw_points_per_frame": n,
+        "sensor_seconds": frames as f64 * 0.1,
+        "wall_seconds": wall,
+        "outputs": count,
+        "output_bytes_discarded": outbytes,
+        "service_ms": {
+            "mean": total / frames as f64,
+            "p50": quantile(&service, 0.5),
+            "p95": quantile(&service, 0.95),
+            "p99": quantile(&service, 0.99),
+            "max": service.last(),
+        },
+        "slowest_frame": slowest_frame,
+        "period_ms": 100,
+        "deadline_misses": misses,
+        "modeled_max_queue_delay_ms": maxqueue,
+        "paced_max_lateness_ms": lateness,
+        "final_save_ms": save_ms,
+        "rss_bytes": {
+            "first": memory.first().map(|(_, bytes)| bytes),
+            "last": memory.last().map(|(_, bytes)| bytes),
+            "peak": peak(),
+            "samples": memory,
+        },
+        "checkpoint_frames": checkpoint,
+        "scope": "synthetic stationary three-plane scene; Engine/wire/output/map path; SDK/coordinator/drivers excluded; arrivals modelled at 10 Hz"
+    });
     fs::write(
         dir.join("summary.json"),
         serde_json::to_vec_pretty(&summary).unwrap(),

@@ -78,7 +78,9 @@ void TrustNodeCore::onOdom(double t, const Pose2& p,std::optional<Basis> basis,s
   const auto decision=source_?dora_nav::OdomSession::Decision::accepted:odom_session_.observe(session);
   if(decision==dora_nav::OdomSession::Decision::rejected)return;
   if(!observe("odom",basis,pose_identity(t,p),finite_pose2(t,p)))return;
-  if (decision==dora_nav::OdomSession::Decision::changed || (source_&&odom_generation_&&basis&&*odom_generation_!=basis->generation) || (last_odom_t_ && (t < *last_odom_t_ || t - *last_odom_t_ > kRestartGapS))) {
+  if (decision == dora_nav::OdomSession::Decision::changed ||
+      (source_ && odom_generation_ && basis && *odom_generation_ != basis->generation) ||
+      (last_odom_t_ && dora_nav::OdomSession::timeDiscontinuity(*last_odom_t_, t, !source_ && session))) {
     reset();
     now_ = t;   // a clock jump back moves the data clock back too
     ++restarts_;

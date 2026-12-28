@@ -26,12 +26,35 @@ TEST(RelocSolver, recovers_pose_in_asymmetric_room) {
 }
 
 TEST(RelocSolver, symmetric_room_rejected) {
+  // Distinctive corners and boxes support coarse matching. Adding the half-turn
+  // about (4, 2.5) preserves two equally valid poses, so the ambiguity gate must
+  // reject after coarse matching succeeds. A bare room may reject earlier.
+  const auto half = scene::asymmetric_room();
+  auto map = half;
+  map.reserve(2 * half.size());
+  for (const auto& point : half) map.emplace_back(8.0f - point.x(), 5.0f - point.y(), point.z());
+  const RelocParams params;
+  RelocSolver solver(map, params);
+  for (unsigned seed : {7u, 11u, 19u}) {
+    SCOPED_TRACE(seed);
+    const RelocResult r = solver.solve(scene::scan_from(map, scene::pose2d(2.0, 1.5, 30), 10.0, 0.6, 0.01, seed));
+    std::printf("symmetric seed %u: %s inliers %d overlap %.2f second %.2f\n",
+                seed, r.reason.c_str(), r.inliers, r.overlap, r.second_overlap);
+    ASSERT_GE(r.inliers, params.min_inliers) << r.reason;
+    ASSERT_GE(r.overlap, params.min_overlap) << r.reason;
+    EXPECT_FALSE(r.accepted);
+    EXPECT_EQ(r.reason, "ambiguous");
+    EXPECT_GE(r.second_overlap, r.overlap - params.ambiguity_margin);
+  }
+}
+
+TEST(RelocSolver, feature_poor_symmetric_room_is_not_accepted) {
   const auto map = scene::symmetric_room();
   RelocSolver solver(map, RelocParams{});
   const RelocResult r = solver.solve(scene::scan_from(map, scene::pose2d(2.0, 1.5, 30)));
-  std::printf("symmetric: %s overlap %.2f second %.2f\n", r.reason.c_str(), r.overlap, r.second_overlap);
+  // Low-feature geometry can fail coarse matching or the ambiguity gate. Either
+  // route must reject; the separate test above requires the ambiguity route.
   EXPECT_FALSE(r.accepted);
-  EXPECT_EQ(r.reason, "ambiguous");
 }
 
 TEST(RelocSolver, random_cloud_rejected) {

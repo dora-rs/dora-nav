@@ -1,16 +1,54 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, OpenOptions},
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread::{self, JoinHandle},
 };
 
 #[derive(Default)]
 pub(crate) struct VoxelMap {
-    points: BTreeMap<[i64; 3], [f32; 4]>,
-    pending_directory_syncs: RefCell<VecDeque<PathBuf>>,
+    cells: BTreeSet<[i64; 3]>,
+    snapshot: Snapshot,
+    truncated: bool,
+    writer: RefCell<Option<JoinHandle<Option<PathBuf>>>>,
+    frozen_checkpoint: RefCell<Option<PathBuf>>,
+}
+
+// Appending a scan never changes an earlier point. A checkpoint shares sealed
+// blocks with the live map and copies at most one 64 KiB tail on the next insert.
+const BLOCK_POINTS: usize = 4096;
+#[derive(Clone, Default)]
+struct Snapshot {
+    blocks: Vec<Arc<Vec<[f32; 4]>>>,
+    count: usize,
+    // A retry (including Stop or error recovery) inherits unsynced parent links.
+    pending_directory_syncs: Arc<Mutex<VecDeque<PathBuf>>>,
+}
+
+impl Snapshot {
+    fn push(&mut self, point: [f32; 4]) {
+        if self.blocks.last().is_none_or(|b| b.len() == BLOCK_POINTS) {
+            self.blocks.push(Arc::new(Vec::with_capacity(BLOCK_POINTS)));
+        }
+        Arc::make_mut(self.blocks.last_mut().unwrap()).push(point);
+        self.count += 1;
+    }
+
+    fn points(&self) -> impl Iterator<Item = &[f32; 4]> {
+        self.blocks.iter().flat_map(|block| block.iter())
+    }
+}
+
+impl Drop for VoxelMap {
+    fn drop(&mut self) {
+        self.finish_checkpoint();
+    }
 }
 
 impl VoxelMap {
@@ -23,13 +61,13 @@ impl VoxelMap {
         if !voxel_size.is_finite() || voxel_size <= 0.0 {
             return Err("map voxel size must be finite and positive".into());
         }
-        if max_voxels == 0 || self.points.len() > max_voxels {
+        if max_voxels == 0 || self.cells.len() > max_voxels {
             return Err("map voxel limit must be positive and cover the existing map".into());
         }
-        // Stage only new cells. Any validation/limit error leaves the previous
-        // complete scan snapshot untouched, without cloning the full map.
+        // Validate the entire scan before changing either the index or snapshot.
         let mut additions = BTreeMap::new();
-        let remaining = max_voxels - self.points.len();
+        let remaining = max_voxels - self.cells.len();
+        let mut truncated = self.truncated;
         for &point in points {
             if point.iter().any(|value| !value.is_finite()) {
                 return Err("map point must contain finite XYZI values".into());
@@ -44,19 +82,66 @@ impl VoxelMap {
                 }
                 cell[axis] = index as i64;
             }
-            if !self.points.contains_key(&cell) && !additions.contains_key(&cell) {
+            if !truncated && !self.cells.contains(&cell) && !additions.contains_key(&cell) {
                 if additions.len() == remaining {
-                    return Err(format!("map voxel limit exceeded ({max_voxels})"));
+                    truncated = true;
+                } else {
+                    additions.insert(cell, point);
                 }
-                additions.insert(cell, point);
             }
         }
-        self.points.extend(additions);
+        for (cell, point) in additions {
+            self.cells.insert(cell);
+            self.snapshot.push(point);
+        }
+        if truncated && !self.truncated {
+            self.truncated = true;
+            eprintln!(
+                "fast_lio_dora_node: map voxel limit reached ({max_voxels}), continuing odometry without adding voxels. Only map.partial.pcd will be saved. Increase max_map_voxels or map_voxel_size for the next run."
+            );
+        }
         Ok(())
     }
 
+    pub(crate) fn checkpoint(&mut self, directory: &Path) {
+        // Never queue snapshots behind a slow disk or wait on a busy writer.
+        if self
+            .writer
+            .get_mut()
+            .as_ref()
+            .is_some_and(|w| !w.is_finished())
+        {
+            return;
+        }
+        self.finish_checkpoint();
+        if self.frozen_checkpoint.get_mut().as_deref() == Some(directory) {
+            return;
+        }
+        let frozen = self.truncated;
+        let snapshot = self.snapshot.clone();
+        let directory = directory.to_owned();
+        match thread::Builder::new()
+            .name("fast-lio-pcd".into())
+            .spawn(move || snapshot.write_checkpoint(directory, frozen))
+        {
+            Ok(worker) => *self.writer.get_mut() = Some(worker),
+            Err(error) => eprintln!(
+                "fast_lio_dora_node: cannot start checkpoint, will retry next interval: {error}"
+            ),
+        }
+    }
+
+    fn finish_checkpoint(&self) {
+        if let Some(writer) = self.writer.take() {
+            match writer.join() {
+                Ok(saved) => *self.frozen_checkpoint.borrow_mut() = saved,
+                Err(_) => eprintln!("fast_lio_dora_node: checkpoint worker panicked"),
+            }
+        }
+    }
+
     pub(crate) fn save(&self, directory: &Path) -> Result<PathBuf, String> {
-        self.save_with_sync(directory, false, sync_directory)
+        self.save_with_sync(directory, self.truncated, sync_directory)
     }
 
     pub(crate) fn save_partial(&self, directory: &Path) -> Result<PathBuf, String> {
@@ -67,9 +152,43 @@ impl VoxelMap {
         &self,
         directory: &Path,
         partial: bool,
+        sync_directory: impl FnMut(&Path) -> io::Result<()>,
+    ) -> Result<PathBuf, String> {
+        // Stop and recovery must not race a rename from an older checkpoint.
+        self.finish_checkpoint();
+        self.snapshot
+            .save_with_sync(directory, partial, sync_directory)
+    }
+}
+
+impl Snapshot {
+    // A failed write leaves the next periodic attempt enabled. Only a
+    // completed write of a frozen map can be reused in this directory.
+    fn write_checkpoint(self, directory: PathBuf, frozen: bool) -> Option<PathBuf> {
+        match self.save_with_sync(&directory, true, sync_directory) {
+            Ok(path) => {
+                eprintln!(
+                    "fast_lio_dora_node: checkpointed incomplete map {}",
+                    path.display()
+                );
+                frozen.then_some(directory)
+            }
+            Err(error) => {
+                eprintln!(
+                    "fast_lio_dora_node: checkpoint failed, will retry next interval: {error}"
+                );
+                None
+            }
+        }
+    }
+
+    fn save_with_sync(
+        &self,
+        directory: &Path,
+        partial: bool,
         mut sync_directory: impl FnMut(&Path) -> io::Result<()>,
     ) -> Result<PathBuf, String> {
-        if self.points.is_empty() {
+        if self.count == 0 {
             return Err("no map points collected from successfully processed scans".into());
         }
         let filename = if partial {
@@ -77,10 +196,13 @@ impl VoxelMap {
         } else {
             "map.pcd"
         };
-        let destination = directory.join(filename);
         self.write_pcd(directory, filename, partial, &mut sync_directory)
-            .map(|()| destination.clone())
-            .map_err(|error| format!("cannot save map at {}: {error}", destination.display()))
+            .map_err(|error| {
+                format!(
+                    "cannot save map at {}: {error}",
+                    directory.join(filename).display()
+                )
+            })
     }
 
     fn write_pcd(
@@ -89,7 +211,7 @@ impl VoxelMap {
         filename: &str,
         partial: bool,
         sync_directory: &mut impl FnMut(&Path) -> io::Result<()>,
-    ) -> io::Result<()> {
+    ) -> io::Result<PathBuf> {
         static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
         create_synced_directory(directory, &self.pending_directory_syncs, sync_directory)?;
@@ -111,7 +233,7 @@ impl VoxelMap {
                     "# incomplete partial map; collected scans only, not a finished mapping run"
                 )?;
             }
-            let count = self.points.len();
+            let count = self.count;
             let encoding = if partial { "binary" } else { "ascii" };
             writeln!(
                 writer,
@@ -120,7 +242,7 @@ impl VoxelMap {
             if partial {
                 // Stream fixed-size standard PCD XYZI records. Checkpoints stay
                 // bounded to the writer buffer rather than copying the map.
-                for point in self.points.values() {
+                for point in self.points() {
                     let mut record = [0_u8; 16];
                     for (field, value) in record.chunks_exact_mut(4).zip(point) {
                         field.copy_from_slice(&value.to_le_bytes());
@@ -128,7 +250,7 @@ impl VoxelMap {
                     writer.write_all(&record)?;
                 }
             } else {
-                for &[x, y, z, intensity] in self.points.values() {
+                for &[x, y, z, intensity] in self.points() {
                     writeln!(writer, "{x} {y} {z} {intensity}")?;
                 }
             }
@@ -150,7 +272,7 @@ impl VoxelMap {
         if result.is_err() {
             let _ = fs::remove_file(&temporary);
         }
-        result
+        result.map(|()| destination)
     }
 }
 
@@ -160,7 +282,7 @@ fn sync_directory(directory: &Path) -> io::Result<()> {
 
 fn create_synced_directory(
     directory: &Path,
-    pending_directory_syncs: &RefCell<VecDeque<PathBuf>>,
+    pending_directory_syncs: &Mutex<VecDeque<PathBuf>>,
     sync_directory: &mut impl FnMut(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     if directory.as_os_str().is_empty() {
@@ -169,6 +291,9 @@ fn create_synced_directory(
             "empty map output directory",
         ));
     }
+    let mut pending = pending_directory_syncs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut missing = Vec::new();
     let mut ancestor = directory;
     loop {
@@ -196,7 +321,6 @@ fn create_synced_directory(
     if !missing.is_empty() {
         let mut required = VecDeque::from(missing);
         required.push_back(ancestor.to_path_buf());
-        let mut pending = pending_directory_syncs.borrow_mut();
         for path in pending.drain(..) {
             if !required.contains(&path) {
                 required.push_back(path);
@@ -207,11 +331,9 @@ fn create_synced_directory(
     fs::create_dir_all(directory)?;
     // Only successful syncs retire obligations. Recovery retries must replay
     // the failed path and all unconfirmed parents even if they now exist.
-    loop {
-        let next = pending_directory_syncs.borrow().front().cloned();
-        let Some(path) = next else { break };
-        sync_directory(&path)?;
-        pending_directory_syncs.borrow_mut().pop_front();
+    while let Some(path) = pending.front() {
+        sync_directory(path)?;
+        pending.pop_front();
     }
     Ok(())
 }
@@ -322,19 +444,80 @@ mod tests {
             .unwrap();
         map.insert(&[[0.7, 0.8, 0.9, 99.0], [1.8, 0.1, 0.5, 99.0]], 1.0, 2)
             .unwrap();
-        assert_eq!(map.points.len(), 2);
-        assert_eq!(map.points[&[0, 0, 0]], [0.1, 0.2, 0.3, 1.0]);
+        assert_eq!(map.cells.len(), 2);
+        assert_eq!(map.snapshot.points().next().unwrap(), &[0.1, 0.2, 0.3, 1.0]);
     }
 
     #[test]
-    fn over_cap_batch_does_not_commit_a_valid_prefix() {
+    fn over_cap_batch_fills_budget_and_only_writes_a_partial_map() {
+        let directory = Directory::new();
         let mut map = populated();
-        let before = map.points.clone();
-        let error = map
-            .insert(&[[4.0, 2.0, 3.0, 4.0], [5.0, 2.0, 3.0, 5.0]], 1.0, 2)
-            .expect_err("three occupied voxels exceed cap two");
-        assert!(error.contains("limit"), "{error}");
-        assert_eq!(map.points, before);
+        map.insert(&[[4.0, 2.0, 3.0, 4.0], [5.0, 2.0, 3.0, 5.0]], 1.0, 2)
+            .unwrap();
+        let path = map.save(&directory.0).unwrap();
+        assert_eq!(path, directory.0.join("map.partial.pcd"));
+        assert_eq!(read_partial(&path).1.len(), 2);
+        assert!(!directory.0.join("map.pcd").exists());
+        assert!(map.insert(&[[f32::NAN; 4]], 1.0, 2).is_err());
+    }
+
+    #[test]
+    fn frozen_map_retries_failure_but_does_not_rewrite_a_saved_checkpoint() {
+        let directory = Directory::new();
+        let path = directory.0.join("map.partial.pcd");
+        let mut map = populated();
+        map.insert(&[[4., 2., 3., 4.]], 1., 1).unwrap();
+        assert!(map.truncated);
+        fs::create_dir(&path).unwrap();
+        map.checkpoint(&directory.0);
+        map.finish_checkpoint();
+        fs::remove_dir(&path).unwrap();
+        map.checkpoint(&directory.0);
+        map.finish_checkpoint();
+        assert_eq!(read_partial(&path).1.len(), 1);
+        map.checkpoint(&directory.0);
+        assert!(map.writer.borrow().is_none());
+        let other = Directory::new();
+        map.checkpoint(&other.0);
+        map.finish_checkpoint();
+        assert_eq!(read_partial(&other.0.join("map.partial.pcd")).1.len(), 1);
+    }
+
+    #[test]
+    fn busy_checkpoint_never_waits_or_overwrites_newer_recovery() {
+        let directory = Directory::new();
+        let mut map = populated();
+        // Hold the directory lock so the writer cannot publish until released.
+        let syncs = map.snapshot.pending_directory_syncs.clone();
+        let locked = syncs.lock().unwrap();
+        map.checkpoint(&directory.0);
+        let first = map.writer.borrow().as_ref().unwrap().thread().id();
+        map.insert(&[[4.0, 2.0, 3.0, 4.0]], 1.0, 2).unwrap();
+        map.checkpoint(&directory.0);
+        assert_eq!(map.writer.borrow().as_ref().unwrap().thread().id(), first);
+        assert!(!directory.0.join("map.partial.pcd").exists());
+        drop(locked);
+        let path = map.save_partial(&directory.0).unwrap();
+        drop(map);
+        assert_eq!(read_partial(&path).1.len(), 2);
+        no_temporary_files(&directory.0);
+    }
+
+    #[test]
+    fn checkpoint_is_an_immutable_snapshot_across_block_boundaries() {
+        let directory = Directory::new();
+        let mut map = VoxelMap::default();
+        let batch: Vec<_> = (0..4100).map(|x| [x as f32, 1., 2., 3.]).collect();
+        map.insert(&batch, 1., 4200).unwrap();
+        map.checkpoint(&directory.0);
+        map.insert(&[[4100., 1., 2., 3.]], 1., 4200).unwrap();
+        map.save(&directory.0).unwrap();
+        assert_eq!(read_partial(&directory.0.join("map.partial.pcd")).1, batch);
+        assert!(
+            fs::read_to_string(directory.0.join("map.pcd"))
+                .unwrap()
+                .contains("POINTS 4101\n")
+        );
     }
 
     #[test]
@@ -351,20 +534,23 @@ mod tests {
             2,
         )
         .unwrap();
-        assert_eq!(map.points.len(), 2);
-        assert_eq!(map.points[&[-1, 0, 0]], [-0.1, 0.1, 0.1, 1.0]);
-        assert_eq!(map.points[&[0, 0, 0]], [0.1, 0.1, 0.1, 2.0]);
+        assert_eq!(map.cells.len(), 2);
+        assert_eq!(
+            map.snapshot.points().next().unwrap(),
+            &[-0.1, 0.1, 0.1, 1.0]
+        );
+        assert_eq!(map.snapshot.points().nth(1).unwrap(), &[0.1, 0.1, 0.1, 2.0]);
     }
 
     #[test]
     fn out_of_range_batch_does_not_commit_a_valid_prefix() {
         let mut map = populated();
-        let before = map.points.clone();
+        let before = map.cells.clone();
         assert!(
             map.insert(&[[4.0, 2.0, 3.0, 4.0], [f32::MAX, 0.0, 0.0, 1.0]], 1.0, 8)
                 .is_err()
         );
-        assert_eq!(map.points, before);
+        assert_eq!(map.cells, before);
     }
 
     #[test]
@@ -372,14 +558,14 @@ mod tests {
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             for axis in 0..4 {
                 let mut map = populated();
-                let before = map.points.clone();
+                let before = map.cells.clone();
                 let mut bad = [1.1, 2.1, 3.1, 1.0];
                 bad[axis] = invalid;
                 assert!(
                     map.insert(&[[4.0, 2.0, 3.0, 4.0], bad], 1.0, 8).is_err(),
                     "axis={axis}"
                 );
-                assert_eq!(map.points, before);
+                assert_eq!(map.cells, before);
             }
         }
     }
@@ -388,12 +574,12 @@ mod tests {
     fn rejects_invalid_voxel_sizes_without_changing_map() {
         for size in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut map = populated();
-            let before = map.points.clone();
+            let before = map.cells.clone();
             assert!(
                 map.insert(&[[4.0, 2.0, 3.0, 4.0]], size, 8).is_err(),
                 "size={size}"
             );
-            assert_eq!(map.points, before);
+            assert_eq!(map.cells, before);
         }
     }
 
@@ -401,7 +587,7 @@ mod tests {
     fn rejects_zero_cap_without_changing_map() {
         let mut map = VoxelMap::default();
         assert!(map.insert(&[[0.0, 0.0, 0.0, 1.0]], 1.0, 0).is_err());
-        assert!(map.points.is_empty());
+        assert!(map.cells.is_empty());
     }
 
     #[test]
@@ -618,18 +804,18 @@ mod persistence_regressions {
     fn exact_signed_endpoint_and_subnormal_size_are_transactional() {
         let mut map = VoxelMap::default();
         map.insert(&[[i64::MIN as f32, 0., 0., 1.]], 1., 4).unwrap();
-        assert!(map.points.contains_key(&[i64::MIN, 0, 0]));
-        let before = map.points.clone();
+        assert!(map.cells.contains(&[i64::MIN, 0, 0]));
+        let before = map.cells.clone();
         assert!(
             map.insert(&[[3., 0., 0., 1.], [i64::MAX as f32, 0., 0., 1.]], 1., 4)
                 .is_err()
         );
-        assert_eq!(map.points, before);
+        assert_eq!(map.cells, before);
         assert!(
             map.insert(&[[0., 0., 0., 1.], [1., 0., 0., 1.]], f64::from_bits(1), 4)
                 .is_err()
         );
-        assert_eq!(map.points, before);
+        assert_eq!(map.cells, before);
     }
     #[test]
     fn repeated_failures_preserve_all_unconfirmed_parent_links() {
@@ -659,7 +845,13 @@ mod persistence_regressions {
         })
         .unwrap();
         assert_eq!(calls, vec![root.clone(), leaf.clone()]);
-        assert!(map.pending_directory_syncs.borrow().is_empty());
+        assert!(
+            map.snapshot
+                .pending_directory_syncs
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

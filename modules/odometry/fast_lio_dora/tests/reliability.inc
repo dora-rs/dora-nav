@@ -14,7 +14,7 @@ fn reliability_parameters_are_positive_and_backwards_compatible() {
 }
 
 #[test]
-fn mapping_checkpoints_before_stop_and_cap_keeps_last_good_map() {
+fn capacity_keeps_publishing_but_never_replaces_a_complete_map() {
     let dir = std::env::temp_dir().join(format!("fast-lio-checkpoint-{}", std::process::id()));
     let mut cfg = config(
         json!({"point_format":"XYZITRR", "imu_accel_unit":"mps2", "point_filter_num":1,
@@ -27,10 +27,8 @@ fn mapping_checkpoints_before_stop_and_cap_keeps_last_good_map() {
     let mut engine = Engine::new(cfg).unwrap();
     assert!(!static_run(&mut engine, xyzitrr, [0.0, 0.0, 9.81], 0.0).is_empty());
     let partial = dir.join("map.partial.pcd");
-    let previous = fs::read(&partial).unwrap();
-    let (_, recovered) = partial_pcd(&partial);
-    assert_eq!(recovered.len(), 64);
-    assert!(!dir.join("map.pcd").exists());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("map.pcd"), b"completed earlier").unwrap();
     for tick in 0..20 {
         engine
             .input_imu(&imu(10.6 + tick as f64 * 0.005, [0.0, 0.0, 9.81], [0.0; 3]))
@@ -44,19 +42,11 @@ fn mapping_checkpoints_before_stop_and_cap_keeps_last_good_map() {
             p
         })
         .collect();
-    let error = engine
-        .input_cloud(&xyzitrr(10.6, &shifted))
-        .err()
-        .expect("capacity must be bounded");
-    assert!(error.contains("voxel limit exceeded"), "{error}");
-    engine.save_recovery_map().unwrap();
-    assert_eq!(fs::read(&partial).unwrap(), previous);
-    assert!(engine.save_map().is_err());
-    assert!(
-        engine
-            .input_imu(&imu(10.7, [0.0, 0.0, 9.81], [0.0; 3]))
-            .is_err()
-    );
+    let frames = engine.input_cloud(&xyzitrr(10.6, &shifted)).unwrap();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(engine.save_map().unwrap(), Some(partial.clone()));
+    assert_eq!(partial_pcd(&partial).1.len(), 64);
+    assert_eq!(fs::read(dir.join("map.pcd")).unwrap(), b"completed earlier");
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -139,75 +129,21 @@ fn asymmetric_sensor_startup_recovers_but_steady_queues_remain_strict() {
 }
 
 #[test]
-fn second_review_checkpoint_failure_latches_but_retains_accepted_map() {
-    let root = std::env::temp_dir().join(format!("checkpoint-error-review-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
-    fs::write(root.join("map.pcd"), b"previous completed run").unwrap();
-    fs::create_dir(root.join("map.partial.pcd")).unwrap();
-    fs::write(root.join("map.partial.pcd/keep"), b"keep").unwrap();
-    let mut cfg = config(
-        json!({"point_format":"XYZITRR", "imu_accel_unit":"mps2", "point_filter_num":1, "map_checkpoint_frames":1}),
-    );
-    cfg.apply_mapping_env(root.to_str().unwrap(), "0,0,0")
-        .unwrap();
+fn failed_checkpoint_does_not_latch_and_periodic_writes_resume() {
+    let root = std::env::temp_dir().join(format!("checkpoint-retry-{}", std::process::id()));
+    let partial = root.join("map.partial.pcd");
+    fs::create_dir_all(&partial).unwrap();
+    let mut cfg = tracking_config(json!({"map_checkpoint_frames":1}));
+    cfg.apply_mapping_env(root.to_str().unwrap(), "0,0,0").unwrap();
     let mut engine = Engine::new(cfg).unwrap();
-    let mut failure = None;
-    'inputs: for scan in 0..6 {
-        let begin = 10.0 + scan as f64 * 0.1;
-        for tick in 0..20 {
-            match engine.input_imu(&imu(begin + tick as f64 * 0.005, [0., 0., 9.81], [0.; 3])) {
-                Ok(frames) => assert!(frames.is_empty()),
-                Err(e) => {
-                    failure = Some(e);
-                    break 'inputs;
-                }
-            }
-        }
-        match engine.input_cloud(&xyzitrr(begin, &points())) {
-            Ok(frames) => assert!(frames.is_empty()),
-            Err(e) => {
-                failure = Some(e);
-                break;
-            }
-        }
-    }
-    assert!(failure.as_deref().unwrap().contains("cannot save map"));
-    assert!(
-        engine
-            .save_map()
-            .unwrap_err()
-            .contains("stopped after failure")
-    );
-    assert_eq!(
-        fs::read(root.join("map.pcd")).unwrap(),
-        b"previous completed run"
-    );
-    assert_eq!(
-        fs::read(root.join("map.partial.pcd/keep")).unwrap(),
-        b"keep"
-    );
-    assert!(
-        fs::read_dir(&root).unwrap().all(|e| !e
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .ends_with(".tmp"))
-    );
-    fs::remove_dir_all(root.join("map.partial.pcd")).unwrap();
-    let recovery = engine.save_recovery_map().unwrap().unwrap();
-    let (_, points) = partial_pcd(&recovery);
-    assert!(!points.is_empty());
-    assert!(
-        engine
-            .input_imu(&imu(10.6, [0., 0., 9.81], [0.; 3]))
-            .unwrap_err()
-            .contains("stopped after failure")
-    );
-    assert!(
-        engine
-            .save_map()
-            .unwrap_err()
-            .contains("stopped after failure")
-    );
+    assert!(!static_run(&mut engine, xyzitrr, [0., 0., 9.81], 0.).is_empty());
+    // Final saves wait for any in-flight checkpoint. A write error must
+    // not disable a normal completion or poison future periodic writes.
+    let finished = engine.save_map().unwrap().unwrap();
+    assert!(finished.is_file());
+    fs::remove_dir(&partial).unwrap();
+    assert_eq!(tracking_push_scan(&mut engine, 6, 0.).unwrap().len(), 1);
+    drop(engine);
+    assert!(!partial_pcd(&partial).1.is_empty());
     fs::remove_dir_all(root).unwrap();
 }

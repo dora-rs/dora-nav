@@ -1,9 +1,8 @@
 // TrustNodeCore: the loc_trust_dora node's logic without dora (Plan 7 M3, final review I2 / I4).
 //   - data clock = the newest stamp seen on ANY input; the status is re-judged at it (poll), so a stopped odometry is
 //     reported (LioHealth "stale") while hdl / clouds keep arriving -- not only when odometry arrives
-//   - an odometry stamp going back or a gap > 0.5 s (bag loop, sensor clock reset, Super-LIO restart in a new odom
-//     frame) resets LocTrust / LioHealth / HdlSignals: trust then waits for a new initial pose (loc_refine_dora resets
-//     on the same rule and relocalizes)
+//   - a new origin, clock rollback or odometry gap beyond the shared OdomSession limit
+//     resets LocTrust / LioHealth / HdlSignals. Trust then waits for loc_refine_dora to relocalize.
 //   If every input stops, nothing is published: the consumer (cmd_gate, Plan 7 M4) must time the status out itself.
 #ifndef LOC_TRUST_DORA_TRUST_NODE_CORE_H_
 #define LOC_TRUST_DORA_TRUST_NODE_CORE_H_
@@ -51,7 +50,7 @@ class TrustNodeCore {
   std::optional<TrustStatus> poll(double min_period_s = 0.05);
   size_t restarts() const { return restarts_; }
 
-  static constexpr double kRestartGapS = 0.5;   // as pose_fuser and loc_refine_dora
+  static constexpr double kRestartGapS = dora_nav::OdomSession::kRestartGapS;
 
  private:
   dora_nav::OdomSession odom_session_;

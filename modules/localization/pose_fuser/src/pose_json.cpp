@@ -1,5 +1,6 @@
 #include "pose_json.h"
 
+#include <dora_nav/odom_session.hpp>
 #include <nlohmann/json.hpp>
 
 namespace pose_fuser {
@@ -30,9 +31,23 @@ json poseJson(double t, uint32_t seq, const char* child, const Eigen::Isometry3d
 }
 }  // namespace
 
-bool parseOdom(const std::string& s, double& t, Eigen::Isometry3d& T, Eigen::Vector3d& lin, Eigen::Vector3d& ang) {
+bool parseOdom(const std::string& s, double& t, Eigen::Isometry3d& T, Eigen::Vector3d& lin, Eigen::Vector3d& ang,
+               std::optional<std::string>* session, bool require_session) {
   try {
-    const json j = json::parse(s);
+    if (!session) return !require_session && readOdom(json::parse(s), t, T, lin, ang);
+    const auto packet = dora_nav::source::parse_json_strict(s);
+    const auto parsed = dora_nav::OdomSession::parse(packet);
+    if (require_session && !parsed) return false;
+    if (!readOdom(packet, t, T, lin, ang)) return false;
+    *session = parsed;
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+bool readOdom(const json& j, double& t, Eigen::Isometry3d& T, Eigen::Vector3d& lin, Eigen::Vector3d& ang) {
+  try {
     if (!readPose(j, t, T)) return false;
     lin.setZero(); ang.setZero();
     if (j.contains("twist")) {

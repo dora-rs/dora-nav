@@ -9,10 +9,12 @@ fn close_vector(actual: Vector3<f64>, expected: Vector3<f64>) {
 
 #[test]
 fn base_twist_composes_mount_inverse_and_lever_arm() {
-    let mut state = StateIkfom::default();
-    state.rot = UnitQuaternion::from_euler_angles(0.0, 0.0, std::f64::consts::FRAC_PI_2);
-    state.vel = Vector3::new(2.0, 0.0, 0.0);
-    state.bg = Vector3::new(0.0, 0.0, 1.0);
+    let state = StateIkfom {
+        rot: UnitQuaternion::from_euler_angles(0.0, 0.0, std::f64::consts::FRAC_PI_2),
+        vel: Vector3::new(2.0, 0.0, 0.0),
+        bg: Vector3::new(0.0, 0.0, 1.0),
+        ..StateIkfom::default()
+    };
     let mount_rot = state.rot;
     let mount_pos = Vector3::new(1.0, 2.0, 0.0);
     let (linear, angular) = base_twist(&state, mount_rot, mount_pos, Vector3::new(0.0, 0.0, 4.0));

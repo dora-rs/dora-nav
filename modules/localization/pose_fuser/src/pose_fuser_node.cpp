@@ -57,17 +57,26 @@ int main() {
         if(!dora_nav::source::finite_pose(value)||value.at("header").at("frame_id")!="map")throw std::invalid_argument("reset pose");
         if(fuser.onExecutionReset(dora_nav::source::parse_reset_ref(value.at("reset_ref"))))emit_invalid("localization_reset");
       } else if (id == "odom") {
-        if(source)basis=pose_fuser::parseSourcePose(dora_nav::source::parse_json_strict(msg),"odom");
         Eigen::Vector3d lin, ang;
-        if (!pose_fuser::parseOdom(msg, t, T, lin, ang)) {
-          emit_invalid("bad_odometry","odom",msg);
-          if (bad++ % 100 == 0) std::cerr << "[pose_fuser] bad odom JSON (" << len << " bytes), skipped\n";
+        std::optional<std::string> session;
+        bool valid;
+        if (source) {
+          const auto packet = dora_nav::source::parse_json_strict(msg);
+          basis = pose_fuser::parseSourcePose(packet, "odom");
+          valid = pose_fuser::readOdom(packet, t, T, lin, ang);
         } else {
+          valid = pose_fuser::parseOdom(msg, t, T, lin, ang, &session, fuser.odomSession().has_value());
+        }
+        if (!valid) {
+          emit_invalid("bad_odometry","odom",msg);
+          if (bad++ % 100 == 0)
+            std::cerr << "[pose_fuser] bad odom JSON or odom_session (" << len << " bytes), skipped\n";
+        } else {
+          auto out = fuser.onOdom(t, T, basis, session);
           ++n_odom;
-          auto out = fuser.onOdom(t,T,basis,source?std::nullopt:dora_nav::OdomSession::parse(dora_nav::source::parse_json_strict(msg)));
           if(source)fuser.validateOutput(out,dora_nav::source::clock_ns(CLOCK_MONOTONIC));
           if (out.reset && resets++ % 10 == 0)
-            std::cerr << "[pose_fuser] odom session changed, clock jumped back or odom gap exceeded 0.5 s: map->odom cleared until "
+            std::cerr << "[pose_fuser] odom session changed, clock jumped back or odom gap exceeded the restart threshold: map->odom cleared until "
                          "the next map pose\n";
           if (out.map_odom) send(ctx,"map_odom",out.map_odom_basis?pose_fuser::mapOdomWithBasis(t,seq_mo++,*out.map_odom,*out.map_odom_basis).dump():pose_fuser::mapOdomToJson(t,seq_mo++,*out.map_odom,fuser.odomSession()));
           if (out.map_base) send(ctx,"map_base",out.map_base_basis?pose_fuser::mapBaseWithBasis(t,seq_mb++,*out.map_base,lin,ang,*out.map_base_basis).dump():pose_fuser::mapBaseToJson(t,seq_mb++,*out.map_base,lin,ang,fuser.odomSession()));
