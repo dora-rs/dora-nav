@@ -41,7 +41,7 @@ from .modules import (SENSOR_KINDS, expand_self, load_driver_module, load_module
 from .derive import BUILDS, run_derive
 from .render_configs import (_PLANNERS, _apply, _check_inner_steer, _comment, _merge, _parse_cfg_path, _read,
                              _render_driver, _render_sim2d, _robot_file, _ros_params,
-                             check_abs_dir, check_imu_source, check_point_format, planner_for)
+                             check_abs_dir, check_imu_source, check_point_format, derive_cmd_gate_safety, planner_for)
 from .bundles import LEGACY_KEYS, pin_site, placeholder, resolve_site, site_needs
 from .render_dataflow import (ASSEMBLED, DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN_DIR, ID_RE, NAV_LOGGER_PATH,
                               NODE_KEYS, POOL_KEY, ZENOH_OVERLAY_FILE, _check_graph, _driver, _emit_node, _fill,
@@ -49,7 +49,7 @@ from .render_dataflow import (ASSEMBLED, DATAFLOW_SUFFIX, ENV_KEY_RE, FLOWS, GEN
                               check_names, load_drivers, nav_api_node, nav_log_dir, nav_log_env, nav_logger_path,
                               nav_port_env, node_path, overlay_banner, zenoh_overlay)
 from .schema import NOT_MODULE_TUNINGS, PIPELINE_ROLES, ProfileError, is_module_description
-from .types import load_types
+from .types import load_types, type_accepts
 from .wiring import check_safety, collect_ports, resolve_inputs
 
 ORDER = ("sensor", "localization", "mapper", "obstacle", "spine.navcmd", "spine.resume", "path_source", "tracker",
@@ -744,6 +744,13 @@ def apply_pools(robot, entries, flow):
 
 # --- the dataflow ---
 
+def gate_needs_scan(robot):
+    """True when robot.safety.collision_monitor.enabled is true."""
+    safety = robot.get("safety") or {}
+    cm = safety.get("collision_monitor") or {}
+    return bool(cm.get("enabled"))
+
+
 def assemble_dataflow(robot, site, repo, flow="nav", map_dir=None, log_dir=None, pipeline=None, map_origin=None):
     """The dataflow text of assemble_graph (below)."""
     return assemble_graph(robot, site, repo, flow, map_dir, log_dir, pipeline, map_origin)[0]
@@ -861,6 +868,18 @@ def assemble_graph(robot, site, repo, flow="nav", map_dir=None, log_dir=None, pi
                     ports_env = nav_port_env(robot)
                     if ports_env:
                         n["env"] = dict(n.get("env") or {}, **ports_env)
+                if role == "spine.gate" and flow == "nav" and gate_needs_scan(robot):
+                    sp = ports.get("obstacle.scan")
+                    if sp is None:
+                        raise ProfileError(
+                            "%s: safety.collision_monitor.enabled: requires an obstacle.scan producer (scan.base/v1) "
+                            "in the nav pipeline" % rfile)
+                    if not type_accepts(sp.type, ["scan.base/v1"]):
+                        raise ProfileError(
+                            "%s: safety.collision_monitor.enabled: obstacle.scan has type %s, expected scan.base/v1"
+                            % (rfile, sp.type))
+                    n["inputs"] = dict(n.get("inputs") or {}, scan={"source": sp.source, "queue_size": 2})
+                    n = {k: n[k] for k in NODE_KEYS if k in n}
                 if role == "spine.logger":       # path (@NAV_LOGGER@) above; env and inputs here
                     if log_env is not None:
                         n["env"] = dict(n.get("env") or {}, NAV_LOG_DIR=log_env)
@@ -972,6 +991,9 @@ def _entry_config(m, key, e, ctx, robot, site, where):
         at = "%s: config.%s.from_profile.%s" % (m["_file"], key, k)
         derived.append((_parse_cfg_path(k, at), _from_profile(robot, f, at), f, True))
     owned = [(path, field) for path, _, field, o in derived if o]
+    safety_cfg = {}
+    if m.get("role") == "spine.gate" and key == "cmd_gate":
+        derive_cmd_gate_safety(robot, safety_cfg, owned)
     tuning = robot["modules"].get(key, {})
     for b in e.get("extra_defaults") or []:
         if when_holds(b["when"], robot):
@@ -983,6 +1005,8 @@ def _entry_config(m, key, e, ctx, robot, site, where):
                                    % (_robot_file(robot), key, k, when_text(b["when"])))
     _merge(params, tuning, owned, robot, "modules." + key, rel)
     _apply(params, [(path, v, f) for path, v, f, _ in derived])
+    if safety_cfg:
+        params.update(safety_cfg)
     _check_inner_steer(params, robot, "%s: config.%s" % (m["_file"], key))
     if "_comment" in doc:
         doc["_comment"] = _comment(robot, site, rel)

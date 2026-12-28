@@ -8,7 +8,7 @@ message; map_base is reduced to {x, y, yaw} (the published pose, with the sim's 
 
 env    RECORDER_LOG  JSON-lines log
 inputs sim_state (sim2d), map_base (sim2d), path (the global planner), goal_status (pure_pursuit), gate_cmd
-       (cmd_gate/cmd_vel)"""
+       (cmd_gate/cmd_vel), gate_state (cmd_gate/state)"""
 import json
 import math
 import os

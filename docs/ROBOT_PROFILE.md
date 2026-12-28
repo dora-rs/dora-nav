@@ -2,7 +2,7 @@
 
 DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写一处，一个场地的地图只写一处，生成器 `tools/profile/render.py` 由它们生成数据流、每个节点的配置、可视化桥的配置和开机参数。节点照旧读自己的配置文件；共用的导航模块、开机脚本和 Studio 都不按车改。
 
-**接口版本：`robot_profile` 1.5（档案和场地）、`driver_description` 1.2（驱动描述）、`bridge_json` 1.0（生成的 `bridge.json`）**（`contracts/versions.yaml`；什么时候升小版本、大版本，见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。车型包在清单里声明它需要的范围（`docs/INTEGRATION.md` 第 9 节）。
+**接口版本：`robot_profile` 1.6（档案和场地）、`driver_description` 1.2（驱动描述）、`bridge_json` 1.0（生成的 `bridge.json`）**（`contracts/versions.yaml`；什么时候升小版本、大版本，见 `contracts/README.md`；变化记录 `contracts/CHANGELOG.md`）。车型包在清单里声明它需要的范围（`docs/INTEGRATION.md` 第 9 节）。
 
 接入一台新车的完整步骤和两个真车例子：`docs/INTEGRATION.md`。底盘节点要守的接口：`docs/CHASSIS_CONTRACT.md`。（设计过程的记录在 `docs/superpowers/specs/2026-11-24-robot-profile-design.md`，字段和行为以本文为准。）
 
@@ -79,6 +79,8 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `nav_api.zenoh` | 可不写 | `{listen: [Zenoh 端点], token_file, max_goal_per_s}`：导航接口的远程网关（`docs/NAV_API.md`"远程传输"），写了导航数据流就多一个 `nav_api_zenoh` 节点。不写时没有远程访问，只有本机的应用端口 9999 |
 | `dora.shared_memory_pool_size` | 可不写（= Dora 的默认 8 MiB） | `{<节点 id>: <N>MiB}`，整数 MiB，8 到 256（`robot_profile` 1.5）：Dora 给这个节点的输出用的共享内存池。每个流程里的这些节点都写成 Dora 的 `shared_memory_pool_size`（字节）；流程里没有这个节点就报错。模块描述、驱动描述不能自己写这个键。P4B 的修复 A：消费者停顿时，生产者的块被占住，8 MiB 的池子大约 0.8 s 用完，大的输出退回 daemon 路径、被后来的直连输出超过；64 MiB 能放大约 100 帧雷达点云。代价：节点退出慢约 19 ms（`autostop.sh` 的 10 s 宽限够）。池子在 `/dev/shm` 里：Dora 提醒，池子比 `/dev/shm` 大时大的输出会送不出去。P4B 只在 Orin 宿主机（`/dev/shm` 15 GB）上验证过；在容器里（Docker 默认 64 MB）要先确认 `/dev/shm` 放得下 |
 | `dora.zenoh_real_time_queue` | 可不写（= zenoh 的默认 2） | 整数 2 到 16（`robot_profile` 1.5）：zenoh 每条链路的实时发送队列（批）。P4B 的修复 B：小输出走 express/Drop，2 批的队列在停顿时悄悄丢了 `loc_trust` 的状态。写了就生成 `gen/zenoh-overlay.json5`，`bringup.env` 多一行 `ZENOH_OVERLAY`。**它只能通过 Dora 的 daemon 生效**：Dora 只认 daemon 自己环境里的 `DORA_ZENOH_CONFIG_OVERLAY`，节点 env 里的会被丢掉（所以描述、驱动的 env 写了它、`ZENOH_CONFIG` 或其他 Dora 会丢掉的 zenoh 部署变量、控制面变量就报错，见 `contracts/CHANGELOG.md` 的 robot_profile 1.5）。`autostart.sh` 在 `dora up` 前导出它，并在启动前检查运行中的 daemon 带着它（见"开机"） |
+| `safety.collision_monitor` | 可不写（= 关闭） | `robot_profile` 1.6：`{enabled, scan_timeout_s, zones}`。启用时在 `nav` 流程为 `cmd_gate` 自动接上 `obstacle.scan`（`scan.base/v1`，无生产者时报错）并向 `gen/cmd_gate.json` 派生 `collision_monitor`（多边形由 `base.footprint` 外扩 `margin_m` 或用 `radius` 圆形，`approach` 默认用 `base.footprint`，距离范围取 `obstacles.range`，有 `obstacles.self_filter_margin` 时同步派生 `self_filter` 并校验 `stop`/`slowdown` 的 `margin_m > self_filter_margin`）。不写时存量数据流与配置逐字节不变 |
+| `safety.velocity_smoother` | 可不写（= 关闭） | `robot_profile` 1.6：`{enabled, scale_velocities, max_accel, max_decel, deadband_velocity, default_dt_s?, max_dt_s?}`。启用时由 `kinematics` 派生 `max_velocity` / `min_velocity` 写入 `gen/cmd_gate.json` 的 `velocity_smoother`；急停/撤防/丢定位/碰撞停时同拍立即归零并复位状态，不走减速斜坡 |
 
 ### `modules`：只放调参
 
@@ -118,6 +120,7 @@ DORA_NAV 按"机器人档案 + 场地档案"配置：一台车的物理量只写
 | `cmd_gate.json` | `max_vx`、`max_wz` | `kinematics.max_linear` / `max_angular` |
 | | `min_vx`（阿克曼车；差速车只在 `max_reverse` > 0 时） | `-kinematics.max_reverse`；不倒车的差速车配置里没有这个键，下限仍是 0 |
 | | （`max_vy`，不生成） | 横向速度上限，节点默认 0 = 输出的 `vy` 恒为 0（现在没有能横移的运动学类型；以后加全向车时由档案派生） |
+| | `collision_monitor` / `velocity_smoother`（启用 `safety` 对应子块时） | `safety.*`、`base.footprint`、`obstacles.range` / `self_filter_margin`、`kinematics`；禁止在 `modules.cmd_gate` 中覆盖 |
 | `cloud_to_scan.json` | `z_min`、`z_max`、`range_min`、`range_max`；写了才有 `angle_min`、`angle_max`、`self_filter` | `obstacles`；`self_filter` = `base.footprint` 外扩 `obstacles.self_filter_margin` |
 | `chassis.json` | 驱动描述 `config.from_profile` 列的键 | Tracer：`max_v`、`max_w` ← `kinematics`；`port` ← `chassis.params`。阿克曼参考驱动：`max_v`、`max_reverse`、`wheelbase`、`max_steering_angle` ← `kinematics` |
 | `imu.json`（有 `sensors.imu` 时） | 驱动的默认配置，并入 `sensors.imu.params` | `sensors.imu.params`；`accel_unit` 不进这个文件，进 `hdl.json` |

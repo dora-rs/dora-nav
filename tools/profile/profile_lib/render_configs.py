@@ -23,7 +23,7 @@ import os
 
 import yaml
 
-from .geometry import ackermann_inner_angle
+from .geometry import ackermann_inner_angle, grow_polygon
 from .schema import SIM2D_TUNING, SUPER_LIO_POINT_FORMATS, ProfileError, load_driver_file
 
 # base.stop_zone_margin (default 0.10 m): the collision stop zone is the footprint grown by this (Nav2
@@ -107,23 +107,65 @@ def _dotted(path):
 
 def _grow(footprint, d):
     """Offset a convex polygon outward by d (mitred corners), either winding."""
-    n = len(footprint)
-    area = sum(footprint[i][0] * footprint[(i + 1) % n][1] - footprint[(i + 1) % n][0] * footprint[i][1]
-               for i in range(n))
-    sign = 1.0 if area < 0 else -1.0   # outward normal of edge (dx, dy): (dy, -dx) for counter-clockwise
+    return grow_polygon(footprint, d)
 
-    def normal(a, b):
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        length = math.hypot(dx, dy)
-        return (-sign * dy / length, sign * dx / length)
 
-    out = []
-    for i in range(n):
-        n1 = normal(footprint[i - 1], footprint[i])
-        n2 = normal(footprint[i], footprint[(i + 1) % n])
-        k = d / (1.0 + n1[0] * n2[0] + n1[1] * n2[1])
-        out.append([_r(footprint[i][0] + k * (n1[0] + n2[0])), _r(footprint[i][1] + k * (n1[1] + n2[1]))])
-    return out
+def derive_cmd_gate_safety(robot, cfg, owned):
+    """Derive optional collision_monitor / velocity_smoother sections for gen/cmd_gate.json and register
+    them in `owned` so modules.cmd_gate cannot override physical safety parameters."""
+    safety = robot.get("safety") or {}
+    cm = safety.get("collision_monitor")
+    if cm and cm.get("enabled"):
+        fp = robot["base"]["footprint"]
+        zones = []
+        for z in cm["zones"]:
+            zo = {"name": z["name"], "action": z["action"], "min_points": z["min_points"]}
+            if "radius" in z:
+                zo["shape"] = "circle"
+                zo["radius"] = _r(z["radius"])
+            else:
+                zo["shape"] = "polygon"
+                margin = z.get("margin_m", 0.0)
+                zo["polygon"] = [list(pt) for pt in fp] if margin == 0.0 else _grow(fp, margin)
+            if z["action"] == "slowdown":
+                zo["slowdown_ratio"] = _r(z["slowdown_ratio"])
+            elif z["action"] == "approach":
+                zo["time_before_collision_s"] = _r(z["time_before_collision_s"])
+                zo["simulation_time_step_s"] = _r(z["simulation_time_step_s"])
+            zones.append(zo)
+        cm_out = {
+            "enabled": True,
+            "scan_timeout_s": _r(cm["scan_timeout_s"]),
+            "min_range_m": _r(robot["obstacles"]["range"][0]),
+            "max_range_m": _r(robot["obstacles"]["range"][1]),
+            "zones": zones,
+        }
+        sf = _self_filter(robot)
+        if sf is not None:
+            cm_out["self_filter"] = sf
+        cfg["collision_monitor"] = cm_out
+        owned.append((("collision_monitor",), "safety.collision_monitor"))
+
+    vs = safety.get("velocity_smoother")
+    if vs and vs.get("enabled"):
+        k = robot["kinematics"]
+        max_vx = _r(k["max_linear"])
+        min_vx = _r(-k["max_reverse"]) if k["max_reverse"] > 0 else 0.0
+        max_wz = _r(k["max_angular"])
+        vs_out = {
+            "enabled": True,
+            "scale_velocities": bool(vs["scale_velocities"]),
+            "max_velocity": [max_vx, 0.0, max_wz],
+            "min_velocity": [min_vx, 0.0, _r(-max_wz)],
+            "max_accel": [_r(x) for x in vs["max_accel"]],
+            "max_decel": [_r(x) for x in vs["max_decel"]],
+            "deadband_velocity": [_r(x) for x in vs["deadband_velocity"]],
+        }
+        for opt in ("default_dt_s", "max_dt_s"):
+            if opt in vs:
+                vs_out[opt] = _r(vs[opt])
+        cfg["velocity_smoother"] = vs_out
+        owned.append((("velocity_smoother",), "safety.velocity_smoother"))
 
 
 # --- the lidar checks (the assembler's, before any node) ---
@@ -440,6 +482,8 @@ def _render_sim2d(robot, site, chassis_doc, repo, bindings=None, grid_yaml=None,
     for group, keys in sorted(tuning.items()):
         if group in ("scan_sensor", "odom"):
             doc[group].update(keys)
+        elif isinstance(keys, list):
+            doc[group] = copy.deepcopy(keys)
         else:
             doc[group] = dict(keys)
     doc["_comment"] = _comment(robot, site, _SIM2D_DEFAULT)

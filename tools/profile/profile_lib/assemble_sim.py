@@ -14,7 +14,7 @@ import copy
 import os
 from collections import namedtuple
 
-from .assemble import _expand, module_subst, origin_text, plan
+from .assemble import _expand, gate_needs_scan, module_subst, origin_text, plan
 from .bundles import placeholder, resolve_site
 from .modules import load_module, resolve_when
 from .render_dataflow import _site_file
@@ -130,5 +130,11 @@ def assemble_sim(robot, site, repo, core, gen, pipeline=None):
     subst = nav_subst(robot, site, modules)
     nodes = [_sim2d_node(core, gen, scan, odom)]
     for m in modules:
-        nodes += expand_module(layout, robot, m, ports, gen, "nav", core, subst)
+        expanded = expand_module(layout, robot, m, ports, gen, "nav", core, subst)
+        if m.get("role") == "spine.gate" and gate_needs_scan(robot):
+            sp = ports.get("obstacle.scan")
+            if sp is not None:
+                for n in expanded:
+                    n["inputs"] = dict(n.get("inputs") or {}, scan={"source": sp.source, "queue_size": 2})
+        nodes += expanded
     return SimAssembly(nodes, ports, loc["module"], in_loop)

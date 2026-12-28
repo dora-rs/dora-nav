@@ -63,3 +63,25 @@ def ackermann_inner_angle(centre, wheelbase, track_width):
         return 0.0
     d = 1.0 - track_width * t / (2.0 * wheelbase)
     return math.copysign(math.atan(t / d) if d > 0 else math.pi / 2, centre)
+
+
+def grow_polygon(footprint, d):
+    """Offset a convex polygon outward by d (mitred corners), either winding."""
+    n = len(footprint)
+    area = sum(footprint[i][0] * footprint[(i + 1) % n][1] - footprint[(i + 1) % n][0] * footprint[i][1]
+               for i in range(n))
+    sign = 1.0 if area < 0 else -1.0   # outward normal of edge (dx, dy): (dy, -dx) for counter-clockwise
+
+    def normal(a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        length = math.hypot(dx, dy)
+        return (-sign * dy / length, sign * dx / length)
+
+    out = []
+    for i in range(n):
+        n1 = normal(footprint[i - 1], footprint[i])
+        n2 = normal(footprint[i], footprint[(i + 1) % n])
+        k = d / (1.0 + n1[0] * n2[0] + n1[1] * n2[1])
+        out.append([round(float(footprint[i][0] + k * (n1[0] + n2[0])), 12) + 0.0,
+                    round(float(footprint[i][1] + k * (n1[1] + n2[1])), 12) + 0.0])
+    return out

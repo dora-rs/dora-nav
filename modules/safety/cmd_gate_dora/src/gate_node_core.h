@@ -19,16 +19,25 @@
 #include "execution_v2.h"
 
 #include "gate_logic.h"
+#include "collision_monitor.h"
+#include "velocity_smoother.h"
 #include "dora_nav/execution_contract.hpp"
 
 namespace cmd_gate_dora {
 
+struct SafetyPipelineConfig {
+  collision_monitor::MonitorParams collision;
+  velocity_smoother::SmootherParams smoother;
+};
+
 class GateNodeCore {
  public:
-  explicit GateNodeCore(GateParams p = {}, double chassis_arm_grace_s = 0.5);
+  explicit GateNodeCore(GateParams p = {}, double chassis_arm_grace_s = 0.5,
+                        SafetyPipelineConfig safety = {});
   void on_cmd(double t, double vx, double wz) { on_cmd(t, vx, 0.0, wz); }
   void on_cmd(double t, double vx, double vy, double wz, const nlohmann::json& execution = {});   // vy capped by GateParams::max_vy (default 0: forced to 0)
   void on_status(double t, int code);
+  void on_scan(double t, const nav_costmap::LaserScan& scan);
   void on_estop(double t, bool on,uint64_t now_ns=0);
   void on_arm(double t, bool arm,uint64_t now_ns=0);
   void on_chassis(double t, bool armed, const std::string& reason);
@@ -36,7 +45,16 @@ class GateNodeCore {
   // of it): the consumers (controller, planners, goal_resume) check it. One per tick, in order; a disarm / e-stop
   // cancels every goal and drops the queued ones; a loc_lost cancel in the same tick goes first.
   void on_cancel_request(double t, const std::string& goal_id = "", const nlohmann::json& execution = {});
-  struct Tick { Twist cmd; std::string reason, cancel_reason, cancel_goal_id; bool armed = false, estop = false, cancel = false; nlohmann::json cancel_execution; };
+  struct Tick {
+    Twist cmd;
+    std::string reason, cancel_reason, cancel_goal_id;
+    bool armed = false, estop = false, cancel = false;
+    nlohmann::json cancel_execution;
+    bool safety_active = false;
+    std::string collision_reason;
+    double speed_scale = 1.0;
+    bool smoothed = false;
+  };
   Tick tick(double t, uint64_t now_ns = 0);
   void observe_execution_clocks(uint64_t mono_before,uint64_t boottime,uint64_t mono_after);
   void enable_execution(const nlohmann::json& config);
@@ -54,6 +72,8 @@ class GateNodeCore {
  private:
   void disarm(const std::string& why);
   GateLogic logic_;
+  collision_monitor::CollisionMonitor collision_;
+  velocity_smoother::VelocitySmoother smoother_;
   std::unique_ptr<ExecutionGate> execution_;
   std::unique_ptr<ExecutionGateV2> execution_v2_;
   GateActions execution_actions_;
@@ -72,7 +92,12 @@ class GateNodeCore {
   static constexpr double cancel_repeat_s = 0.2;
 };
 
+// Load cmd_gate JSON configuration including optional collision_monitor and velocity_smoother blocks.
+bool loadGateConfig(const std::string& path, GateParams& p, double& chassis_arm_grace_s,
+                    SafetyPipelineConfig& safety, nlohmann::json& execution_config, std::string& err);
+
 // The node's start-up line (stdout): the config file and the parameters in force (min_vx only when set).
-std::string startupLine(const std::string& cfg, const GateParams& p);
+std::string startupLine(const std::string& cfg, const GateParams& p,
+                        const SafetyPipelineConfig& safety = {});
 
 }  // namespace cmd_gate_dora
