@@ -19,10 +19,17 @@ cmake --build "$BUILD" --target hdl_graph_slam_dora_node hdl_mapping_demo -j2
 ## 运行
 
 ```bash
-python3 apps/hdl_online_mapping/run_example.py \
-  --build "$BUILD" --work-dir "../O-20/data/demo-$(date +%s)"
+RUN="$(mktemp -d)"
+python3 apps/hdl_online_mapping/run_example.py --build "$BUILD" --work-dir "$RUN"
 ```
 
 启动脚本在新的空目录生成 YAML 和配置，然后运行 `dora run dataflow.yml`。输出中可见 `snapshot` 行的源时间、点数和 X 范围，以及 `position`、`frame` 行的位姿和状态。地图从首帧约 4 千点增长到约 9 千点，首个可见区域在更新后仍保留。末帧会看到非零 `imu.optimized_edges`，以及 `tracking` 和 `good` 状态。退出 PCD 为运行目录下的 `map.pcd`。测试实际道路时请使用对应的点云数据、时间基准和标定。
+
+示例开启了 `map_saving.export_keyframes`，还会得到 `map.pcd.keyframes.csv`，记录退出时优化后的传感器平面位置和源时间。可直接[导出 A* v2 地图集](../../tools/map/README.md)。
+
+```bash
+python3 tools/map/export_map_set.py --pcd "$RUN/map.pcd" --source hdl_graph_slam \
+  --z-min 0.12 --z-max 0.50 --out "$RUN/site"
+```
 
 [接口与参数说明](../../modules/mapping/hdl_graph_slam_dora/README.md)

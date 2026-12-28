@@ -93,6 +93,7 @@ void ConfigManager::validate() const {
     graph.flag("fix_first_node");
     Section saving{config_["map_saving"], "map_saving"};
     saving.flag("auto_save_on_exit");
+    saving.flag("export_keyframes");
     saving.number("map_cloud_resolution", 0, 1000);
     if (saving.node) {
         const double leaf = saving.node["map_cloud_resolution"].as<double>(0.05);

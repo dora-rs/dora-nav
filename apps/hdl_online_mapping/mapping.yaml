@@ -23,6 +23,7 @@ constraints:
     orientation: {enabled: true, stddev: 0.1}
 map_saving:
   auto_save_on_exit: true
+  export_keyframes: true
   destination: map.pcd
   map_cloud_resolution: 0.08
 online: {pose: true, status: true, map: true}

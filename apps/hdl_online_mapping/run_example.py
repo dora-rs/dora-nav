@@ -42,6 +42,9 @@ def main():
     pcd = work / "map.pcd"
     if not pcd.is_file() or not pcd.stat().st_size:
         raise SystemExit("missing exit map")
+    frames = work / "map.pcd.keyframes.csv"
+    if not frames.is_file() or len(frames.read_text().splitlines()) < 3:
+        raise SystemExit("missing optimized keyframes")
     print(pcd)
 
 

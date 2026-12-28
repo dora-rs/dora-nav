@@ -17,6 +17,7 @@ public:
 
 private:
     bool save_on_exit_;
+    bool export_keyframes_ = false;
     std::string destination_;
     double resolution_;
 };

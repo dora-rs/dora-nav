@@ -84,7 +84,7 @@ def read_pcd_xyz(path):
     return pts[np.isfinite(pts).all(axis=1)]
 
 
-def project(points, z_min, z_max, res=0.05, pad=1.0):
+def project(points, z_min, z_max, res=0.05, pad=1.0, *, max_cells=None):
     """Occupied = any point with z_min <= z <= z_max in the cell. Returns (occ[h, w] with row 0 = lowest y, (ox, oy))."""
     band = points[(points[:, 2] >= z_min) & (points[:, 2] <= z_max)]
     if len(band) == 0:
@@ -95,6 +95,8 @@ def project(points, z_min, z_max, res=0.05, pad=1.0):
     oy = float(np.floor((y_min - pad) / res) * res)
     w = int(np.ceil((x_max + pad - ox) / res)) + 1
     h = int(np.ceil((y_max + pad - oy) / res)) + 1
+    if max_cells is not None and (w * h > max_cells or max(w, h) > 65536):
+        raise InputError("projected map exceeds planner dimensions")
     occ = np.zeros((h, w), bool)
     cols = np.floor((band[:, 0] - ox) / res + 1e-9).astype(int)
     rows = np.floor((band[:, 1] - oy) / res + 1e-9).astype(int)
