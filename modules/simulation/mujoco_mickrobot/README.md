@@ -13,7 +13,7 @@ sudo apt install -y python3 python3-pip python3-dev libglfw3 libgl1 libegl1
 
 ```bash
 cd DORA_NAV/modules/simulation/mujoco_mickrobot
-python3 -m pip install --user -e '.[rerun]'
+python3 -m pip install --user dora-rs-cli==1.2.0 -e '.[rerun]'
 ```
 
 如果其他 Python 依赖已经安装、只缺少 Rerun，可单独执行：
@@ -26,10 +26,10 @@ python3 -m pip install --user "rerun-sdk>=0.36,<1"
 
 ```bash
 python3 -c "import dora, mujoco, numpy, pyarrow, rerun, yaml; print('Python dependencies OK')"
-dora version
+dora --version
 ```
 
-`dora-rs` 是 Python 节点 API，不能替代 `dora` CLI；`dora version` 必须能正常输出版本。需要运行测试时，再安装测试依赖：
+Python 节点 API `dora-rs` 和命令行工具 `dora` 均使用 1.2.0。需要运行测试时，再安装测试依赖：
 
 ```bash
 python3 -m pip install --user -e '.[test,rerun]'

@@ -2,17 +2,17 @@
 
 图中只有 C++17 规划器和有限输入兼结果展示节点。无需定位进程、传感器、底盘或 ROS。运行器只用 Python 3 标准库，节点使用 Dora C API。
 
-在 Linux x86_64 上准备 GCC 11、CMake 3.22、Make、nlohmann-json3-dev、libyaml-cpp-dev 和 Python 3。安装 Dora 1.1.0 的独立 CLI 和 C SDK。以下命令从仓库根目录开始，将依赖和运行文件写到新的外部目录。
+在 Linux x86_64 上准备 GCC 11、CMake 3.22、Make、nlohmann-json3-dev、libyaml-cpp-dev 和 Python 3。安装 Dora 1.2.0 的独立 CLI 和 C SDK。以下命令从仓库根目录开始，将依赖和运行文件写到新的外部目录。
 
 ```bash
 set -eu
 work=$(mktemp -d)
-base=https://github.com/dora-rs/dora/releases/download/v1.1.0
+base=https://github.com/dora-rs/dora/releases/download/v1.2.0
 mkdir "$work/sdk" "$work/bin"
-curl -fL "$base/dora-c-libraries-x86_64-unknown-linux-gnu.tar.gz" -o "$work/sdk.tar.gz"
+curl -fL "$base/dora-libraries-c-x86_64-unknown-linux-gnu.tar.gz" -o "$work/sdk.tar.gz"
 curl -fL "$base/dora-cli-x86_64-unknown-linux-gnu.tar.gz" -o "$work/cli.tar.gz"
-echo "8873dcd068c59572669cd33f071e30989543679b5e4fdeb647939f042ee66340  $work/sdk.tar.gz" | sha256sum -c -
-echo "2b1600f33187c552f98e52f7280318808e1e2ed491c6a8340dea104dbba0c85b  $work/cli.tar.gz" | sha256sum -c -
+echo "48558575a382a105fd88899aba2ec6bdd592bad39e4282de13082d8fa6ebed52  $work/sdk.tar.gz" | sha256sum -c -
+echo "ba28decf95f0de9d0d242e1e3630e499afc6b59c1c31f00343b94240a7a60fb6  $work/cli.tar.gz" | sha256sum -c -
 tar xzf "$work/sdk.tar.gz" -C "$work/sdk" --strip-components=1
 tar xzf "$work/cli.tar.gz" -C "$work/bin" --strip-components=1
 export PATH="$work/bin:$PATH"

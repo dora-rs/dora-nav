@@ -15,7 +15,7 @@ C++17 节点以 PCD 地图为目标，按点云时刻预测 UKF，运行一次 N
 
 在 Dora 图上将 hdl 的 outputs 设为 `[pose, status]`，下游订阅 `status: hdl/status`。必须持续提供输入或 tick 以唤醒主线程。旧配置不发新端口，既有 profile 无需修改。
 
-Dora 1.1.0 C API 的 `dora_send_output` 传递 UInt8。状态 v1 是 UTF-8 JSON，Header 在载荷内。提案中的 `std/control/v1/LocalizationStatus` 单行 Arrow Struct 与原生 metadata 在这里均未注册或验证。按字段名读，允许新增字段，未知 schema 应拒绝。端口清单如下。
+Dora 1.2.0 C API 的 `dora_send_output` 传递 UInt8。状态 v1 是 UTF-8 JSON，Header 在载荷内。提案中的 `std/control/v1/LocalizationStatus` 单行 Arrow Struct 与原生 metadata 在这里均未注册或验证。按字段名读，允许新增字段，未知 schema 应拒绝。端口清单如下。
 
 | 方向 | 端口 | 约定 |
 |---|---|---|

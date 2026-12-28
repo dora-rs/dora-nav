@@ -12,7 +12,7 @@
 | 输出 | `status` | `hdl.mapping_status/v1` UTF-8 JSON，逐点云帧的状态 |
 | 输出 | `map` | `cloud.XYZI/v1`，地图坐标，全量替换快照 |
 
-Dora 1.1.0 C API 以 UInt8 载荷传输这些数据。版本、源时间和帧名在载荷或配套状态里声明。消费者应按字段名读取 JSON 并校验 `schema_version`。
+Dora 1.2.0 C API 以 UInt8 载荷传输这些数据。版本、源时间和帧名在载荷或配套状态里声明。消费者应按字段名读取 JSON 并校验 `schema_version`。
 
 雷达坐标使用右手系，约定 X 前、Y 左、Z 上。上游负责把设备轴向统一到此约定。地图和原始里程计都以首个有效雷达帧为原点，默认固定首个图节点。以 `T_A_B` 表示从 B 到 A 的变换，关键帧始终保留 `T_odom_lidar`，相邻原始位姿生成图中的里程计边。最新可信关键帧给出 `T_map_odom = T_map_lidar * inverse(T_odom_lidar)`，用于将当前帧位姿变换到地图系。输出 `child_frame_id` 为 `lidar`。使用车体位姿的消费者需另外应用已标定的外参。
 

@@ -151,12 +151,12 @@ L1 needs `vcan0` (for a SocketCAN double), L2 the Studio nav-bridge build (`STUD
 workspace: Dora Nav `apps/common/README.md` (`NAV_WORKSPACE`, `NAV_PACKAGE`). After a run, add it to `verified` in
 `dora_nav_package.yaml`.
 
-dora: the version Dora Nav pins (dora 1.1.0: the `dora` CLI, the Python `dora-rs` and the C node API must match).
+Use Dora 1.2.0 for the `dora` CLI, the Python `dora-rs` package and the C node API.
 """
 
 BUILD = {"python": "Tests: `python3 -m pytest -q tests` (pyyaml, pytest; dora is not needed). Install: "
                    "`pip install -e .[dev]` (optional: `nodes/*.py` run from the checkout).",
-         "cpp": "Build and test: `cmake -S . -B build -DDORA_ROOT=<dora C node API 1.1.0> && cmake --build build -j4 "
+         "cpp": "Build and test: `cmake -S . -B build -DDORA_ROOT=<dora C node API 1.2.0> && cmake --build build -j4 "
                 "&& (cd build && ctest)`; `python3 -m pytest -q tests` checks the package files (pyyaml, pytest). "
                 "`third_party/dora_nav/chassis_contract.hpp` is a copy of Dora Nav's `contracts/cpp` header "
                 "(`-DDORA_NAV_ROOT=<Dora Nav>` uses that one instead)."}

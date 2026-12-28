@@ -1,6 +1,6 @@
 # HDL 状态离线回放
 
-从仓库根目录运行，使用 Ubuntu x86_64、Python 3.11+（含 venv）、curl、CMake、Ninja、C++17、OpenMP、MPI、Threads 和 CI native 作业列出的开发包。包括 PCL、Eigen3、Boost system/filesystem、nlohmann-json、yaml-cpp、TBB、glog、gflags、GTest 和 GMock。不要启用 Python -O。使用本机独立的 Dora CLI、Python 和 C SDK 1.1.0，所有数据在新目录生成。详见[端口和配置](../../modules/localization/hdl_localization_dora/README.md)。
+从仓库根目录运行，使用 Ubuntu x86_64、Python 3.11+（含 venv）、curl、CMake、Ninja、C++17、OpenMP、MPI、Threads 和 CI native 作业列出的开发包。包括 PCL、Eigen3、Boost system/filesystem、nlohmann-json、yaml-cpp、TBB、glog、gflags、GTest 和 GMock。不要启用 Python -O。使用本机独立的 Dora CLI、Python 和 C SDK 1.2.0，所有数据在新目录生成。详见[端口和配置](../../modules/localization/hdl_localization_dora/README.md)。
 
 ```bash
 set -euo pipefail
@@ -9,11 +9,11 @@ export TMPDIR="$W" XDG_CACHE_HOME="$W/cache" PYTHONDONTWRITEBYTECODE=1
 unset PYTHONPATH
 python3.11 -m venv "$W/venv"
 source "$W/venv/bin/activate"
-python -m pip install dora-rs-cli==1.1.0 dora-rs==1.1.0 pyarrow numpy pyyaml pytest
+python -m pip install dora-rs-cli==1.2.0 dora-rs==1.2.0 pyarrow numpy pyyaml pytest
 dora --version
 mkdir "$W/sdk"
-curl -fL --retry 3 -o "$W/sdk.tgz" https://github.com/dora-rs/dora/releases/download/v1.1.0/dora-c-libraries-x86_64-unknown-linux-gnu.tar.gz
-echo "8873dcd068c59572669cd33f071e30989543679b5e4fdeb647939f042ee66340  $W/sdk.tgz" | sha256sum -c -
+curl -fL --retry 3 -o "$W/sdk.tgz" https://github.com/dora-rs/dora/releases/download/v1.2.0/dora-libraries-c-x86_64-unknown-linux-gnu.tar.gz
+echo "48558575a382a105fd88899aba2ec6bdd592bad39e4282de13082d8fa6ebed52  $W/sdk.tgz" | sha256sum -c -
 tar -xzf "$W/sdk.tgz" --strip-components=1 -C "$W/sdk"
 printf 'enable_language(C)\nfind_package(MPI COMPONENTS C)\n' > "$W/mpi.cmake"
 cmake -S third_party/ndt_omp -B "$W/ndt" -G Ninja -DCMAKE_BUILD_TYPE=Release \

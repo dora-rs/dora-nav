@@ -4,7 +4,7 @@
 
 ## 运行
 
-在仓库根目录执行。准备 CMake、C++17、GTest、Eigen、yaml-cpp、nlohmann-json 和 Dora 1.1.0 C SDK。Dora 图还需要同版 CLI、Python 的 dora-rs 和 pyarrow。
+在仓库根目录执行。准备 CMake、C++17、GTest、Eigen、yaml-cpp、nlohmann-json 和 Dora 1.2.0 C SDK。Dora 图还需要同版 CLI、Python 的 dora-rs 和 pyarrow。
 
 ```bash
 work="$(mktemp -d)"

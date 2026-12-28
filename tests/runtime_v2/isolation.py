@@ -15,7 +15,7 @@ RESERVED={6013,9998,9999}
 TOOLS=('dora_cli','node_python','sdk_python','hunter_python')
 from .passive_can import inspect_can
 
-EXPECTED_VERSIONS={'cli':'dora-cli 1.1.0','dora_binding':'1.1.0'}
+EXPECTED_VERSIONS={'cli':'dora-cli 1.2.0','dora_binding':'1.2.0'}
 ROBOT_PROCESS=re.compile(r'^(?:dora(?:[-_]|$)|cmd_gate|nav_command|pure_pursuit|cartographer|chassis(?:[._]|$)|(?:agilex_)?hunter_node|super_lio|hdl_localization)')
 
 

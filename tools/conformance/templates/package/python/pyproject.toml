@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-runtime = ["dora-rs==1.1.0"]
+runtime = ["dora-rs==1.2.0"]
 dev = ["pytest>=8", "pyyaml"]
 
 [project.scripts]

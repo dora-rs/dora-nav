@@ -18,10 +18,9 @@ shape. The SDK repository's cross-process suite exercises arrival through that
 graph, and gateway death through the persistent-tracker graph. Both retain the
 simulation label and enforce the configured deadlines without retrying motion.
 
-Prerequisites are a matching Dora CLI, C SDK and Python node binding. The tested
-dependency build is Dora source `668e59f2bbae38378f7e3d06226881ff37caabf6`
-(version 1.1.0), built in isolated directories. A pre-existing 1.0 CLI or 0.2
-Python node binding must not be substituted. No global installation is needed.
+Use Dora 1.2.0 for the CLI, C SDK and Python binding. Install
+`dora-rs-cli==1.2.0` and `dora-rs==1.2.0` in the same Python environment.
+Point `DORA_ROOT` at the [matching C SDK](../../docs/INSTALL_x86.md).
 
 ```bash
 DORA_ROOT=/path/to/matching/dora/c-sdk bash tools/sdk/build_contract_tests.sh

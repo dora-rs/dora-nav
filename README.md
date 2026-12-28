@@ -47,7 +47,7 @@ DORA-NAV 的目标是提供面向软硬件融合场景提供一体化导航整�
 
 ## 快速开始
 
-> **按机器人档案运行、接入一台新车**：见 [docs/INTEGRATION.md](docs/INTEGRATION.md)。档案生成数据流（`tools/profile/render.py`），一致性工具 L0–L4 检查（`tools/conformance/`）。两台真车是例子：Tracer Mini（差速、Livox MID360、Orin）和 Hunter SE（阿克曼、RoboSense Helios-16P + WitMotion IMU、Xavier）。dora 版本以 INTEGRATION.md 为准（1.1.0）。
+> **按机器人档案运行、接入一台新车**：见 [docs/INTEGRATION.md](docs/INTEGRATION.md)。档案生成数据流（`tools/profile/render.py`），一致性工具 L0–L4 检查（`tools/conformance/`）。两台真车是例子：Tracer Mini（差速、Livox MID360、Orin）和 Hunter SE（阿克曼、RoboSense Helios-16P + WitMotion IMU、Xavier）。dora 版本以 INTEGRATION.md 为准（1.2.0）。
 
 [运行 A* v2 闭环回归](tests/nav_pipeline/README.md)，可在 Sim2D 中验证路径、时间参数化和定位失联后的停车与恢复。
 
@@ -59,7 +59,7 @@ DORA-NAV 的目标是提供面向软硬件融合场景提供一体化导航整�
 - **Jetson AGX Orin / Ubuntu 20.04** → [INSTALL_Orin.md](docs/INSTALL_Orin.md)
 - **昇腾 310P / OpenEuler** → [INSTALL_310P.md](docs/INSTALL_310P.md)
 
-安装内容包括：dora 1.0（命令行 + `third_party/dora/lib` 下 `libdora_node_api_c.a`）、第三方库（Livox-SDK2、ndt_omp、serial、g2o、nlohmann-json 等）、Rerun SDK 0.31.2，并手动创建空目录（`maps/pcd`、`maps/pgm`、`third_party/dora/...` 等）。
+安装内容包括：Dora 1.2.0（命令行、Python 绑定和 `third_party/dora/lib` 下 `libdora_node_api_c.a`）、第三方库（Livox-SDK2、ndt_omp、serial、g2o、nlohmann-json 等）、Rerun SDK 0.31.2，并手动创建空目录（`maps/pcd`、`maps/pgm`、`third_party/dora/...` 等）。
 
 ### 2. 编译
 
@@ -104,7 +104,8 @@ GitHub Actions（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在每
 - 对树内四台车（`tracer_mini`、`hunter_se`、`ref_ackermann`、`go2_mid360`）跑 L0 静态检查；
 - 核心边界检查（`tools/conformance/core_boundary.py names`）；
 - 执行合约测试向量的校验；
-- 在 Ubuntu 24.04 上编译核心 C++（`-DBUILD_DRIVER=OFF -DBUILD_CHASSIS=OFF -DBUILD_MAPPING=OFF -DBUILD_VISUALIZATION=OFF`，依赖用 apt 装，dora C API 用 v1.1.0 的 release 包，ndt_omp 从 `third_party/` 编），再以两倍于核数的并发、随机顺序跑 `ctest`，最后跑 `core_boundary.py links build --core-only`。建图（g2o）、可视化（Rerun SDK）和 `loc_refine_dora`（small_gicp / KISS-Matcher）要的库 Ubuntu 没有打包，这个 job 不编它们。
+- 在 Ubuntu 24.04 上编译核心 C++（`-DBUILD_DRIVER=OFF -DBUILD_CHASSIS=OFF -DBUILD_MAPPING=OFF -DBUILD_VISUALIZATION=OFF`，依赖用 apt 装，dora C API 用 v1.2.0 的 release 包，ndt_omp 从 `third_party/` 编），再以两倍于核数的并发、随机顺序跑 `ctest`，并用 `core_boundary.py links build --core-only` 检查核心二进制的链接依赖。建图（g2o）、可视化（Rerun SDK）和 `loc_refine_dora`（small_gicp / KISS-Matcher）要的库 Ubuntu 没有打包，这个 job 不编它们。
+- 使用 Dora 1.2.0 的 CLI、Python 绑定和上述 C++ 节点运行 [Sim2D 定位恢复回归](tests/nav_pipeline/README.md)。
 
 有些测试的前提这台机器上没有：本机构建产物（`build-execution-v2`、`build-sdk-contract`）、SDK 检出、dora 协调器、机器人包、场地地图。这些测试会跳过，并写明缺什么（`-rs` 会列出）。Orin / Xavier 上照旧用 `tools/sdk/` 的脚本构建后运行它们（[tests/runtime_v2/README.md](tests/runtime_v2/README.md)）。
 
