@@ -362,13 +362,28 @@ PlanResult GlobalPlanner::plan(const nav_costmap::Pose2D& start, double gx, doub
       if (raw.back() != p) raw.push_back(p);
     };
     append(anchor);
+    bool start_stub = false, end_stub = false;
     if (s != goal)
       for (int i : cells) {
         Point p;
         costmap_.mapToWorld(i % w, i / w, p[0], p[1]);
+        if (i == s) start_stub = !start_snapped && p != first;
+        if (i == goal) end_stub = p != last;
         append(p);
       }
     append(last);
+    // A cell centre just beyond the requested endpoint can produce a
+    // >90-degree turn even on a straight route. Clip only these end stubs,
+    // while the constraint layer is available to check the new segment.
+    if (cfg_.smoothing && s != goal) {
+      auto clip = [&](size_t i) {
+        const auto a = raw[i-1], b = raw[i], c = raw[i+1];
+        const double dot = (b[0]-a[0])*(c[0]-b[0]) + (b[1]-a[1])*(c[1]-b[1]);
+        if (dot < 0 && safe({a,c})) raw.erase(raw.begin() + i);
+      };
+      if (start_stub && raw.size() > 2) clip(1);
+      if (end_stub && raw.size() > (start_snapped ? 3u : 2u)) clip(raw.size()-2);
+    }
     auto corners =
         start_snapped ? dropCollinear(std::vector<Point>(raw.begin() + 1, raw.end())) : dropCollinear(raw);
     if (start_snapped) corners.insert(corners.begin(), first);

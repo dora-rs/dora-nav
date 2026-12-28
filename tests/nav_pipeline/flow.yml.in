@@ -1,0 +1,52 @@
+nodes:
+  - id: sim
+    path: @SIM@
+    args: sim.json
+    inputs:
+      tick: dora/timer/millis/50
+      cmd_vel: controller/cmd_vel
+    outputs: [map_base, scan, sim_state]
+  - id: probe
+    path: ./probe.sh
+    inputs:
+      pose: sim/map_base
+      truth: sim/sim_state
+      cmd: controller/cmd_vel
+      result: controller/goal_status
+      plan: planner/plan_status
+    outputs: [pose, loc_status, goal]
+  - id: planner
+    path: @PLANNER@
+    args: planner.json
+    inputs:
+      goal: probe/goal
+      pose: probe/pose
+      loc_status: probe/loc_status
+      goal_status: controller/goal_status
+    outputs: [path, plan_status]
+  - id: smoother
+    path: @SMOOTHER@
+    args: smoother.json
+    inputs:
+      path: planner/path
+    outputs: [smoothed_path, smooth_status]
+  - id: timing
+    path: @TIMING@
+    args: timing.json
+    inputs:
+      path: smoother/smoothed_path
+    outputs: [trajectory, timing_status]
+  - id: controller
+    path: @CONTROLLER@
+    args: controller.json
+    inputs:
+      tick: dora/timer/millis/50
+      scan: sim/scan
+      pose: probe/pose
+      loc_status: probe/loc_status
+      goal: probe/goal
+      plan_status: planner/plan_status
+      smooth_status: smoother/smooth_status
+      trajectory: timing/trajectory
+      timing_status: timing/timing_status
+    outputs: [cmd_vel, goal_status]

@@ -10,6 +10,8 @@
 namespace pure_pursuit {
 
 struct ControllerParams {
+  std::string plan_input = "legacy";
+  bool require_loc_status = false;
   double desired_linear_vel = 0.2;
   double lookahead_dist = 0.6, min_lookahead_dist = 0.3, max_lookahead_dist = 0.9, lookahead_time = 1.5;
   bool use_velocity_scaled_lookahead_dist = true;

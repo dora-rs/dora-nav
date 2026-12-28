@@ -85,8 +85,8 @@ def render(planner, work):
 
 def run(work):
     version = subprocess.check_output(["dora", "--version"], text=True)
-    if version.strip().split()[-1] != "1.1.0":
-        raise RuntimeError(f"Expected Dora 1.1.0, found {version}")
+    if version.strip().split()[-1] != "1.2.0":
+        raise RuntimeError(f"Expected Dora 1.2.0, found {version}")
     process = subprocess.Popen(["dora", "run", "dataflow.yml"], cwd=work, start_new_session=True)
     try:
         code = process.wait(timeout=90)

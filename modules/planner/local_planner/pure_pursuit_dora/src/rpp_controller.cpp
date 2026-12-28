@@ -17,6 +17,7 @@ RppController::RppController(ControllerParams p) : p_(std::move(p)) {
 }
 
 void RppController::end(const std::string& state, const std::string& reason) {
+  if (active()) plans_.retire(id_, execution_);
   state_ = state;
   nlohmann::json result;
   if(state=="SUCCEEDED") {
@@ -38,6 +39,7 @@ RppController::Output RppController::rejectPose(double t,const std::string& reas
 bool RppController::setGoal(double, const std::string& id, double x, double y, std::optional<double> yaw, const nlohmann::json& execution) {
   if (!execution_goals_.admit(id,x,y,yaw,execution)) return false;
   if (state_ == "ACTIVE" && id != id_) end("CANCELED", "preempted");
+  if (active()) plans_.retire(id_, execution_);
   execution_=execution;
   id_ = id; gx_ = x; gy_ = y; gyaw_ = yaw;
   state_ = "ACTIVE";
@@ -361,7 +363,23 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
   };
   if (std::fabs(v_meas) < p_.cusp_standstill_vel) { if (!still_since_) still_since_ = t; } else still_since_.reset();
   if (state_ != "ACTIVE") return finish(state_ == "IDLE" ? "idle" : "done");
-  if (p_.pose_timeout_s > 0 && pose_t && t - *pose_t > p_.pose_timeout_s) return finish("stale_pose");
+  if (p_.pose_timeout_s > 0 && pose_t && t - *pose_t > p_.pose_timeout_s) {
+    if (p_.plan_input != "legacy") plans_.invalidate();
+    return finish("stale_pose");
+  }
+  if (p_.plan_input != "legacy") {
+    if (!plans_.ready(t, p_, id_, execution_, gx_, gy_)) {
+      path_.clear();
+      xy_latched_ = false;
+      anchor_.reset();
+      return finish("awaiting_plan");
+    }
+    if (installed_plan_ != plans_.id() || path_.empty()) {
+      installed_plan_ = plans_.id();
+      xy_latched_ = false;
+      setPath(plans_.since(), id_, plans_.points(), false, "", {}, -1, execution_);
+    }
+  }
   last_pose_ = pose;
   // progress checker (Nav2 SimpleProgressChecker); progress_heading_rad: also the heading error to the goal shrinking
   // by that much
@@ -375,6 +393,18 @@ RppController::Output RppController::update(double t, const nav_costmap::Pose2D&
   }
   if (p_.scan_timeout_s > 0 && (!scan_t_ || t - *scan_t_ > p_.scan_timeout_s)) return finish("scan_stale");
   auto guarded = [&](double v, double w, const char* why) {
+    if (p_.plan_input != "legacy") {
+      double vmax = plans_.speed(nearest_);
+      double wmax = p_.plan_input == "timed_v2" ? plans_.angularLimit() : p_.max_angular_vel;
+      if (!execution_.empty()) {
+        const auto& limits = execution_.at("limits");
+        vmax = std::min(vmax, limits.at("linear_speed_m_s").get<double>());
+        wmax = std::min(wmax, limits.at("angular_speed_rad_s").get<double>());
+      }
+      const double scale = std::min({1., v > 0 ? vmax/v : 1., w != 0 ? wmax/std::abs(w) : 1.});
+      v *= scale;
+      w *= scale;
+    }
     if (stop_zone_ && in_zone_ > p_.stop_zone_max_points) return finish("collision_stop");  // Nav2: > max_points
     if (collisionAhead(v, w)) return finish("collision_ahead");
     o.v = p_.allow_reversing ? v : std::max(0.0, v); o.w = std::clamp(w, -p_.max_angular_vel, p_.max_angular_vel); o.why = why;

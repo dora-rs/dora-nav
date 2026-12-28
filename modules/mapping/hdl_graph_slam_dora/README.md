@@ -12,7 +12,7 @@
 | 输出 | `status` | `hdl.mapping_status/v1` UTF-8 JSON，逐点云帧的状态 |
 | 输出 | `map` | `cloud.XYZI/v1`，地图坐标，全量替换快照 |
 
-Dora 1.1.0 C API 以 UInt8 载荷传输这些数据。版本、源时间和帧名在载荷或配套状态里声明。消费者应按字段名读取 JSON 并校验 `schema_version`。
+Dora 1.2.0 C API 以 UInt8 载荷传输这些数据。版本、源时间和帧名在载荷或配套状态里声明。消费者应按字段名读取 JSON 并校验 `schema_version`。
 
 雷达坐标使用右手系，约定 X 前、Y 左、Z 上。上游负责把设备轴向统一到此约定。地图和原始里程计都以首个有效雷达帧为原点，默认固定首个图节点。以 `T_A_B` 表示从 B 到 A 的变换，关键帧始终保留 `T_odom_lidar`，相邻原始位姿生成图中的里程计边。最新可信关键帧给出 `T_map_odom = T_map_lidar * inverse(T_odom_lidar)`，用于将当前帧位姿变换到地图系。输出 `child_frame_id` 为 `lidar`。使用车体位姿的消费者需另外应用已标定的外参。
 
@@ -99,6 +99,7 @@ Dora 1.1.0 C API 以 UInt8 载荷传输这些数据。版本、源时间和帧�
 | `constraints.imu.acceleration.enabled`、`constraints.imu.orientation.enabled` | false | 布尔值，分别启用方向边和姿态边 |
 | `map_saving.map_cloud_resolution` | 0.05 m | 0 或 [0.001, 1000] m，0 禁用体素降采样 |
 | `map_saving.auto_save_on_exit` | true | 布尔值 |
+| `map_saving.export_keyframes` | false | 保存同一版优化图的传感器位置到 PCD 同名追加 `.keyframes.csv` 的文件。需启用退出保存并使用新路径。见[地图导出](../../../tools/map/README.md) |
 | `map_saving.destination` | `../maps/hdl_slam_map.pcd` | 非空 PCD 路径，父目录应存在。随仓库提供的配置已有单独目的路径 |
 
 输入结束或 Dora Stop 后执行最终优化，按配置落盘 PCD。最终优化或尚未到发布周期的新关键帧可能使 PCD 与末版在线地图不同。启用保存时，空地图或写入失败会返回非零。保存使用同一地图生成逻辑，在线的点数和字节上限只约束快照。

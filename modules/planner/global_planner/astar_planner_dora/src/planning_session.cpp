@@ -294,6 +294,8 @@ Reply PlanningSession::result(double t, const std::string& trigger, const std::s
             {"goal", goal},
             {"attempted", attempted}};
   if (!core_.execution().empty()) status["execution"] = core_.execution();
+  if (current_ && planner_.config().require_loc_status && current_->key)
+    status["localization"] = {{"generation", current_->key->first}, {"header_seq", current_->key->second}};
   if (current_) status["start"] = Point{current_->pose.x, current_->pose.y};
   if (!r.ok)
     out.fail(r.reason);

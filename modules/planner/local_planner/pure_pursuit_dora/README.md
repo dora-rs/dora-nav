@@ -21,6 +21,8 @@
 
 ## 输入 / 输出
 
+下表为默认 `plan_input=legacy`。A* v2 可选 `astar_v2`（path 和 plan_status）或 `timed_v2`（trajectory、plan_status、smooth_status 和 timing_status）。两种模式都要求正的路径和位姿超时、关闭倒车。启用 `require_loc_status` 时须接入与规划器相同的定位状态。缺少有效计划时保持零速，等待新的匹配结果。详见[闭环接线与测试](../../../../tests/nav_pipeline/README.md)。
+
 | id | 方向 | 内容 |
 |---|---|---|
 | `goal` | 输入 | `{"id"?,"x","y","yaw"?}`（没有 `yaw` = 不管末端朝向） |

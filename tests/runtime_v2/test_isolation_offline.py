@@ -25,7 +25,7 @@ def setup(tmp_path,monkeypatch):
     for key in ('dora_cli','node_python','sdk_python','hunter_python'):
         paths[key].parent.mkdir(parents=True,exist_ok=True);paths[key].write_bytes(key.encode())
     config=dict(run_id='test-run',runtime_window_approved=True,ports=dict(execution=12001,operator=12002,websocket=12003),graph_seconds=240,cleanup_seconds=5,
-                hashes={k:iso.sha256(paths[k]) for k in ('dora_cli','node_python','sdk_python','hunter_python')},versions=dict(cli='dora-cli 1.1.0',dora_binding='1.1.0'))
+                hashes={k:iso.sha256(paths[k]) for k in ('dora_cli','node_python','sdk_python','hunter_python')},versions=dict(cli='dora-cli 1.2.0',dora_binding='1.2.0'))
     monkeypatch.setattr(iso,'inspect_toolchain',lambda paths:config['versions'].copy())
     monkeypatch.setattr(iso.os, 'pidfd_open', lambda pid: iso.os.open('/dev/null', iso.os.O_RDONLY), raising=False)
     monkeypatch.setattr(iso.signal, 'pidfd_send_signal', lambda fd, sig: None, raising=False)
@@ -45,13 +45,14 @@ def test_live_or_unknown_robot_blocks_before_spawn(tmp_path,setup,monkeypatch):
         assert not owner.owned
 
 
-@pytest.mark.parametrize('change',['reserved','fallback','window','version','hash','port_taken'])
+@pytest.mark.parametrize('change',['reserved','fallback','window','version','binding','hash','port_taken'])
 def test_reserved_port_and_default_fallback_rejected(setup,change,monkeypatch):
     paths,cfg,snapshot=setup
     if change=='reserved':cfg['ports']['execution']=9998
     elif change=='fallback':paths['dora_cli']=Path('/home/nvidia/.local/bin/dora')
     elif change=='window':cfg['runtime_window_approved']=False
-    elif change=='version':monkeypatch.setattr(iso,'inspect_toolchain',lambda p:dict(cli='dora-cli 1.0.0-rc1',dora_binding='1.1.0'))
+    elif change=='version':monkeypatch.setattr(iso,'inspect_toolchain',lambda p:dict(cli='dora-cli 1.1.0',dora_binding='1.2.0'))
+    elif change=='binding':monkeypatch.setattr(iso,'inspect_toolchain',lambda p:dict(cli='dora-cli 1.2.0',dora_binding='1.1.0'))
     elif change=='hash':cfg['hashes']['node_python']='0'*64
     else:snapshot=iso.HostSnapshot((),{12001:(88,)},(0.,0.,0.),True,())
     assert not iso.preflight(paths,cfg,snapshot).allowed

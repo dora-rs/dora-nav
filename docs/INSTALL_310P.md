@@ -1,6 +1,6 @@
 ## 昇腾310P OpenEuler系统
 
-> **版本（2026-11-30 核对，分支 `feature/hunter-se`）：dora 1.1.0。** 命令行 `dora`、Python 包 `dora-rs`（Python 节点和 `dora up` 的守护进程用同一个 venv）和 C 节点 API（`libdora_node_api_c.a` + `node_api.h`，C++ 节点链接它）三者必须是同一个版本。以前这里写的 1.0.0 已经过时。依赖的完整清单、构建和自测命令见 `docs/INTEGRATION.md` 第 2、3 节；车型包（仓库外的车）见第 9 节。
+> **Dora 1.2.0。** 命令行 `dora`、Python 包 `dora-rs`（Python 节点和 `dora up` 的守护进程用同一个 venv）和 C 节点 API（`libdora_node_api_c.a` + `node_api.h`，C++ 节点链接它）三者必须是同一个版本。依赖的完整清单、构建和自测命令见 `docs/INTEGRATION.md` 第 2、3 节；车型包（仓库外的车）见第 9 节。
 
 ### 前置环境安装
 ```shell
@@ -12,21 +12,21 @@ sudo dnf install mesa-libGLU-devel freeglut-devel -y  #安装GLU开发库
 ```
 ### Dora安装
 ```shell
-# 1. Rust 工具链（编 C 节点 API 用；dora 1.0 起要 Rust >= 1.95，Xavier 编 1.1.0 用的是 1.98.1）
+# 1. Rust 工具链（编译 Dora 1.2.0 C 节点 API 需要 Rust >= 1.95）
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup update stable
 # 2. 命令行和 Python 节点 API：Python 3.11+ 的 venv 里装（dora up 的守护进程用这个 venv 跑 Python 节点）
-#   OpenEuler 默认 python 太老：用 conda / uv 装一个 3.11（命令行也可以 cargo install dora-cli --version 1.1.0 --locked）
+#   OpenEuler 默认 python 太老：用 conda / uv 装一个 3.11（命令行也可以 cargo install dora-cli --version 1.2.0 --locked）
 python3.11 -m venv ~/dora-venv && source ~/dora-venv/bin/activate
-pip install dora-rs-cli==1.1.0 dora-rs==1.1.0 numpy pyarrow pyyaml pytest
-# 3. C 节点 API v1.1.0（C++ 节点要链接它）
-git clone --depth 1 -b v1.1.0 https://github.com/dora-rs/dora.git dora-1.1.0
-cd dora-1.1.0 && cargo build --release --locked -p dora-node-api-c && cd ..
+pip install dora-rs-cli==1.2.0 dora-rs==1.2.0 numpy pyarrow pyyaml pytest
+# 3. C 节点 API v1.2.0（C++ 节点要链接它）
+git clone --depth 1 -b v1.2.0 https://github.com/dora-rs/dora.git dora-1.2.0
+cd dora-1.2.0 && cargo build --release --locked -p dora-node-api-c && cd ..
 # 4. 放到一个目录，构建时用 -DDORA_ROOT=<目录> 指给 CMake（不给时用仓库的 third_party/dora）
 mkdir -p third_party/dora/lib third_party/dora/include
-cp dora-1.1.0/target/release/libdora_node_api_c.a third_party/dora/lib/
-cp dora-1.1.0/apis/c/node/node_api.h third_party/dora/include/
-dora --version   # dora-cli 1.1.0
+cp dora-1.2.0/target/release/libdora_node_api_c.a third_party/dora/lib/
+cp dora-1.2.0/apis/c/node/node_api.h third_party/dora/include/
+dora --version   # dora-cli 1.2.0
 ```
 
 ### 第三方库

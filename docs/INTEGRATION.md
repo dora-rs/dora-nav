@@ -27,9 +27,9 @@
 
 ## 2. 依赖
 
-已验证的环境：Orin（Ubuntu 20.04，原生）和 Xavier（Ubuntu 22.04 容器，没有 ROS）。
+Dora 1.2.0 的核心构建与仿真已在 Ubuntu 22.04 x86_64 上验证。此前测试过的硬件环境包括 Orin（Ubuntu 20.04，原生）和 Xavier（Ubuntu 22.04 容器，没有 ROS）。
 
-- **dora 1.1.0**：命令行和 Python 包 `dora-rs`（同一个 venv，`dora up` 的守护进程用它跑 Python 节点），以及 C 节点 API（`libdora_node_api_c.a` + `node_api.h`，C++ 节点要链接）。三者版本要一致（`docs/INSTALL_*.md`，2026-11-30 已改成 1.1.0）。
+- **dora 1.2.0**：命令行和 Python 包 `dora-rs`（同一个 venv，`dora up` 的守护进程用它跑 Python 节点），以及 C 节点 API（`libdora_node_api_c.a` + `node_api.h`，C++ 节点要链接）。三者版本要一致，安装步骤见 `docs/INSTALL_*.md`。
 - 系统库：PCL、Eigen、yaml-cpp、nlohmann-json、Boost、OpenCV、Ceres、TBB、spdlog、fmt、gflags/glog、googletest（Ubuntu 22.04 用 apt 装）。
 - 第三方库（装进一个前缀目录，构建时给 `CMAKE_PREFIX_PATH`）：仓库 `third_party/` 里的 Livox-SDK2、ndt_omp、serial，以及 libpcap 1.10.5、g2o（20241228_git）、Rerun C++ SDK 0.31.2、small_gicp、kiss_matcher。
 - Python 3.11 venv：`dora-rs`、`numpy`、`pyarrow`、`pyyaml`、`pytest`。
@@ -275,7 +275,7 @@ python3 tools/conformance/new_kit.py <车> --package <包目录> [--lang python|
 `new_kit.py <车> --package <包> --lang cpp` 写出的包有自己的 `CMakeLists.txt`，在 Dora Nav 树外构建：
 
 ```bash
-cmake -S <包> -B <包>/build -DDORA_ROOT=<dora C 节点 API 1.1.0> && cmake --build <包>/build -j4 && (cd <包>/build && ctest)
+cmake -S <包> -B <包>/build -DDORA_ROOT=<dora C 节点 API 1.2.0> && cmake --build <包>/build -j4 && (cd <包>/build && ctest)
 ```
 
 - 节点是 `build/<驱动>_node`（驱动描述的 `node.path`，相对包根）。`src/<驱动>_core.{h,cpp}` 是约定逻辑（不碰硬件、单元测试），`src/<驱动>_link.cpp` 是硬件链路（`TODO`），`src/<驱动>_node.cpp` 是 dora 外壳；`tests/test_<驱动>_core.cpp` 不依赖 gtest。

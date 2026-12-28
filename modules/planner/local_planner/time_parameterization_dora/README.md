@@ -6,6 +6,7 @@
 
 [端口定义](config/ports.json)中的版本仅标识本模块协议。Dora C API 按实际字节数传输 UTF-8 JSON。每个 `path` 触发一次处理，正常通信下恰好一个 `timing_status`，仅成功时另发一个 `trajectory`。
 
+* 另支持 A* v2 的成功路径（`interface_version=2`、`schema=path/v1`）。先校验完整 header、规划身份和关键点索引。轨迹保留源 header，状态和轨迹均带上通过校验的 interface_version、plan_id、revision。轨迹按弧长重新采样，原关键点索引只适用于输入折线。见[闭环接线与测试](../../../../tests/nav_pipeline/README.md)。
 * 输入 Path v1 可省略 version，显式值仅接受 `"Path v1"`。header 为 map 帧，seq 为非负 uint64 整数，timestamp 为有限非负源秒数，主线 A* 使用启动后时间。goal_id 为 1–256 字节字符串。poses 仅有 x、y，单位 m，绝对值 ≤10⁶。error 必须为布尔值，reason 可选字符串，最多 1024 字节。拒绝未知键，包括 yaw、dir、replan_seq、start_escape 和额外约束。相邻完全重合点合并，保留非相邻重复位置。
 * trajectory 保留 header、goal_id 和可选 execution。limits 为本次生效值。points 含 map 中的 x、y 和累计弧长 s_m（m），yaw_rad（从 +x 逆时针为正，rad），curvature_inv_m（左转为正，1/m），v_mps（前向 m/s），a_mps2（到下一点的恒定切向加速度，末点 0，m/s²），time_from_start_s（从 0 严增至 duration_s，s）。执行开始时单独建立相对时钟，不把源秒数与 epoch、仿真时间或轨迹时间相减。
 * timing_status 包含可确认的 goal_id、seq、input_points（原数组长度），未知为 null。失败时 output_points 为 0，省略不可得的度量。成功时另含长度、时长、速度峰值、加速与减速峰值（正幅值）。compute_ms 按 steady_clock 计解析至轨迹序列化，排除状态序列化、排队和发送。
@@ -68,7 +69,7 @@
 | ok | 匹配成功状态与轨迹后消费 |
 | parse、duplicate_key | 修复非法 JSON、重复键、编码或数值溢出 |
 | upstream_error | 查看 upstream_reason，处理上游失败后重发 |
-| protocol、unsupported_field、unsupported_version、frame、coordinate | 核对字段、版本、坐标范围与 map 帧，带控制语义的路径交给支持该协议的节点 |
+| protocol、unsupported_field、unsupported_version、unsupported_path、frame、coordinate | 核对字段、版本、坐标范围与 map 帧，带控制语义的路径交给支持该协议的节点 |
 | execution、execution_limit | 核对执行身份与额度，线速或角速额度小于 10⁻⁶ 时拒绝 |
 | message_budget、input_budget、output_budget | 减小负载或在硬上限内调整点数与步长 |
 | degenerate、sharp_turn、infeasible | 提供不同点、先平滑急弯或重新规划不可行段 |

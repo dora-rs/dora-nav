@@ -1,0 +1,9 @@
+{
+  "plan_input": "timed_v2",
+  "require_loc_status": true,
+  "path_timeout_s": 30,
+  "pose_timeout_s": 0.5,
+  "scan_timeout_s": 1,
+  "desired_linear_vel": 0.45,
+  "footprint": [[-0.1, -0.1], [0.1, -0.1], [0.1, 0.1], [-0.1, 0.1]]
+}

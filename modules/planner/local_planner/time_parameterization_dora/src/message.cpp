@@ -7,7 +7,7 @@
 #include <set>
 #include <stdexcept>
 
-#include "dora_nav/execution_contract.hpp"
+#include "dora_nav/astar_path.hpp"
 
 namespace timing {
 namespace {
@@ -123,14 +123,20 @@ std::vector<XY> decode(const Json& j, Json& status, Config& config) {
     if (j.contains("reason")) status["upstream_reason"] = j.at("reason");
     throw std::invalid_argument("upstream_error");
   }
-  fields(j, {"version", "header", "goal_id", "poses", "error", "reason",
-             "execution"});
+  const bool v2 = j.contains("interface_version");
+  if (v2) {
+    require(dora_nav::astar::path(j), "unsupported_path");
+    dora_nav::astar::copyPlan(j, status);
+  } else {
+    fields(j, {"version", "header", "goal_id", "poses", "error", "reason",
+               "execution"});
+  }
   require(!j.contains("version") || j.at("version") == "Path v1",
           "unsupported_version");
   require(!status["goal_id"].is_null() && !status["seq"].is_null() &&
           !status["input_points"].is_null());
   const auto& h = j.at("header");
-  fields(h, {"seq", "timestamp", "frame_id"});
+  if (!v2) fields(h, {"seq", "timestamp", "frame_id"});
   require(h.at("frame_id") == "map", "frame");
   require(number(h.at("timestamp")) >= 0);
   if (j.contains("execution")) {
@@ -159,6 +165,7 @@ std::string encode(const Json& j, const std::vector<Point>& path,
                      {"header", j.at("header")},
                      {"duration_s", path.back().t},
                      {"limits", limits(config.limits)}};
+  if (j.contains("interface_version")) dora_nav::astar::copyPlan(j, trajectory);
   if (j.contains("execution")) trajectory["execution"] = j.at("execution");
   double vmax = 0, accel = 0, decel = 0;
   // Serialize incrementally to avoid a second large tree for all output points.

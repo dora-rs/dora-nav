@@ -1,6 +1,6 @@
 # 时间轨迹的 Sim2D 闭环示例
 
-在 Ubuntu 上准备 CMake、C++17、nlohmann-json3-dev、Python 3 和匹配架构的 Dora CLI 与 C SDK 1.1.0，参见[安装说明](../../docs/INSTALL_x86.md)。确保 PATH 中的 `dora --version` 为 1.1.0，DORA_ROOT 指向含 include/node_api.h 与 lib/libdora_node_api_c.a 的 SDK。示例仅在进程内使用合成地图和模拟底盘。
+在 Ubuntu 上准备 CMake、C++17、nlohmann-json3-dev、Python 3 和匹配架构的 Dora CLI 与 C SDK 1.2.0，参见[安装说明](../../docs/INSTALL_x86.md)。确保 PATH 中的 `dora --version` 为 1.2.0，DORA_ROOT 指向含 include/node_api.h 与 lib/libdora_node_api_c.a 的 SDK。示例仅在进程内使用合成地图和模拟底盘。
 
 从检出根目录执行以下命令。将 SDK 路径改为本机安装位置。
 

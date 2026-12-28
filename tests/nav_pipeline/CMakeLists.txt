@@ -1,0 +1,10 @@
+find_package(GTest QUIET)
+if(GTest_FOUND)
+  include(GoogleTest)
+  add_executable(test_nav_pipeline pipeline.cpp)
+  target_link_libraries(test_nav_pipeline PRIVATE astar_planner_lib path_smoother_lib
+      time_parameterization_lib pure_pursuit_lib sim2d_lib GTest::gtest_main)
+  target_include_directories(test_nav_pipeline PRIVATE ${PROJECT_SOURCE_DIR}/modules/planner/local_planner)
+  target_compile_definitions(test_nav_pipeline PRIVATE PIPELINE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  gtest_discover_tests(test_nav_pipeline)
+endif()

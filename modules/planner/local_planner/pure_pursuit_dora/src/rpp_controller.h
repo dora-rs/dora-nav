@@ -60,6 +60,7 @@
 #include <vector>
 
 #include "controller_params.h"
+#include "plan_inbox.h"
 #include "footprint.h"
 #include "laser_scan.h"
 #include "pose2d.h"
@@ -79,6 +80,12 @@ class RppController {
                const std::string& reason, const std::vector<int>& dirs = {}, int replan_seq = -1, const nlohmann::json& execution = {});
   // goal_id "" (the gate's own cancels): the active goal; else only if the active goal is goal_id or a resend of it
   void cancel(double t, const std::string& reason, const std::string& goal_id = "", const nlohmann::json& execution = {});
+  void onPlan(double t, const std::string& port, const nlohmann::json& msg) {
+    plans_.receive(t, port, msg, p_);
+  }
+  void invalidatePlan() { plans_.invalidate(); }
+  void loseLocalization() { plans_.loseLocalization(); }
+  bool acceptPose(const nlohmann::json& header) { return plans_.acceptPose(header); }
   void onScan(double t, const nav_costmap::LaserScan& scan);
   struct Output { double v = 0, w = 0; std::vector<GoalEvent> events; std::string why; std::optional<ReplanRequest> replan; nlohmann::json execution; };
   // pose_t: when the pose was received (default t = fresh)
@@ -116,6 +123,8 @@ class RppController {
   void replanFailed();
   void noteCommand(double t, double v);
   ControllerParams p_;
+  PlanInbox plans_;
+  uint64_t installed_plan_ = 0;
   std::optional<nav_costmap::Footprint> footprint_, stop_zone_, self_filter_;
   std::string id_, state_ = "IDLE";
   double gx_ = 0, gy_ = 0;

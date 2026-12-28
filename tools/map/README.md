@@ -1,6 +1,33 @@
 # tools/map：不用 ROS 做地图、检查定位
 
-两个只依赖标准库和 numpy 的脚本。做一个新场地的完整步骤见 `docs/ROBOT_PROFILE.md` 的"做一个新场地（不用 ROS）"，这里只写工具本身。测试：`python3 -m pytest -q tools/map/tests`。
+以下脚本只依赖标准库和 NumPy。做一个新场地的完整步骤见 `docs/ROBOT_PROFILE.md` 的"做一个新场地（不用 ROS）"，这里只写工具本身。测试：`python3 -m pytest -q tools/map/tests`。
+
+## 导出 A* v2 地图集
+
+[在线建图示例](../../apps/hdl_online_mapping/README.md)退出后产生同一优化版本的点云和传感器位置。用 Python 3 和 NumPy 离线生成新的地图目录。以下高度范围适用于示例场景，实际场地需按地面高度和车体尺寸重新选取。
+
+```bash
+python3 tools/map/export_map_set.py --source hdl_graph_slam \
+  --pcd "$RUN/map.pcd" --out "$RUN/site" \
+  --z-min 0.12 --z-max 0.50 --res 0.05 --max-range 8
+```
+
+将 [A* v2 配置](../../apps/astar_global_planning/config.json)的 `map_set` 指向 site 目录，`unknown_is_lethal` 设为 true。将平滑器的 `map_yaml` 指向同一目录的 map.yaml。相对路径各自以配置文件目录为基准。
+
+### 各建图后端的交付格式
+
+| 输入 | 约定 |
+|---|---|
+| `--source` | 标识生成地图的后端，写入清单。文件格式对各后端相同 |
+| `--pcd` | 已完成优化的 map 帧点云，米制。PCD 0.7，ASCII 或未压缩小端 binary，前三个字段为各一个 float32 的 x、y、z。上限 512 MiB 和 5000 万点 |
+| `--keyframes` | 与点云同一快照的传感器原点。CSV 首行 `x,y,stamp_ns`，每帧一行。x、y 为 map 帧下的米，源时间为严格递增的正 int64 纳秒。默认路径为点云文件名追加 `.keyframes.csv` |
+| `--z-min`、`--z-max` | map 帧下障碍物高度带，单位 m，含端点 |
+| `--res`、`--max-range` | 格宽和单条射线最大长度，单位 m。默认分别为 0.05 和 8。单条射线不超过 4096 格，地图总计不超过 4194304 格 |
+| `--out` | 尚不存在的目录。转换完成后一起发布 map.pcd、map.pgm、map.yaml 和 map_set.yml。清单记录来源、坐标系、最后关键帧源时间、关键帧数和文件名 |
+
+HDL Graph SLAM 可开启 `map_saving.export_keyframes`，同时启用退出保存，使用全新的目的路径。最终优化可能移动历史位姿，应使用配套 CSV。FAST-LIO 等后端需要先将点云和带时间的传感器原点统一到同一 map 坐标系。Lightning-LM 的压缩 PCD 还需要先转为未压缩格式。这些后端需在导出侧完成适配。工具无法从文件名或 source 标签核实外参、时间基准和图优化版本。
+
+高度带内的点标记为占用（0）。从关键帧位置向附近占用格投射射线，在遇到第一个占用格或受阻拐角时停止。射线覆盖的空格标为自由（254），其余为未知（205）。没有可用射线时拒绝发布。聚合点云不包含逐帧的原始回波对应关系，投射结果是估计值。上车前需复核遮挡、可见范围、地面坡度和禁行区。
 
 ## `pcd_to_grid.py`：点云地图 + 建图轨迹 → 栅格地图
 

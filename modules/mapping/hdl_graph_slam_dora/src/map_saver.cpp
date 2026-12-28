@@ -3,12 +3,19 @@
 #include <pcl/io/pcd_io.h>
 #include <boost/functional/hash.hpp>
 #include <array>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <unordered_map>
 
 namespace hdl_graph_slam_dora {
 void MapSaver::loadConfig(const YAML::Node &config) {
     save_on_exit_ = config["auto_save_on_exit"].as<bool>(true);
+    export_keyframes_ = config["export_keyframes"].as<bool>(false);
     destination_ = config["destination"].as<std::string>("../maps/hdl_slam_map.pcd");
+    if (export_keyframes_ && (!save_on_exit_ || std::filesystem::exists(destination_) ||
+                              std::filesystem::exists(destination_ + ".keyframes.csv")))
+        throw std::invalid_argument("map_saving.export_keyframes needs auto_save_on_exit and a new destination");
     resolution_ = config["map_cloud_resolution"].as<double>(0.05);
 }
 
@@ -67,6 +74,26 @@ bool MapSaver::saveMap(const KeyFrames &frames) const {
         return false;
     }
     std::cout << "Saving " << cloud->size() << " points to " << destination_ << std::endl;
-    return pcl::io::savePCDFileBinary(destination_, *cloud) == 0;
+    if (pcl::io::savePCDFileBinary(destination_, *cloud) != 0) return false;
+    if (!export_keyframes_) return true;
+
+    // Use exactly the same final graph revision as the PCD. Live pose messages
+    // can predate later loop closures and would carve free cells in the wrong place.
+    const auto path = destination_ + ".keyframes.csv";
+    std::ofstream out(path + ".tmp");
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out << "x,y,stamp_ns\n" << std::setprecision(17);
+    int64_t previous = 0;
+    for (const auto &frame : frames) {
+        const auto ns = std::round(static_cast<long double>(frame->timestamp) * 1e9L);
+        if (!(ns > previous && ns < 0x1p63L))
+            throw std::runtime_error("non-increasing or unrepresentable keyframe timestamp");
+        previous = static_cast<int64_t>(ns);
+        const auto &p = frame->pose.translation();
+        out << p.x() << ',' << p.y() << ',' << previous << '\n';
+    }
+    out.close();
+    std::filesystem::rename(path + ".tmp", path);
+    return true;
 }
 } // namespace hdl_graph_slam_dora

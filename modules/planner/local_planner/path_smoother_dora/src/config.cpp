@@ -55,7 +55,8 @@ void preflight(const fs::path& file) {
   for (auto k : {"resolution", "origin", "free_thresh", "occupied_thresh",
                  "negate", "image"})
     require(!fields[k].empty(), k);
-  require(fields.size() == 6, "YAML keys");
+  if (fields.count("mode")) require(fields.at("mode") == "trinary", "mode");
+  require(fields.size() == 6 + fields.count("mode"), "YAML keys");
   auto scalar = [&](const char* k) {
     size_t end = 0;
     double v = std::stod(fields[k], &end);

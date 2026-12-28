@@ -1,9 +1,9 @@
 # @PACKAGE@: the C++ chassis adapter @DRIVER@ for Dora Nav (scaffolded by Dora Nav tools/conformance/new_kit.py
 # --package --lang cpp). Builds outside the Dora Nav tree:
-#   cmake -S . -B build -DDORA_ROOT=<dora C node API 1.1.0: lib/libdora_node_api_c.a, include/node_api.h>
+#   cmake -S . -B build -DDORA_ROOT=<dora C node API 1.2.0: lib/libdora_node_api_c.a, include/node_api.h>
 #   cmake --build build -j4 && (cd build && ctest)
 # The node is build/@DRIVER@_node (robots/_drivers/@DRIVER@.yaml node.path, relative to this package).
-# Dependencies: the dora C node API (the version Dora Nav uses, dora 1.1.0), nlohmann-json, a C++17 compiler. Dora Nav
+# Dependencies: the dora C node API (the version Dora Nav uses, dora 1.2.0), nlohmann-json, a C++17 compiler. Dora Nav
 # itself is not needed: third_party/dora_nav/chassis_contract.hpp is a copy of Dora Nav's contracts/cpp helper header;
 # -DDORA_NAV_ROOT=<a Dora Nav checkout> uses that checkout's header instead (to pick up a newer one).
 cmake_minimum_required(VERSION 3.16)
@@ -14,11 +14,11 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-set(DORA_ROOT "" CACHE PATH "dora C node API (lib/libdora_node_api_c.a + include/node_api.h), dora 1.1.0")
+set(DORA_ROOT "" CACHE PATH "dora C node API (lib/libdora_node_api_c.a + include/node_api.h), dora 1.2.0")
 set(DORA_NAV_ROOT "" CACHE PATH "optional: a Dora Nav checkout whose contracts/cpp/include is used instead of third_party/")
 if(NOT EXISTS "${DORA_ROOT}/lib/libdora_node_api_c.a" OR NOT EXISTS "${DORA_ROOT}/include/node_api.h")
   message(FATAL_ERROR "dora C node API not found: give -DDORA_ROOT=<dir> with lib/libdora_node_api_c.a and "
-                      "include/node_api.h (Dora Nav docs/INSTALL_*.md, dora 1.1.0)")
+                      "include/node_api.h (Dora Nav docs/INSTALL_*.md, dora 1.2.0)")
 endif()
 if(DORA_NAV_ROOT)
   set(CONTRACT_INCLUDE "${DORA_NAV_ROOT}/contracts/cpp/include")

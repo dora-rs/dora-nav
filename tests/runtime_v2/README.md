@@ -14,7 +14,7 @@ set. Run acceptance suites with `-rs` so that skips are listed.
 |---|---|---|
 | `DORA_SDK_ROOT` | open-robot-stack SDK checkout | `/home/nvidia/.codex/worktrees/123c/open-robot-stack` |
 | `DORA_SDK_PYTHON` | the SDK's Python 3.11 | `/home/nvidia/.codex/worktrees/123c/open-robot-stack/.venv/sdk311/bin/python` |
-| `DORA_NODE_PYTHON` | Python 3.11 with dora-rs, for the graphs' Python nodes | `/home/nvidia/.codex/worktrees/123c/open-robot-stack/.venv/nav311/bin/python` |
+| `DORA_NODE_PYTHON` | Python 3.11 with `dora-rs==1.2.0` for the graphs' Python nodes | `/home/nvidia/.codex/worktrees/123c/open-robot-stack/.venv/nav311/bin/python` |
 | `DORA_HUNTER_ROOT` | hunter-se-dora-node checkout | `/home/nvidia/nvme/dora-lab/tmp/hunter-sdk-p1` |
 | `DORA_HUNTER_PYTHON` | the Hunter package's test Python | `/home/nvidia/nvme/dora-lab/tmp/hunter-p1-test-venv/bin/python` |
 | `DORA_P4B_SITE_MAP` | a copy of the P4B site map (`map.pcd`, `map.pgm`, `map.yaml`) | `map.source_dir` in `fixtures/p4b-v1.json` |

@@ -1,6 +1,6 @@
 # 路径平滑离线示例
 
-从仓库根目录在 Ubuntu 上执行。需要 CMake、支持 C++17 的 GCC、nlohmann-json3-dev、Python 3、Dora CLI 和同架构 C SDK 1.1.0。按 [安装说明](../../docs/INSTALL_x86.md) 和 [CI 的 native 步骤](../../.github/workflows/ci.yml) 准备 SDK，设置 `DORA_ROOT` 指向含 `include/node_api.h` 和 `lib/libdora_node_api_c.a` 的目录。用 `dora --version` 核对 CLI。
+从仓库根目录在 Ubuntu 上执行。需要 CMake、支持 C++17 的 GCC、nlohmann-json3-dev、Python 3、Dora CLI 和同架构 C SDK 1.2.0。按 [安装说明](../../docs/INSTALL_x86.md) 和 [CI 的 native 步骤](../../.github/workflows/ci.yml) 准备 SDK，设置 `DORA_ROOT` 指向含 `include/node_api.h` 和 `lib/libdora_node_api_c.a` 的目录。用 `dora --version` 核对 CLI。
 
 一次构建（Bash）
 
