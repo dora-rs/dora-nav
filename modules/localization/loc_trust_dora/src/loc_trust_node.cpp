@@ -142,22 +142,24 @@ int main(int argc, char** argv) {
           const json j = json::parse(std::string(data, len));
           double t; Pose2 p;
           if (id == "initialpose" || id == "manual_initialpose") {   // manual: nav_command (a dora input has one source)
-            core.onInitialPose(j.at("header").at("timestamp").get<double>());
+            core.onInitialPose(j.at("header").at("timestamp").get<double>(),
+                               id=="manual_initialpose"?std::nullopt:dora_nav::OdomSession::parse(j),id=="manual_initialpose");
             std::cout << "[loc_trust_dora] initial pose from " << j.value("source", std::string("?")) << std::endl;
           } else if (id == "odom" && pose2(j, t, p)) {
-            core.onOdom(t, p);
+            core.onOdom(t, p, {}, dora_nav::OdomSession::parse(j));
           } else if (id == "map_pose") {
             std::optional<double> fit;
             if (j.contains("fitness") && j["fitness"].is_number()) fit = j["fitness"].get<double>();
             core.onMapPose(j.at("header").at("timestamp").get<double>(), j.value("status", std::string("CORRECTED")), fit,
                            j.value("std_xy", 0.0), j.value("std_yaw_deg", 0.0));
           } else if (id == "map_odom" && pose2(j, t, p)) {
-            core.onMapOdom(t, p);
+            core.onMapOdom(t, p, {}, dora_nav::OdomSession::parse(j));
           }
         }
         if (const auto s = core.poll()) {   // re-judged on every input at the data clock (final review I4)
-          const json out = {{"timestamp", s->t}, {"status", s->status}, {"reason", s->reason},
+          json out = {{"timestamp", s->t}, {"status", s->status}, {"reason", s->reason},
                             {"lio", {{"status", s->lio_status}, {"reason", s->lio_reason}}}};
+          if(core.odomSession())out["odom_session"]=*core.odomSession();
           send(ctx, "status", out.dump());
           if (s->reason != last) { std::cout << "[loc_trust_dora] " << s->reason << " @" << std::fixed << s->t << std::endl; last = s->reason; }
         }
