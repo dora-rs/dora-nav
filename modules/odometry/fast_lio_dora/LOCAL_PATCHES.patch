@@ -1,0 +1,1008 @@
+--- a/src/esekf.rs
++++ b/src/esekf.rs
+@@ -250,8 +250,10 @@
+                 }
+                 let kres = k_ * h_x_cur;
+                 k_x.fill(0.0);
+-                for i in 0..STATE_N {
+-                    for j in 0..dof_measurement {
++                // K*H is STATE_N x STATE_N, regardless of the number of
++                // correspondences. Sparse scans may constrain any state column.
++                for i in 0..STATE_N {
++                    for j in 0..STATE_N {
+                         k_x[(i, j)] = kres[(i, j)];
+                     }
+                 }
+--- a/src/imu_processing.rs
++++ b/src/imu_processing.rs
+@@ -119,11 +119,16 @@
+     /// Process a measurement group: first ~10 frames perform IMU init, then
+     /// undistortion. Writes the undistorted point cloud into `pcl_un`.
+     pub fn process(&mut self, meas: &MeasureGroup, kf_state: &mut EseKf, pcl_un: &mut PointCloud) {
++        // An initialization or empty group must never retain a previous frame.
++        pcl_un.clear();
+         if meas.imu.is_empty() {
+             return;
+         }
+         if self.imu_need_init {
+             self.imu_init(meas, kf_state);
++            // The stationary initialized state belongs to this consumed scan's
++            // end, not time zero (sensor stamps may be Unix epoch seconds).
++            self.last_lidar_end_time = meas.lidar_end_time;
+             // dead assignment kept for C++ fidelity
+             self.imu_need_init = true;
+             self.last_imu = meas.imu.last().copied();
+@@ -218,7 +223,7 @@
+         let mut imu_state = kf_state.get_x().clone();
+         self.imu_pose.clear();
+         self.imu_pose.push(Pose6D {
+-            offset_time: 0.0,
++            offset_time: self.last_lidar_end_time - pcl_beg_time,
+             acc: self.acc_s_last,
+             gyr: self.angvel_last,
+             vel: imu_state.vel,
+@@ -283,7 +288,7 @@
+         }
+ 
+         // backward undistortion
+-        let mut it_pcl = pcl_out.len() - 1;
++        let mut remaining = pcl_out.len();
+         for kp in (1..self.imu_pose.len()).rev() {
+             let head = self.imu_pose[kp - 1];
+             let tail = self.imu_pose[kp];
+@@ -293,7 +298,8 @@
+             let acc_imu = tail.acc;
+             let angvel_avr = tail.gyr;
+ 
+-            while (pcl_out[it_pcl].curvature as f64 / 1000.0) > head.offset_time {
++            while remaining > 0 && (pcl_out[remaining - 1].curvature as f64 / 1000.0) >= head.offset_time {
++                let it_pcl = remaining - 1;
+                 let dt = pcl_out[it_pcl].curvature as f64 / 1000.0 - head.offset_time;
+                 let r_i = r_imu * exp_scaled(&angvel_avr, dt);
+                 let p_i = V3D::new(pcl_out[it_pcl].x as f64, pcl_out[it_pcl].y as f64, pcl_out[it_pcl].z as f64);
+@@ -303,10 +309,10 @@
+                 pcl_out[it_pcl].x = p_compensate[0] as f32;
+                 pcl_out[it_pcl].y = p_compensate[1] as f32;
+                 pcl_out[it_pcl].z = p_compensate[2] as f32;
+-                if it_pcl == 0 {
+-                    break;
+-                }
+-                it_pcl -= 1;
++                remaining -= 1;
++            }
++            if remaining == 0 {
++                break;
+             }
+         }
+     }
+@@ -317,3 +323,91 @@
+ fn time_less(a: &PointType, b: &PointType) -> bool {
+     a.curvature < b.curvature
+ }
++
++#[cfg(test)]
++mod output_regressions {
++    use super::*;
++    use crate::math::manifold::StateIkfom;
++    #[test]
++    fn empty_imu_group_clears_previous_cloud() {
++        let mut imu = ImuProcess::new();
++        let mut kf = EseKf::new(StateIkfom::default(), Cov::identity());
++        let mut cloud = vec![PointType::new(1.0, 2.0, 3.0)];
++        imu.process(&MeasureGroup::default(), &mut kf, &mut cloud);
++        assert!(cloud.is_empty(), "an empty group must not publish last frame's cloud");
++    }
++
++    fn initialized_motion(velocity: V3D, yaw_rate: f64) -> (ImuProcess, EseKf) {
++        let mut imu = ImuProcess::new();
++        let mut kf = EseKf::new(StateIkfom::default(), Cov::identity());
++        let samples = (0..=20).map(|i| crate::types::ImuRaw {
++            stamp: 9.9 + i as f64 * 0.005, acc: [0.0, 0.0, G_M_S2], gyr: [0.0; 3],
++        }).collect();
++        let init = MeasureGroup { lidar_beg_time: 9.9, lidar_end_time: 10.0,
++            lidar: Vec::new(), imu: samples };
++        imu.process(&init, &mut kf, &mut Vec::new());
++        assert!(!imu.imu_need_init);
++        // Give the initialized estimator a known physical state at t=10.
++        kf.x.vel = velocity;
++        // Isolate deskew from the input port's separate 9.81 / S2 9.809
++        // normalization convention: this fixture has exactly zero net force.
++        kf.x.grav.vec = V3D::new(0.0, 0.0, -G_M_S2);
++        imu.last_imu = Some(crate::types::ImuRaw {
++            stamp: 10.0, acc: [0.0, 0.0, G_M_S2], gyr: [0.0, 0.0, yaw_rate],
++        });
++        imu.angvel_last = V3D::new(0.0, 0.0, yaw_rate);
++        (imu, kf)
++    }
++
++    #[test]
++    fn translation_deskews_zero_and_earliest_points_once_across_scan_gaps() {
++        for (begin, offsets) in [(10.0, vec![0.0, 0.5, 1.0]),
++                                 (10.0, vec![0.2, 0.5, 1.0]),
++                                 (10.2, vec![0.0, 0.3, 0.8])] {
++            let (mut imu, mut kf) = initialized_motion(V3D::new(1.0, 0.0, 0.0), 0.0);
++            let points = offsets.into_iter().map(|offset| {
++                let mut p = PointType::new((5.0 - (begin - 10.0) - offset) as f32, 1.0, 0.5);
++                p.curvature = (offset * 1000.0) as f32;
++                p
++            }).collect();
++            let samples = [10.3, 10.6, 11.0].into_iter().map(|stamp| crate::types::ImuRaw {
++                stamp, acc: [0.0, 0.0, G_M_S2], gyr: [0.0; 3],
++            }).collect();
++            let meas = MeasureGroup { lidar_beg_time: begin, lidar_end_time: 11.0,
++                lidar: points, imu: samples };
++            let mut cloud = Vec::new();
++            imu.process(&meas, &mut kf, &mut cloud);
++            assert!((kf.x.pos.x - 1.0).abs() < 1e-10);
++            for (i, p) in cloud.iter().enumerate() {
++                assert!((p.x - 4.0).abs() < 1e-5 && (p.y - 1.0).abs() < 1e-5,
++                        "all observations of fixed world x=5 must be x=4 at t=11: begin={begin}, point={i}, {p:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn yaw_deskews_scan_start_and_gap_points_to_the_same_end_pose() {
++        let omega = std::f64::consts::FRAC_PI_2;
++        for begin in [10.0, 10.2] {
++            let (mut imu, mut kf) = initialized_motion(V3D::zeros(), omega);
++            let duration = 11.0 - begin;
++            let points = [0.0, duration * 0.25, duration].into_iter().map(|offset| {
++                let angle = omega * (begin - 10.0 + offset);
++                let mut p = PointType::new((2.0 * angle.cos()) as f32, (-2.0 * angle.sin()) as f32, 0.5);
++                p.curvature = (offset * 1000.0) as f32;
++                p
++            }).collect();
++            let samples = [10.3, 10.6, 11.0].into_iter().map(|stamp| crate::types::ImuRaw {
++                stamp, acc: [0.0, 0.0, G_M_S2], gyr: [0.0, 0.0, omega],
++            }).collect();
++            let meas = MeasureGroup { lidar_beg_time: begin, lidar_end_time: 11.0,
++                lidar: points, imu: samples };
++            let mut cloud = Vec::new();
++            imu.process(&meas, &mut kf, &mut cloud);
++            for p in cloud {
++                assert!(p.x.abs() < 1e-5 && (p.y + 2.0).abs() < 1e-5 && (p.z - 0.5).abs() < 1e-5,
++                        "fixed world point (2,0,.5) must be (0,-2,.5) after 90 degrees: {p:?}");
++            }
++        }
++    }
++}
+--- a/src/laser_mapping.rs
++++ b/src/laser_mapping.rs
+@@ -95,6 +95,13 @@
+     pub res_mean: f64,
+ }
+ 
++/// Borrowed current-frame data, valid only after a successful processing call.
++pub struct ProcessedFrame<'a> {
++    pub begin_time: f64,
++    pub end_time: f64,
++    pub points: &'a PointCloud,
++}
++
+ /// The full laser-inertial mapping front-end.
+ pub struct LaserMapping {
+     pub preprocess: Preprocess,
+@@ -113,6 +120,7 @@
+     // buffers
+     time_buffer: VecDeque<f64>,
+     lidar_buffer: VecDeque<PointCloud>,
++    explicit_end_buffer: VecDeque<Option<f64>>,
+     imu_buffer: VecDeque<ImuRaw>,
+     /// Persistent measurement group reused by `sync_packages` (matches the
+     /// C++ global `MeasureGroup Measures`).
+@@ -147,6 +155,7 @@
+     effct_feat_num: usize,
+     total_residual: f64,
+     res_mean_last: f64,
++    last_frame_valid: bool,
+ }
+ 
+ impl LaserMapping {
+@@ -158,7 +167,7 @@
+             cfg.blind,
+             cfg.point_filter_num,
+         );
+-        preprocess.n_scans = cfg.n_scans;
++        preprocess.set_n_scans(cfg.n_scans);
+         preprocess.scan_rate = cfg.scan_rate;
+         preprocess.time_unit = cfg.timestamp_unit;
+ 
+@@ -191,6 +200,7 @@
+             lidar_type: cfg.lidar_type,
+             time_buffer: VecDeque::new(),
+             lidar_buffer: VecDeque::new(),
++            explicit_end_buffer: VecDeque::new(),
+             imu_buffer: VecDeque::new(),
+             meas: MeasureGroup::default(),
+             last_timestamp_lidar: 0.0,
+@@ -217,6 +227,7 @@
+             effct_feat_num: 0,
+             total_residual: 0.0,
+             res_mean_last: 0.05,
++            last_frame_valid: false,
+         }
+     }
+ 
+@@ -242,11 +253,14 @@
+         if msg.stamp < self.last_timestamp_lidar {
+             self.lidar_buffer.clear();
+             self.time_buffer.clear();
++            self.explicit_end_buffer.clear();
++            self.lidar_pushed = false;
+         }
+         self.last_timestamp_lidar = msg.stamp;
+         let cloud = self.preprocess.process_avia(msg);
+         self.lidar_buffer.push_back(cloud);
+         self.time_buffer.push_back(msg.stamp);
++        self.explicit_end_buffer.push_back(None);
+     }
+ 
+     /// Feed one standard (velodyne / ouster / marsim) frame.
+@@ -254,11 +268,44 @@
+         if msg.stamp < self.last_timestamp_lidar {
+             self.lidar_buffer.clear();
+             self.time_buffer.clear();
++            self.explicit_end_buffer.clear();
++            self.lidar_pushed = false;
+         }
+         self.last_timestamp_lidar = msg.stamp;
+         let cloud = self.preprocess.process_standard(msg);
+         self.lidar_buffer.push_back(cloud);
+         self.time_buffer.push_back(msg.stamp);
++        self.explicit_end_buffer.push_back(None);
++    }
++
++    /// Preserve a packet's real endpoint even if preprocessing drops its last point.
++    pub fn add_lidar_avia_with_end(&mut self, msg: &AviaMsg, end: f64) -> Result<(), &'static str> {
++        if !msg.stamp.is_finite() || !end.is_finite() || end < msg.stamp {
++            return Err("invalid explicit lidar end time");
++        }
++        self.add_lidar_avia(msg);
++        *self.explicit_end_buffer.back_mut().unwrap() = Some(end);
++        Ok(())
++    }
++
++    pub fn add_lidar_standard_with_end(&mut self, msg: &StandardMsg, end: f64) -> Result<(), &'static str> {
++        if !msg.stamp.is_finite() || !end.is_finite() || end < msg.stamp {
++            return Err("invalid explicit lidar end time");
++        }
++        self.add_lidar_standard(msg);
++        *self.explicit_end_buffer.back_mut().unwrap() = Some(end);
++        Ok(())
++    }
++
++    pub fn pending_scans(&self) -> usize { self.lidar_buffer.len() }
++    pub fn pending_imus(&self) -> usize { self.imu_buffer.len() }
++
++    pub fn last_processed_frame(&self) -> Option<ProcessedFrame<'_>> {
++        self.last_frame_valid.then_some(ProcessedFrame {
++            begin_time: self.meas.lidar_beg_time,
++            end_time: self.meas.lidar_end_time,
++            points: &self.feats_undistort,
++        })
+     }
+ 
+     /// True when a synchronized measurement group is ready.
+@@ -268,6 +315,7 @@
+ 
+     /// Process one synchronized frame. Returns `Some(result)` on success.
+     pub fn run_once(&mut self) -> Option<LioResult> {
++        self.last_frame_valid = false;
+         if !self.sync_packages() {
+             return None;
+         }
+@@ -381,6 +429,7 @@
+         self.map_incremental();
+ 
+         // build result
++        self.last_frame_valid = true;
+         let q = state_point.rot.as_ref();
+         Some(LioResult {
+             time: meas.lidar_beg_time,
+@@ -423,6 +472,9 @@
+             if self.lidar_type == LidarType::Marsim {
+                 self.lidar_end_time = self.meas.lidar_beg_time;
+             }
++            if let Some(Some(end)) = self.explicit_end_buffer.front() {
++                self.lidar_end_time = *end;
++            }
+             self.meas.lidar_end_time = self.lidar_end_time;
+             self.lidar_pushed = true;
+         }
+@@ -439,6 +491,7 @@
+         }
+         self.lidar_buffer.pop_front();
+         self.time_buffer.pop_front();
++        self.explicit_end_buffer.pop_front();
+         self.lidar_pushed = false;
+         true
+     }
+@@ -794,6 +847,116 @@
+     use super::*;
+ 
+     #[test]
++    fn default_avia_scan_uses_all_configured_line_buffers() {
++        let mut mapping = LaserMapping::new(&LioConfig::default());
++        let points = (0..32).map(|i| crate::types::AviaPointMsg {
++            x: 1.0 + i as f32 * 0.01, y: 0.0, z: 0.0, reflectivity: 42,
++            tag: 0, line: 15, offset_time: i * 1_000_000,
++        }).collect();
++        mapping.add_lidar_avia(&AviaMsg { stamp: 1.0, points });
++        assert!(!mapping.lidar_buffer.front().unwrap().is_empty());
++    }
++
++    #[test]
++    fn explicit_scan_end_waits_for_imu_past_filtered_last_point() {
++        let cfg = LioConfig { lidar_type: LidarType::Oust64, timestamp_unit: TimeUnit::Ms,
++            point_filter_num: 2, ..Default::default() };
++        let mut mapping = LaserMapping::new(&cfg);
++        let points = (0..10).map(|i| crate::types::StdPointMsg {
++            x: 2.0 + i as f32 * 0.1, y: 1.0, z: 0.5, intensity: 42.0, time: i as f32, ring: 0,
++        }).collect();
++        mapping.add_lidar_standard_with_end(&StandardMsg { stamp: 1.0, points }, 1.009).unwrap();
++        mapping.add_imu(&ImuRaw { stamp: 1.0085, acc: [0.0, 0.0, 9.809], gyr: [0.0; 3] });
++        assert!(mapping.run_once().is_none());
++        assert_eq!(mapping.pending_scans(), 1, "filtered 8ms endpoint must not consume a 9ms frame");
++        assert_eq!(mapping.pending_imus(), 1);
++        mapping.add_imu(&ImuRaw { stamp: 1.010, acc: [0.0, 0.0, 9.809], gyr: [0.0; 3] });
++        assert!(mapping.run_once().is_none(), "initialization may consume without output");
++        assert_eq!(mapping.pending_scans(), 0);
++        assert_eq!(mapping.pending_imus(), 1);
++        assert!(mapping.last_processed_frame().is_none());
++    }
++
++    #[test]
++    fn invalid_explicit_end_does_not_enqueue_a_scan() {
++        let mut mapping = LaserMapping::new(&LioConfig::default());
++        let msg = AviaMsg { stamp: 1.0, points: Vec::new() };
++        for end in [f64::NAN, f64::INFINITY, 0.9] {
++            assert!(mapping.add_lidar_avia_with_end(&msg, end).is_err());
++            assert_eq!(mapping.pending_scans(), 0);
++        }
++    }
++
++    #[test]
++    fn timestamp_rollback_replaces_a_staged_scan_in_both_input_formats() {
++        for avia in [false, true] {
++            let cfg = LioConfig { lidar_type: if avia { LidarType::Avia } else { LidarType::Oust64 },
++                timestamp_unit: TimeUnit::Ms, point_filter_num: 1, ..Default::default() };
++            let mut mapping = LaserMapping::new(&cfg);
++            let add = |mapping: &mut LaserMapping, stamp: f64| {
++                if avia {
++                    let points = (0..12).map(|i| crate::types::AviaPointMsg {
++                        x: 1.0 + i as f32 * 0.1, y: 1.0, z: 0.5, reflectivity: 42,
++                        tag: 0, line: 0, offset_time: i * 1_000_000,
++                    }).collect();
++                    mapping.add_lidar_avia_with_end(&AviaMsg { stamp, points }, stamp + 0.1).unwrap();
++                } else {
++                    let points = (0..12).map(|i| crate::types::StdPointMsg {
++                        x: 1.0 + i as f32 * 0.1, y: 1.0, z: 0.5, intensity: 42.0, time: i as f32, ring: 0,
++                    }).collect();
++                    mapping.add_lidar_standard_with_end(&StandardMsg { stamp, points }, stamp + 0.1).unwrap();
++                }
++            };
++            add(&mut mapping, 2.0);
++            mapping.add_imu(&ImuRaw { stamp: 1.99, acc: [0.0, 0.0, 9.809], gyr: [0.0; 3] });
++            assert!(mapping.run_once().is_none());
++            assert!(mapping.lidar_pushed);
++            add(&mut mapping, 1.0);
++            mapping.add_imu(&ImuRaw { stamp: 1.1, acc: [0.0, 0.0, 9.809], gyr: [0.0; 3] });
++            assert!(mapping.run_once().is_none());
++            assert_eq!(mapping.pending_scans(), 0, "the replacement scan must be consumed, avia={avia}");
++            assert_eq!(mapping.meas.lidar_beg_time, 1.0);
++        }
++    }
++
++    #[test]
++    fn successful_frame_exposes_matching_deskewed_points_and_end_time() {
++        use crate::data_source::{DataSource, SimParams, SimSource};
++        use crate::types::SensorData;
++        let cfg = LioConfig { lidar_type: LidarType::Oust64, timestamp_unit: TimeUnit::Ms,
++            point_filter_num: 1, ..Default::default() };
++        let mut mapping = LaserMapping::new(&cfg);
++        let mut source = SimSource::new(&SimParams { duration: 2.0, acc_noise: 0.0,
++            gyr_noise: 0.0, ..Default::default() });
++        let mut ends = std::collections::HashMap::new();
++        let mut emitted = 0;
++        while let Some(sample) = source.next() {
++            match sample {
++                SensorData::Imu(v) => mapping.add_imu(&v),
++                SensorData::LidarStandard(v) => {
++                    let end = v.stamp + v.points.iter().map(|p| p.time as f64 / 1000.0).fold(0.0, f64::max);
++                    ends.insert(v.stamp.to_bits(), end);
++                    mapping.add_lidar_standard_with_end(&v, end).unwrap();
++                }
++                _ => unreachable!(),
++            }
++            if let Some(result) = mapping.run_once() {
++                let frame = mapping.last_processed_frame().expect("a success exposes its frame");
++                assert_eq!(frame.begin_time, result.time);
++                assert_eq!(frame.end_time, ends[&result.time.to_bits()]);
++                assert!(frame.end_time > frame.begin_time);
++                assert!(frame.points.len() > 100);
++                assert!(frame.points.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()));
++                emitted += 1;
++                // There is no next complete frame at this point in the stream.
++                assert!(mapping.run_once().is_none());
++                assert!(mapping.last_processed_frame().is_none(), "waiting must clear the old frame view");
++            }
++        }
++        assert!(emitted > 3, "exercise actual IMU initialization, map creation and matching");
++    }
++
++    #[test]
+     fn voxel_downsample_reduces() {
+         let mut pts = Vec::new();
+         for i in 0..100 {
+--- a/src/preprocess.rs
++++ b/src/preprocess.rs
+@@ -84,6 +84,13 @@
+         s
+     }
+ 
++    /// Keep private per-line storage consistent with a configured scan count.
++    pub fn set_n_scans(&mut self, n_scans: usize) {
++        self.n_scans = n_scans;
++        self.pl_buff.resize_with(n_scans, Vec::new);
++        self.typess.resize_with(n_scans, Vec::new);
++    }
++
+     pub fn set(&mut self, feat_en: bool, lid_type: LidarType, bld: f64, pfilt_num: i32) {
+         self.feature_enabled = feat_en;
+         self.lidar_type = lid_type;
+@@ -116,15 +123,14 @@
+         self.pl_corn.clear();
+         self.pl_full.clear();
+         let plsize = msg.points.len();
+-        self.pl_corn.reserve(plsize);
+         self.pl_surf.reserve(plsize);
+-        self.pl_full.resize(plsize, PointType::default());
+         for i in 0..self.n_scans {
+             self.pl_buff[i].clear();
+-            self.pl_buff[i].reserve(plsize);
+         }
+ 
+         if self.feature_enabled {
++            self.pl_corn.reserve(plsize);
++            self.pl_full.resize(plsize, PointType::default());
+             for i in 1..plsize {
+                 let p = &msg.points[i];
+                 let line_ok = (p.line as usize) < self.n_scans;
+@@ -167,31 +173,34 @@
+             }
+         } else {
+             let mut valid_num = 0u32;
++            let mut previous = PointType::default();
+             for i in 1..plsize {
+                 let p = &msg.points[i];
++                // The original full-scan buffer left skipped entries at zero.
++                // Retain that immediate predecessor for duplicate detection.
++                let mut added = PointType::default();
+                 let line_ok = (p.line as usize) < self.n_scans;
+                 let tag = (p.tag & 0x30) == 0x10 || (p.tag & 0x30) == 0x00;
+                 if line_ok && tag {
+                     valid_num += 1;
+                     if valid_num.is_multiple_of(self.point_filter_num as u32) {
+-                        self.pl_full[i].x = p.x;
+-                        self.pl_full[i].y = p.y;
+-                        self.pl_full[i].z = p.z;
+-                        self.pl_full[i].intensity = p.reflectivity as f32;
+-                        self.pl_full[i].curvature = p.offset_time as f32 / 1_000_000.0;
+-                        let is_new = (self.pl_full[i].x - self.pl_full[i - 1].x).abs() > 1e-7
+-                            || (self.pl_full[i].y - self.pl_full[i - 1].y).abs() > 1e-7
+-                            || (self.pl_full[i].z - self.pl_full[i - 1].z).abs() > 1e-7;
++                        added.x = p.x;
++                        added.y = p.y;
++                        added.z = p.z;
++                        added.intensity = p.reflectivity as f32;
++                        added.curvature = p.offset_time as f32 / 1_000_000.0;
++                        let is_new = (added.x - previous.x).abs() > 1e-7
++                            || (added.y - previous.y).abs() > 1e-7
++                            || (added.z - previous.z).abs() > 1e-7;
+                         if is_new {
+-                            let r2 = self.pl_full[i].x * self.pl_full[i].x
+-                                + self.pl_full[i].y * self.pl_full[i].y
+-                                + self.pl_full[i].z * self.pl_full[i].z;
++                            let r2 = added.x * added.x + added.y * added.y + added.z * added.z;
+                             if (r2 as f64) > (self.blind * self.blind) {
+-                                self.pl_surf.push(self.pl_full[i]);
++                                self.pl_surf.push(added);
+                             }
+                         }
+                     }
+                 }
++                previous = added;
+             }
+         }
+     }
+@@ -645,7 +654,7 @@
+     ) -> i32 {
+         let mut group_dis = self.dis_a * types[i_cur].range + self.dis_b;
+         group_dis = group_dis * group_dis;
+-        let mut two_dis = 0.0f64;
++        let mut two_dis: f64;
+         let mut disarr: Vec<f64> = Vec::with_capacity(20);
+ 
+         *i_nex = i_cur;
+@@ -660,7 +669,11 @@
+ 
+         loop {
+             if i_cur >= pl.len() || *i_nex >= pl.len() {
+-                break;
++                // Exhaustion is not a valid endpoint. Reject this incomplete
++                // group before geometry or the caller's inclusive marking
++                // can index one past the scan line.
++                *curr_direct = [0.0, 0.0, 0.0];
++                return 0;
+             }
+             if types[*i_nex].range < self.blind {
+                 *curr_direct = [0.0, 0.0, 0.0];
+@@ -782,3 +795,155 @@
+         Self::new()
+     }
+ }
++
++#[cfg(test)]
++mod allocation_tests {
++    use super::*;
++    use crate::types::AviaPointMsg;
++
++    fn scan(count: usize, n_scans: usize) -> AviaMsg {
++        AviaMsg {
++            stamp: 1.0,
++            points: (0..count)
++                .map(|i| AviaPointMsg {
++                    x: if i + n_scans >= count {
++                        1_000_000.0
++                    } else {
++                        5.0 + (i / n_scans) as f32 * 0.01
++                    },
++                    y: (i % n_scans) as f32 * 0.1,
++                    z: 0.5,
++                    reflectivity: (i % 255) as u8,
++                    tag: 0x10,
++                    line: (i % n_scans) as u8,
++                    offset_time: (i * 500) as u32,
++                })
++                .collect(),
++        }
++    }
++
++    // A scan without features must not allocate point arrays for extraction.
++    #[test]
++    fn avia_without_features_allocates_only_surface_points() {
++        for n_scans in [16, 128] {
++            for count in [20_000, 200_000] {
++                let mut pre = Preprocess::new();
++                pre.set_n_scans(n_scans);
++                let out = pre.process_avia(&scan(count, n_scans));
++                assert_eq!(out.len(), count - 1);
++                let unused = pre.pl_full.capacity()
++                    + pre.pl_corn.capacity()
++                    + pre.pl_buff.iter().map(Vec::capacity).sum::<usize>();
++                assert_eq!(
++                    unused, 0,
++                    "unused scratch points for {n_scans} lines / {count} points"
++                );
++            }
++        }
++    }
++
++    // Each line must grow with its points, rather than reserving a whole scan.
++    #[test]
++    fn avia_feature_line_capacity_scales_with_total_points() {
++        for n_scans in [16, 128] {
++            for count in [20_000, 200_000] {
++                let mut pre = Preprocess::new();
++                pre.set_n_scans(n_scans);
++                pre.feature_enabled = true;
++                let out = pre.process_avia(&scan(count, n_scans));
++                assert!(!out.is_empty());
++                let line_capacity: usize = pre.pl_buff.iter().map(Vec::capacity).sum();
++                assert!(
++                    line_capacity <= 2 * count + 4 * n_scans,
++                    "{line_capacity} line points reserved for {n_scans} lines / {count} input points"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn avia_filter_preserves_sparse_predecessor_and_valid_counter() {
++        let mut msg = scan(13, 16);
++        for (i, p) in msg.points.iter_mut().enumerate() {
++            p.x = [
++                99.0, 1.0, 1.0, 1.0, 1.0, 2.0, 0.0, 2.0, 2.0, 0.0, 0.001, 2.0, 2.0,
++            ][i];
++            p.y = 0.0;
++            p.z = 0.0;
++        }
++        msg.points[5].tag = 0x20;
++        msg.points[8].line = 128;
++        for (filter, expected) in [(1, vec![1, 7, 11]), (2, vec![2, 4, 7, 12])] {
++            let mut pre = Preprocess::new();
++            pre.set_n_scans(16);
++            pre.blind = 0.1;
++            pre.point_filter_num = filter;
++            let out = pre.process_avia(&msg);
++            let reflectivities: Vec<_> = out.iter().map(|p| p.intensity as u8).collect();
++            assert_eq!(reflectivities, expected);
++        }
++    }
++}
++
++#[cfg(test)]
++mod plane_boundary_tests {
++    use super::*;
++    fn line(step: f32, count: usize) -> (Vec<PointType>, Vec<OrgType>) {
++        let points: Vec<_> = (0..count)
++            .map(|i| PointType::new(5.0 + i as f32 * step, 0.0, 0.0))
++            .collect();
++        let types = (0..count)
++            .map(|i| OrgType {
++                range: points[i].x as f64,
++                dista: if i + 1 < count {
++                    let d = points[i + 1].x - points[i].x;
++                    (d * d) as f64
++                } else {
++                    0.0
++                },
++                ..OrgType::default()
++            })
++            .collect();
++        (points, types)
++    }
++    #[test]
++    fn incomplete_plane_tail_is_rejected_without_dereferencing_one_past_end() {
++        let p = Preprocess::new();
++        let (points, types) = line(0.001, 12);
++        let mut next = 0;
++        let mut direction = [1.0, 2.0, 3.0];
++        assert_eq!(
++            p.plane_judge(&points, &types, 0, &mut next, &mut direction),
++            0
++        );
++        assert_eq!(next, points.len());
++        assert_eq!(direction, [0.0; 3]);
++    }
++    #[test]
++    fn a_valid_endpoint_at_the_last_point_remains_a_plane() {
++        let p = Preprocess::new();
++        let (points, types) = line(0.0625, 9);
++        let mut next = 0;
++        let mut direction = [0.0; 3];
++        assert_eq!(
++            p.plane_judge(&points, &types, 0, &mut next, &mut direction),
++            1
++        );
++        assert_eq!(next, points.len() - 1);
++        assert_eq!(direction, [1.0, 0.0, 0.0]);
++    }
++    #[test]
++    fn blind_point_still_rejects_and_clears_direction() {
++        let p = Preprocess::new();
++        let (points, mut types) = line(0.01, 16);
++        types[3].range = 0.0;
++        let mut next = 0;
++        let mut direction = [1.0; 3];
++        assert_eq!(
++            p.plane_judge(&points, &types, 0, &mut next, &mut direction),
++            2
++        );
++        assert_eq!(next, 3);
++        assert_eq!(direction, [0.0; 3]);
++    }
++}
+--- /dev/null
++++ b/tests/feature_boundaries.rs
+@@ -0,0 +1,105 @@
++//! Feature extraction must handle a smooth plane ending at the scan boundary.
++use fast_lio::{
++    preprocess::Preprocess,
++    types::{AviaMsg, AviaPointMsg, LidarType, PointType, StandardMsg, StdPointMsg, TimeUnit},
++};
++
++fn preprocessor(kind: LidarType, lines: usize) -> Preprocess {
++    let mut p = Preprocess::new();
++    p.set_n_scans(lines);
++    p.feature_enabled = true;
++    p.lidar_type = kind;
++    p.time_unit = TimeUnit::Sec;
++    p.point_filter_num = 1;
++    p
++}
++fn avia(count: usize, lines: usize) -> AviaMsg {
++    AviaMsg {
++        stamp: 1.0,
++        points: (0..count)
++            .map(|i| AviaPointMsg {
++                x: 5.0 + (i / lines) as f32 * 0.01,
++                y: (i % lines) as f32 * 0.1,
++                z: 0.5,
++                reflectivity: 42,
++                tag: 0x10,
++                line: (i % lines) as u8,
++                offset_time: (i * 500) as u32,
++            })
++            .collect(),
++    }
++}
++fn standard(count: usize, lines: usize) -> StandardMsg {
++    StandardMsg {
++        stamp: 1.0,
++        points: (0..count)
++            .map(|i| StdPointMsg {
++                x: 5.0 + (i / lines) as f32 * 0.01,
++                y: (i % lines) as f32 * 0.1,
++                z: 0.5,
++                intensity: 42.0,
++                ring: (i % lines) as u16,
++                time: (i + 1) as f32 * 0.000_000_5,
++            })
++            .collect(),
++    }
++}
++fn finite(points: &[PointType]) {
++    for p in points {
++        assert!(
++            [
++                p.x,
++                p.y,
++                p.z,
++                p.intensity,
++                p.curvature,
++                p.normal_x,
++                p.normal_y,
++                p.normal_z
++            ]
++            .iter()
++            .all(|x| x.is_finite())
++        );
++    }
++}
++#[test]
++fn avia_smooth_planes_can_end_without_a_distant_sentinel() {
++    for lines in [16, 128] {
++        let mut p = preprocessor(LidarType::Avia, lines);
++        let cloud = p.process_avia(&avia(20_000, lines));
++        assert!(!cloud.is_empty(), "valid interior planes must be kept");
++        finite(&cloud);
++    }
++}
++#[test]
++fn ouster_smooth_planes_can_end_without_a_distant_sentinel() {
++    let mut p = preprocessor(LidarType::Oust64, 16);
++    let cloud = p.process_standard(&standard(20_000, 16));
++    assert!(!cloud.is_empty());
++    finite(&cloud);
++}
++#[test]
++fn velodyne_smooth_planes_can_end_without_a_distant_sentinel() {
++    let mut p = preprocessor(LidarType::Velo16, 16);
++    let cloud = p.process_standard(&standard(20_000, 16));
++    assert!(!cloud.is_empty());
++    finite(&cloud);
++}
++#[test]
++fn short_and_blind_lines_do_not_panic() {
++    for count in 0..=24 {
++        let mut p = preprocessor(LidarType::Avia, 1);
++        finite(&p.process_avia(&avia(count, 1)));
++        for kind in [LidarType::Oust64, LidarType::Velo16] {
++            let mut p = preprocessor(kind, 1);
++            finite(&p.process_standard(&standard(count, 1)));
++            let mut blind = standard(count, 1);
++            for point in &mut blind.points {
++                point.x = 0.0;
++                point.y = 0.0;
++                point.z = 0.0;
++            }
++            assert!(p.process_standard(&blind).is_empty());
++        }
++    }
++}
+--- /dev/null
++++ b/tests/review_low_features.rs
+@@ -0,0 +1,201 @@
++//! Sparse LiDAR updates must retain all twelve state columns of K*H.
++//! References below use a scalar closed form and a 2x2 information posterior,
++//! so they do not reproduce the implementation's dynamic matrix operations.
++use fast_lio::esekf::{EseKf, STATE_N};
++use nalgebra::{DMatrix, DVector};
++
++const R: f64 = 0.001;
++
++fn assert_close(actual: f64, expected: f64, label: &str) {
++    assert!(
++        (actual - expected).abs() < 1e-9,
++        "{label}: got {actual}, expected {expected}"
++    );
++}
++
++fn zero_residual_posterior(m: usize) {
++    let mut kf = EseKf::default();
++    let mut solve = 0.0;
++    kf.update_iterated_dyn_share_modified(R, &mut solve, |_state, share| {
++        share.h = DVector::zeros(m);
++        share.h_x = DMatrix::zeros(m, 12);
++        for row in 0..m {
++            share.h_x[(row, 11)] = 1.0;
++        }
++    });
++    // m independent unit measurements of extrinsic translation z, prior P=I.
++    // P_post[11,11] = 1/(1 + m/R); every other entry is unchanged.
++    for i in 0..STATE_N {
++        for j in 0..STATE_N {
++            let expected = if i != j {
++                0.0
++            } else if i == 11 {
++                R / (R + m as f64)
++            } else {
++                1.0
++            };
++            assert_close(kf.p[(i, j)], expected, &format!("m={m} P[{i},{j}]"));
++        }
++    }
++}
++
++fn nonzero_residual_batch_posterior(m: usize) {
++    let prior = [0.3, -0.2];
++    let target = [-0.4, 0.8];
++    let mut rows = Vec::new();
++    let (mut aa, mut ab, mut bb) = (1.0, 0.0, 1.0);
++    let (mut rhs_a, mut rhs_b) = (prior[0], prior[1]);
++    for i in 0..m {
++        let a = if i % 2 == 0 { 1.0 } else { 0.5 };
++        let b = 1.0 + (i % 3) as f64 * 0.25;
++        let z = a * target[0] + b * target[1];
++        rows.push((a, b, z));
++        aa += a * a / R;
++        ab += a * b / R;
++        bb += b * b / R;
++        rhs_a += a * z / R;
++        rhs_b += b * z / R;
++    }
++    // Independent analytic batch posterior for two Euclidean state entries:
++    // A = I + sum(h*h^T)/R; mu = inverse(A)*(prior + sum(h*z)/R).
++    let det = aa * bb - ab * ab;
++    let expected_mean = [
++        (bb * rhs_a - ab * rhs_b) / det,
++        (aa * rhs_b - ab * rhs_a) / det,
++    ];
++    let expected_p = [[bb / det, -ab / det], [-ab / det, aa / det]];
++    let mut kf = EseKf::default();
++    kf.x.offset_t_l_i[0] = prior[0];
++    kf.x.offset_t_l_i[2] = prior[1];
++    let mut solve = 0.0;
++    kf.update_iterated_dyn_share_modified(R, &mut solve, |state, share| {
++        share.h = DVector::zeros(m);
++        share.h_x = DMatrix::zeros(m, 12);
++        for (i, &(a, b, z)) in rows.iter().enumerate() {
++            share.h_x[(i, 9)] = a;
++            share.h_x[(i, 11)] = b;
++            share.h[i] = z - a * state.offset_t_l_i[0] - b * state.offset_t_l_i[2];
++        }
++    });
++    for i in 0..2 {
++        assert_close(
++            kf.x.offset_t_l_i[[0, 2][i]],
++            expected_mean[i],
++            &format!("m={m} posterior mean[{i}]"),
++        );
++        for j in 0..2 {
++            assert_close(
++                kf.p[([9, 11][i], [9, 11][j])],
++                expected_p[i][j],
++                &format!("m={m} posterior P[{i},{j}]"),
++            );
++        }
++    }
++    assert!((kf.p - kf.p.transpose()).norm() < 1e-9);
++}
++
++#[test]
++fn five_pose_correspondences_preserve_covariance_symmetry() {
++    let mut kf = EseKf::default();
++    let mut solve = 0.0;
++    kf.update_iterated_dyn_share_modified(R, &mut solve, |_state, share| {
++        share.h = DVector::zeros(5);
++        share.h_x = DMatrix::zeros(5, 12);
++        for row in 0..5 {
++            share.h_x[(row, 0)] = 1.0;
++            share.h_x[(row, 5)] = 1.0;
++        }
++    });
++    assert!(kf.p.iter().all(|x| x.is_finite()));
++    assert!(
++        (kf.p - kf.p.transpose()).norm() < 1e-9,
++        "finite P must remain symmetric, asymmetry={}",
++        (kf.p - kf.p.transpose()).norm()
++    );
++}
++
++macro_rules! sparse_case {
++    ($zero:ident, $nonzero:ident, $m:literal) => {
++        #[test]
++        fn $zero() {
++            zero_residual_posterior($m);
++        }
++        #[test]
++        fn $nonzero() {
++            nonzero_residual_batch_posterior($m);
++        }
++    };
++}
++sparse_case!(zero_residual_1, nonzero_residual_1, 1);
++sparse_case!(zero_residual_5, nonzero_residual_5, 5);
++sparse_case!(zero_residual_11, nonzero_residual_11, 11);
++sparse_case!(zero_residual_12, nonzero_residual_12, 12);
++sparse_case!(zero_residual_22, nonzero_residual_22, 22);
++
++#[test]
++fn real_five_point_plane_keeps_covariance_symmetric() {
++    use fast_lio::laser_mapping::{LaserMapping, LioConfig};
++    use fast_lio::types::{ImuRaw, LidarType, StandardMsg, StdPointMsg, TimeUnit};
++    let mut core = LaserMapping::new(&LioConfig {
++        lidar_type: LidarType::Oust64,
++        timestamp_unit: TimeUnit::Sec,
++        point_filter_num: 1,
++        extrinsic_est_en: false,
++        ..Default::default()
++    });
++    for scan in 0..7 {
++        let begin = 10.0 + scan as f64 * 0.1;
++        for tick in 0..20 {
++            core.add_imu(&ImuRaw {
++                stamp: begin + tick as f64 * 0.005,
++                acc: [0.0, 0.0, 9.81],
++                gyr: [0.0; 3],
++            });
++        }
++        let yz = if scan < 6 {
++            (0..64)
++                .map(|i| ((i % 8) as f32 * 0.25, (i / 8) as f32 * 0.25))
++                .collect::<Vec<_>>()
++        } else {
++            vec![
++                (0.1, 0.1),
++                (0.65, 0.1),
++                (1.2, 0.1),
++                (0.1, 0.65),
++                (0.65, 0.65),
++            ]
++        };
++        let points = yz
++            .into_iter()
++            .enumerate()
++            .map(|(i, (y, z))| StdPointMsg {
++                x: 2.0,
++                y,
++                z,
++                intensity: 42.0,
++                time: i as f32 * 0.001,
++                ring: 0,
++            })
++            .collect();
++        core.add_lidar_standard_with_end(
++            &StandardMsg {
++                stamp: begin,
++                points,
++            },
++            begin + 0.063,
++        )
++        .unwrap();
++        let result = core.run_once();
++        if scan == 6 {
++            let result = result.expect("five point scan must reach correspondence update");
++            assert_eq!(result.effct_feat_num, 5);
++            let asymmetry = (core.kf.p - core.kf.p.transpose()).norm();
++            eprintln!("real five-feature LiDAR: covariance asymmetry={asymmetry}");
++            assert!(core.kf.p.iter().all(|x| x.is_finite()));
++            assert!(
++                asymmetry < 1e-9,
++                "finite P must remain symmetric: {asymmetry}"
++            );
++        }
++    }
++}

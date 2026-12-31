@@ -1,4 +1,25 @@
 project(loc_refine_dora)
+
+# State-machine and input-order regressions do not need the registration solver.
+# Keep them in the core CI build even when KISS-Matcher / small_gicp are absent.
+find_package(GTest QUIET)
+if(GTest_FOUND)
+  find_package(Eigen3 QUIET)
+  find_package(nlohmann_json QUIET)
+  if(Eigen3_FOUND AND nlohmann_json_FOUND)
+    find_package(Threads REQUIRED)
+    enable_testing()
+    add_executable(test_odom_restart test/test_odom_restart.cpp src/driver.cpp
+      core/src/scan_accumulator.cpp core/src/reloc_fsm.cpp)
+    set_target_properties(test_odom_restart PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    target_include_directories(test_odom_restart PRIVATE src core/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/../../../contracts/cpp/include)
+    target_link_libraries(test_odom_restart PRIVATE Eigen3::Eigen nlohmann_json::nlohmann_json
+      GTest::gtest_main Threads::Threads)
+    include(GoogleTest)
+    gtest_discover_tests(test_odom_restart)
+  endif()
+endif()
 # Plan 7 M3: global relocalization. loc_refine_core (KISS-Matcher + small_gicp, Apache-2.0) is a byte copy of
 # superlio_stack/superlio_loc_refine at 36bee3d (PROVENANCE.md); the dora wrapper replaces the ROS node.
 # Without KISS-Matcher / small_gicp this module is skipped and the rest of DORA_NAV still builds.
@@ -8,7 +29,7 @@ find_package(robin QUIET)
 find_package(kiss_matcher QUIET)
 find_package(small_gicp QUIET)
 if(NOT kiss_matcher_FOUND OR NOT small_gicp_FOUND)
-  message(STATUS "loc_refine_dora: KISS-Matcher / small_gicp not found, module skipped "
+  message(STATUS "loc_refine_dora: KISS-Matcher / small_gicp not found, solver/node skipped "
                  "(bash ~/dora-lab/deps/build_deps.sh small_gicp kiss_matcher)")
   return()
 endif()

@@ -102,6 +102,32 @@ TEST(PoseFuserJson, RejectsMalformed) {
   EXPECT_FALSE(pose_fuser::parseMapPose(R"({"header":{"timestamp":1.0}})", t, T, corrected));
 }
 
+TEST(PoseFuserJson, LegacyOdomRejectsInvalidOrMissingRequiredSession) {
+  const auto wire = pose_fuser::mapBaseToJson(1, 0, P(0,0,0), Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
+  auto packet = nlohmann::json::parse(wire);
+  double t;
+  Eigen::Isometry3d T;
+  Eigen::Vector3d lin, ang;
+  std::optional<std::string> session;
+  auto parse = [&](bool require_session) {
+    return pose_fuser::parseOdom(packet.dump(), t, T, lin, ang, &session, require_session);
+  };
+  EXPECT_TRUE(parse(false));    // An untagged producer stays compatible.
+  EXPECT_FALSE(session);
+  EXPECT_FALSE(parse(true));    // A tagged producer cannot silently drop its identity.
+  for (const auto& invalid : nlohmann::json::array({nullptr, 7, "", std::string(129, 'x')})) {
+    packet["odom_session"] = invalid;
+    EXPECT_FALSE(parse(false));
+  }
+  packet["odom_session"] = "process-b";
+  ASSERT_TRUE(parse(true));
+  EXPECT_EQ(session, "process-b");
+  auto duplicate = packet.dump();
+  duplicate.pop_back();
+  duplicate += R"(,"odom_session":"process-a"})";
+  EXPECT_FALSE(pose_fuser::parseOdom(duplicate, t, T, lin, ang, &session));
+}
+
 TEST(PoseFuserJson, MapBaseRoundTrip) {
   const Eigen::Isometry3d T = P(1.5, -2.25, 33);
   const std::string s = pose_fuser::mapBaseToJson(12.25, 9, T, Eigen::Vector3d(0.2, 0.01, 0), Eigen::Vector3d(0, 0, 0.3));
@@ -125,4 +151,54 @@ TEST(PoseFuser, OdomGapResets) {                    // final review I1: Super-LI
   ASSERT_TRUE(f.onMapPose(11.2, P(5.02, 0, 0)).map_odom);
   const auto b = f.onOdom(11.3, P(0.01, 0, 0));
   ASSERT_TRUE(b.map_base); expectPose(*b.map_base, 5.03, 0, 0);
+}
+
+
+TEST(PoseFuser, FastSessionRestartClearsAlignmentAndPendingCorrections) {
+  PoseFuser f;
+  f.onOdom(10.0, P(5, 0, 0), {}, "process-a");
+  ASSERT_TRUE(f.onMapPose(10.0, P(8, 0, 0)).map_odom);
+  EXPECT_FALSE(f.onMapPose(10.15, P(99, 0, 0)).map_odom);  // pending old-origin correction
+  const auto restarted = f.onOdom(10.1, P(0, 0, 0), {}, "process-b");
+  EXPECT_TRUE(restarted.reset);
+  EXPECT_FALSE(restarted.map_base);
+  EXPECT_FALSE(f.onOdom(10.2, P(.1, 0, 0), {}, "process-b").map_base);
+  EXPECT_FALSE(f.onMapPose(10.0, P(8, 0, 0)).map_odom); // queued pre-restart correction
+  ASSERT_TRUE(f.onMapPose(10.2, P(8.1, 0, 0)).map_odom);
+  const auto out = f.onOdom(10.3, P(.2, 0, 0), {}, "process-b");
+  ASSERT_TRUE(out.map_base); expectPose(*out.map_base, 8.2, 0, 0);
+}
+
+TEST(PoseFuser, TaggedSessionCannotBeBypassedByUntaggedOdom) {
+  PoseFuser f;
+  f.onOdom(1, P(0,0,0), {}, "process-a");
+  ASSERT_TRUE(f.onMapPose(1, P(5,0,0)).map_odom);
+  EXPECT_FALSE(f.onOdom(1.1, P(100,0,0)).map_base);
+  const auto out=f.onOdom(1.2, P(.2,0,0), {}, "process-a");
+  ASSERT_TRUE(out.map_base); expectPose(*out.map_base,5.2,0,0);
+}
+
+TEST(PoseFuserJson, SessionIsPreservedOnBothDerivedPoses) {
+  auto mo=nlohmann::json::parse(pose_fuser::mapOdomToJson(1,0,P(0,0,0),"process-a"));
+  auto mb=nlohmann::json::parse(pose_fuser::mapBaseToJson(1,0,P(0,0,0),Eigen::Vector3d::Zero(),Eigen::Vector3d::Zero(),"process-a"));
+  EXPECT_EQ(mo.at("odom_session"),"process-a");EXPECT_EQ(mb.at("odom_session"),"process-a");
+  EXPECT_FALSE(nlohmann::json::parse(pose_fuser::mapOdomToJson(1,0,P(0,0,0))).contains("odom_session"));
+}
+
+TEST(PoseFuser, SameSessionDropoutPreservesAlignmentWithoutInterpolatingAcrossIt) {
+  PoseFuser f;
+  f.onOdom(0, P(0, 0, 0), {}, "a");
+  ASSERT_TRUE(f.onMapPose(0, P(5, 0, 0)).map_odom);
+  EXPECT_FALSE(f.onMapPose(.3, P(99, 0, 0)).map_odom);
+  for (double t : {.6, 1.6, 2.65}) {
+    const auto out = f.onOdom(t, P(.1, 0, 0), {}, "a");
+    EXPECT_FALSE(out.reset);
+    ASSERT_TRUE(out.map_base);
+    expectPose(*out.map_base, 5.1, 0, 0);
+  }
+  EXPECT_EQ(f.dropped(), 1u);
+  const auto expired = f.onOdom(4., P(0, 0, 0), {}, "a");
+  EXPECT_TRUE(expired.reset);
+  EXPECT_FALSE(expired.map_base);
+  EXPECT_TRUE(f.onOdom(3.9, P(0, 0, 0), {}, "a").reset);
 }

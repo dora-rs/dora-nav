@@ -21,6 +21,27 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
+  fast-lio:
+    name: FAST-LIO (Rust + Dora C API lifecycle tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Rust and test dependencies
+        run: |
+          rustup toolchain install 1.87.0 --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=1.87.0" >> "$GITHUB_ENV"
+          python -m pip install pytest cmake
+      - name: Algorithm and adapter tests
+        run: cargo test --manifest-path modules/odometry/fast_lio_dora/Cargo.toml --workspace --locked
+      - name: C API runtime, optional build and provenance tests
+        env:
+          FAST_LIO_RUN_RUNTIME_TESTS: "1"
+        run: python -m pytest modules/odometry/fast_lio_dora/test -q -rfEs
+
   pytest:
     name: pytest (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
@@ -140,11 +161,16 @@ jobs:
 
       # core only (docs/INTEGRATION.md section 3): no drivers or chassis (vendor SDKs); mapping (g2o) and visualization
       # (Rerun SDK) need libraries Ubuntu does not package; loc_refine_dora skips itself without small_gicp/KISS-Matcher
+      - name: Rust for the optional FAST-LIO node
+        run: |
+          rustup toolchain install 1.87.0 --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=1.87.0" >> "$GITHUB_ENV"
+
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDORA_ROOT="$RUNNER_TEMP/dora" \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/deps" -DBUILD_DRIVER=OFF -DBUILD_CHASSIS=OFF -DBUILD_MAPPING=OFF \
-            -DBUILD_VISUALIZATION=OFF -Wno-dev
+            -DBUILD_VISUALIZATION=OFF -DBUILD_FAST_LIO=ON -Wno-dev
 
       - name: Build
         run: cmake --build build -j "$(nproc)"
@@ -159,6 +185,7 @@ jobs:
                    modules/localization/loc_trust_dora/test_loc_trust_dora \
                    modules/localization/pose_fuser/test_pose_fuser \
                    modules/odometry/super_lio_dora/test_super_lio_dora \
+                   modules/odometry/fast_lio_dora/fast_lio_dora_node \
                    modules/planner/global_planner/astar_planner_dora/test_astar_planner_dora \
                    modules/planner/global_planner/hybrid_astar_dora/test_hybrid_astar_dora \
                    modules/planner/local_planner/pure_pursuit_dora/test_pure_pursuit_dora \

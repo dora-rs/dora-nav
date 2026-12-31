@@ -1,0 +1,63 @@
+# FAST-LIO mapper saves map.pcd on explicit Stop. No automatic restart: it would lose the map.
+module: fast_lio_map
+role: mapper
+contract:
+  localization: 1
+flows:
+- mapping
+requires:
+  slots:
+  - lidar3d
+  - imu
+writes_maps:
+- pcd
+provides:
+  odom.lio:
+    from: fast_lio/odom
+    type: odom.lio/v1
+observe:
+  lio_odom: fast_lio/odom
+nodes:
+- id: fast_lio
+  path: ../../build/modules/odometry/fast_lio_dora/fast_lio_dora_node
+  args: '@GEN@/fast_lio.json'
+  env:
+    NAV_MAP_OUT: '@MAP_OUT@'
+    NAV_MAP_ORIGIN: '@MAP_ORIGIN@'
+  inputs:
+    pointcloud:
+      port: sensor.lidar3d.cloud
+      accepts:
+      - cloud.MID360/v1
+      - cloud.XYZITRR/v1
+      queue_size: 4
+    imu:
+      port: sensor.imu.imu
+      accepts:
+      - imu/v1
+      queue_size: 400
+  outputs:
+  - odom
+  - cloud_body
+  - cloud_world
+config:
+  fast_lio:
+    node: fast_lio
+    gen: fast_lio.json
+    default: modules/odometry/fast_lio_dora/config/fast_lio_default.json
+    derive:
+    - lio_imu_extrinsics:
+        lidar_imu_key:
+        - lidar_imu
+        odom_robo_key:
+        - imu_in_base
+        lidar_slot: lidar3d
+        imu_slot: imu
+    - point_format:
+        key:
+        - point_format
+        slot: lidar3d
+    - imu_accel_unit:
+        key:
+        - imu_accel_unit
+        slot: imu
